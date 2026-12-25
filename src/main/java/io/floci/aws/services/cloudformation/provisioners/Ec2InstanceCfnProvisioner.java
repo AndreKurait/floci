@@ -91,11 +91,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     // The __FlociDeclared records as they stood before a replacing update, for rollbackUpdate to put
     // back with the instance it restores; ReplacementCleanup leaves __Floci attributes alone.
     private static final String PRIOR_DECLARATIONS_ATTR = "__FlociPriorDeclarations";
-    // What an update that kept the instance changed it from: its region, its MetadataOptions, its
-    // PrivateDnsNameOptions, its termination protection and its instance profile if the update
-    // changed them, its __FlociDeclared records, and whether the
-    // update also changed something with no rollback here (type, groups, user data, tags), for
-    // rollbackUpdate to put back.
+    // What an update that kept the instance changed it from: its region, its settings, its
+    // MetadataOptions, its PrivateDnsNameOptions, its termination protection and its instance
+    // profile if the update changed them, and its __FlociDeclared records, for rollbackUpdate to
+    // put back.
     private static final String PRIOR_IN_PLACE_ATTR = "__FlociPriorInPlaceUpdate";
     // The Volumes and SsmAssociations the stack joined the instance to, so an update separates only those.
     private static final String DECLARED_JOINS_ATTR = "__FlociDeclaredJoins";
@@ -302,7 +301,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     && Ec2HostNames.changes(prior, hostNames);
             boolean hostnameTypeChange = hostNamesChange && Ec2HostNames.changesType(prior, hostNames);
             if (rewritesUserData || hostnameTypeChange) {
-                requireRestart(r, prior, hostnameTypeChange, ctx);
+                requireRestart(r, prior, ctx);
             }
             ObjectNode joinsBefore = Ec2InstanceJoins.read(attributesBefore.get(DECLARED_JOINS_ATTR));
             ObjectNode joinsAfter = Ec2InstanceJoins.after(joinsBefore, declaredJoins,
@@ -314,28 +313,18 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
             Set<String> dropped = ctx.changes(INSTANCE, props).dropped();
             JsonNode written = ctx.written(INSTANCE, props);
-            boolean otherChange = reconcileMutableProperties(region, prior,
-                    ctx.leaves(INSTANCE, props, "InstanceType", "LaunchTemplate") ? null : instanceType,
-                    ctx.leaves(INSTANCE, props, "SecurityGroupIds", "SecurityGroups", "NetworkInterfaces")
-                            ? List.of() : securityGroupIds);
-            if (rewritesUserData) {
-                rewriteUserData(region, prior, userData, encodedUserData);
-                otherChange = true;
-            }
-            otherChange |= reconcileInstanceSettings(region, prior, ctx.resolveOptionalBoolean(written, "Monitoring"),
-                    ctx.resolveOptionalBoolean(written, "SourceDestCheck"),
-                    ctx.resolveOptionalBoolean(written, "EbsOptimized"),
-                    shutdownBehavior(ctx.resolveOptional(written, "InstanceInitiatedShutdownBehavior")), dropped);
+            Boolean writtenMonitoring = ctx.resolveOptionalBoolean(written, "Monitoring");
+            Boolean writtenCheck = ctx.resolveOptionalBoolean(written, "SourceDestCheck");
+            Boolean writtenEbs = ctx.resolveOptionalBoolean(written, "EbsOptimized");
+            String writtenBehavior =
+                    shutdownBehavior(ctx.resolveOptional(written, "InstanceInitiatedShutdownBehavior"));
+            Set<String> ownedTags = Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx);
+            Map<String, String> currentTags = Ec2Tags.current(ec2Service, region, prior.getInstanceId());
             ObjectNode tagsBefore = null;
-            if (!ctx.leavesTags(r)) {
-                Set<String> ownedTags = Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx);
-                Map<String, String> currentTags = Ec2Tags.current(ec2Service, region, prior.getInstanceId());
-                if (Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(), ownedTags, desiredTags,
-                        currentTags)) {
-                    tagsBefore = MAPPER.createObjectNode();
-                    Ec2Tags.snapshotOwned(tagsBefore, ownedTags, desiredTags, currentTags,
-                            attributesBefore.get(DECLARED_TAG_KEYS_ATTR));
-                }
+            if (!ctx.leavesTags(r) && Ec2Tags.changesOwned(ownedTags, desiredTags, currentTags)) {
+                tagsBefore = MAPPER.createObjectNode();
+                Ec2Tags.snapshotOwned(tagsBefore, ownedTags, desiredTags, currentTags,
+                        attributesBefore.get(DECLARED_TAG_KEYS_ATTR));
             }
             String profileBefore = prior.getIamInstanceProfileArn();
             boolean profileChange = profileChange(prior, profileToApply,
@@ -345,16 +334,29 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     : dropped.contains("DisableApiTermination") ? Boolean.FALSE : null;
             Boolean terminationBefore = wantedTermination != null
                     && wantedTermination != prior.isDisableApiTermination() ? prior.isDisableApiTermination() : null;
-            joins.make(region, prior.getInstanceId(), joining, failure -> couldNotUndo(r, failure));
-            putOrRemove(r, DECLARED_JOINS_ATTR, Ec2InstanceJoins.written(joinsAfter));
             // Saved on every update that keeps the instance, also one that changes no EC2 setting but
             // only what is declared, so a rollback can always put the declarations back.
             r.getAttributes().put(PRIOR_IN_PLACE_ATTR, priorInPlaceUpdate(region,
                     metadataOptionsChange ? optionsBefore : null, profileChange, profileBefore, attributesBefore,
-                    otherChange, terminationBefore, hostNamesChange ? Ec2HostNames.of(prior) : null, tagsBefore));
-            // The changes a rollback can undo come after everything else. When one of them fails, those
-            // before it are undone here: the engine then takes the resource as it was before the update.
+                    settings(prior), terminationBefore, hostNamesChange ? Ec2HostNames.of(prior) : null, tagsBefore));
+            // When a change fails, those before it are undone here: the engine then takes the resource as it
+            // was before the update.
             try {
+                reconcileMutableProperties(region, prior,
+                        ctx.leaves(INSTANCE, props, "InstanceType", "LaunchTemplate") ? null : instanceType,
+                        ctx.leaves(INSTANCE, props, "SecurityGroupIds", "SecurityGroups", "NetworkInterfaces")
+                                ? List.of() : securityGroupIds);
+                if (rewritesUserData) {
+                    rewriteUserData(region, prior, userData, encodedUserData);
+                }
+                reconcileInstanceSettings(region, prior, writtenMonitoring, writtenCheck, writtenEbs, writtenBehavior,
+                        dropped);
+                if (tagsBefore != null) {
+                    Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(), ownedTags, desiredTags,
+                            currentTags);
+                }
+                joins.make(region, prior.getInstanceId(), joining, failure -> couldNotUndo(r, failure));
+                putOrRemove(r, DECLARED_JOINS_ATTR, Ec2InstanceJoins.written(joinsAfter));
                 if (hostNamesChange) {
                     changeHostNames(region, prior, hostNames);
                 }
@@ -372,7 +374,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                             wantedTermination.toString());
                 }
             } catch (RuntimeException failure) {
-                undoFailedInPlaceUpdate(r, failure);
+                undoFailedInPlaceUpdate(r, ctx, failure);
                 throw failure;
             }
             Instance reconciled = findInstance(region, prior.getInstanceId());
@@ -708,24 +710,18 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * through the same Ec2Service calls the API actions use: a changed InstanceType is resized in
      * place, a changed SecurityGroupIds set is reattached. Only a declared SecurityGroupIds is
      * reconciled, so a template that omits it does not strip what the instance already has (it may have
-     * been set outside the stack). Returns whether it changed anything, which a stack rollback has no
-     * way to put back here. The IamInstanceProfile and then the MetadataOptions are applied after it, as
-     * their "No interruption" updates allow, by the caller, which keeps what they replace for
-     * {@link #rollbackUpdate}.
+     * been set outside the stack). The IamInstanceProfile and then the MetadataOptions are applied after
+     * it, as their "No interruption" updates allow, by the caller.
      */
-    private boolean reconcileMutableProperties(String region, Instance prior, String instanceType,
-                                               List<String> securityGroupIds) {
-        boolean changed = false;
+    private void reconcileMutableProperties(String region, Instance prior, String instanceType,
+                                            List<String> securityGroupIds) {
         if (instanceType != null && !instanceType.isBlank()
                 && !instanceType.equals(prior.getInstanceType())) {
             ec2Service.modifyInstanceAttribute(region, prior.getInstanceId(), "instanceType", instanceType);
-            changed = true;
         }
         if (!securityGroupIds.isEmpty() && !sameSecurityGroups(prior, securityGroupIds)) {
             ec2Service.modifyInstanceGroups(region, prior.getInstanceId(), securityGroupIds);
-            changed = true;
         }
-        return changed;
     }
 
     /**
@@ -743,37 +739,30 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * A property the template does not declare is left alone, except that one the previous template
      * declared and this one drops goes back to the default EC2 documents for it: monitoring off,
      * source/destination checking on and shutdown stopping the instance. No page names a default for
-     * EbsOptimized, which depends on the instance type, so a dropped one stays. Returns whether it changed
-     * anything, which a stack rollback has no way to put back here.
+     * EbsOptimized, which depends on the instance type, so a dropped one stays.
      */
-    private boolean reconcileInstanceSettings(String region, Instance instance, Boolean monitoring,
-                                              Boolean sourceDestCheck, Boolean ebsOptimized,
-                                              String shutdownBehavior, Set<String> dropped) {
+    private void reconcileInstanceSettings(String region, Instance instance, Boolean monitoring,
+                                           Boolean sourceDestCheck, Boolean ebsOptimized,
+                                           String shutdownBehavior, Set<String> dropped) {
         String instanceId = instance.getInstanceId();
-        boolean changed = false;
         Boolean wantedMonitoring = monitoring != null ? monitoring : dropped.contains("Monitoring") ? Boolean.FALSE : null;
         if (wantedMonitoring != null && wantedMonitoring != "enabled".equals(instance.getMonitoring())) {
             ec2Service.setInstanceMonitoring(region, List.of(instanceId), wantedMonitoring);
-            changed = true;
         }
         Boolean wantedCheck = sourceDestCheck != null ? sourceDestCheck
                 : dropped.contains("SourceDestCheck") ? Boolean.TRUE : null;
         if (wantedCheck != null && wantedCheck != instance.isSourceDestCheck()) {
             ec2Service.modifyInstanceAttribute(region, instanceId, "sourceDestCheck", wantedCheck.toString());
-            changed = true;
         }
         if (ebsOptimized != null && ebsOptimized != instance.isEbsOptimized()) {
             ec2Service.modifyInstanceAttribute(region, instanceId, "ebsOptimized", ebsOptimized.toString());
-            changed = true;
         }
         String wantedBehavior = shutdownBehavior != null ? shutdownBehavior
                 : dropped.contains("InstanceInitiatedShutdownBehavior") ? "stop" : null;
         if (wantedBehavior != null && !wantedBehavior.equals(
                 Objects.requireNonNullElse(instance.getInstanceInitiatedShutdownBehavior(), "stop"))) {
             ec2Service.modifyInstanceAttribute(region, instanceId, "instanceInitiatedShutdownBehavior", wantedBehavior);
-            changed = true;
         }
-        return changed;
     }
 
     /** InstanceInitiatedShutdownBehavior is stop or terminate; an absent one is null, which EC2 takes as stop. */
@@ -817,17 +806,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Requires the requests that stop the instance for a change and start it again, before anything changes, and
-     * has the rollback ask for them where it undoes the change ({@code undone}).
+     * has the rollback ask for them.
      */
-    private static void requireRestart(StackResource r, Instance prior, boolean undone, ProvisionContext ctx) {
+    private static void requireRestart(StackResource r, Instance prior, ProvisionContext ctx) {
         if (!isStopped(prior)) {
             ObjectNode request = MAPPER.createObjectNode();
             request.putArray("InstanceIds").add(prior.getInstanceId());
             for (String operation : List.of("ec2:StopInstances", "ec2:StartInstances")) {
                 ctx.requireUpdateCall(r, operation, request);
-                if (undone) {
-                    ctx.undoneBy(r, operation, request);
-                }
+                ctx.undoneBy(r, operation, request);
             }
         }
     }
@@ -1209,7 +1196,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return replaced || restoreInPlaceUpdate(resource);
     }
 
-    private void undoFailedInPlaceUpdate(StackResource resource, RuntimeException failure) {
+    private void undoFailedInPlaceUpdate(StackResource resource, ProvisionContext ctx, RuntimeException failure) {
+        if (!ctx.mayUndo(resource)) {
+            return;
+        }
         try {
             restoreInPlaceUpdate(resource);
         } catch (RuntimeException restoreFailure) {
@@ -1224,13 +1214,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Undoes an update that kept the instance: puts back the MetadataOptions, the PrivateDnsNameOptions, the
-     * termination protection, the instance profile and the tags, if it changed them, and the instance's
-     * {@code __FlociDeclared} records, so a stack
-     * rollback leaves neither settings nor declarations the stack no longer has. The rollback counts
-     * as done only when nothing else changed in that update: the instance type, groups and user data
-     * have no rollback here, and the stack says so for them. An update that changed no EC2
-     * setting at all, only what is declared, is undone in full.
+     * Undoes an update that kept the instance: puts back its settings, the MetadataOptions, the
+     * PrivateDnsNameOptions, the termination protection, the instance profile and the tags, if it changed
+     * them, and the instance's {@code __FlociDeclared} records, so a stack rollback leaves neither settings
+     * nor declarations the stack no longer has.
      */
     private boolean restoreInPlaceUpdate(StackResource resource) {
         String saved = resource.getAttributes().get(PRIOR_IN_PLACE_ATTR);
@@ -1275,6 +1262,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (tags.isObject()) {
             Ec2Tags.restoreOwned(ec2Service, region, resource.getPhysicalId(), resource, DECLARED_TAG_KEYS_ATTR, tags);
         }
+        // A record of an earlier version holds no settings, and says whether the update changed any.
+        boolean settingsHeld = prior.has("settings");
+        if (settingsHeld) {
+            restoreSettings(region, resource.getPhysicalId(), prior.path("settings"));
+        }
         joins.make(region, resource.getPhysicalId(), Ec2InstanceJoins.steps(
                 Ec2InstanceJoins.read(resource.getAttributes().get(DECLARED_JOINS_ATTR)),
                 Ec2InstanceJoins.read(JsonNodes.asText(prior.path("declarations").path(DECLARED_JOINS_ATTR), null))),
@@ -1283,7 +1275,41 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         prior.path("declarations").properties().iterator()
                 .forEachRemaining(e -> resource.getAttributes().put(e.getKey(), JsonNodes.asText(e.getValue())));
         resource.getAttributes().remove(PRIOR_IN_PLACE_ATTR);
-        return !JsonNodes.asBoolean(prior.path("otherChanges"), true);
+        publishInstanceAttributes(resource, requireInstance(region, resource.getPhysicalId()));
+        return settingsHeld || !JsonNodes.asBoolean(prior.path("otherChanges"), true);
+    }
+
+    /** What {@link #restoreSettings} puts back. */
+    private static ObjectNode settings(Instance instance) {
+        ObjectNode settings = MAPPER.createObjectNode();
+        settings.put("instanceType", instance.getInstanceType());
+        ArrayNode groups = settings.putArray("groups");
+        if (instance.getSecurityGroups() != null) {
+            instance.getSecurityGroups().forEach(group -> groups.add(group.getGroupId()));
+        }
+        settings.put("userData", instance.getUserData());
+        settings.put("encodedUserData", instance.getEncodedUserData());
+        settings.put("monitoring", "enabled".equals(instance.getMonitoring()));
+        settings.put("sourceDestCheck", instance.isSourceDestCheck());
+        settings.put("ebsOptimized", instance.isEbsOptimized());
+        settings.put("shutdownBehavior",
+                Objects.requireNonNullElse(instance.getInstanceInitiatedShutdownBehavior(), "stop"));
+        return settings;
+    }
+
+    private void restoreSettings(String region, String instanceId, JsonNode settings) {
+        Instance current = requireInstance(region, instanceId);
+        reconcileMutableProperties(region, current, JsonNodes.asText(settings.path("instanceType"), null),
+                settings.path("groups").valueStream().map(JsonNodes::asText).toList());
+        String userData = JsonNodes.asText(settings.path("userData"), null);
+        String encodedUserData = JsonNodes.asText(settings.path("encodedUserData"), null);
+        if (!Objects.equals(userData, current.getUserData())
+                || !Objects.equals(encodedUserData, current.getEncodedUserData())) {
+            rewriteUserData(region, current, userData, encodedUserData);
+        }
+        reconcileInstanceSettings(region, current, settings.path("monitoring").asBoolean(),
+                settings.path("sourceDestCheck").asBoolean(), settings.path("ebsOptimized").asBoolean(),
+                JsonNodes.asText(settings.path("shutdownBehavior")), Set.of());
     }
 
     /**
@@ -1313,7 +1339,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * What {@link #restoreInPlaceUpdate} needs, as a JSON object: {@code options} is the instance's
+     * What {@link #restoreInPlaceUpdate} needs, as a JSON object: {@code settings} is what
+     * {@link #settings} took, {@code options} the instance's
      * MetadataOptions before the update, or null when the update left them as they were, and
      * {@code profile} holds the instance profile ARN before the update, null for none, only when the
      * update changed it, and {@code disableApiTermination} the attribute and {@code hostNames} the
@@ -1322,12 +1349,13 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      */
     private static String priorInPlaceUpdate(String region, LaunchTemplateData.MetadataOptions options,
                                              boolean profileChanged, String profileBefore,
-                                             Map<String, String> attributesBefore, boolean otherChanges,
+                                             Map<String, String> attributesBefore, ObjectNode settings,
                                              Boolean terminationBefore,
                                              LaunchTemplateData.PrivateDnsNameOptions hostNamesBefore,
                                              ObjectNode tagsBefore) {
         ObjectNode saved = MAPPER.createObjectNode();
         saved.put("region", region);
+        saved.set("settings", settings);
         if (options != null) {
             ObjectNode members = saved.putObject("options");
             members.put("HttpTokens", options.getHttpTokens());
@@ -1354,7 +1382,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 declared.put(key, value);
             }
         });
-        saved.put("otherChanges", otherChanges);
         return saved.toString();
     }
 

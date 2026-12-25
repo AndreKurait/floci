@@ -1563,12 +1563,11 @@ class Ec2InstanceCfnProvisionerTest {
         verifyProfileReplacedWith(PROFILE_A);
     }
 
-    /** A resize in the same update has no rollback, so the profile goes back and the rollback reports it undone. */
     @Test
-    void aRolledBackUpdateThatAlsoResizedPutsTheProfileBackButReportsItUndone() {
+    void aRolledBackUpdateThatAlsoResizedPutsTheProfileBack() {
         StackResource r = updatedFromTemplateProfile(fromTemplate("2", PROFILE_B).put("InstanceType", "t3.large"));
 
-        assertFalse(rolledBack(r, PROFILE_B));
+        assertTrue(rolledBack(r, PROFILE_B));
 
         verifyProfileReplacedWith(PROFILE_A);
     }
@@ -2382,13 +2381,8 @@ class Ec2InstanceCfnProvisionerTest {
         assertFalse(r.getAttributes().containsKey("__FlociPriorInPlaceUpdate"));
     }
 
-    /**
-     * When the same update also changed something CloudFormation cannot put back in place here
-     * (the instance type), the options still go back, and the rollback still reports that it could
-     * not undo the update.
-     */
     @Test
-    void aRolledBackUpdateWithOtherInPlaceChangesStillPutsTheMetadataOptionsBack() throws Exception {
+    void aRolledBackUpdatePutsBackTheTypeWithTheMetadataOptions() throws Exception {
         Instance i1 = launchRequiringTokens();
         i1.setInstanceType("t3.micro");
         StackResource r = resource("Server");
@@ -2399,13 +2393,37 @@ class Ec2InstanceCfnProvisionerTest {
         provisioner.provision(r, props("""
                 {"ImageId": "ami-1", "InstanceType": "t3.large", "MetadataOptions": {"HttpTokens": "optional"}}
                 """), ctx("i-1"));
-        assertFalse(provisioner.rollbackUpdate(r));
+        i1.setInstanceType("t3.large");
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "instanceType", "t3.micro");
 
         ArgumentCaptor<LaunchTemplateData.MetadataOptions> applied =
                 ArgumentCaptor.forClass(LaunchTemplateData.MetadataOptions.class);
         verify(ec2, times(2)).modifyInstanceMetadataOptions(eq("us-east-1"), eq("i-1"), applied.capture());
         assertEquals("required", applied.getAllValues().get(1).getHttpTokens());
         assertFalse(r.getAttributes().containsKey("__FlociPriorInPlaceUpdate"));
+    }
+
+    /** An earlier version kept no settings of the instance, and noted that the update had changed some. */
+    @Test
+    void aRecordOfAnEarlierVersionPutsTheOptionsBackAndLeavesTheSettings() throws Exception {
+        Instance i1 = launchRequiringTokens();
+        i1.setUserData("kept");
+        StackResource r = resource("Server");
+        provisioner.provision(r, props("""
+                {"ImageId": "ami-1", "MetadataOptions": {"HttpTokens": "required"}}
+                """), ctx(null));
+        r.getAttributes().put("__FlociPriorInPlaceUpdate", """
+                {"region": "us-east-1", "declarations": {}, "otherChanges": true,
+                 "options": {"HttpTokens": "required"}}
+                """);
+
+        assertFalse(provisioner.rollbackUpdate(r));
+
+        verify(ec2).modifyInstanceMetadataOptions(eq("us-east-1"), eq("i-1"), any());
+        verify(ec2, never()).modifyInstanceAttribute(any(), any(), any(), any());
+        assertEquals("kept", i1.getUserData());
     }
 
     @Test
@@ -2456,10 +2474,7 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2, never()).modifyInstanceMetadataOptions(any(), any(), any());
     }
 
-    /**
-     * The options are the update's last change: when the tags fail first, the engine restores the
-     * resource without a saved copy, so the options must not have changed.
-     */
+    /** The options are the update's last change: when the tags fail first, only the former ones may be written. */
     @Test
     void aTagFailureInAnInPlaceUpdateLeavesTheMetadataOptionsAlone() throws Exception {
         launchRequiringTokens();
@@ -2474,7 +2489,8 @@ class Ec2InstanceCfnProvisionerTest {
                  "Tags": [{"Key": "env", "Value": "prod"}]}
                 """), ctx("i-1")));
 
-        verify(ec2, never()).modifyInstanceMetadataOptions(any(), any(), any());
+        verify(ec2, never()).modifyInstanceMetadataOptions(any(), any(),
+                argThat(options -> !"required".equals(options.getHttpTokens())));
     }
 
     /**

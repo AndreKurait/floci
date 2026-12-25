@@ -3556,6 +3556,9 @@ stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused with
 The rollback of a resource changed in place gives it back what it held before the update. That includes what was
 changed outside the stack before, and for some types more than the template says:
 
+- An `AWS::EC2::Instance` gets its instance type, user data, security groups, monitoring, source/destination check,
+  EBS optimization, shutdown behavior and tags back. Where the update had to stop a running instance for one of
+  them, the rollback stops and starts it again.
 - An `AWS::SecretsManager::Secret` whose value changed has its earlier version as `AWSCURRENT` again. The version the
   update made stays as `AWSPREVIOUS`, as a secret's versions are not deleted. The stack's record of the update has no
   secret value.
