@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.transport.DockerHttpClient;
 import com.github.dockerjava.transport.DockerHttpClient.Request;
 import com.github.dockerjava.transport.DockerHttpClient.Response;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.core.docker.DockerRetry;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +15,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class LaunchBulkheadDockerHttpClientTest {
 
@@ -151,6 +155,37 @@ class LaunchBulkheadDockerHttpClientTest {
             pool.shutdownNow();
         }
         assertEquals(1, transport.calls.get(), "the launch that got no slot never reached the daemon");
+    }
+
+    // Catches: launches that give up after the timeout of a connection while a slow disk still holds the slots.
+    @Test
+    void aLaunchWaitsForItsSlotLongerThanACallForAConnection() throws Exception {
+        EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
+        when(docker.connectionRequestTimeoutSeconds()).thenReturn(1);
+        when(docker.launchSlotTimeoutSeconds()).thenReturn(Optional.of(30));
+        AtomicInteger creates = new AtomicInteger();
+        FakeTransport transport = new FakeTransport(request -> {
+            if (creates.incrementAndGet() == 1) {
+                try {
+                    Thread.sleep(1500);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return new StatusResponse(201);
+        });
+        LaunchBulkheadDockerHttpClient bulkhead =
+                new LaunchBulkheadDockerHttpClient(transport, 1, DockerClientProducer.launchWait(docker));
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<Response> slow = pool.submit(() -> bulkhead.execute(post("/containers/create")));
+            awaitEquals(0, bulkhead::availableSlots, "the first launch should hold the only slot");
+
+            assertEquals(201, bulkhead.execute(post("/containers/create")).getStatusCode());
+            assertEquals(201, slow.get(5, TimeUnit.SECONDS).getStatusCode());
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     // Catches: the bulkhead above the retry layer, where a launch would keep its slot through every
