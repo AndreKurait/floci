@@ -413,6 +413,69 @@ class ElastiCacheCfnIntegrationTest {
     }
 
     @Test
+    void aReplicationGroupTakesTheUserGroupsSnapshotSettingsAndReplicasOfAnUpdateOrKeepsItsOwnWhenItFails() {
+        String stack = "elasticache-cfn-group-update-it";
+        String before = "\"UserGroupIds\": [{\"Ref\": \"Readers\"}], \"SnapshotRetentionLimit\": 1,"
+                + " \"NumCacheClusters\": 2";
+        String after = "\"UserGroupIds\": [{\"Ref\": \"Writers\"}], \"SnapshotRetentionLimit\": 5,"
+                + " \"NumCacheClusters\": 3";
+        cloudFormation(stack, "CreateStack", groupTemplate(before, false));
+        describeStacks(stack, "CREATE_COMPLETE");
+        try (ElastiCacheClient client = client()) {
+            assertUpdatedGroup(client, List.of("cfn-it-readers"), 1, 2);
+
+            cloudFormation(stack, "UpdateStack", groupTemplate(after, true));
+            describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE");
+            assertUpdatedGroup(client, List.of("cfn-it-readers"), 1, 2);
+
+            cloudFormation(stack, "UpdateStack", groupTemplate(after, false));
+            describeStacks(stack, "UPDATE_COMPLETE");
+            assertUpdatedGroup(client, List.of("cfn-it-writers"), 5, 3);
+
+            cloudFormation(stack, "UpdateStack", groupTemplate("\"NumCacheClusters\": 3", false));
+            describeStacks(stack, "UPDATE_COMPLETE");
+            assertUpdatedGroup(client, List.of(), 0, 3);
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+    }
+
+    /** A replication group with {@code properties}, and beside it a cluster that cannot be created if it is to fail. */
+    private static String groupTemplate(String properties, boolean fails) {
+        return """
+            {
+              "Resources": {
+                "Readers": {"Type": "AWS::ElastiCache::UserGroup",
+                            "Properties": {"UserGroupId": "cfn-it-readers", "Engine": "redis",
+                                           "UserIds": ["default"]}},
+                "Writers": {"Type": "AWS::ElastiCache::UserGroup",
+                            "Properties": {"UserGroupId": "cfn-it-writers", "Engine": "redis",
+                                           "UserIds": ["default"]}},
+                "Group": {"Type": "AWS::ElastiCache::ReplicationGroup", "DependsOn": ["Readers", "Writers"],
+                          "Properties": {"ReplicationGroupId": "cfn-it-updated", "Engine": "redis",
+                                         "ReplicationGroupDescription": "cache", "CacheNodeType": "cache.t3.micro",
+                                         "TransitEncryptionEnabled": true, @@PROPERTIES@@}}@@FAILING@@
+              }
+            }
+            """.replace("@@PROPERTIES@@", properties).replace("@@FAILING@@", fails ? """
+            ,
+                "Failing": {"Type": "AWS::ElastiCache::CacheCluster", "DependsOn": "Group",
+                            "Properties": {"ClusterName": "cfn-it-failing", "Engine": "redis", "NumCacheNodes": 1,
+                                           "CacheNodeType": "cache.t3.micro",
+                                           "CacheSubnetGroupName": "cfn-it-no-such-group"}}""" : "");
+    }
+
+    private static void assertUpdatedGroup(ElastiCacheClient client, List<String> userGroups, int retention,
+                                           int nodes) {
+        ReplicationGroup group = client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-updated"))
+                .replicationGroups().getFirst();
+        assertEquals(userGroups, group.userGroupIds());
+        assertEquals(retention, group.snapshotRetentionLimit());
+        assertEquals(nodes, group.memberClusters().size());
+    }
+
+    @Test
     void cacheClusterWithAnUnknownSnapshotNameRollsTheStackBackAndCreatesNothing() {
         String stack = "elasticache-cfn-nosnapshot-it";
         cloudFormation(stack, "CreateStack", """

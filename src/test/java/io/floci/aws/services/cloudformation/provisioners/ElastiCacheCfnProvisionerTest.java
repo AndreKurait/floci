@@ -799,9 +799,8 @@ class ElastiCacheCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         verify(cache).modifyReplicationGroup("app-redis", null, null, false, false,
-                new ReplicationGroupSettings(null, null, null, null, null, null, true, "mon:00:00-mon:03:00", "",
-                        "ipv4", null),
-                null, List.of());
+                new ReplicationGroupSettings(null, null, null, null, null, null, null, null, null, "ipv4", null),
+                null, null);
     }
 
     @Test

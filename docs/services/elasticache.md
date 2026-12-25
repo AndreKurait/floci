@@ -453,6 +453,29 @@ member the primary and the old primary a replica, as each `CurrentRole` then rep
 the endpoints stay as they are. It needs automatic failover enabled and at least one replica.
 Cluster-mode-enabled groups are refused with `InvalidParameterValue`.
 
+## Updates by a CloudFormation stack
+
+An update of an
+[`AWS::ElastiCache::ReplicationGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticache-replicationgroup.html)
+calls `ModifyReplicationGroup` for `UserGroupIds`, `SecurityGroupIds`, `SnapshotRetentionLimit`, `SnapshotWindow`,
+`TransitEncryptionEnabled`, `TransitEncryptionMode`, `AutoMinorVersionUpgrade`, `PreferredMaintenanceWindow`,
+`NotificationTopicArn`, `IpDiscovery` and `LogDeliveryConfigurations`, and `IncreaseReplicaCount` or
+`DecreaseReplicaCount` for `NumCacheClusters` while cluster mode is disabled. One of the first that the template drops
+goes back to what a created group has, so a group that drops its `UserGroupIds` has none; a dropped `NumCacheClusters`
+stays. Encryption in transit cannot be turned off, so an update that asks for it fails. When a later step of the
+update fails, the group gets back what it had, except that encryption in transit that was turned on stays on, in the
+mode `preferred`.
+
+As on AWS, these replace the group: an `AuthToken` where it had none, other `NumNodeGroups` or
+`NodeGroupConfiguration` unless the `UpdatePolicy` says `UseOnlineResharding`, and another `ReplicasPerNodeGroup`
+beside a `NodeGroupConfiguration`. Another `NumCacheNodes` replaces an `AWS::ElastiCache::CacheCluster` that names no
+Availability Zone. A replaced cache starts empty and needs another name, so the update of one with a name of its own
+fails.
+
+Everything else that AWS changes in place is ignored with a warning in the log that names it: of a replication group
+its description, node type, engine version, parameter group, failover, Multi-AZ and another `AuthToken`, and of a cache
+cluster everything but its tags.
+
 ## OpenTelemetry metrics
 
 With `floci.services.elasticache.otel-metrics-enabled` set to `true`

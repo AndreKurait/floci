@@ -596,8 +596,8 @@ notes:
   AWS::ElasticBeanstalk::ApplicationVersion: '`Ref` returns the version label, which is generated'
   AWS::ElasticBeanstalk::ConfigurationTemplate: '`Ref` returns the name, which is generated; an option that the template drops keeps its value'
   AWS::ElasticBeanstalk::Environment: '`Ref` returns the name; an option that the template drops keeps its value, as on AWS; the environment is `Ready` at once and runs nothing'
-  AWS::ElastiCache::CacheCluster: 'starts a real container; modifying an existing cluster in place is not supported'
-  AWS::ElastiCache::ReplicationGroup: 'starts a real container; modifying an existing group in place is not supported'
+  AWS::ElastiCache::CacheCluster: 'starts a real container; an update [changes only its tags or replaces it](elasticache.md#updates-by-a-cloudformation-stack)'
+  AWS::ElastiCache::ReplicationGroup: 'starts a real container; an update [changes part of its settings in place](elasticache.md#updates-by-a-cloudformation-stack)'
   AWS::ElastiCache::ParameterGroup: 'has a generated name; `Description`, `Properties` and `Tags` update in place, a dropped parameter goes back to the family''s default and one set outside the stack stays; another `CacheParameterGroupFamily` replaces it'
   AWS::ElastiCache::User: Tags are ignored
   AWS::ElastiCache::UserGroup: Tags are ignored

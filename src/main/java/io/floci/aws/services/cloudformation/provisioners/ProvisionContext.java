@@ -210,7 +210,27 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     private boolean leavesUnchanged(PropertyChanges known) {
         return isUpdate() && priorProperties != null && !known.requiresReplacement()
-                && (handlerWork == null || !handlerWork.writesAll());
+                && !writesAll();
+    }
+
+    /**
+     * Whether the update writes every property, as a create or an update that failed may have left any of them
+     * otherwise. {@link #changes} may then call each of them changed.
+     */
+    boolean writesAll() {
+        return handlerWork != null && handlerWork.writesAll();
+    }
+
+    /**
+     * The names of what the update adds, changes or drops. Where it {@link #writesAll writes every property}, a change
+     * is only one that gives the property another value than the previous template did.
+     */
+    List<String> valueChanges(String resourceType, JsonNode props) {
+        return changes(resourceType, props).byName().values().stream()
+                .filter(change -> change.kind() != PropertyChanges.Kind.UNCHANGED)
+                .filter(change -> !writesAll() || change.prior() == null || change.current() == null
+                        || !value(change.prior(), priorEngine).equals(value(change.current(), engine)))
+                .map(PropertyChanges.PropertyChange::name).toList();
     }
 
     /**
