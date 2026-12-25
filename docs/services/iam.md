@@ -4458,7 +4458,9 @@ one id variable, whatever its format names it: Marketplace's `StartChangeSet`, w
 `<Catalog>/ChangeSet/*`, and Bedrock's `CreateGuardrail` and Timestream for InfluxDB's `CreateDbCluster`
 have their tags checked on `guardrail/*` and `db-cluster/*`, not on the profile or parameter group they
 name. So is the resource a create makes whose response answers its ARN, all but its id known: ECS's `RunTask` is
-checked on its task definition, and its tags on `task/<cluster>/*`. Where an AWS managed policy grants the tagging
+checked on its task definition, and its tags on `task/<cluster>/*`, DataSync's `CreateLocationS3` on its agents, and
+its tags on `location/*`, and CloudWatch Logs' `CreateLogAnomalyDetector` on its log groups, and its tags on
+`anomaly-detector:*`. Where an AWS managed policy grants the tagging
 action on the path of the create's own request, the tags are checked on that: those of Amazon Managed Service for
 Prometheus's `CreateWorkspace` on `/workspaces`, as the policy
 [`AmazonSageMakerHyperPodObservabilityAdminAccess`](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSageMakerHyperPodObservabilityAdminAccess.html)

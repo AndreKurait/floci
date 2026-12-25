@@ -119,13 +119,13 @@ A new resource has the tags of its create as its own when AWS decides on it. The
 `aws:ResourceTag/tag-key` that it is in the request context "in requests that create a resource with an attached tag"
 too, and the AWS evaluation suite records a Deny on one refusing a CreateStateMachine that carries the tag
 (`behavioral/stepfunctions/check_create_state_machine_request_tags_evaluated_as_resource_tag.py`). An operation's `made`
-gives the resource types it makes, as its name says, that the reference gives that key: `own` those its own action takes
-it on, and `tagged` those its tagging actions do. The action may be checked on a resource of the type that is there
-already, whose tags are the ones it has: with `mayExist`, by the operation's verb, as it creates or updates one, and
-with `namesExisting` where the request names one beside the new one, as a copy does. A type the own action acts on
-without that key is left out, as EC2's creates do on nearly every type they make, as are an S3 bucket,
-whose tags count "only after you enable ABAC on your bucket", an own action that takes none of the request's tags, and
-an operation with `madeTagKeys`, `taggedOn` or `requestTagNames`.
+gives the resource types it makes, as the request table's `makes` or its name says, that the reference gives that key:
+`own` those its own action takes it on, and `tagged` those its tagging actions do. The action may be checked on a
+resource of the type that is there already, whose tags are the ones it has: with `mayExist`, by the operation's verb, as
+it creates or updates one, and with `namesExisting` where the request names one beside the new one, as a copy does. A
+type the own action acts on without that key is left out, as EC2's creates do on nearly every type they make, as are an
+S3 bucket, whose tags count "only after you enable ABAC on your bucket", an own action that takes none of the request's
+tags, and an operation with `madeTagKeys`, `taggedOn` or `requestTagNames`.
 
 A tagging action takes some keys of the request its operation's own action takes as well: the reference gives
 `sts:TagSession` an AssumeRole's `sts:TransitiveTagKeys`. For each tagging action the reference gives keys of the
@@ -227,6 +227,8 @@ from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
+# The generated table of the resources each request names (`make iam-request-resources-sync`), for what a create makes.
+REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
 
 # An explicitly bounded REST addition must not enable unrelated creation operations on regeneration.
 PARTIAL_NAMESPACES = {
@@ -574,13 +576,22 @@ def _kinds_made(subject: str, formats: dict[str, str], acts_on: set[str]) -> lis
     return sorted(whole or kinds)
 
 
+@functools.cache
+def _kinds_the_request_table_makes() -> dict[str, list[str]]:
+    """The types of what each create makes beside the resources its action acts on, as the request table names them
+    (its `makes`): a `location` for DataSync's `CreateLocationS3`, by its response, where its name names none."""
+    operations = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["operations"]
+    return {operation: sorted({made["type"] for made in entry["makes"]})
+            for operation, entry in operations.items() if entry.get("makes")}
+
+
 def _made(namespace: str, name: str, authorized: list[dict], tagging: list[str], actions: dict[str, dict],
           lowered: dict[str, dict], resource_keys: dict[str, list[str]], formats: dict[str, str]) -> dict:
-    """The resource types a create makes (`_kinds_made`) whose tags AWS reads as `aws:ResourceTag` while it makes them:
-    those its own action takes that key on beside the request's tags (`own`) and those each of its tagging actions takes
-    it on (`tagged`), but a type the own action acts on without it. With `mayExist` for an operation that may update a
-    resource of the type instead, and `namesExisting` for one whose request may name another. Empty for an operation
-    making none."""
+    """The resource types a create makes, as the request table says or else its name (`_kinds_made`), whose tags AWS
+    reads as `aws:ResourceTag` while it makes them: those its own action takes that key on beside the request's tags
+    (`own`) and those each of its tagging actions takes it on (`tagged`), but a type the own action acts on without it.
+    With `mayExist` for an operation that may update a resource of the type instead, and `namesExisting` for one whose
+    request may name another. Empty for an operation making none."""
     verb = CREATING_RE.match(name)
     if verb is None or not formats:
         return {}
@@ -589,7 +600,8 @@ def _made(namespace: str, name: str, authorized: list[dict], tagging: list[str],
     takes_tags = any(REQUEST_TAG_KEYS & _condition_keys(namespace, action, resource_keys) for action in own)
     acts_on = {resource["Name"] for action in own for resource in action.get("Resources") or []}
     subject = name[verb.end():]
-    kinds = (_kinds_made(subject, formats, acts_on)
+    kinds = (_kinds_the_request_table_makes().get(f"{namespace}:{name}")
+             or _kinds_made(subject, formats, acts_on)
              or _kinds_made(re.sub(r"(?<=[a-z])V[0-9]+$", "", subject), formats, acts_on))
     # A copy's name may say where it goes: CloudHSM's CopyBackupToRegion makes a backup.
     if not kinds and COPYING_RE.match(name):

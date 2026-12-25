@@ -8647,6 +8647,65 @@ def test_an_operation_answering_the_arn_of_the_type_it_makes_with_its_tags_makes
                        models={"svc": tagged}) == []
 
 
+def test_a_create_answering_the_arn_of_what_it_makes_makes_it():
+    # DataSync's CreateLocationS3, named after no type, acts on its agents and answers the `LocationArn` of the location
+    # it makes, and Lambda's CreateEventSourceMapping answers the ARN of its function beside its own.
+    arn = "arn:${Partition}:svc:${Region}:${Account}:"
+    formats = {"agent": arn + "agent/${AgentId}", "location": arn + "location/${LocationId}",
+               "bucket": arn + "bucket/${BucketName}", "table": arn + "bucket/${BucketName}/table/${TableId}"}
+    location = created_model("CreateLocationS3", {"AgentArns": "String", "Tags": "Tags"}, "CreateLocationS3Response",
+                             {"LocationArn": "String"})
+    made = [{"type": "location", "fill": {}}]
+    assert r.made_and_answered_alone("svc:CreateLocationS3", ["agent"], formats, {"svc": location}) == made
+    both = created_model("CreateLocationS3", {"Tags": "Tags"}, "CreateLocationS3Response",
+                         {"LocationArn": "String", "AgentArn": "String"})
+    assert r.made_and_answered_alone("svc:CreateLocationS3", [], formats, {"svc": both}) == []
+    named = created_model("CreateS3Location", {"Tags": "Tags"}, "CreateS3LocationResponse",
+                          {"LocationArn": "String", "AgentArn": "String"})
+    assert r.made_and_answered_alone("svc:CreateS3Location", [], formats, {"svc": named}) == made
+    # The ARN of what the request names is no answer, nor is one where the request carries no tags, or where the action
+    # acts on the type itself, or on one named after it.
+    for request in ({"LocationArn": "String", "Tags": "Tags"}, {"AgentArns": "String"}):
+        given = created_model("CreateLocationS3", request, "CreateLocationS3Response", {"LocationArn": "String"})
+        assert r.made_and_answered_alone("svc:CreateLocationS3", ["agent"], formats, {"svc": given}) == []
+    assert r.made_and_answered_alone("svc:CreateLocationS3", ["location"], formats, {"svc": location}) == []
+    # A type in another isn't made so: AWS may check its tags on that one.
+    table = created_model("CreateTable", {"Tags": "Tags"}, "CreateTableResponse", {"TableArn": "String"})
+    assert r.made_and_answered_alone("svc:CreateTable", ["bucket"], formats, {"svc": table}) == []
+
+
+def test_a_create_answering_the_type_it_is_named_as_makes_it():
+    # CloudHSM's CreateCluster acts on the backup it is made of and answers its `Cluster`, and Bedrock's
+    # CreateDataAutomationProject the `projectArn` of a `data-automation-project`, not of a `project`.
+    arn = "arn:${Partition}:svc:${Region}:${Account}:"
+    formats = {"backup": arn + "backup/${BackupId}", "cluster": arn + "cluster/${ClusterName}",
+               "project": arn + "project/${ProjectId}", "automation-project": arn + "automation-project/${ProjectId}"}
+    cluster = created_model("CreateCluster", {"SourceBackupId": "String", "TagList": "Tags"}, "CreateClusterResponse",
+                            {"Cluster": "RepositoryAssociation"})
+    assert r.made_and_answered_alone("svc:CreateCluster", ["backup"], formats, {"svc": cluster}) == [
+        {"type": "cluster", "fill": {}}]
+    # A structure is no ARN of a type the create isn't named as.
+    assert r.made_and_answered_alone("svc:CreateNodes", ["backup"], formats, {"svc": created_model(
+        "CreateNodes", {"TagList": "Tags"}, "CreateNodesResponse", {"Cluster": "RepositoryAssociation"})}) == []
+    project = created_model("CreateAutomationProject", {"tags": "Tags"}, "CreateAutomationProjectResponse",
+                            {"projectArn": "String"})
+    assert r.made_and_answered_alone("svc:CreateAutomationProject", [], formats, {"svc": project}) == [
+        {"type": "automation-project", "fill": {}}]
+
+
+def test_the_vendored_table_checks_the_tags_of_a_create_on_what_it_answers():
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    assert {operation: made["type"] for operation, made in (
+        (operation, operations[operation]["makes"][0]) for operation in (
+            "datasync:CreateLocationS3", "datasync:CreateLocationEfs", "ce:CreateCostCategoryDefinition",
+            "cloudhsm:CreateCluster", "elasticmapreduce:RunJobFlow", "lambda:CreateEventSourceMapping",
+            "logs:CreateLogAnomalyDetector"))} == {
+        "datasync:CreateLocationS3": "location", "datasync:CreateLocationEfs": "location",
+        "ce:CreateCostCategoryDefinition": "costcategory", "cloudhsm:CreateCluster": "cluster",
+        "elasticmapreduce:RunJobFlow": "cluster", "lambda:CreateEventSourceMapping": "eventSourceMapping",
+        "logs:CreateLogAnomalyDetector": "anomaly-detector"}
+
+
 def test_an_operation_makes_the_resource_an_action_it_always_needs_acts_on():
     # DynamoDB's StartBulkPutItems is checked as dynamodb:BulkPutItems on its table, needs dynamodb:StartBulkOperation
     # on a bulk-operation, and answers the ARN of the one it starts.

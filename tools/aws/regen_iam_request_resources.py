@@ -87,7 +87,9 @@ carries tags, whose action acts on other types alone, makes the resource of the 
 request names every variable of it, a field of a top-level structure included (`makes`): Glue's `CreateConnection`
 acts on its connection type and the catalog, and its tags go on `connection/<ConnectionInput.Name>`. A variable its
 service mints, which no request names, stays open there as in every resource a create makes: EFS's
-`CreateAccessPoint` acts on its file system, and its tags go on `access-point/*`.
+`CreateAccessPoint` acts on its file system, and its tags go on `access-point/*`. One whose name or request gives no
+type makes the one its response answers the ARN of: DataSync's `CreateLocationS3` acts on its agents, and its tags go
+on `location/*` (`made_and_answered_alone`).
 
 A type whose format names its last variable by its own label, after an id its service mints, is named by the request
 member of that label alone, its id left for its service to find: Auto Scaling's
@@ -6089,6 +6091,47 @@ def made_for_companions(operation: str, types: list[str], formats: dict[str, str
             and stem(kind) in answered]
 
 
+def made_and_answered_alone(operation: str, types: list[str], formats: dict[str, str],
+                            models: dict[str, dict]) -> list[dict]:
+    """The resource a create whose request carries tags makes where neither its name nor its request gives it
+    (`makes_for`) and its response answers it, in a top-level member its request carries none of. The member holds the
+    ARN of one type and is named after it: DataSync's `CreateLocationS3`, whose action acts on its agents, answers the
+    `LocationArn` of the `location` it makes, and EMR's `RunJobFlow` the `ClusterArn` of a `cluster`. Of several, the
+    one the create is named after: Lambda's `CreateEventSourceMapping` answers its function's ARN too. Or the create's
+    name past its verb is the whole name of a type, and the member, an ARN or a structure, is named after that:
+    CloudHSM's `CreateCluster`, whose action acts on a backup, answers its `Cluster`. The type's id stays open, as its
+    service mints it. None where its action acts on a type of that name, or where the type's format has another
+    variable, a resource it lies in: AWS has answered some of those on that one (S3 Tables' `CreateTable`), and nothing
+    generated tells which."""
+    name = operation.split(":", 1)[1]
+    # Cost Explorer names a new resource's tags `ResourceTags`.
+    if not CREATING_RE.match(name) or not any({stem(member), stem(shape)} & {"tag", "resourcetag"}
+                                              for member, shape in member_shapes(models, name).items()):
+        return []
+    subject = CREATING_RE.sub("", name)
+    minted = minted_by_the_create(models, name)
+    arns: set[str] = set()
+    structures: set[str] = set()
+    for model in models.values():
+        spec, shapes = model["operations"].get(name), model["shapes"]
+        if spec is None or "output" not in spec:
+            continue
+        for member, ref in shapes[spec["output"]["shape"]].get("members", {}).items():
+            if member in minted and re.search(r"arn$", member, re.IGNORECASE):
+                arns.add(stem(member))
+            elif member in minted and shapes[ref["shape"]]["type"] == "structure":
+                structures.add(stem(member))
+    kinds = [kind for kind in kinds_named(subject, formats)
+             if any(related(stem(kind), answered) for answered in arns | structures)]
+    if len(kinds) != 1:
+        kinds = [kind for kind in formats if stem(kind) in arns]
+        kinds = [kind for kind in kinds if related(stem(subject), stem(kind))] or kinds
+    if len(kinds) != 1 or kinds[0] in types or any(related(stem(subject), stem(kind)) for kind in types) \
+            or len(set(VARIABLE_RE.findall(formats[kinds[0]])) - KNOWN_VARIABLES) != 1:
+        return []
+    return [{"type": kinds[0], "fill": {}}]
+
+
 def minted_by_the_create(models: dict[str, dict] | None, operation: str) -> set[str]:
     """The top-level members a create's response answers that its request carries none of, across its clients: the
     ids its service mints (`ImportHostKey` answers a `HostKeyId`, its request carrying the key's `HostKeyBody`)."""
@@ -6910,6 +6953,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
         alias_members(models, operation.split(":", 1)[1]), models, upstream["action"]), operation), operation)
     makes = makes or made_for_companions(operation, types, formats, models, companions_of(operation))
+    makes = makes or (made_and_answered_alone(operation, types, formats, models) if not creates else [])
     # A resource its documentation says it is authorized on too is named among them, made (`changed_entity_resources`).
     also_made = {resource["type"] for resource in resources if resource.get("made") and resource.get("type") not in types}
     makes = [made for made in makes or [] if made["type"] not in also_made]

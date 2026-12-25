@@ -1018,6 +1018,37 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     /**
+     * CreateLogAnomalyDetector is checked on the log groups it reads, and its tags on the detector it answers the ARN
+     * of, as the Service Reference has {@code logs:TagResource} act on one: a grant on the log groups doesn't let it
+     * tag a detector.
+     */
+    @Test
+    void anAnomalyDetectorIsTaggedOnItsOwnArnNotItsLogGroups() {
+        User user = user("tag-anomalies");
+        String group = "tag-anomalies-" + suffix();
+        String logs = "arn:aws:logs:us-east-1:" + ACCOUNT + ":";
+        admin("logs").header("X-Amz-Target", "Logs_20140328.CreateLogGroup")
+                .contentType("application/x-amz-json-1.1").body("{\"logGroupName\":\"" + group + "\"}").post("/")
+                .then().statusCode(200);
+        cleanup.register(() -> admin("logs").header("X-Amz-Target", "Logs_20140328.DeleteLogGroup")
+                .contentType("application/x-amz-json-1.1").body("{\"logGroupName\":\"" + group + "\"}").post("/"));
+        String create = "{\"logGroupArnList\":[\"" + logs + "log-group:" + group + "\"],\"tags\":{\"team\":\"blue\"}}";
+
+        user.policy(on("Allow", "logs:CreateLogAnomalyDetector", logs + "log-group:*") + ","
+                + on("Allow", "logs:TagResource", logs + "log-group:*"));
+        refusedJson(user.json("logs", "Logs_20140328.CreateLogAnomalyDetector", "1.1").body(create).post("/").then(),
+                "logs:TagResource");
+
+        user.policy(on("Allow", "logs:CreateLogAnomalyDetector", logs + "log-group:*") + ","
+                + on("Allow", "logs:TagResource", logs + "anomaly-detector:*"));
+        String detector = user.json("logs", "Logs_20140328.CreateLogAnomalyDetector", "1.1").body(create).post("/")
+                .then().statusCode(200).extract().path("anomalyDetectorArn");
+        cleanup.register(() -> admin("logs").header("X-Amz-Target", "Logs_20140328.DeleteLogAnomalyDetector")
+                .contentType("application/x-amz-json-1.1").body("{\"anomalyDetectorArn\":\"" + detector + "\"}")
+                .post("/"));
+    }
+
+    /**
      * A detector created with tags needs {@code guardduty:TagResource}, on {@code *} as the detector's id is one
      * GuardDuty mints, and {@code CreateDetector} is checked with the tags it carries; one created with none needs
      * {@code CreateDetector} alone.

@@ -1206,6 +1206,29 @@ class RequestResourcesTest {
         }
     }
 
+    /**
+     * A create whose name or request doesn't give what it makes makes what its response answers, its id open: its tags
+     * go there, and not on what its action acts on, or on every resource where that is none.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            datasync:CreateLocationS3 | TagResource | datasync:us-east-1:000000000000:location/*
+            datasync:CreateLocationEfs | TagResource | datasync:us-east-1:000000000000:location/*
+            ce:CreateCostCategoryDefinition | TagResource | ce::000000000000:costcategory/*
+            cloudhsm:CreateCluster | TagResource | cloudhsm:us-east-1:000000000000:cluster/*
+            elasticmapreduce:RunJobFlow | AddTags | elasticmapreduce:us-east-1:000000000000:cluster/*
+            lambda:CreateEventSourceMapping | TagResource | lambda:us-east-1:000000000000:event-source-mapping:*
+            logs:CreateLogAnomalyDetector | TagResource | logs:us-east-1:000000000000:anomaly-detector:*
+            bcm-data-exports:CreateExport | TagResource | bcm-data-exports:us-east-1:000000000000:export/*
+            """)
+    void whatACreateAnswersTheArnOfTakesItsTags(String operation, String tagging, String made) throws Exception {
+        String namespace = operation.substring(0, operation.indexOf(':') + 1);
+        assertEquals(List.of("arn:aws:" + made), RequestResources.created(operation, namespace + tagging,
+                tree("{\"AgentArns\":[\"arn:aws:datasync:us-east-1:000000000000:agent/a\"],\"SourceBackupId\":\"b\","
+                        + "\"logGroupArnList\":[\"arn:aws:logs:us-east-1:000000000000:log-group:g\"]}"),
+                "aws", "us-east-1", "000000000000"));
+    }
+
     @Test
     void anExtensionArnDoesNotAlsoNameEveryVersionOfTheExtension() {
         String arn = "arn:aws:appconfig:us-east-1:000000000000:extension/ext1234/7";

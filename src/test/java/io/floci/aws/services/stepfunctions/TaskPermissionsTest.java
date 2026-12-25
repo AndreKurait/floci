@@ -1057,14 +1057,16 @@ class TaskPermissionsTest {
     }
 
     /**
-     * The tags a cluster is created with need {@code elasticmapreduce:AddTags}, which takes no create action, on any
-     * resource as {@code RunJobFlow} acts on none, and {@code RunJobFlow} itself is checked with them.
+     * The tags a cluster is created with need {@code elasticmapreduce:AddTags}, which takes no create action, on the
+     * cluster it makes, whose own tags they are, and {@code RunJobFlow}, which acts on no resource, is checked with
+     * them.
      */
     @ParameterizedTest
     @ValueSource(strings = {"elasticmapreduce:createCluster", "elasticmapreduce:createCluster.sync"})
     void tagsAClusterIsCreatedWithNeedAddTags(String tail) throws Exception {
         assertEquals(List.of(new Permission("elasticmapreduce:RunJobFlow", "*", TAGGED),
-                        new Permission("elasticmapreduce:AddTags", "*", TAGGED)),
+                        new Permission("elasticmapreduce:AddTags",
+                                "arn:aws:elasticmapreduce:eu-west-1:" + ACCOUNT + ":cluster/*", asItsOwn(TAGGED))),
                 TaskPermissions.of(integration(tail),
                         json("{\"Name\":\"c\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws")).orElseThrow().permissions());
