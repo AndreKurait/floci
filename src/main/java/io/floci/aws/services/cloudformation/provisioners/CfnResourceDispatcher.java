@@ -311,6 +311,7 @@ public class CfnResourceDispatcher {
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
                 CfnHandlerWork handlerWork = new CfnHandlerWork(access, handlers, owner, restores);
+                handlerWork.follows(existingAttributes);
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
                         updatePolicy, priorUpdatePolicy, new CfnPassedRoles(access, restores), handlerWork,

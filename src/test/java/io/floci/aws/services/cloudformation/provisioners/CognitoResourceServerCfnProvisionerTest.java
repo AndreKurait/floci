@@ -486,6 +486,18 @@ class CognitoResourceServerCfnProvisionerTest {
     }
 
     @Test
+    void aPendingRollbackIsFinishedOnlyByWhoMay() {
+        when(cognito.describeResourceServer(POOL, IDENTIFIER)).thenReturn(server(POOL, IDENTIFIER, "Old API"));
+        StackResource resource = resource(IDENTIFIER, POOL);
+        provisioner.provision(resource, properties(POOL, IDENTIFIER, "New API"), ctx(IDENTIFIER));
+
+        ProvisionContexts.assertEarlierUndoIsAskedFor(provisioner, resource,
+                properties(POOL, IDENTIFIER, "Third API"), ctx(IDENTIFIER));
+
+        verify(cognito, never()).updateResourceServer(eq(POOL), eq(IDENTIFIER), eq("Old API"), any());
+    }
+
+    @Test
     void cleanupOfASkippedResourceCannotClearItsPendingRollbackSnapshot() {
         when(cognito.describeResourceServer(POOL, IDENTIFIER)).thenReturn(server(POOL, IDENTIFIER, "Old API"));
         StackResource resource = resource(IDENTIFIER, POOL);

@@ -89,7 +89,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR)) {
             // A previous rollback may have failed to persist the last successful identity. Restore
             // it before either an in-place update or replacement can overwrite its snapshot.
-            rollbackUpdate(resource);
+            ctx.finishUndo(resource, () -> rollbackUpdate(resource));
             recoveredSnapshot = true;
             ctx = ctx.withPriorPhysicalId(resource.getPhysicalId());
         }

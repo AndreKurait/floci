@@ -66,7 +66,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         }
         if (ctx.isUpdate() && resource.getAttributes().containsKey(SNAPSHOT_ATTR)) {
             try {
-                rollbackUpdate(resource);
+                ctx.finishUndo(resource, () -> rollbackUpdate(resource));
                 ctx = ctx.withPriorPhysicalId(resource.getPhysicalId());
                 resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
                 resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);

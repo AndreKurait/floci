@@ -55,6 +55,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     private boolean gone;
     private boolean failing;
     private boolean recovers;
+    private boolean finishes;
     private boolean requiresItsRequests;
     private boolean leavesName;
 
@@ -588,6 +589,31 @@ class CfnResourceDispatcherHandlerAccessTest {
         rollback(allowed(TAG, UNTAG), previous);
     }
 
+    /** Some provisioners finish the rollback of an earlier update before they go on with the next one. */
+    @Test
+    void anUpdateThatFinishesAnEarlierRollbackNeedsWhatThatOneDoes() {
+        StackResource owed = update(allowed(TAG), TAGGED);
+        done.clear();
+        finishes = true;
+
+        StackResource refused = describe(allowed(UPDATE, UNTAG), owed);
+        assertRefused(refused, TAG);
+        assertEquals(List.of(), done);
+        assertThrows(AwsException.class, () -> rollback(allowed(UPDATE), refused));
+        rollback(allowed(TAG, UNTAG), refused);
+
+        StackResource described = describe(allowed(UPDATE, TAG, UNTAG), owed);
+        assertAllowed(described);
+        assertEquals(List.of("undo", "provision one"), done);
+        assertThrows(AwsException.class, () -> rollback(allowed(TAG, UNTAG), described));
+        rollback(allowed(UPDATE), described);
+    }
+
+    private StackResource describe(CfnResourceAccess access, StackResource resource) {
+        return dispatcher(access).provision("Group", type, mapper.readTree(DESCRIBED), engine(), REGION, ACCOUNT,
+                "stack", resource.getPhysicalId(), resource.getAttributes(), event -> { }, mapper.readTree(PRIOR));
+    }
+
     @Test
     void aDeleteThatIsNotAllowedDeletesNothing() {
         CfnResourceDispatcher dispatcher = dispatcher(allowed(CREATE));
@@ -803,6 +829,9 @@ class CfnResourceDispatcherHandlerAccessTest {
                     ctx.requireCall(resource, "wafv2:TagResource", mapper.readTree("""
                             {"ResourceARN": "arn:aws:wafv2:us-east-1:000000000000:regional/rulegroup/one/a1",
                              "Tags": [{"Key": "team", "Value": "red"}]}"""));
+                }
+                if (finishes) {
+                    ctx.finishUndo(resource, () -> done.add("undo"));
                 }
                 done.add("provision " + name);
                 leavesName = ctx.leaves(type, properties, "Name");

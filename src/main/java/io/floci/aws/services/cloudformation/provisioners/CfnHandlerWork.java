@@ -24,6 +24,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -73,6 +74,7 @@ public final class CfnHandlerWork {
     private final boolean restores;
     private boolean asksCreate;
     private boolean writesAll;
+    private Map<String, String> earlier = Map.of();
 
     /** @param restores whether the resource is put back by a rollback, which {@link #requireUndo} asked for */
     CfnHandlerWork(CfnResourceAccess access, CfnHandlerAccess handlers, CfnResourceProvisioner owner,
@@ -86,6 +88,11 @@ public final class CfnHandlerWork {
     /** The provision gives the resource every property, as the one before it left it half done. */
     void writeAll() {
         writesAll = true;
+    }
+
+    /** @param attributes of the resource before this provision, with what undoing the update before it takes */
+    void follows(Map<String, String> attributes) {
+        earlier = needed(attributes);
     }
 
     boolean writesAll() {
@@ -596,6 +603,20 @@ public final class CfnHandlerWork {
         resource.getAttributes().put(UNDO_OWED_ATTR, "true");
     }
 
+    /**
+     * Requires what undoing the update before this one takes, and runs {@code undo}, which does so. Where it is refused
+     * or fails, the resource is left to the undo of that update, and not to that of this one, which wrote nothing.
+     */
+    void finishUndo(StackResource resource, String region, Runnable undo) {
+        Map<String, String> current = needed(resource.getAttributes());
+        replaceNeeded(resource, earlier);
+        if (!restores) {
+            requireUndo(resource, region);
+        }
+        undo.run();
+        replaceNeeded(resource, current);
+    }
+
     /** Whether the last update failed and is not undone, as where that was refused ({@link #mayUndo}). */
     static boolean owesUndo(StackResource resource) {
         return resource.getAttributes().containsKey(UNDO_OWED_ATTR);
@@ -655,12 +676,17 @@ public final class CfnHandlerWork {
 
     /** What the failed update needed goes with the resource put back in its place, for an undo that is tried again. */
     static void carry(StackResource previous, StackResource attempted) {
-        forget(previous);
-        for (String attribute : NEEDED_ATTRS) {
-            String needed = attempted.getAttributes().get(attribute);
-            if (needed != null) {
-                previous.getAttributes().put(attribute, needed);
-            }
-        }
+        replaceNeeded(previous, needed(attempted.getAttributes()));
+    }
+
+    private static Map<String, String> needed(Map<String, String> attributes) {
+        Map<String, String> needed = new HashMap<>(attributes);
+        needed.keySet().retainAll(NEEDED_ATTRS);
+        return needed;
+    }
+
+    private static void replaceNeeded(StackResource resource, Map<String, String> needed) {
+        forget(resource);
+        resource.getAttributes().putAll(needed);
     }
 }

@@ -346,6 +346,18 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         return handlerWork == null || handlerWork.mayUndo(resource, region);
     }
 
+    /**
+     * Runs {@code undo}, with which a provisioner finishes the rollback of an earlier update before it goes on with
+     * this one, once what that takes is required ({@link CfnHandlerWork#finishUndo}).
+     */
+    void finishUndo(StackResource resource, Runnable undo) {
+        if (handlerWork == null) {
+            undo.run();
+        } else {
+            handlerWork.finishUndo(resource, region, undo);
+        }
+    }
+
     /** Requires what deleting the resource an update replaces needs, for a provisioner that does so itself. */
     void requireDelete(StackResource resource) {
         if (handlerWork != null && isUpdate()) {
