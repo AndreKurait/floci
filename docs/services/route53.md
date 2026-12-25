@@ -273,7 +273,9 @@ The KMS key must be an enabled `ECC_NIST_P256` key for `SIGN_VERIFY` in the Regi
 
 A stack makes a key-signing key with `AWS::Route53::KeySigningKey`, whose `Ref` is the hosted zone's ID and the key's
 name joined by `|`, and enables signing with `AWS::Route53::DNSSEC`, whose `Ref` is the hosted zone's ID. Only the
-key's `Status` can change in place. Deleting an active key deactivates it first. `AWS::Route53::DNSSEC` fails for a zone
+key's `Status` can change in place. With IAM enforcement on, the rollback of such a change needs the right to the
+opposite one, `route53:DeactivateKeySigningKey` or `route53:ActivateKeySigningKey`. Deleting an active key deactivates
+it first. `AWS::Route53::DNSSEC` fails for a zone
 that is signing already. Nothing in it refers to the key, so give it a `DependsOn`.
 
 ## Configuration

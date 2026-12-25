@@ -145,6 +145,26 @@ class CloudFormationRoute53DnssecIamIntegrationTest extends CloudFormationEnforc
         }
     }
 
+    @Test
+    void aRollbackTurnsAKeyBackOnlyByWhoMayTurnItThatWay() {
+        kms.putKeyPolicy(request -> request.keyId(key).policy(keyPolicy(forRoute53(zone))));
+        deploy("CreateStack", root, signingKey("ACTIVE"), "CREATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, allow(DEACTIVATE)), signingKey("INACTIVE"), ACTIVATE);
+        assertEquals("INACTIVE", keyStatus());
+        continueRollback(caller(STACKS_ONLY, allow(ACTIVATE)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("ACTIVE", keyStatus());
+
+        deploy("UpdateStack", root, signingKey("INACTIVE"), "UPDATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, allow(ACTIVATE), allow(KEY)), signingKey("ACTIVE"), DEACTIVATE);
+        assertEquals("ACTIVE", keyStatus());
+        continueRollback(caller(STACKS_ONLY, allow(DEACTIVATE)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("INACTIVE", keyStatus());
+    }
+
+    private String keyStatus() {
+        return route53.getDNSSEC(request -> request.hostedZoneId(zone)).keySigningKeys().getFirst().status();
+    }
+
     private void create(Route53Client client, String zone, String status) {
         client.createKeySigningKey(request -> request.hostedZoneId(zone).name("main").status(status)
                 .keyManagementServiceArn(key).callerReference(UUID.randomUUID().toString()));

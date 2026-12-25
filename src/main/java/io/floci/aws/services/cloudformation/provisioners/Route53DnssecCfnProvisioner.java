@@ -23,6 +23,7 @@ public class Route53DnssecCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final String KEY = "AWS::Route53::KeySigningKey";
     private static final String SIGNING = "AWS::Route53::DNSSEC";
+    private static final String ACTIVATE = "route53:ActivateKeySigningKey";
     private static final String DEACTIVATE = "route53:DeactivateKeySigningKey";
 
     private final Route53DnssecService dnssec;
@@ -67,8 +68,11 @@ public class Route53DnssecCfnProvisioner extends InPlaceCfnLifecycle {
                             operationCaller.caller(ctx.region())));
                     r.setPhysicalId(id);
                 } else if (status != null) {
-                    ctx.requireUpdateCall(r, KeySigningKey.ACTIVE.equals(status) ? "route53:ActivateKeySigningKey"
-                            : DEACTIVATE, request(r.getPhysicalId()));
+                    ObjectNode request = request(r.getPhysicalId());
+                    boolean activates = KeySigningKey.ACTIVE.equals(status);
+                    ctx.requireUpdateCall(r, activates ? ACTIVATE : DEACTIVATE, request);
+                    dnssec.findKey(zone, name(r.getPhysicalId())).filter(key -> key.active() != activates)
+                            .ifPresent(key -> ctx.undoneBy(r, activates ? DEACTIVATE : ACTIVATE, request));
                     change(r, null, Map.of(), ctx, () -> setStatus(r.getPhysicalId(), status, ctx));
                 }
             }
