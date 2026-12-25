@@ -22,6 +22,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Subnet;
+import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetTypeEnum;
@@ -30,6 +31,8 @@ import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sns.model.Subscription;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
@@ -125,6 +128,23 @@ class CloudFormationTakenNameIntegrationTest {
                             String.valueOf(s3.getBucketVersioning(r -> r.bucket(name)).statusAsString())));
         } finally {
             s3.deleteBucket(r -> r.bucket(name));
+        }
+    }
+
+    @Test
+    void aClusterIsLeftAlone() {
+        String name = stack.name();
+        EcsClient ecs = stack.client(EcsClient.builder());
+        ecs.createCluster(r -> r.clusterName(name).tags(tag -> tag.key("team").value("outside")));
+        try {
+            assertLeftAlone("AWS::ECS::Cluster", "ClusterName", """
+                    "Tags": [{"Key": "team", "Value": "mine"}], "CapacityProviders": ["FARGATE"],
+                    "ClusterSettings": [{"Name": "containerInsights", "Value": "enabled"}]
+                    """, "Resource of type 'AWS::ECS::Cluster' with identifier '" + name + "' already exists.",
+                    () -> ecs.describeClusters(r -> r.clusters(name).includeWithStrings("TAGS", "SETTINGS"))
+                            .clusters());
+        } finally {
+            ecs.deleteCluster(r -> r.cluster(name));
         }
     }
 
@@ -228,6 +248,26 @@ class CloudFormationTakenNameIntegrationTest {
 
     private JsonNode pipeline(String operation, String request) {
         return pipelines.handle(operation, JacksonConfig.jsonMapper().readTree(request), "us-east-1", "000000000000");
+    }
+
+    /** SQS itself hands the queue back to a create that asks for the attributes it has. */
+    @ParameterizedTest
+    @ValueSource(ints = {30, 45})
+    void aQueueIsLeftAloneWhateverItsAttributes(int visibilityTimeout) {
+        String name = stack.name();
+        SqsClient sqs = stack.client(SqsClient.builder());
+        String url = sqs.createQueue(r -> r.queueName(name).tags(Map.of("team", "outside"))
+                .attributes(Map.of(QueueAttributeName.VISIBILITY_TIMEOUT, "30"))).queueUrl();
+        try {
+            assertLeftAlone("AWS::SQS::Queue", "QueueName", """
+                    "VisibilityTimeout": %d, "Tags": [{"Key": "team", "Value": "mine"}]
+                    """.formatted(visibilityTimeout), "Queue creation failed because the queue already exists",
+                    () -> List.of(sqs.listQueueTags(r -> r.queueUrl(url)).tags(),
+                            sqs.getQueueAttributes(r -> r.queueUrl(url).attributeNames(QueueAttributeName.ALL))
+                                    .attributes()));
+        } finally {
+            sqs.deleteQueue(r -> r.queueUrl(url));
+        }
     }
 
     @Test
