@@ -77,6 +77,15 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
     }
 
     @Test
+    void theSubscriptionsOfATopicArePutBackOnlyByWhoMay() {
+        String topic = "\"TopicName\": \"" + stack + "\", \"Subscription\": [{\"Protocol\": \"email\", "
+                + "\"Endpoint\": \"a@example.com\"}%s]";
+        assertUndoneOnlyByWhoMay("sns:Subscribe", "sns:Unsubscribe", resource("AWS::SNS::Topic", topic.formatted("")),
+                resource("AWS::SNS::Topic",
+                        topic.formatted(", {\"Protocol\": \"email\", \"Endpoint\": \"b@example.com\"}")));
+    }
+
+    @Test
     void theInstancesOfAStackSetArePutBackOnlyByWhoMay() {
         EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
                 policyOf(ALL));

@@ -43,6 +43,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final int TOPIC_NAME_MAX_LENGTH = 256;
     private static final int DISPLAY_NAME_MAX_LENGTH = 100;
     private static final String FIFO_SUFFIX = ".fifo";
+    private static final String SUBSCRIBE = "sns:Subscribe";
+    private static final String UNSUBSCRIBE = "sns:Unsubscribe";
     private static final String INLINE_SUBSCRIPTION_PREFIX = CfnWrittenPolicy.INLINE_SUBSCRIPTION_MARK;
     private static final String PRIOR_INLINE_ATTR = CfnRollback.SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR;
 
@@ -515,12 +517,21 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().remove(PRIOR_INLINE_ATTR);
         }
+        List<Subscription> removed = replaced ? List.of() : existing.stream().filter(sub -> {
+            String name = INLINE_SUBSCRIPTION_PREFIX + sub.getSubscriptionArn();
+            return !inline.released().contains(sub.getSubscriptionArn())
+                    && attributesBefore.containsKey(name) && !r.getAttributes().containsKey(name);
+        }).toList();
+        if (!created) {
+            added.forEach(arn -> ctx.undoneBy(r, UNSUBSCRIBE,
+                    MAPPER.createObjectNode().put("SubscriptionArn", arn)));
+            removed.forEach(sub -> ctx.undoneBy(r, SUBSCRIBE,
+                    subscribing(topic.getTopicArn(), sub.getProtocol(), sub.getEndpoint())));
+        }
         if (snapshotTopic) {
             ObjectNode snapshot = MAPPER.createObjectNode();
             // Restoring attributes cannot recreate an inline subscription the update deleted.
-            if (!replaced && existing.stream().filter(sub -> !inline.released().contains(sub.getSubscriptionArn()))
-                    .map(sub -> INLINE_SUBSCRIPTION_PREFIX + sub.getSubscriptionArn())
-                    .anyMatch(name -> attributesBefore.containsKey(name) && !r.getAttributes().containsKey(name))) {
+            if (!removed.isEmpty()) {
                 snapshot.put("removedSubscription", true);
             }
             // What the update did to the topic's claim on the subscriptions it names, and to the ones a
@@ -634,10 +645,13 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         List<Subscription> existing = snsService.listSubscriptionsByTopic(topicArn, ctx.region());
         for (SubscriptionTarget target : desired) {
             if (existing.stream().noneMatch(target::matches)) {
-                ctx.requireUpdateCall(r, "sns:Subscribe", MAPPER.createObjectNode().put("TopicArn", topicArn)
-                        .put("Protocol", target.protocol()).put("Endpoint", target.endpoint()));
+                ctx.requireUpdateCall(r, SUBSCRIBE, subscribing(topicArn, target.protocol(), target.endpoint()));
             }
         }
+    }
+
+    private static ObjectNode subscribing(String topicArn, String protocol, String endpoint) {
+        return MAPPER.createObjectNode().put("TopicArn", topicArn).put("Protocol", protocol).put("Endpoint", endpoint);
     }
 
     /**
@@ -802,7 +816,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             ObjectNode members = body.putObject("Attributes");
             attributes.forEach(members::put);
         }
-        access.require("sns:Subscribe", body, region);
+        access.require(SUBSCRIBE, body, region);
     }
 
     /** Requires the right to set each attribute a subscription is about to be given. */
@@ -814,7 +828,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     /** Requires the right to remove a subscription, whether the stack is deleted or its change is undone. */
     private void requireUnsubscribe(String subscriptionArn, String region) {
-        access.require("sns:Unsubscribe", MAPPER.createObjectNode().put("SubscriptionArn", subscriptionArn), region);
+        access.require(UNSUBSCRIBE, MAPPER.createObjectNode().put("SubscriptionArn", subscriptionArn), region);
     }
 
     private static void putIfPresent(ObjectNode body, String member, String value) {
