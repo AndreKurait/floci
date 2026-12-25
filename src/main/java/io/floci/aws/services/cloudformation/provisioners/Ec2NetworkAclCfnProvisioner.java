@@ -29,8 +29,8 @@ import java.util.Set;
  * TagSpecification's do. An update reconciles the keys the template owns on the reused ACL and keeps
  * a tag added outside the stack, as AWS does. What an update changes is recorded in
  * {@link CfnRollback#NETWORK_ACL_UPDATE_SNAPSHOT_ATTR}, so a stack update that fails on a later
- * resource puts the touched keys back, or deletes an ACL the update recreated because the stack's own
- * was gone.
+ * resource puts the touched keys back. Another {@code VpcId} makes another ACL, as does one that is gone, and
+ * the old one is deleted once the stack update is done.
  *
  * <p>An entry is keyed by its ACL, rule number and direction, so a changed {@code NetworkAclId},
  * {@code RuleNumber} or {@code Egress} writes a new entry, and the engine deletes the old one once the update
@@ -70,6 +70,7 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
         switch (r.getResourceType()) {
             case NETWORK_ACL -> provisionNetworkAcl(r, props, ctx);
             case "AWS::EC2::NetworkAclEntry" -> provisionNetworkAclEntry(r, props, ctx);
@@ -111,7 +112,7 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Undoes what the failed update recorded: for a network ACL, deletes an ACL it recreated or puts
+     * Undoes what the failed update recorded: for a network ACL, deletes the one it made or puts
      * back the tag keys it touched on the reused one; for a subnet association, puts the subnet back
      * on the ACL it was on. Without a snapshot the update changed nothing. A network ACL entry whose key
      * changed has the entry it wrote under the new key deleted, and the one it had stays; one whose key
@@ -122,14 +123,9 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
         if (SUBNET_ASSOCIATION.equals(resource.getResourceType())) {
             return rollbackSubnetAssociation(resource);
         }
-        if (!NETWORK_ACL.equals(resource.getResourceType())) {
-            return ReplacementCleanup.rollback(resource, this::delete);
-        }
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
-        if (snapshot != null && CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT_ATTR, "Id",
-                (id, region) -> delete(NETWORK_ACL, id, region))) {
-            Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
-            return true;
+        boolean replaced = ReplacementCleanup.rollback(resource, this::delete);
+        if (replaced || !NETWORK_ACL.equals(resource.getResourceType())) {
+            return replaced;
         }
         undoInPlace(resource);
         return true;
@@ -148,19 +144,12 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
         // An update re-invokes provision with the prior physical id. Creating unconditionally
         // would mint a second ACL and orphan the first permanently, so reuse the one this stack
         // already made; only create when it is absent, meaning a first execution or one removed
-        // out of band.
+        // out of band, or when it is in another VPC than the template's, which an ACL never leaves.
         String existingId = r.getPhysicalId();
         NetworkAcl existing = existingId == null || existingId.isBlank() ? null
                 : ec2Service.describeNetworkAcls(region, List.of(existingId), Map.of())
                         .stream().findFirst().orElse(null);
-        if (existing != null) {
-            // VpcId is createOnly, so a change is a replacement. Report it rather than leave the
-            // ACL silently attached to the original VPC, matching how EcsCapacityCfnProvisioner
-            // treats Name.
-            if (vpcId != null && !vpcId.equals(existing.getVpcId())) {
-                throw new AwsException("ValidationError",
-                        "Updating VpcId requires resource replacement, which is not supported.", 400);
-            }
+        if (existing != null && (vpcId == null || vpcId.equals(existing.getVpcId()))) {
             r.getAttributes().put("Id", existingId);
             // Only the keys the last deployment wrote are the stack's to remove.
             Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
@@ -180,14 +169,6 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, true, () -> ec2Service.deleteNetworkAcl(region, aclId), () -> { },
                 () -> Ec2Tags.reconcileOwned(ec2Service, region, aclId, Set.of(), desiredTags));
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
-        if (ctx.isUpdate()) {
-            // The stack's ACL was removed outside it, so a rollback deletes this one and names the
-            // prior id again rather than keeping the failed update's ACL.
-            CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
-            ObjectNode created = (ObjectNode) CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
-            created.put("tagKeys", priorTagKeys);
-            r.getAttributes().put(SNAPSHOT_ATTR, created.toString());
-        }
     }
 
     /**

@@ -61,7 +61,7 @@ AWS::EC2::FlowLog	update not yet on the engine's changes (#6606)
 AWS::EC2::GatewayRouteTableAssociation	compares the gateway and the route table that the association links
 AWS::EC2::KeyPair	update not yet on the engine's changes (#6606)
 AWS::EC2::LaunchTemplate	update not yet on the engine's changes (#6606)
-AWS::EC2::NetworkAcl	update not yet on the engine's changes (#6606)
+AWS::EC2::NetworkAcl	compares VpcId, the only create-only property, with the stored network ACL's
 AWS::EC2::NetworkAclEntry	update not yet on the engine's changes (#6606)
 AWS::EC2::Route	update not yet on the engine's changes (#6606)
 AWS::EC2::SecurityGroup	update not yet on the engine's changes (#6606)

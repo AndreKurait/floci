@@ -21,6 +21,7 @@ import java.util.TreeMap;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -285,17 +286,40 @@ class Ec2NetworkAclCfnProvisionerTest {
     }
 
     @Test
-    void changingVpcIdReportsAnUnsupportedReplacement() {
-        StackResource r = resource("AWS::EC2::NetworkAcl", "Acl");
-        r.setPhysicalId("acl-abc");
-        when(ec2.describeNetworkAcls("us-east-1", List.of("acl-abc"), Map.of()))
-                .thenReturn(List.of(acl("acl-abc", "vpc-123", false)));
-        ObjectNode props = mapper.createObjectNode().put("VpcId", "vpc-456");
+    void anotherVpcMakesAnotherAclAndTheOldOneIsDeletedOnceTheUpdateIsDone() {
+        StackResource r = movedToAnotherVpc();
+        assertEquals("acl-new", r.getPhysicalId());
+        assertEquals("acl-new", r.getAttributes().get("Id"));
+        verify(ec2, never()).deleteNetworkAcl(any(), any());
 
-        // VpcId is createOnly. Reusing silently would leave the ACL on the original VPC.
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
-        assertEquals("ValidationError", e.getErrorCode());
-        verify(ec2, never()).createNetworkAcl(any(), any());
+        assertNull(provisioner.completeUpdate(r).failureReason());
+
+        verify(ec2).deleteNetworkAcl("us-east-1", "acl-abc");
+        verify(ec2, never()).deleteNetworkAcl("us-east-1", "acl-new");
+        assertEquals("acl-new", r.getPhysicalId());
+    }
+
+    @Test
+    void aRollbackDeletesTheAclOfTheOtherVpcAndNamesThePriorOneAgain() {
+        StackResource r = movedToAnotherVpc();
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ec2).deleteNetworkAcl("us-east-1", "acl-new");
+        verify(ec2, never()).deleteNetworkAcl("us-east-1", "acl-abc");
+        assertEquals("acl-abc", r.getPhysicalId());
+        assertEquals("acl-abc", r.getAttributes().get("Id"));
+        assertEquals("[\"old\"]", r.getAttributes().get(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR));
+    }
+
+    /** The stack's {@code acl-abc} of vpc-123, tagged with the key {@code old}, updated to vpc-456. */
+    private StackResource movedToAnotherVpc() {
+        StackResource r = reusedAclWithTags(Map.of("old", "gone"));
+        r.getAttributes().put("Id", "acl-abc");
+        r.getAttributes().put(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR, "[\"old\"]");
+        when(ec2.createNetworkAcl("us-east-1", "vpc-456")).thenReturn(acl("acl-new", "vpc-456", false));
+        return ProvisionContexts.provisionUpdate(provisioner, r,
+                mapper.createObjectNode().put("VpcId", "vpc-456"), updateCtx("acl-abc", "old"));
     }
 
     /** A create whose properties resolve as written, which the tag properties need. */
@@ -441,16 +465,17 @@ class Ec2NetworkAclCfnProvisionerTest {
         when(ec2.describeNetworkAcls("us-east-1", List.of("acl-gone"), Map.of())).thenReturn(List.of());
         when(ec2.createNetworkAcl("us-east-1", "vpc-123")).thenReturn(acl("acl-new", "vpc-123", false));
 
-        provisioner.provision(r, propsWithTeamTag(), updateCtx("acl-gone", "old"));
-        assertEquals("acl-new", r.getPhysicalId());
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r, propsWithTeamTag(),
+                updateCtx("acl-gone", "old"));
+        assertEquals("acl-new", updated.getPhysicalId());
 
-        assertTrue(provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(updated));
 
         verify(ec2).deleteNetworkAcl("us-east-1", "acl-new");
-        assertEquals("acl-gone", r.getPhysicalId());
-        assertEquals("acl-gone", r.getAttributes().get("Id"));
-        assertEquals("[\"old\"]", r.getAttributes().get(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR));
-        assertFalse(r.getAttributes().containsKey(CfnRollback.NETWORK_ACL_UPDATE_SNAPSHOT_ATTR));
+        assertEquals("acl-gone", updated.getPhysicalId());
+        assertEquals("acl-gone", updated.getAttributes().get("Id"));
+        assertEquals("[\"old\"]", updated.getAttributes().get(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR));
+        assertFalse(updated.getAttributes().containsKey(CfnRollback.NETWORK_ACL_UPDATE_SNAPSHOT_ATTR));
     }
 
     @Test

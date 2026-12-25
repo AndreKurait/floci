@@ -223,7 +223,7 @@ AWS::EC2::InternetGateway	engine
 AWS::EC2::KeyPair	engine
 AWS::EC2::LaunchTemplate	engine
 AWS::EC2::NatGateway	engine
-AWS::EC2::NetworkAcl	unchecked:not read yet
+AWS::EC2::NetworkAcl	engine
 AWS::EC2::NetworkAclEntry	engine
 AWS::EC2::NetworkInterface	engine
 AWS::EC2::NetworkInterfaceAttachment	engine
