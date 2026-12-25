@@ -203,6 +203,82 @@ class LambdaVpcIdsIamIntegrationTest {
     }
 
     /**
+     * A subnet that does not exist counts as one in no VPC: its ID is the value beside the known VPCs, so an Allow that
+     * names VPCs with ForAllValues refuses a create that names it beside a known subnet, and nothing is made.
+     */
+    @Test
+    void anAllowOfNamedVpcsRefusesAnUnknownSubnetBesideAKnownOne() throws Exception {
+        Network defaults = defaultNetwork();
+        UserCredentials credentials = user("unknown-allow", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"iam:PassRole","Resource":"*"},
+                  {"Effect":"Allow","Action":"lambda:CreateFunction","Resource":"*",
+                    "Condition":{"ForAllValues:StringEquals":{"lambda:VpcIds":["%s"]}}}]}"""
+                .formatted(defaults.vpc()));
+        String name = "unknown-allow-" + suffix();
+        try (LambdaClient caller = caller(credentials)) {
+            denied(() -> createWith(caller, name, subnets(defaults.subnet(), UNKNOWN_SUBNET), defaults.group()));
+        }
+        assertNotStored(name);
+    }
+
+    /**
+     * A deny that names no VPC but the known subnet's refuses a create that names the unknown subnet beside it: the
+     * unknown subnet's ID is a value of the key, and it is none of the named VPCs.
+     */
+    @Test
+    void aDenyOnTheKnownSubnetsVpcRefusesAnUnknownSubnetBesideIt() throws Exception {
+        Network defaults = defaultNetwork();
+        UserCredentials credentials = user("unknown-deny", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["lambda:CreateFunction","iam:PassRole"],"Resource":"*"},
+                  {"Effect":"Deny","Action":"lambda:CreateFunction","Resource":"*",
+                    "Condition":{"ForAnyValue:StringNotEquals":{"lambda:VpcIds":["%s"]}}}]}"""
+                .formatted(defaults.vpc()));
+        String name = "unknown-deny-" + suffix();
+        try (LambdaClient caller = caller(credentials)) {
+            denied(() -> createWith(caller, name, subnets(defaults.subnet(), UNKNOWN_SUBNET), defaults.group()));
+        }
+        assertNotStored(name);
+    }
+
+    /**
+     * A deny on another VPC does not match the unknown subnet's value, so IAM passes the create. The handler then
+     * refuses it for the subnet that does not exist, and nothing is made.
+     */
+    @Test
+    void aDenyOfAnotherVpcPassesAnUnknownSubnetToTheHandler() throws Exception {
+        Network defaults = defaultNetwork();
+        Network other = otherNetwork();
+        UserCredentials credentials = user("unknown-other", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["lambda:CreateFunction","iam:PassRole"],"Resource":"*"},
+                  {"Effect":"Deny","Action":"lambda:CreateFunction","Resource":"*",
+                    "Condition":{"ForAnyValue:StringEquals":{"lambda:VpcIds":["%s"]}}}]}"""
+                .formatted(other.vpc()));
+        String name = "unknown-other-" + suffix();
+        try (LambdaClient caller = caller(credentials)) {
+            notExisting(() -> createWith(caller, name, subnets(defaults.subnet(), UNKNOWN_SUBNET),
+                    defaults.group()));
+        }
+        assertNotStored(name);
+    }
+
+    /** A policy that does not name the key gets the handler's own error for the subnet that does not exist. */
+    @Test
+    void aPolicyNotNamingTheKeyGetsTheHandlersErrorForAnUnknownSubnet() throws Exception {
+        Network defaults = defaultNetwork();
+        UserCredentials credentials = user("unknown-plain", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["lambda:CreateFunction","iam:PassRole"],"Resource":"*"}]}""");
+        String name = "unknown-plain-" + suffix();
+        try (LambdaClient caller = caller(credentials)) {
+            notExisting(() -> createWith(caller, name, subnets(defaults.subnet(), UNKNOWN_SUBNET), defaults.group()));
+        }
+        assertNotStored(name);
+    }
+
+    /**
      * The subnet and group keys, which the table already reads: a deny on a subnet refuses a function in it, and a
      * request with no VpcConfig leaves the key out, so such a deny does not refuse it.
      */
@@ -284,6 +360,32 @@ class LambdaVpcIdsIamIntegrationTest {
 
     private static String vpcOf(LambdaClient client, String name) {
         return client.getFunctionConfiguration(r -> r.functionName(name)).vpcConfig().vpcId();
+    }
+
+    private static final String UNKNOWN_SUBNET = "subnet-00000000000000000";
+
+    private static VpcConfig subnets(String first, String second) {
+        return VpcConfig.builder().subnetIds(first, second).build();
+    }
+
+    private void createWith(LambdaClient caller, String name, VpcConfig vpcConfig, String group) {
+        caller.createFunction(r -> r.functionName(name).runtime("nodejs22.x").handler("index.handler")
+                .role(EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT))
+                .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(
+                        "exports.handler = async () => 'ok';"))))
+                .vpcConfig(VpcConfig.builder().subnetIds(vpcConfig.subnetIds())
+                        .securityGroupIds(group).build()));
+    }
+
+    private static void notExisting(Runnable call) {
+        LambdaException e = assertThrows(LambdaException.class, call::run);
+        assertEquals(400, e.statusCode());
+        assertTrue(e.awsErrorDetails().errorMessage().contains("do not exist"), e.awsErrorDetails().errorMessage());
+    }
+
+    private void assertNotStored(String name) {
+        assertEquals(404, assertThrows(LambdaException.class, () -> owner.getFunction(r -> r.functionName(name)))
+                .statusCode());
     }
 
     private static void denied(Runnable call) {
