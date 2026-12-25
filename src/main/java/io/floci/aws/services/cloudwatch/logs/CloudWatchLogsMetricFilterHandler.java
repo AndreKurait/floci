@@ -180,7 +180,7 @@ class CloudWatchLogsMetricFilterHandler {
     }
 
     private static String text(JsonNode node, String member) {
-        return node.has(member) ? string(node.get(member), member) : null;
+        return node.hasNonNull(member) ? string(node.get(member), member) : null;
     }
 
     private static String string(JsonNode node, String member) {

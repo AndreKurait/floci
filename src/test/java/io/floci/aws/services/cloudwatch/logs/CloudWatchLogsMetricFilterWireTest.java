@@ -71,7 +71,7 @@ class CloudWatchLogsMetricFilterWireTest {
                 List.of("logGroupName", "filterNamePrefix", "metricName", "metricNamespace", "nextToken"));
         strings(cases, "TestMetricFilter", TEST, List.of("filterPattern"));
         for (String member : List.of("metricName", "metricNamespace", "metricValue", "unit")) {
-            for (String value : List.of("null", "true", "1", "[]", "{}")) {
+            for (String value : List.of("true", "1", "[]", "{}")) {
                 ObjectNode request = (ObjectNode) MAPPER.readTree(PUT);
                 ((ObjectNode) request.path("metricTransformations").get(0)).set(member, MAPPER.readTree(value));
                 cases.add(Arguments.of("PutMetricFilter", request));
@@ -103,7 +103,7 @@ class CloudWatchLogsMetricFilterWireTest {
     private static void strings(List<Arguments> cases, String action, String request, List<String> members)
             throws Exception {
         for (String member : members) {
-            replace(cases, action, request, member, "null", "true", "1", "[]", "{}");
+            replace(cases, action, request, member, "true", "1", "[]", "{}");
         }
     }
 
@@ -163,8 +163,10 @@ class CloudWatchLogsMetricFilterWireTest {
     @Test
     void aNullSettingIsOneLeftOut() {
         ObjectNode request = (ObjectNode) MAPPER.readTree(PUT);
-        request.putNull("applyOnTransformedLogs").putNull("emitSystemFieldDimensions");
-        ((ObjectNode) request.path("metricTransformations").get(0)).putNull("defaultValue").putNull("dimensions");
+        request.putNull("applyOnTransformedLogs").putNull("emitSystemFieldDimensions")
+                .putNull("fieldSelectionCriteria");
+        ((ObjectNode) request.path("metricTransformations").get(0)).putNull("defaultValue").putNull("dimensions")
+                .putNull("unit");
 
         handler.handle("PutMetricFilter", MAPPER.readTree(PUT), "eu-west-1");
         handler.handle("PutMetricFilter", request, "eu-west-1");
@@ -173,6 +175,15 @@ class CloudWatchLogsMetricFilterWireTest {
         verify(service, times(2)).putMetricFilter(filters.capture(), eq("eu-west-1"));
         assertEquals(MAPPER.<JsonNode>valueToTree(filters.getAllValues().getFirst()),
                 MAPPER.<JsonNode>valueToTree(filters.getAllValues().getLast()));
+    }
+
+    @Test
+    void aNullSearchTermIsOneLeftOut() {
+        handler.handle("DescribeMetricFilters", MAPPER.createObjectNode().putNull("logGroupName")
+                .putNull("filterNamePrefix").putNull("metricName").putNull("metricNamespace").putNull("nextToken"),
+                "eu-west-1");
+
+        verify(service).describeMetricFilters(null, null, null, null, null, 50, "eu-west-1");
     }
 
     @Test

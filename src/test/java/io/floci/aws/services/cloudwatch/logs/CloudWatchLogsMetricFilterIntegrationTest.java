@@ -6,6 +6,8 @@ import io.restassured.response.Response;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -17,6 +19,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
@@ -208,6 +211,33 @@ class CloudWatchLogsMetricFilterIntegrationTest {
         logs("DescribeMetricFilters", "{\"logGroupName\":\"" + group + "\"}").then()
                 .statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    /** A required name sent as null is one the request does not give. */
+    @ParameterizedTest
+    @ValueSource(strings = {"logGroupName", "filterName", "filterPattern", "metricName", "metricNamespace",
+            "metricValue"})
+    void aFilterWithoutARequiredNameIsRefusedForANullToo(String member) {
+        String group = "/metric-filters/null-" + member;
+        logs("CreateLogGroup", "{\"logGroupName\":\"" + group + "\"}").then().statusCode(200);
+        String request = ("{\"logGroupName\":\"" + group + "\",\"filterName\":\"named\",\"filterPattern\":\"\","
+                + "\"metricTransformations\":[{\"metricName\":\"Named\",\"metricNamespace\":\"Named\","
+                + "\"metricValue\":\"1\",\"unit\":null}],\"fieldSelectionCriteria\":null}");
+
+        logs("PutMetricFilter", request.replaceFirst("\"" + member + "\":\"[^\"]*\"", "\"" + member + "\":null"))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        logs("PutMetricFilter", request).then().statusCode(200);
+        logs("DescribeMetricFilters", "{\"logGroupName\":\"" + group + "\",\"filterNamePrefix\":null}").then()
+                .statusCode(200).body("metricFilters", hasSize(1))
+                .body("metricFilters[0]", not(hasKey("fieldSelectionCriteria")))
+                .body("metricFilters[0].metricTransformations[0]", not(hasKey("unit")));
+        for (String deleted : List.of("{\"logGroupName\":null,\"filterName\":\"named\"}",
+                "{\"logGroupName\":\"" + group + "\",\"filterName\":null}")) {
+            logs("DeleteMetricFilter", deleted).then().statusCode(400)
+                    .body("__type", equalTo("InvalidParameterException"));
+        }
+        logs("TestMetricFilter", "{\"filterPattern\":null,\"logEventMessages\":[\"named\"]}").then()
+                .statusCode(400).body("__type", equalTo("InvalidParameterException"));
     }
 
     @Test
