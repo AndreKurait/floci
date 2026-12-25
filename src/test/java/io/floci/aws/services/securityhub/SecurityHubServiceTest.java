@@ -33,7 +33,7 @@ class SecurityHubServiceTest {
     @BeforeEach
     void setUp() {
         service = new SecurityHubService(AccountAwareStorageBackend.inMemory(ACCOUNT_ID),
-                new RegionResolver(REGION, ACCOUNT_ID),
+                mock(SecurityHubResources.class), new RegionResolver(REGION, ACCOUNT_ID),
                 mock(OrganizationsService.class));
     }
 
@@ -79,8 +79,8 @@ class SecurityHubServiceTest {
     @Test
     void storedTagsAreTheTagsOfTheHubOrThePolicyTheArnNames() throws Exception {
         AccountAwareStorageBackend<SecurityHubState> store = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
-        SecurityHubService administrator = new SecurityHubService(store, new RegionResolver(REGION, ACCOUNT_ID),
-                mock(OrganizationsService.class));
+        SecurityHubService administrator = new SecurityHubService(store, mock(SecurityHubResources.class),
+                new RegionResolver(REGION, ACCOUNT_ID), mock(OrganizationsService.class));
         administrator.enableSecurityHub(REGION, objectMapper.readTree("{\"Tags\": {\"team\": \"web\"}}"));
         SecurityHubState state = store.get(REGION).orElseThrow();
         state.setAdminAccountId(ACCOUNT_ID);
@@ -109,7 +109,8 @@ class SecurityHubServiceTest {
     void storedTagsReadAPreAccountAwareHubInPlace() throws Exception {
         InMemoryStorage<String, SecurityHubState> raw = new InMemoryStorage<>();
         SecurityHubService legacyState = new SecurityHubService(new AccountAwareStorageBackend<>(raw, null, ACCOUNT_ID),
-                new RegionResolver(REGION, ACCOUNT_ID), mock(OrganizationsService.class));
+                mock(SecurityHubResources.class), new RegionResolver(REGION, ACCOUNT_ID),
+                mock(OrganizationsService.class));
         legacyState.enableSecurityHub(REGION, objectMapper.readTree("{\"Tags\": {\"team\": \"data\"}}"));
         raw.put(REGION, raw.get(ACCOUNT_ID + "/" + REGION).orElseThrow());
         raw.delete(ACCOUNT_ID + "/" + REGION);
@@ -209,7 +210,8 @@ class SecurityHubServiceTest {
     @Test
     void arnsTakeTheDeploymentPartitionForAnUnknownRegion() throws Exception {
         SecurityHubService china = new SecurityHubService(AccountAwareStorageBackend.inMemory(ACCOUNT_ID),
-                new RegionResolver("cn-north-1", ACCOUNT_ID), mock(OrganizationsService.class));
+                mock(SecurityHubResources.class), new RegionResolver("cn-north-1", ACCOUNT_ID),
+                mock(OrganizationsService.class));
         String region = "local-1";
         china.enableSecurityHub(region, objectMapper.readTree("{\"Tags\": {\"env\": \"test\"}}"));
 

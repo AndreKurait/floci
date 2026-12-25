@@ -35,7 +35,10 @@ import java.util.stream.Stream;
  */
 final class SecurityHubFindingFilters {
 
-    static final int MAX_VALUES = 20;
+    private static final int MAX_VALUES = 20;
+    /** The attributes of which an automation rule may give more values, as AutomationRulesFindingFilters says. */
+    private static final Set<String> LONG_CRITERIA = Set.of("AwsAccountId", "GeneratorId", "ResourceId", "Title");
+    private static final int MAX_LONG_CRITERIA = 100;
 
     /** The place each beginning of an attribute's name stands for, the longest that fits deciding. */
     private static final List<Map.Entry<String, String>> PLACES = Stream.of(
@@ -82,19 +85,24 @@ final class SecurityHubFindingFilters {
      * What chooses the findings that match every attribute of {@code filters}, its date ranges counted back from
      * {@code now}.
      *
-     * @param contains whether CONTAINS and NOT_CONTAINS may be used, as only automation rules may
+     * @param criteria whether they are an automation rule's, which look at fewer attributes, but may use CONTAINS and
+     *                 NOT_CONTAINS
      */
-    static Predicate<JsonNode> matching(JsonNode filters, Instant now, boolean contains) {
+    static Predicate<JsonNode> matching(JsonNode filters, Instant now, boolean criteria) {
         List<Predicate<JsonNode>> attributes = new ArrayList<>();
         for (Map.Entry<String, JsonNode> filter : filters.properties()) {
             String attribute = filter.getKey();
             JsonNode values = filter.getValue();
-            if (!values.isArray() || values.isEmpty() || values.size() > MAX_VALUES) {
-                throw invalid(attribute + " must contain between 1 and " + MAX_VALUES + " filter values.");
+            int most = criteria && LONG_CRITERIA.contains(attribute) ? MAX_LONG_CRITERIA : MAX_VALUES;
+            if (!values.isArray() || values.isEmpty() || values.size() > most) {
+                throw invalid(attribute + " must contain between 1 and " + most + " filter values.");
+            }
+            if (criteria && !SecurityHubRequestShapes.isCriterion(attribute)) {
+                throw invalid(attribute + " is no criterion of an automation rule.");
             }
             attributes.add(switch (kind(attribute)) {
-                case "StringFilterList" -> strings(attribute, values, contains);
-                case "MapFilterList" -> maps(attribute, values, contains);
+                case "StringFilterList" -> strings(attribute, values, criteria);
+                case "MapFilterList" -> maps(attribute, values, criteria);
                 case "NumberFilterList" -> anyOf(attribute, values, SecurityHubFindingFilters::number);
                 case "DateFilterList" -> anyOf(attribute, values, filtered -> date(attribute, filtered, now));
                 case "IpFilterList" -> anyOf(attribute, values, filtered -> address(attribute, filtered));

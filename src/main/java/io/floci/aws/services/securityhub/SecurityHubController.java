@@ -7,6 +7,7 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.RequestCallerResolver;
 import io.floci.aws.services.securityhub.model.SecurityHubAssociation;
 import io.floci.aws.services.securityhub.model.SecurityHubMember;
 import io.floci.aws.services.securityhub.model.SecurityHubState;
@@ -42,6 +43,8 @@ public class SecurityHubController {
     private final SecurityHubFindingsService findingsService;
     private final SecurityHubInsightsService insightsService;
     private final SecurityHubCustomActionsService customActionsService;
+    private final SecurityHubAutomationRulesService automationRulesService;
+    private final RequestCallerResolver callers;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
@@ -49,11 +52,15 @@ public class SecurityHubController {
     public SecurityHubController(SecurityHubService securityHubService, SecurityHubFindingsService findingsService,
                                  SecurityHubInsightsService insightsService,
                                  SecurityHubCustomActionsService customActionsService,
+                                 SecurityHubAutomationRulesService automationRulesService,
+                                 RequestCallerResolver callers,
                                  RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.securityHubService = securityHubService;
         this.findingsService = findingsService;
         this.insightsService = insightsService;
         this.customActionsService = customActionsService;
+        this.automationRulesService = automationRulesService;
+        this.callers = callers;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -364,6 +371,49 @@ public class SecurityHubController {
                                        @PathParam("actionTargetArn") String actionTargetArn) {
         customActionsService.delete(region(headers), actionTargetArn);
         return arn(SecurityHubCustomActionsService.ARN, actionTargetArn);
+    }
+
+    @POST
+    @Path("/automationrules/create")
+    public Response createAutomationRule(@Context HttpHeaders headers, String body) {
+        return arn(SecurityHubAutomationRulesService.ARN, automationRulesService.create(region(headers),
+                readTree(body), callers.caller().principalArn()));
+    }
+
+    @GET
+    @Path("/automationrules/list")
+    public Response listAutomationRules(@Context HttpHeaders headers, @QueryParam("MaxResults") String maxResults,
+                                        @QueryParam("NextToken") String nextToken) {
+        return page("AutomationRulesMetadata", automationRulesService.list(region(headers),
+                Pagination.parseMaxResults(maxResults, "InvalidInputException"), nextToken));
+    }
+
+    @POST
+    @Path("/automationrules/get")
+    public Response batchGetAutomationRules(@Context HttpHeaders headers, String body) {
+        return rules("Rules", automationRulesService.get(region(headers), readTree(body)));
+    }
+
+    @PATCH
+    @Path("/automationrules/update")
+    public Response batchUpdateAutomationRules(@Context HttpHeaders headers, String body) {
+        return rules("ProcessedAutomationRules", automationRulesService.update(region(headers), readTree(body)));
+    }
+
+    @POST
+    @Path("/automationrules/delete")
+    public Response batchDeleteAutomationRules(@Context HttpHeaders headers, String body) {
+        return rules("ProcessedAutomationRules", automationRulesService.delete(region(headers), readTree(body)));
+    }
+
+    private Response rules(String member, SecurityHubAutomationRulesService.Outcome<?> outcome) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode processed = response.putArray(member);
+        outcome.processed().forEach(each -> processed.add(objectMapper.<JsonNode>valueToTree(each)));
+        ArrayNode unprocessed = response.putArray("UnprocessedAutomationRules");
+        outcome.missing().forEach(arn -> unprocessed.addObject().put(SecurityHubAutomationRulesService.ARN, arn)
+                .put("ErrorCode", 404).put("ErrorMessage", "The automation rule was not found."));
+        return Response.ok(response).build();
     }
 
     private Response page(String member, PaginatedResult<ObjectNode> page) {

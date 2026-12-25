@@ -86,6 +86,11 @@ final class SecurityHubRequestShapes {
                 .path(attribute), null);
     }
 
+    /** Whether an automation rule may look at the attribute. */
+    static boolean isCriterion(String attribute) {
+        return MODEL.path("shapes").path("AutomationRulesFindingFilters").path("members").has(attribute);
+    }
+
     private static AwsException invalid(String message) {
         return new AwsException("InvalidInputException", message, 400);
     }

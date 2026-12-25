@@ -59,23 +59,27 @@ public class SecurityHubFindingsService implements Resettable {
     private final SecurityHubService securityHubService;
     private final RegionResolver regionResolver;
     private final SecurityHubEventPublisher events;
+    private final SecurityHubAutomationRulesService automationRules;
     private final Clock clock;
 
     @Inject
     public SecurityHubFindingsService(StorageFactory storageFactory, SecurityHubService securityHubService,
-                                      RegionResolver regionResolver, SecurityHubEventPublisher events, Clock clock) {
+                                      RegionResolver regionResolver, SecurityHubEventPublisher events,
+                                      SecurityHubAutomationRulesService automationRules, Clock clock) {
         this(storageFactory.createPartitioned("securityhub", "securityhub-findings.json",
                         new TypeReference<Map<String, Map<String, ObjectNode>>>() {}, ObjectNode.class, 32),
-                securityHubService, regionResolver, events, clock);
+                securityHubService, regionResolver, events, automationRules, clock);
     }
 
     SecurityHubFindingsService(AccountAwareStorageBackend<Map<String, ObjectNode>> findings,
                                SecurityHubService securityHubService, RegionResolver regionResolver,
-                               SecurityHubEventPublisher events, Clock clock) {
+                               SecurityHubEventPublisher events, SecurityHubAutomationRulesService automationRules,
+                               Clock clock) {
         this.findings = findings;
         this.securityHubService = securityHubService;
         this.regionResolver = regionResolver;
         this.events = events;
+        this.automationRules = automationRules;
         this.clock = clock;
     }
 
@@ -92,6 +96,7 @@ public class SecurityHubFindingsService implements Resettable {
         List<String> changed = new ArrayList<>();
         int successCount = 0;
         boolean enabled = securityHubService.state(region).isEnabled();
+        List<ObjectNode> rules = automationRules.applying(region, accountId);
         for (JsonNode candidate : requestedFindings) {
             String id = text(candidate, "Id");
             ImportError error = enabled ? validateFinding(candidate, region, accountId)
@@ -122,7 +127,7 @@ public class SecurityHubFindingsService implements Resettable {
                     continue;
                 }
                 addManagedFields(imported, previous, region);
-                stored.put(key, imported);
+                stored.put(key, automated(imported, (ObjectNode) candidate, rules, region));
                 seen.add(key);
                 changed.add(key);
             }
@@ -181,6 +186,43 @@ public class SecurityHubFindingsService implements Resettable {
         return new UpdateResult(processed, failures);
     }
 
+    /**
+     * The finding with the updates of the automation rules that match it as its provider gives it, whatever was changed
+     * of it before, and with what Security Hub itself fills in.
+     */
+    private ObjectNode automated(ObjectNode finding, ObjectNode provided, List<ObjectNode> rules, String region) {
+        if (rules.isEmpty()) {
+            return finding;
+        }
+        ObjectNode original = provided.deepCopy();
+        original.set("ProductName", finding.get("ProductName")).set("CompanyName", finding.get("CompanyName"));
+        addManagedFields(original, null, region);
+        if (text(provided.get("Workflow"), "Status") != null) {
+            original.set("Workflow", provided.get("Workflow"));
+        }
+        Instant now = clock.instant();
+        ObjectNode automated = finding;
+        for (ObjectNode rule : rules) {
+            if (!SecurityHubFindingFilters.matching(rule.path("Criteria"), now, true).test(original)) {
+                continue;
+            }
+            for (JsonNode action : rule.path("Actions")) {
+                ObjectNode updated = updated(automated, action.path("FindingFieldsUpdate"),
+                        now.truncatedTo(ChronoUnit.MILLIS).toString());
+                automated = sizeOf(published(updated)) > MAX_FINDING_BYTES ? automated : updated;
+            }
+            if (rule.path("IsTerminal").booleanValue(false)) {
+                break;
+            }
+        }
+        return automated;
+    }
+
+    /** Whether an update of findings, a request's or an automation rule's, gives any attribute a value. */
+    static boolean updatesFindings(JsonNode update) {
+        return UPDATED_FIELDS.stream().anyMatch(field -> gives(field, update.path(field)));
+    }
+
     private static ObjectNode updated(ObjectNode finding, JsonNode request, String now) {
         ObjectNode updated = finding.deepCopy();
         Set<String> set = setByCustomer(finding);
@@ -236,7 +278,7 @@ public class SecurityHubFindingsService implements Resettable {
     }
 
     /** The limits the API Reference gives the attributes of a finding, which the request's own shapes don't have. */
-    private static boolean withinFindingLimits(JsonNode request) {
+    static boolean withinFindingLimits(JsonNode request) {
         JsonNode related = request.path("RelatedFindings");
         JsonNode fields = request.path("UserDefinedFields");
         return request.path("Types").size() <= 50
@@ -327,7 +369,7 @@ public class SecurityHubFindingsService implements Resettable {
                 page.nextToken());
     }
 
-    /** What chooses the findings a request's or an insight's filters match, which are refused if no request may give them. */
+    /** What chooses the findings that a request's or an insight's filters match, once they are known to be valid. */
     Predicate<JsonNode> matching(JsonNode filters) {
         if (filters.size() > MAX_FILTERS) {
             throw invalid("Filters must contain at most " + MAX_FILTERS + " finding attributes.");

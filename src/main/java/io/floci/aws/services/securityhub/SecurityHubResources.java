@@ -18,8 +18,9 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
-/** The insights and custom actions an account makes in a Region, each as the API gives it out, by its ARN. */
+/** The insights, custom actions and automation rules an account makes in a Region, by their ARNs. */
 @ApplicationScoped
 public class SecurityHubResources implements Resettable {
 
@@ -39,17 +40,27 @@ public class SecurityHubResources implements Resettable {
         return regionResolver.buildArn("securityhub", region, type.resource(id));
     }
 
-    /** The caller's resources of the type in the Region, in the order of their ARNs, which the member {@code arn} has. */
+    /** The caller's resources of the type in the Region, by their ARNs, which the member {@code arn} has. */
     List<ObjectNode> list(String region, SecurityHubResourceType type, String arn) {
         String prefix = arn(region, type, "");
         return resources.scan(key -> key.startsWith(prefix)).stream().map(ObjectNode::deepCopy)
                 .sorted(Comparator.comparing(resource -> JsonNodes.asText(resource.path(arn)))).toList();
     }
 
+    /** The resources of the type of any account in the Region, which only Security Hub itself reads. */
+    List<ObjectNode> listOf(String account, String region, SecurityHubResourceType type) {
+        String prefix = regionResolver.buildArn("securityhub", region, account, type.resource(""));
+        return resources.scanForAccount(account, key -> key.startsWith(prefix));
+    }
+
+    Optional<ObjectNode> find(String region, SecurityHubResourceType type, String arn) {
+        return Optional.of(arn).filter(key -> key.startsWith(arn(region, type, ""))).flatMap(resources::get)
+                .map(ObjectNode::deepCopy);
+    }
+
     /** Refuses the ARN of another account's, another Region's or another type's resource like that of none. */
     ObjectNode require(String region, SecurityHubResourceType type, String arn) {
-        return Optional.of(arn).filter(key -> key.startsWith(arn(region, type, ""))).flatMap(resources::get)
-                .map(ObjectNode::deepCopy)
+        return find(region, type, arn)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", arn + " was not found.", 404));
     }
 
@@ -58,18 +69,35 @@ public class SecurityHubResources implements Resettable {
                                      String arns) {
         List<ObjectNode> named = request.path(arns).valueStream().map(JsonNodes::asText).distinct().sorted()
                 .map(each -> require(region, type, each)).toList();
-        return Pagination.paginate(named.isEmpty() ? list(region, type, arn) : named,
-                resource -> JsonNodes.asText(resource.path(arn)),
+        return page(named.isEmpty() ? list(region, type, arn) : named, arn,
                 Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException"),
-                Pagination.parseNextToken(request, "NextToken", "InvalidInputException"), MAX_PAGE,
-                "InvalidInputException");
+                Pagination.parseNextToken(request, "NextToken", "InvalidInputException"));
     }
 
-    void put(String arn, ObjectNode resource) {
+    static PaginatedResult<ObjectNode> page(List<ObjectNode> all, String arn, Integer maxResults, String nextToken) {
+        return Pagination.paginate(all, resource -> JsonNodes.asText(resource.path(arn)), maxResults, nextToken,
+                MAX_PAGE, "InvalidInputException");
+    }
+
+    synchronized void put(String arn, ObjectNode resource) {
         resources.put(arn, resource);
     }
 
-    void delete(String arn) {
+    /**
+     * Changes the caller's resource in one step, so that its tags and its settings can change at the same time.
+     *
+     * @return whether the account has the resource
+     */
+    synchronized boolean change(String region, SecurityHubResourceType type, String arn, Consumer<ObjectNode> change) {
+        Optional<ObjectNode> resource = find(region, type, arn);
+        resource.ifPresent(found -> {
+            change.accept(found);
+            resources.put(arn, found);
+        });
+        return resource.isPresent();
+    }
+
+    synchronized void delete(String arn) {
         resources.delete(arn);
     }
 

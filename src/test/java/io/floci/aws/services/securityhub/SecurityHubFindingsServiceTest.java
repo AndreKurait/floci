@@ -56,6 +56,7 @@ class SecurityHubFindingsServiceTest {
     private SecurityHubFindingsService service;
     private SecurityHubService hub;
     private final SecurityHubEventPublisher events = mock(SecurityHubEventPublisher.class);
+    private final SecurityHubAutomationRulesService rules = mock(SecurityHubAutomationRulesService.class);
 
     @BeforeEach
     void setUp() {
@@ -64,7 +65,7 @@ class SecurityHubFindingsServiceTest {
         SecurityHubState state = new SecurityHubState();
         state.setEnabled(true);
         when(hub.state(anyString())).thenReturn(state);
-        service = new SecurityHubFindingsService(storage, hub, new RegionResolver(REGION, ACCOUNT), events,
+        service = new SecurityHubFindingsService(storage, hub, new RegionResolver(REGION, ACCOUNT), events, rules,
                 Clock.systemUTC());
     }
 
@@ -106,14 +107,14 @@ class SecurityHubFindingsServiceTest {
     void importedFindingSurvivesPersistentStoreRestart() {
         StorageFactory firstFactory = persistentFactory();
         SecurityHubFindingsService first = new SecurityHubFindingsService(firstFactory, hub,
-                new RegionResolver(REGION, ACCOUNT), events, Clock.systemUTC());
+                new RegionResolver(REGION, ACCOUNT), events, rules, Clock.systemUTC());
         assertEquals(1, first.batchImportFindings(REGION, batch(finding("persisted", ACCOUNT, REGION)))
                 .successCount());
         firstFactory.shutdownAll();
 
         StorageFactory secondFactory = persistentFactory();
         SecurityHubFindingsService reopened = new SecurityHubFindingsService(secondFactory, hub,
-                new RegionResolver(REGION, ACCOUNT), events, Clock.systemUTC());
+                new RegionResolver(REGION, ACCOUNT), events, rules, Clock.systemUTC());
         assertEquals("persisted", onlyFinding(reopened, REGION).path("Id").asString());
         secondFactory.shutdownAll();
     }
@@ -848,7 +849,7 @@ class SecurityHubFindingsServiceTest {
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, query(differentFilter, 1, first.nextToken()))).getErrorCode());
         SecurityHubFindingsService other = new SecurityHubFindingsService(storage, hub,
-                new RegionResolver(REGION, OTHER_ACCOUNT), events, Clock.systemUTC());
+                new RegionResolver(REGION, OTHER_ACCOUNT), events, rules, Clock.systemUTC());
         assertTrue(other.getFindings(REGION, objectMapper.createObjectNode()).items().isEmpty());
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> other.getFindings(REGION, query(null, 1, first.nextToken()))).getErrorCode());

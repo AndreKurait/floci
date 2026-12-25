@@ -41,21 +41,26 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
 
     /** What a configuration policy's ARN resource starts with, its id following. */
     private static final String POLICY_RESOURCE = SecurityHubResourceType.CONFIGURATION_POLICY.prefix();
+    /** The member a stored configuration policy or automation rule keeps its tags in. */
+    static final String TAGS = "Tags";
 
     private final AccountAwareStorageBackend<SecurityHubState> states;
+    private final SecurityHubResources resources;
     private final RegionResolver regionResolver;
     private final OrganizationsService organizationsService;
 
     @Inject
-    public SecurityHubService(StorageFactory storageFactory, RegionResolver regionResolver,
-                              OrganizationsService organizationsService) {
+    public SecurityHubService(StorageFactory storageFactory, SecurityHubResources resources,
+                              RegionResolver regionResolver, OrganizationsService organizationsService) {
         this(storageFactory.create("securityhub", "securityhub-state.json",
-                new TypeReference<Map<String, SecurityHubState>>() {}), regionResolver, organizationsService);
+                new TypeReference<Map<String, SecurityHubState>>() {}), resources, regionResolver,
+                organizationsService);
     }
 
-    SecurityHubService(AccountAwareStorageBackend<SecurityHubState> states, RegionResolver regionResolver,
-                       OrganizationsService organizationsService) {
+    SecurityHubService(AccountAwareStorageBackend<SecurityHubState> states, SecurityHubResources resources,
+                       RegionResolver regionResolver, OrganizationsService organizationsService) {
         this.states = states;
+        this.resources = resources;
         this.regionResolver = regionResolver;
         this.organizationsService = organizationsService;
     }
@@ -876,12 +881,22 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             }
             return Map.copyOf(state.getHubTags());
         }
-        return policyTags(taggedPolicy(state, region, arn));
+        Optional<ObjectNode> rule = automationRule(region, arn);
+        if (rule.isPresent()) {
+            return tagsOf(rule.get());
+        }
+        return tagsOf(taggedPolicy(state, region, arn));
     }
 
-    /** The tags a configuration policy holds, its {@code Tags} object's string members, by key. */
-    private static Map<String, String> policyTags(JsonNode policy) {
-        JsonNode tags = policy.get("Tags");
+    private Optional<ObjectNode> automationRule(String region, String arn) {
+        return resources.find(region, SecurityHubResourceType.AUTOMATION_RULE, arn);
+    }
+
+    /**
+     * The tags a configuration policy or an automation rule holds, its {@code Tags} object's string members, by key.
+     */
+    private static Map<String, String> tagsOf(JsonNode tagged) {
+        JsonNode tags = tagged.get(TAGS);
         if (tags == null || !tags.isObject()) {
             return Map.of();
         }
@@ -909,11 +924,12 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
     }
 
     /**
-     * The tags of the hub or the configuration policy whose ARN is {@code arn}, in the request's account, where the tag
-     * handlers read: an ARN of another account names none. Read in place from the account's state for the Region the
-     * ARN names, a state stored before storage was account-aware included, and matched on the whole ARN, the one
-     * {@link #hubArn} or {@link #policyArn} gives; a hub reads its tags only while Security Hub is enabled there, as
-     * the tag handlers do. A policy's tags change in place under this service's lock, so the read takes that lock.
+     * The tags of the hub, the automation rule or the configuration policy whose ARN is {@code arn}, in the request's
+     * account, where the tag handlers read: an ARN of another account names none. Read in place from the account's
+     * state for the Region the ARN names, a state stored before storage was account-aware included, and matched on the
+     * whole ARN, the one {@link #hubArn} or {@link #policyArn} gives; a hub reads its tags only while Security Hub is
+     * enabled there, as the tag handlers do. A policy's tags change in place under this service's lock, so the read
+     * takes that lock.
      */
     @Override
     public synchronized Map<String, String> storedTags(String arn) {
@@ -926,6 +942,10 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             return Map.of();
         }
         String region = parsed.region();
+        Optional<ObjectNode> rule = automationRule(region, arn);
+        if (rule.isPresent()) {
+            return tagsOf(rule.get());
+        }
         Optional<SecurityHubState> state = AccountAwareStorageBackend.readInAccount(states, account, region);
         if (state.isEmpty()) {
             return Map.of();
@@ -938,7 +958,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         }
         String id = parsed.resource().substring(POLICY_RESOURCE.length());
         JsonNode policy = state.get().getPolicies().get(id);
-        return policy == null || !arn.equals(policyArn(region, id)) ? Map.of() : policyTags(policy);
+        return policy == null || !arn.equals(policyArn(region, id)) ? Map.of() : tagsOf(policy);
     }
 
     public synchronized void tagResource(String region, String arn, Map<String, String> tags) {
@@ -955,8 +975,15 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             save(region, state);
             return;
         }
+        if (resources.change(region, SecurityHubResourceType.AUTOMATION_RULE, arn, rule -> {
+            ObjectNode merged = rule.withObject(TAGS);
+            tags.forEach(merged::put);
+            validateTags(merged);
+        })) {
+            return;
+        }
         ObjectNode resource = policyResource(state, region, arn);
-        ObjectNode current = resource.withObject("Tags");
+        ObjectNode current = resource.withObject(TAGS);
         tags.forEach(current::put);
         validateTags(current);
         save(region, state);
@@ -975,8 +1002,12 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             save(region, state);
             return;
         }
+        if (resources.change(region, SecurityHubResourceType.AUTOMATION_RULE, arn,
+                rule -> rule.withObject(TAGS).remove(tagKeys))) {
+            return;
+        }
         ObjectNode resource = policyResource(state, region, arn);
-        ObjectNode tags = resource.withObject("Tags");
+        ObjectNode tags = resource.withObject(TAGS);
         tagKeys.forEach(tags::remove);
         save(region, state);
     }
@@ -1062,7 +1093,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         return mode;
     }
 
-    private static void validateTags(JsonNode tags) {
+    static void validateTags(JsonNode tags) {
         if (tags == null || tags.isNull()) {
             return;
         }

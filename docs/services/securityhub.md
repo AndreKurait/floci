@@ -37,6 +37,11 @@ Floci implements the AWS Security Hub CSPM organization and central-configuratio
 | `DescribeActionTargets` | Lists the custom actions, all or the named ones |
 | `UpdateActionTarget` | - |
 | `DeleteActionTarget` | - |
+| `CreateAutomationRule` | Makes a rule that updates the findings it matches, up to 100 in a Region; only an administrator account or one without an administrator may |
+| `ListAutomationRules` | Lists the rules without their criteria and actions |
+| `BatchGetAutomationRules` | Returns the named rules; one that does not exist is listed in `UnprocessedAutomationRules` |
+| `BatchUpdateAutomationRules` | Changes what each item gives, none of them if one is invalid |
+| `BatchDeleteAutomationRules` | Deletes the named rules |
 | `ListFindingAggregators` | - |
 | `CreateFindingAggregator` | - |
 | `GetFindingAggregator` | - |
@@ -79,6 +84,8 @@ Finding aggregators support `ALL_REGIONS`, `ALL_REGIONS_EXCEPT_SPECIFIED`, `SPEC
 The delegated `SecurityHub` administrator [views and updates](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-accounts-allowed-actions.html) the findings of its `Enabled` members in the same Region along with its own, as long as they belong to its organization and have Security Hub on. A member sees its own.
 
 A [custom insight](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-insights-view-take-action.html) counts the findings its account sees, a member's among those of its administrator. A finding with several resources counts for each of them, whichever its filters name, and one without the insight's attribute for none. An account has up to 100 insights and 50 [custom actions](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-cwe-custom-actions.html) in a Region. No API call sends findings to a custom action, only AWS's console does, so none gets an event.
+
+[Automation rules](https://docs.aws.amazon.com/securityhub/latest/userguide/automation-rules.html) update the findings `BatchImportFindings` adds or changes, those of the administrator's members included. They look at a finding as its provider gives it, with the company, product and workflow status Security Hub fills in, not at what `BatchUpdateFindings` or another rule set. The lowest `RuleOrder` applies first, then the rule updated first, up to a terminal one that matches. Not filled in are the account's name and the tags of the finding's resources, so a rule matches these only if the provider gives them. A rule's action counts as an update by the customer, which a later import without a matching rule leaves in place, as AWS's pages don't say what becomes of it.
 
 Each finding an import or an update adds or changes goes to the default EventBridge bus of its account, and of its administrator, in its Region as a [`Security Hub Findings - Imported`](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-cwe-event-formats.html) event.
 

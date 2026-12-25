@@ -326,8 +326,21 @@ class SecurityHubMembersIntegrationTest {
         designateAdministrator(management, administrator);
         createMembers(administrator, "[{\"AccountId\":\"" + member + "\"}]").then().statusCode(200);
         enableSecurityHub(other);
+        String rule = """
+                {"RuleName": "Notes", "Description": "Notes", "RuleOrder": 1,
+                 "Criteria": {"GeneratorId": [{"Comparison": "EQUALS", "Value": "test"}]},
+                 "Actions": [{"Type": "FINDING_FIELDS_UPDATE", "FindingFieldsUpdate": {"Confidence": 42}}]}""";
+        given().contentType("application/json").header("Authorization", auth(administrator)).body(rule)
+                .post("/automationrules/create").then().statusCode(200);
+        given().contentType("application/json").header("Authorization", auth(member)).body(rule)
+                .post("/automationrules/create").then().statusCode(401)
+                .body("__type", equalTo("InvalidAccessException"));
         for (String account : List.of(administrator, member, other)) {
             importFinding(account);
+            // The administrator's rule updates its members' findings, and those of no other account.
+            given().contentType("application/json").header("Authorization", auth(account)).body("{}").post("/findings")
+                    .then().body("Findings.find { it.AwsAccountId == '" + account + "' }.Confidence",
+                            equalTo(other.equals(account) ? null : 42));
         }
 
         assertEquals(Set.of(administrator, member), findingsSeenBy(administrator));
