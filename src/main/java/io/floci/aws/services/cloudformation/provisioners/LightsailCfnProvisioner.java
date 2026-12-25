@@ -147,12 +147,17 @@ public class LightsailCfnProvisioner extends InPlaceCfnLifecycle {
         Map<String, String> added = new LinkedHashMap<>(wanted);
         added.keySet().removeAll(attached.keySet());
         if (opens) {
-            ctx.requireUpdateCall(r, "lightsail:PutInstancePublicPorts", ports);
+            // The rollback makes it again on the same instance, with the former ports.
+            ctx.requireCall(r, "lightsail:PutInstancePublicPorts", ports);
         }
-        dropped.forEach(disk -> ctx.requireUpdateCall(r, "lightsail:DetachDisk",
-                MAPPER.createObjectNode().put("diskName", disk)));
-        added.forEach((disk, path) -> ctx.requireUpdateCall(r, "lightsail:AttachDisk",
-                attachment(disk, name, path)));
+        dropped.forEach(disk -> {
+            ctx.requireUpdateCall(r, "lightsail:DetachDisk", detachment(disk));
+            ctx.undoneBy(r, "lightsail:AttachDisk", attachment(disk, name, attached.get(disk)));
+        });
+        added.forEach((disk, path) -> {
+            ctx.requireUpdateCall(r, "lightsail:AttachDisk", attachment(disk, name, path));
+            ctx.undoneBy(r, "lightsail:DetachDisk", detachment(disk));
+        });
         change(r, arn(r.getResourceType(), name, region), tags, ctx, () -> {
             if (opens) {
                 lightsail.putInstancePorts(region, name, ports, false);
@@ -193,10 +198,12 @@ public class LightsailCfnProvisioner extends InPlaceCfnLifecycle {
         boolean detaches = now != null && !now.equals(wanted);
         boolean attaches = wanted != null && !wanted.equals(now);
         if (detaches) {
-            ctx.requireUpdateCall(r, "lightsail:DetachStaticIp", MAPPER.createObjectNode().put("staticIpName", name));
+            ctx.requireUpdateCall(r, "lightsail:DetachStaticIp", ipDetachment(name));
+            ctx.undoneBy(r, "lightsail:AttachStaticIp", ipAttachment(name, now));
         }
         if (attaches) {
             ctx.requireUpdateCall(r, "lightsail:AttachStaticIp", ipAttachment(name, wanted));
+            ctx.undoneBy(r, "lightsail:DetachStaticIp", ipDetachment(name));
         }
         change(r, null, Map.of(), ctx, () -> attachIp(name, now, wanted, region));
     }
@@ -267,8 +274,16 @@ public class LightsailCfnProvisioner extends InPlaceCfnLifecycle {
         return MAPPER.createObjectNode().put("diskName", disk).put("instanceName", instance).put("diskPath", path);
     }
 
+    private static ObjectNode detachment(String disk) {
+        return MAPPER.createObjectNode().put("diskName", disk);
+    }
+
     private static ObjectNode ipAttachment(String ip, String instance) {
         return MAPPER.createObjectNode().put("staticIpName", ip).put("instanceName", instance);
+    }
+
+    private static ObjectNode ipDetachment(String ip) {
+        return MAPPER.createObjectNode().put("staticIpName", ip);
     }
 
     private static void putText(ObjectNode request, String name, String value) {

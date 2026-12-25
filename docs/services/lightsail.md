@@ -39,6 +39,9 @@ Stacks create, update and delete `AWS::Lightsail::Instance`, `AWS::Lightsail::Di
 - A static IP follows `AttachedTo`: a change detaches it from one instance and attaches it to the
   other (`lightsail:DetachStaticIp`, `lightsail:AttachStaticIp`), and without `AttachedTo` it is
   detached.
+- A rollback needs the right to each request it makes: `lightsail:AttachDisk` for a disk the update
+  detached, `lightsail:DetachDisk` for one it attached, and the same for a static IP. All are asked
+  for before the first, and where one is refused the stack ends in `UPDATE_ROLLBACK_FAILED`.
 - Every name is given in the template, so a change that needs another resource, such as another
   `BundleId`, fails unless the name changes too.
 - An instance or disk without an `AvailabilityZone` gets the first one of the Region.
