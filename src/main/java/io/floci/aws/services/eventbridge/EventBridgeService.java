@@ -82,6 +82,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
@@ -104,6 +105,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             List.of("prefix", "suffix", "equals-ignore-case", "wildcard");
     /** Envelope fields an event pattern can match, each with the entry key that holds its value. */
     private static final Map<String, String> ENVELOPE_FIELDS = Map.of("version", "Version", "id", "Id", "time", "Time");
+    /** The fields {@link #matchesPattern} reads from an entry's own keys; it reads any other from {@link #OTHER_FIELDS}. */
+    private static final Set<String> ENTRY_FIELDS = Stream.concat(ENVELOPE_FIELDS.keySet().stream(),
+            Stream.of("$or", "source", "detail-type", "account", "region", "resources", "detail"))
+            .collect(Collectors.toUnmodifiableSet());
+    /** Entry key of an object with the event's top-level fields that have no entry key of their own. */
+    static final String OTHER_FIELDS = "OtherFields";
 
     private final StorageBackend<String, EventBus> busStore;
     private final StorageBackend<String, Rule> ruleStore;
@@ -1882,6 +1889,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 entry.put(key, JsonNodes.asText(event.get(field)));
             }
         });
+        entry.put(OTHER_FIELDS, otherFields(event));
         return matchesPattern(entry, eventPattern);
     }
 
@@ -1985,6 +1993,15 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     return false;
                 }
             }
+            // A field the event does not have is absent, so only an exists filter can match it.
+            JsonNode otherPattern = otherFields(pattern);
+            if (!otherPattern.isEmpty()) {
+                JsonNode otherFields = event.get(OTHER_FIELDS) instanceof JsonNode fields
+                        ? fields : objectMapper.createObjectNode();
+                if (!matchesDetailNode(otherFields, otherPattern)) {
+                    return false;
+                }
+            }
             JsonNode detailPattern = pattern.get("detail");
             if (detailPattern != null && detailPattern.isObject()) {
                 Object eventDetail = event.get("Detail");
@@ -2013,6 +2030,17 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             LOG.warnv("Failed to parse event pattern: {0}", e.getMessage());
             return false;
         }
+    }
+
+    /** The top-level fields of an event or a pattern that are not {@link #ENTRY_FIELDS}. */
+    static ObjectNode otherFields(JsonNode node) {
+        ObjectNode others = JsonNodeFactory.instance.objectNode();
+        for (Map.Entry<String, JsonNode> field : node.properties()) {
+            if (!ENTRY_FIELDS.contains(field.getKey())) {
+                others.set(field.getKey(), field.getValue());
+            }
+        }
+        return others;
     }
 
     private boolean matchesNestedDetail(JsonNode actual, JsonNode pattern) {
@@ -2299,6 +2327,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             node.put("time", time.toString());
             node.put("region", envelopeRegion);
             node.putArray("resources").addAll(resources);
+            if (entry.get(OTHER_FIELDS) instanceof ObjectNode otherFields) {
+                node.setAll(otherFields);
+            }
             node.set("detail", objectMapper.readTree(detail));
             return objectMapper.writeValueAsString(node);
         } catch (Exception e) {
