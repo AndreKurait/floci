@@ -237,7 +237,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("apigateway", "apigateway", config.services().apigateway().enabled(), true,
                         "apigateway", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("apigateway", "execute-api"), Set.of(),
+                        Set.of(), Set.of("apigateway"), Set.of(),
                         Set.of(ApiGatewayController.class))
                         .withRequiredRestAuthentication(),
                 descriptor("iam", "iam", config.services().iam().enabled(), true,
@@ -1060,6 +1060,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
     }
 
     public Optional<ServiceDescriptor> byCredentialScope(String credentialScope) {
+        // A deployed API's callers sign for execute-api, the management API's for apigateway alone.
         // IoT also accepts execute-api signatures, but its explicit REST routes identify IoT.
         // Without a matched service route, this signing scope belongs to API Gateway.
         if ("execute-api".equals(credentialScope)) {
