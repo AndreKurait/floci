@@ -402,7 +402,8 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                     joined.computeIfAbsent(hour.account(), account -> new HashMap<>()).put(series
                             + MetricKeyIndex.timestampSegment(entry.getTimestamp()) + "::" + UUID.randomUUID(), entry);
                     replaced.computeIfAbsent(hour.account(), account -> new HashSet<>()).addAll(datums.keySet());
-                } catch (IllegalStateException e) {
+                } catch (RuntimeException e) {
+                    // Such as a record that was changed by hand. The other metrics' datapoints are joined all the same.
                     LOG.warnv(e, "{0} datapoints keep an entry each: {1}", datums.size(), series);
                 }
             }

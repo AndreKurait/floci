@@ -189,6 +189,23 @@ class CloudWatchJoinedDatapointsTest {
         assertEquals(600, counting.keys().size());
     }
 
+    /** As in a store that somebody has changed by hand. */
+    @Test
+    void aRecordThatCannotBeJoinedKeepsNoOtherMetricFromIt() {
+        long now = clock.instant().getEpochSecond();
+        for (String metric : List.of("NoDimensions", "NoWeights", "Orders")) {
+            put(metric, "Count", now, value(new Random(1)));
+            put(metric, "Count", now + 1, value(new Random(2)));
+        }
+        store.scan(key -> key.contains("NoDimensions")).forEach(datum -> datum.setDimensions(null));
+        store.scan(key -> key.contains("NoWeights")).forEach(datum -> datum.setSampleValues(new double[] {1}));
+        clock.advance(Duration.ofMinutes(6));
+
+        service.joinSettledDatapoints();
+
+        assertEquals(5, store.keys().size());
+    }
+
     @Test
     void datapointsFromBeforeAccountsAreNotCountedTwiceAfterARestart() {
         for (int second = 0; second < 3; second++) {
