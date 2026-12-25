@@ -41,7 +41,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     private static final Pattern VERSION = Pattern.compile("\"(?:Version|currentVersion)\":\"([^\"]+)\"");
 
     @ParameterizedTest
-    @MethodSource({"stores", "watchers", "devices", "networks", "deployments", "others"})
+    @MethodSource({"stores", "watchers", "devices", "networks", "deployments", "gateways", "others"})
     void aSettingStaysAsTheUpdateFindsIt(Kept kept) {
         String role = EnforcementFixtures.createRole(cleanup, port(), account, "/", "given-" + suffix, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*","Service":[
@@ -382,6 +382,23 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .change(rest("lambda", "PUT", "/2020-04-22/code-signing-configs/{ref}",
                                 "{'CodeSigningPolicies':{'UntrustedArtifactOnDeployment':'Enforce'}}"))
                         .read(rest("lambda", "GET", "/2020-04-22/code-signing-configs/{ref}", null), "Enforce"));
+    }
+
+    static Stream<Kept> gateways() {
+        String domain = "'arn:aws:acm:us-east-1:{account}:certificate/test'";
+        return Stream.of(
+                kept("AWS::AppSync::GraphQLApi", """
+                        'Name':'{name}','AuthenticationType':'API_KEY','XrayEnabled':true""" + LIST)
+                        .tags("appsync:TagResource")
+                        .change(rest("appsync", "POST", "/v1/apis/{id}",
+                                "{'name':'{name}','authenticationType':'API_KEY','xrayEnabled':false}"))
+                        .read(rest("appsync", "GET", "/v1/apis/{id}", null), "\"xrayEnabled\":false"),
+                kept("AWS::AppSync::DomainName", "'DomainName':'{name}.example.com','Description':'template',"
+                        + "'CertificateArn':" + domain + LIST)
+                        .tags("appsync:TagResource")
+                        .change(rest("appsync", "POST", "/v1/domainnames/{name}.example.com",
+                                "{'description':'outside'}"))
+                        .read(rest("appsync", "GET", "/v1/domainnames/{name}.example.com", null), "outside"));
     }
 
     static Stream<Kept> others() {

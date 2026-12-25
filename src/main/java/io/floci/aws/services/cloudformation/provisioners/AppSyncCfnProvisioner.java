@@ -260,12 +260,20 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
                 ? Map.of() : templateEnvironment;
         GraphqlApi api;
         if (ctx.isUpdate()) {
+            // The variables and the tags have actions of their own, so each is written only where it changes.
+            if (ctx.leavesAllBut(GRAPHQL_API, props, "EnvironmentVariables", "Tags")) {
+                req.keySet().retainAll(Set.of("tags"));
+            }
+            if (ctx.leaves(GRAPHQL_API, props, "Tags")) {
+                req.remove("tags");
+            }
+            boolean leavesEnvironment = ctx.leaves(GRAPHQL_API, props, "EnvironmentVariables");
             String priorApiId = trailingId(ctx.priorPhysicalId());
             snapshotBeforeUpdate(r, ctx, appSyncService.getGraphqlApi(priorApiId),
                     Map.of("apiId", priorApiId), req, appSyncService.getEnvironmentVariables(priorApiId));
             api = updateInPlace(r, ctx, () -> {
                 GraphqlApi updated = appSyncService.updateGraphqlApi(priorApiId, req, ctx.region());
-                if (resolvedEnvironment != null) {
+                if (resolvedEnvironment != null && !leavesEnvironment) {
                     appSyncService.putEnvironmentVariables(updated.getApiId(), resolvedEnvironment);
                 }
                 return updated;

@@ -803,14 +803,14 @@ class AppSyncCfnProvisionerTest {
 
         provisioner.provision(r, mapper.readTree(
                 "{\"Name\":\"account-api\",\"AuthenticationType\":\"API_KEY\"}"),
-                updateCtx(API_ID, "{\"Name\":\"account-api\",\"AuthenticationType\":\"API_KEY\"}"));
+                updateCtx(API_ID, "{\"Name\":\"first-api\",\"AuthenticationType\":\"API_KEY\"}"));
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
         verify(appSync).updateGraphqlApi(eq(API_ID), captor.capture(), eq("eu-west-1"));
-        // Only what the template names, and the tags the provisioner always drives: ownerContact set
-        // outside the stack is not on the request, so the service does not touch it.
-        assertEquals(Set.of("name", "authenticationType", "tags"), updateRequest(captor).keySet());
+        // Only what the template names: ownerContact and tags set outside the stack are not on the
+        // request, so the service does not touch them.
+        assertEquals(Set.of("name", "authenticationType"), updateRequest(captor).keySet());
     }
 
     @Test

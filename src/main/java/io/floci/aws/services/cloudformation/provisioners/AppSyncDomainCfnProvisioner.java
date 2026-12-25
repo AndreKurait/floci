@@ -93,7 +93,9 @@ public class AppSyncDomainCfnProvisioner implements CfnResourceProvisioner {
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode().put("description", domain.getDescription());
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags(domain), r.getAttributes().get(TAG_KEYS_ATTR));
-        update(r, snapshot, ctx, () -> settle(domain.getDomainName(), description, owned, tags));
+        String kept = ctx.changesTagsAlone(r) ? domain.getDescription() : description;
+        update(r, snapshot, ctx, () -> settle(domain.getDomainName(), kept,
+                ctx.leavesTags(r) ? Set.of() : owned, ctx.leavesTags(r) ? Map.of() : tags));
     }
 
     private void provisionAssociation(StackResource r, JsonNode props, String domainName, ProvisionContext ctx) {
