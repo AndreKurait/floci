@@ -147,7 +147,9 @@ public final class LogCapture {
         Handler handler = new Handler() {
             @Override
             public void publish(LogRecord record) {
-                observer.accept(record);
+                // A handler further up may change the record it is given: once an application has stopped, Quarkus's
+                // console handler adds a note to the message of each later error.
+                observer.accept(record instanceof ExtLogRecord ext ? new ExtLogRecord(ext) : record);
             }
 
             @Override

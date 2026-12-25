@@ -13,6 +13,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -80,6 +81,33 @@ class LogCaptureTest {
         });
 
         assertEquals(List.of("from this thread"), records.stream().map(LogRecord::getMessage).toList());
+    }
+
+    @Test
+    void aHandlerFurtherUpDoesNotChangeWhatWasCaptured() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+        Handler changing = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                record.setMessage(record.getMessage() + " [changed]");
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger parent = Logger.getLogger(LogCaptureTest.class.getPackageName());
+        parent.addHandler(changing);
+        try {
+            assertEquals(List.of("as it was logged"), LogCapture.formattedFromThisThread(LogCaptureTest.class,
+                    () -> logger.severe("as it was logged")));
+        } finally {
+            parent.removeHandler(changing);
+        }
     }
 
     @Test
