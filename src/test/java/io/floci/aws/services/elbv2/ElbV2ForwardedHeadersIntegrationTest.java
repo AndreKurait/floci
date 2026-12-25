@@ -47,6 +47,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -223,6 +224,27 @@ class ElbV2ForwardedHeadersIntegrationTest {
             HttpClientResponse on = forgedTlsHeaders(client);
             assertTrue(on.getHeader("X-Seen-Tls-Version").startsWith("TLSv1."), on.getHeader("X-Seen-Tls-Version"));
             assertFalse("forged".equals(on.getHeader("X-Seen-Tls-Cipher")), on.getHeader("X-Seen-Tls-Cipher"));
+        } finally {
+            client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            releaseHttpsListener(certificate);
+        }
+    }
+
+    /** A client that can only negotiate a CBC suite, which has an OpenSSL name too, gets it in the cipher header. */
+    @Test
+    void aCbcCipherSuiteIsNamedAsOpenSslNamesIt() throws Exception {
+        Certificate certificate = createHttpsListener();
+        HttpClient client = vertx.createHttpClient(new HttpClientOptions().setSsl(true).setTrustAll(true)
+                .setVerifyHost(false).setForceSni(true)
+                .setEnabledSecureTransportProtocols(Set.of("TLSv1.2"))
+                .addEnabledCipherSuite("TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256"));
+        try {
+            setAttribute("routing.http.x_amzn_tls_version_and_cipher_suite.enabled", "true");
+            ElbV2TlsReadiness.await(Duration.ofSeconds(10), () -> {
+                HttpClientResponse response = forgedTlsHeaders(client);
+                assertEquals("TLSv1.2", response.getHeader("X-Seen-Tls-Version"));
+                assertEquals("ECDHE-RSA-AES128-SHA256", response.getHeader("X-Seen-Tls-Cipher"));
+            });
         } finally {
             client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
             releaseHttpsListener(certificate);
