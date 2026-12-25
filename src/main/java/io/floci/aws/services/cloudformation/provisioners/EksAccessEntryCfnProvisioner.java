@@ -74,11 +74,13 @@ public class EksAccessEntryCfnProvisioner extends EksMemberProvisioner {
         }
         Cluster cluster = settledCluster(clusterName);
         if (start.keeps() && prior != null) {
+            // The policies have actions of their own: an update that leaves them does not give back one taken away.
             boolean identity = changed(changes, "Username", ctx) || changed(changes, "KubernetesGroups", ctx);
+            boolean access = changed(changes, "AccessPolicies", ctx);
             Map<String, AccessScope> before = policies(ctx.priorProperties() == null ? null
                     : ctx.priorEngine().resolveNodeOmittingNoValue(ctx.priorProperties().get("AccessPolicies")));
-            update(r, ctx, cluster, prior, identity ? new Identity(username, groups) : null, policies,
-                    before.keySet(), tags);
+            update(r, ctx, cluster, prior, identity ? new Identity(username, groups) : null,
+                    access ? policies : Map.of(), access ? before.keySet() : Set.of(), tags);
         } else {
             CreateAccessEntryRequest request = new CreateAccessEntryRequest(principal, text(properties, "Type"),
                     username, groups, tags, null);

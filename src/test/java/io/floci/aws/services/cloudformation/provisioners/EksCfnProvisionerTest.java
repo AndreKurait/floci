@@ -137,6 +137,28 @@ class EksCfnProvisionerTest {
         verify(eks, never()).restoreClusterConfig(any(), any(), any(), any(), any());
     }
 
+    @Test
+    void anUpdateOfASettingLeavesTagsGivenOutsideTheStack() throws Exception {
+        Cluster created = activeCluster();
+        created.setName("prod");
+        created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
+        created.setTags(new HashMap<>(Map.of("team", "outside")));
+        when(eks.describeCluster("prod")).thenReturn(created);
+        String declared = "{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"Tags\": [{\"Key\": \"team\", \"Value\": \"a\"}]";
+        JsonNode before = props(declared + "}");
+        JsonNode after = props(declared + ", \"UpgradePolicy\": {\"SupportType\": \"STANDARD\"}}");
+        StackResource r = resource("AWS::EKS::Cluster", "Control");
+        r.setPhysicalId("prod");
+
+        provisioner.provision(r, after, update(before, after));
+
+        verify(eks).updateClusterConfig("prod",
+                new UpdateClusterConfigRequest(null, null, null, new UpgradePolicy("STANDARD"), null));
+        verify(eks, never()).tagResource(any(), any());
+        verify(eks, never()).untagResource(any(), any());
+    }
+
     // Catches: a cluster a stack creates recorded with no creator, as the stack's work runs after its request, so its
     // creator gets no access entry; CloudFormation acts for the caller of the stack operation.
     @Test

@@ -200,8 +200,12 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
         Ec2Tags.snapshotOwned(snapshot, owned, tags, current, r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, NOTHING, () -> undo(snapshot), () -> {
-            settings.run();
-            retag(arn, touched, tags, current, ctx.region());
+            if (!ctx.changesTagsAlone(r)) {
+                settings.run();
+            }
+            if (!ctx.leavesTags(r)) {
+                retag(arn, touched, tags, current, ctx.region());
+            }
         });
     }
 

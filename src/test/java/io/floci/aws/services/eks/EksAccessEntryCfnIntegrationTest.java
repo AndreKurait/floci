@@ -158,6 +158,28 @@ class EksAccessEntryCfnIntegrationTest {
         assertEquals(List.of(EDIT), policies());
     }
 
+    @Test
+    void anUpdateLeavesWhatTheTemplateDidNotChange() {
+        // Catches: whoever may change an entry's tags or policies giving back what was taken away outside the stack.
+        String identity = "\"Username\": \"dev\"";
+        CfnStackWaits.createStack(root, name, template(principal, identity, VIEW, "v1", ""), "CREATE_COMPLETE");
+        eks.updateAccessEntry(request -> request.clusterName(name).principalArn(principal).username("outside"));
+        eks.disassociateAccessPolicy(request -> request.clusterName(name).principalArn(principal).policyArn(VIEW));
+
+        allow(eksStatement("eks:TagResource") + "," + eksStatement("eks:UntagResource"));
+        CfnStackWaits.updateStack(caller, name, template(principal, identity, VIEW, "v2", ""), "UPDATE_COMPLETE");
+        assertEquals(Map.of("stage", "v2"), entry().tags());
+        assertEquals("outside", entry().username());
+        assertEquals(List.of(), policies());
+
+        eks.tagResource(request -> request.resourceArn(entry().accessEntryArn()).tags(Map.of("stage", "outside")));
+        allow(eksStatement("eks:AssociateAccessPolicy") + "," + eksStatement("eks:DisassociateAccessPolicy"));
+        CfnStackWaits.updateStack(caller, name, template(principal, identity, EDIT, "v2", ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(EDIT), policies());
+        assertEquals("outside", entry().username());
+        assertEquals(Map.of("stage", "outside"), entry().tags());
+    }
+
     private void assertRefused(String template, String action, String granted) {
         allow(granted);
         CfnStackWaits.createStack(caller, name, template, "ROLLBACK_COMPLETE");
