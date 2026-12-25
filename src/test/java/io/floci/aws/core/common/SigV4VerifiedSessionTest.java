@@ -199,6 +199,7 @@ class SigV4VerifiedSessionTest {
     })
     void aSessionsKeyInAHeaderThatCannotBeVerifiedIsRefusedWhenOnlySessionsAreVerified(String parameters)
             throws Exception {
+        when(config.auth().validateSignatures()).thenReturn(false);
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
         when(config.services().iam().lambdaIdentityVerificationEnabled()).thenReturn(true);
         when(iam.lambdaIdentitySession(KEY)).thenReturn(Optional.of(session));

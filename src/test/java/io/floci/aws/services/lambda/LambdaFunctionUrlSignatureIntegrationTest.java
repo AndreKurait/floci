@@ -75,7 +75,7 @@ class LambdaFunctionUrlSignatureIntegrationTest {
     }
 
     @Test
-    void aSignatureForAnotherServiceIsRefusedWhateverElseItsHeaderNames() throws Exception {
+    void aRequestWhoseHeaderIsNotWellFormedIsRefused() throws Exception {
         URI url = url("AWS_IAM", LATEST);
         Map<String, String> signed = AwsRequestSigner.signedAs("test", "test", "execute-api")
                 .headersFor("GET", url, Map.of(), new byte[0]);

@@ -98,7 +98,7 @@ class SigV4AuthorizationHeaderServiceTest {
             "Credential= %1$s, SignedHeaders=host, Signature=ab",
             "Credential=FIRST/20261113/us east-1/sqs/aws4_request, SignedHeaders=host, Signature=ab"
     })
-    void aHeaderWhoseTextReadsAsAnotherCredentialGivesNone(String parameters) {
+    void aHeaderThatIsNotWellFormedGivesNoCredential(String parameters) {
         assertIncomplete(ALGORITHM + " " + parameters.formatted(CREDENTIAL, CREDENTIAL.replace("FIRST/", "SECOND/")),
                 ALGORITHM);
     }

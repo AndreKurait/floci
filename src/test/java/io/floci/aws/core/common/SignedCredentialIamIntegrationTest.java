@@ -14,15 +14,15 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The caller IAM decides a request for is the one whose signature is verified: a header naming a second credential
- * is refused, outside S3 as in S3, with the policies of neither read.
+ * The signature check and IAM read the credential of a request the same way: a header that is not well formed is
+ * refused, outside S3 as in S3.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -39,22 +39,22 @@ class SignedCredentialIamIntegrationTest {
     URI endpoint;
 
     @Test
-    void aSecondCredentialIsNotTheCallerOfAnSqsRequest() throws Exception {
+    void anSqsRequestWhoseHeaderIsNotWellFormedIsRefused() throws Exception {
         try (SignedIamUsers.User allowed = SignedIamUsers.createUser(endpoint, "one-credential-", "list", POLICY);
              SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "one-credential-")) {
             assertEquals(200, listQueues(sqsHeaders(allowed)).statusCode());
             HttpResponse<String> own = listQueues(sqsHeaders(other));
-            assertEquals(403, own.statusCode(), own.body());
-            assertTrue(own.body().contains("AccessDenied"), own.body());
+            assertEquals(400, own.statusCode(), own.body());
+            assertTrue(own.body().contains("AccessDeniedException"), own.body());
 
-            HttpResponse<String> two = listQueues(alsoNaming(allowed, "sqs", sqsHeaders(other)));
-            assertEquals(400, two.statusCode(), two.body());
-            assertTrue(two.body().contains("IncompleteSignatureException"), two.body());
+            HttpResponse<String> malformed = listQueues(withAnotherParameter(allowed, "sqs", sqsHeaders(other)));
+            assertEquals(400, malformed.statusCode(), malformed.body());
+            assertTrue(malformed.body().contains("IncompleteSignatureException"), malformed.body());
         }
     }
 
     @Test
-    void aSecondCredentialIsNotTheCallerOfAnS3Request() throws Exception {
+    void anS3RequestWhoseHeaderIsNotWellFormedIsRefused() throws Exception {
         try (SignedIamUsers.User allowed = SignedIamUsers.createUser(endpoint, "one-credential-", "list", POLICY);
              SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "one-credential-")) {
             assertEquals(200, listBuckets(s3Headers(allowed)).statusCode());
@@ -62,9 +62,9 @@ class SignedCredentialIamIntegrationTest {
             assertEquals(403, own.statusCode(), own.body());
             assertTrue(own.body().contains("<Code>AccessDenied</Code>"), own.body());
 
-            HttpResponse<String> two = listBuckets(alsoNaming(allowed, "s3", s3Headers(other)));
-            assertEquals(400, two.statusCode(), two.body());
-            assertTrue(two.body().contains("<Code>AuthorizationHeaderMalformed</Code>"), two.body());
+            HttpResponse<String> malformed = listBuckets(withAnotherParameter(allowed, "s3", s3Headers(other)));
+            assertEquals(400, malformed.statusCode(), malformed.body());
+            assertTrue(malformed.body().contains("<Code>AuthorizationHeaderMalformed</Code>"), malformed.body());
         }
     }
 
@@ -77,15 +77,16 @@ class SignedCredentialIamIntegrationTest {
                 .headersFor("GET", endpoint, new byte[0]);
     }
 
-    /** {@code headers} with a parameter before the signed ones that names {@code user}'s credential. */
-    private static Map<String, String> alsoNaming(SignedIamUsers.User user, String service,
+    /** {@code headers} with one parameter more in the Authorization header, which SigV4 does not have. */
+    private static Map<String, String> withAnotherParameter(SignedIamUsers.User user, String service,
                                                   Map<String, String> headers) {
         String scheme = AccountResolver.SIGV4_SCHEME + " ";
         String authorization = headers.get("Authorization");
         assertTrue(authorization.startsWith(scheme), authorization);
-        Map<String, String> changed = new LinkedHashMap<>(headers);
+        Map<String, String> changed = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        changed.putAll(headers);
         changed.put("Authorization", scheme + "OtherCredential=" + user.accessKeyId() + "/"
-                + headers.get("X-Amz-Date").substring(0, 8) + "/us-east-1/" + service + "/aws4_request, "
+                + changed.get("X-Amz-Date").substring(0, 8) + "/us-east-1/" + service + "/aws4_request, "
                 + authorization.substring(scheme.length()));
         return changed;
     }
