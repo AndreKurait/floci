@@ -79,6 +79,8 @@ class VpcListenerAudienceTest {
 
         private final List<String> asked = new ArrayList<>();
         private final Set<String> admittedAt = new HashSet<>();
+        private final List<Optional<WorkloadGroups>> told = new ArrayList<>();
+        private boolean readsContainer;
         private boolean enforced;
         private RuntimeException failure;
 
@@ -89,8 +91,11 @@ class VpcListenerAudienceTest {
 
         @Override
         public Optional<String> refusal(VpcResource.Place place, VpcNetworkOwner peerVpc, InetAddress peer,
-                                        InetAddress addressInVpc) {
+                                        InetAddress addressInVpc, Supplier<Optional<WorkloadGroups>> container) {
             String resource = place.ingress().resource();
+            if (readsContainer) {
+                told.add(container.get());
+            }
             asked.add(resource + " of " + peer.getHostAddress() + " at "
                     + (addressInVpc == null ? "?" : addressInVpc.getHostAddress()) + " in " + peerVpc.vpcId());
             if (failure != null) {
@@ -743,6 +748,29 @@ class VpcListenerAudienceTest {
         audience(() -> behind(IN_X, "db")).admits(ip(WILDCARD), 443, ip(SHARED));
 
         assertEquals(List.of("db of 172.18.0.7 at 10.70.1.5 in vpc-x", "db of 172.18.0.7 at ? in vpc-x"), groups.asked);
+    }
+
+    // Catches: a job on its VPC's own network whose groups nothing else knows judged as one of none, or Docker read for
+    // a workload that is known, for each place it reaches the resource in, or for a client on this host.
+    @Test
+    void whatAWorkloadsContainerTellsOfItsSecurityGroupsIsReadOnceAndOnlyWhenAsked() {
+        registerVpcNetworks();
+        groups.enforced = true;
+        WorkloadGroups jobs = WorkloadGroups.of(X.accountId(), List.of("sg-job"));
+        running.add(container("job", Map.of("net-x", "10.70.1.5"), Map.of(FlociLabels.MANAGED, "true",
+                WorkloadVpcLabel.KEY, WorkloadVpcLabel.ofTold(config, new ContainerVpcSource.Told(X, jobs)))));
+        VpcListenerAudience audience = audience(() -> behind(IN_X, "db").and(behind(IN_X, "endpoint")));
+
+        assertFalse(audience.admits(ip(WILDCARD), 443, ip("10.70.1.5")));
+        assertEquals(0, containerReads.get());
+
+        groups.readsContainer = true;
+        assertFalse(audience.admits(ip(WILDCARD), 443, ip("10.70.1.5")));
+        assertEquals(List.of(Optional.of(jobs), Optional.of(jobs)), groups.told);
+        assertEquals(1, containerReads.get());
+
+        assertTrue(audience.admits(ip(WILDCARD), 443, ip("10.70.0.1")), "the network's gateway");
+        assertEquals(1, containerReads.get());
     }
 
     // Catches: a workload that comes by an endpoint judged by the groups of the resource behind it, or one of a VPC

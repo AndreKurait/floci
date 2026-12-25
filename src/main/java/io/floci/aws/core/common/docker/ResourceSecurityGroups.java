@@ -2,6 +2,7 @@ package io.floci.aws.core.common.docker;
 
 import java.net.InetAddress;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Whether the security groups of a resource in a VPC let a workload in, where Floci serves the resource itself and no
@@ -19,7 +20,7 @@ public interface ResourceSecurityGroups {
 
         @Override
         public Optional<String> refusal(VpcResource.Place place, VpcNetworkOwner peerVpc, InetAddress peer,
-                                        InetAddress addressInVpc) {
+                                        InetAddress addressInVpc, Supplier<Optional<WorkloadGroups>> container) {
             return Optional.empty();
         }
     };
@@ -33,7 +34,9 @@ public interface ResourceSecurityGroups {
      *
      * @param peerVpc      the VPC the workload is in
      * @param addressInVpc its address there, which may be another than {@code peer}; null when that is not known
+     * @param container    reads what the workload's container tells of its groups, for one nothing else knows; may
+     *                     wait for Docker
      */
     Optional<String> refusal(VpcResource.Place place, VpcNetworkOwner peerVpc, InetAddress peer,
-                             InetAddress addressInVpc);
+                             InetAddress addressInVpc, Supplier<Optional<WorkloadGroups>> container);
 }

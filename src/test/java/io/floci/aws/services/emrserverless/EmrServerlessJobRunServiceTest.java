@@ -8,6 +8,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.core.common.docker.WorkloadGroups;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.emrserverless.model.Application;
@@ -1687,12 +1688,14 @@ class EmrServerlessJobRunServiceTest {
         CreateApplicationRequest create = applicationRequest("placed", "emr-7.5.0", "SPARK");
         NetworkConfiguration network = new NetworkConfiguration();
         network.setSubnetIds(List.of("subnet-1", "subnet-2"));
+        network.setSecurityGroupIds(List.of("sg-1"));
         create.setNetworkConfiguration(network);
         String placed = service.startJobRun(applications.createApplication(create).getApplicationId(),
                 request(null, null)).getJobRunId();
         String inNone = service.startJobRun(applicationId, request(null, null)).getJobRunId();
 
-        assertEquals(Optional.of(new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "of subnet-1+subnet-2"))),
+        assertEquals(Optional.of(new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "of subnet-1+subnet-2"),
+                        WorkloadGroups.of(ACCOUNT_ID, List.of("sg-1")))),
                 service.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", placed, ACCOUNT_ID, REGION)));
         assertEquals(Optional.of(Told.NO_VPC),
                 service.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", inNone, ACCOUNT_ID, REGION)));

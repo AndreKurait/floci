@@ -12,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -212,9 +213,13 @@ final class VpcListenerAudience implements ConnectionAdmission {
         if (connection != null && letIn.contains(connection)) {
             return true;
         }
+        // Read once at most, however many places ask. A network's gateway is no container.
+        AtomicReference<Optional<WorkloadGroups>> read = new AtomicReference<>();
+        Supplier<Optional<WorkloadGroups>> container = () -> read.updateAndGet(groups -> groups != null ? groups
+                : gateway(peer.getHostAddress()) ? Optional.empty() : addresses.readGroups(peer, peerVpc));
         String why = null;
         for (VpcResource.Place place : reached) {
-            Optional<String> refusal = refusalByGroups(place, peerVpc, peer, inVpc);
+            Optional<String> refusal = refusalByGroups(place, peerVpc, peer, inVpc, container);
             if (refusal.isEmpty()) {
                 refusedByGroups.remove(peer);
                 if (connection != null) {
@@ -240,9 +245,9 @@ final class VpcListenerAudience implements ConnectionAdmission {
     }
 
     private Optional<String> refusalByGroups(VpcResource.Place place, VpcNetworkOwner peerVpc, InetAddress peer,
-                                             InetAddress inVpc) {
+                                             InetAddress inVpc, Supplier<Optional<WorkloadGroups>> container) {
         try {
-            return addresses.securityGroups().refusal(place, peerVpc, peer, inVpc);
+            return addresses.securityGroups().refusal(place, peerVpc, peer, inVpc, container);
         } catch (RuntimeException e) {
             return Optional.of("the security groups of " + place.ingress().resource() + " could not be read: "
                     + e.getMessage());

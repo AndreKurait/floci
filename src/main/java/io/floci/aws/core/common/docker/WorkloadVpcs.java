@@ -123,6 +123,22 @@ final class WorkloadVpcs {
         return holders(peer).stream().map(holder -> holder.containers().getFirst().id()).collect(Collectors.toSet());
     }
 
+    /**
+     * The security groups in {@code vpc} of the workload at {@code peer}, which is connected now, as its container's
+     * label or the service it is of tells them. Empty when nothing does, when what tells disagrees, and as
+     * {@link #read} is, whose reads this waits for.
+     */
+    Optional<WorkloadGroups> groupsAt(InetAddress peer, VpcNetworkOwner vpc) {
+        Set<Optional<WorkloadGroups>> said = new HashSet<>();
+        for (Running holder : holders(peer)) {
+            List<WorkloadGroups> own = holder.containers().stream().flatMap(container -> told(container).stream())
+                    .filter(told -> vpc.equals(told.vpc()) && told.groups() != null).map(Told::groups).distinct()
+                    .toList();
+            said.add(own.size() == 1 ? Optional.of(own.getFirst()) : Optional.empty());
+        }
+        return said.size() == 1 ? said.iterator().next() : Optional.empty();
+    }
+
     private List<Running> holders(InetAddress peer) {
         for (int attempt = 0; attempt < 2; attempt++) {
             if (!reads.fresh()) {
@@ -175,7 +191,7 @@ final class WorkloadVpcs {
                 && vpcs.stream().allMatch(VpcNetworkOwner::told));
     }
 
-    /** What the container's label tells of its VPC, or else each service that knows the container. */
+    /** What the container's label tells of its workload, or else each service that knows the container. */
     private List<Told> told(Labelled container) {
         Optional<Told> label = WorkloadVpcLabel.read(config, container.labels());
         if (label.isPresent()) {

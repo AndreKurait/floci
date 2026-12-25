@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.common.docker.VpcResource;
+import io.floci.aws.core.common.docker.WorkloadGroups;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.PrefixListId;
@@ -42,6 +43,8 @@ class ResourceIngressRulesTest {
     private final List<WorkloadSecurityGroups> workloads = new ArrayList<>();
     private final ResourceIngressRules rules = new ResourceIngressRules(ec2, workloads());
     private final SecurityGroup group = group("sg-db");
+    /** What the workload's container tells of its groups. */
+    private Optional<WorkloadGroups> started = Optional.empty();
 
     @SuppressWarnings("unchecked")
     private Instance<WorkloadSecurityGroups> workloads() {
@@ -111,6 +114,23 @@ class ResourceIngressRulesTest {
         assertTrue(admits(443, rule -> rule.setUserIdGroupPairs(List.of(pair("sg-app", null)))));
     }
 
+    // Catches: a job whose groups only its container tells refused though a rule names them, or one that EC2 knows
+    // judged by the groups its container was started with, which may have changed since.
+    @Test
+    void aWorkloadNothingElseKnowsHasTheGroupsItsContainerWasStartedWith() {
+        started = Optional.of(WorkloadGroups.of(OTHER, List.of("sg-job", "sg-shared")));
+
+        assertTrue(admits(443, rule -> rule.setUserIdGroupPairs(List.of(pair("sg-job", OTHER)))));
+        assertFalse(admits(443, rule -> rule.setUserIdGroupPairs(List.of(pair("sg-job", OWNER)))));
+        assertTrue(admits(443, rule -> rule.setIpRanges(List.of(new IpRange("10.0.1.5/32")))));
+        assertEquals(Optional.of("the security groups of db (sg-db) have no inbound rule for tcp port 443 that admits"
+                + " it, in sg-job, sg-shared"), refusal(List.of("sg-db"), null));
+
+        workloads.add((address, vpc) -> Optional.of(
+                new SecurityGroupPolicy.Peer("10.0.1.5", OWNER, "vpc-1", Set.of("sg-app"))));
+        assertFalse(admits(443, rule -> rule.setUserIdGroupPairs(List.of(pair("sg-job", OTHER)))));
+    }
+
     @Test
     void aResourceWithoutGroupsHasTheDefaultOneOfItsVpcAndAGroupThatIsGoneAdmitsNobody() {
         assertFalse(refusal(List.of(), IN_VPC).isEmpty(), "the VPC has no default group");
@@ -131,7 +151,7 @@ class ResourceIngressRulesTest {
 
     private Optional<String> refusal(List<String> groupIds, InetAddress addressInVpc) {
         return rules.refusal(new VpcResource.Place(VPC, List.of("subnet-1"),
-                new VpcResource.Ingress("db", OWNER, groupIds, 443)), VPC, PEER, addressInVpc);
+                new VpcResource.Ingress("db", OWNER, groupIds, 443)), VPC, PEER, addressInVpc, () -> started);
     }
 
     private static IpPermission rule(int port, Consumer<IpPermission> source) {

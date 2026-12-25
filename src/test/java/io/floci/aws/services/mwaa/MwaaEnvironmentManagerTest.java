@@ -414,8 +414,9 @@ class MwaaEnvironmentManagerTest {
     void theAirflowContainerSaysWhichVpcTheEnvironmentsSubnetsAreIn() {
         NetworkConfiguration network = new NetworkConfiguration();
         network.setSubnetIds(List.of("subnet-1", "subnet-2"));
+        network.setSecurityGroupIds(List.of("sg-1"));
 
-        assertEquals("000000000000/us-east-1/vpc-of-subnet-1+subnet-2", NamedSubnetVpcs.of(
+        assertEquals("000000000000/us-east-1/vpc-of-subnet-1+subnet-2/000000000000/sg-1", NamedSubnetVpcs.of(
                 startAirflowAndCaptureSpec(network)));
     }
 

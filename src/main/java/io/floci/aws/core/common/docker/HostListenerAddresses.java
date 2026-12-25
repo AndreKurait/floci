@@ -668,6 +668,14 @@ public class HostListenerAddresses implements ConnectionAdmission {
         return whileFewWait(() -> workloads.read(peer), Optional.empty());
     }
 
+    /**
+     * The security groups in {@code vpc} of the workload at {@code peer} ({@link WorkloadVpcs#groupsAt}); empty past
+     * {@link #MAX_WAITING_FOR_VPC} callers.
+     */
+    Optional<WorkloadGroups> readGroups(InetAddress peer, VpcNetworkOwner vpc) {
+        return whileFewWait(() -> workloads.groupsAt(peer, vpc), Optional.empty());
+    }
+
     /** The containers at {@code peer} ({@link WorkloadVpcs#containersAt}); none past {@link #MAX_WAITING_FOR_VPC} callers. */
     Set<String> containersAt(InetAddress peer) {
         return whileFewWait(() -> workloads.containersAt(peer), Set.of());

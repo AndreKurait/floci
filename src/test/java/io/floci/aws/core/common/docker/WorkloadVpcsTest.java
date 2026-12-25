@@ -309,6 +309,39 @@ class WorkloadVpcsTest {
         assertTrue(containerReads.get() <= 4, "reads: " + containerReads.get());
     }
 
+    @Test
+    void itsLabelOrTheServiceItIsOfTellsItsSecurityGroupsInItsVpc() {
+        WorkloadGroups groups = WorkloadGroups.of("222222222222", List.of("sg-1"));
+        running.add(container("job", Map.of("shared", PEER), Map.of(FlociLabels.MANAGED, "true",
+                WorkloadVpcLabel.KEY, WorkloadVpcLabel.ofTold(config, new Told(X, groups)))));
+        assertEquals(Optional.of(groups), workloads.groupsAt(ip(PEER), X));
+        assertEquals(Optional.empty(), workloads.groupsAt(ip(PEER), Y), "a VPC it is not in");
+
+        services.add((id, labels) -> Optional.of(new Told(Y, groups)));
+        running.set(0, container("spark", Map.of("net-y", PEER), madeByFloci()));
+        assertEquals(Optional.of(groups), workloads.groupsAt(ip(PEER), Y));
+
+        running.set(0, container("spark", Map.of("net-y", PEER), labelled(Y)));
+        assertEquals(Optional.empty(), workloads.groupsAt(ip(PEER), Y), "its label names none");
+        running.clear();
+        assertEquals(Optional.empty(), workloads.groupsAt(ip(PEER), Y), "no container is there");
+    }
+
+    // Catches: a workload given the groups of another one that has its address on another network.
+    @Test
+    void securityGroupsThatDisagreeAreNotKnown() {
+        for (Told other : List.of(new Told(X), new Told(X, WorkloadGroups.of("111111111111", List.of("sg-2"))))) {
+            running.clear();
+            running.add(container("one", Map.of("shared", PEER), Map.of(FlociLabels.MANAGED, "true",
+                    WorkloadVpcLabel.KEY, WorkloadVpcLabel.ofTold(config, new Told(X,
+                            WorkloadGroups.of("111111111111", List.of("sg-1")))))));
+            running.add(container("other", Map.of("elsewhere", PEER), Map.of(FlociLabels.MANAGED, "true",
+                    WorkloadVpcLabel.KEY, WorkloadVpcLabel.ofTold(config, other))));
+
+            assertEquals(Optional.empty(), workloads.groupsAt(ip(PEER), X), other.toString());
+        }
+    }
+
     private Workload read() {
         return workloads.read(ip(PEER)).orElseThrow();
     }

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ResourceSecurityGroups;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.common.docker.VpcResource;
+import io.floci.aws.core.common.docker.WorkloadGroups;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -15,12 +16,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Decides by the inbound rules of a resource's security groups, as EC2 has them at the time, which workloads in a VPC
  * reach a resource Floci serves itself, such as an OpenSearch domain. A workload is known by its own groups, its
- * account and its address in its VPC ({@link WorkloadSecurityGroups}). One whose groups Floci doesn't know is let in by
- * the rules that name its address alone, and one whose address in its VPC isn't known either by none.
+ * account and its address in its VPC ({@link WorkloadSecurityGroups}), or by the groups its container was started with
+ * ({@link WorkloadGroups}). One whose groups Floci doesn't know is let in by the rules that name its address alone, and
+ * one whose address in its VPC isn't known either by none.
  */
 @ApplicationScoped
 public class ResourceIngressRules implements ResourceSecurityGroups {
@@ -41,7 +44,7 @@ public class ResourceIngressRules implements ResourceSecurityGroups {
 
     @Override
     public Optional<String> refusal(VpcResource.Place place, VpcNetworkOwner peerVpc, InetAddress peer,
-                                    InetAddress addressInVpc) {
+                                    InetAddress addressInVpc, Supplier<Optional<WorkloadGroups>> container) {
         VpcResource.Ingress ingress = place.ingress();
         List<SecurityGroupPolicy.Peer> known = known(peer, peerVpc);
         if (known.isEmpty() && addressInVpc != null && !addressInVpc.equals(peer)) {
@@ -51,14 +54,16 @@ public class ResourceIngressRules implements ResourceSecurityGroups {
             return Optional.of("more than one workload in its VPC is known by its address, so the security groups of "
                     + ingress.resource() + " cannot decide on it");
         }
+        WorkloadGroups told = known.isEmpty() ? container.get().orElse(null) : null;
         SecurityGroupPolicy.Peer caller = known.isEmpty()
                 ? new SecurityGroupPolicy.Peer(addressInVpc == null ? null : addressInVpc.getHostAddress(),
-                        peerVpc.accountId(), peerVpc.vpcId(), Set.of())
+                        told == null ? peerVpc.accountId() : told.accountId(), peerVpc.vpcId(),
+                        told == null ? Set.of() : told.ids())
                 : known.getFirst();
         if (admits(ingress, place.vpc(), caller)) {
             return Optional.empty();
         }
-        String who = known.isEmpty() ? "a workload whose security groups Floci does not know"
+        String who = known.isEmpty() && told == null ? "a workload whose security groups Floci does not know"
                 : caller.groupIds().isEmpty() ? "in no security group"
                 : "in " + String.join(", ", caller.groupIds().stream().sorted().toList());
         return Optional.of(describe(ingress) + " no inbound rule for tcp port " + ingress.port() + " that admits it, "

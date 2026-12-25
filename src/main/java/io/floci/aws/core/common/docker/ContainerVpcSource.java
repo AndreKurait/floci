@@ -5,24 +5,37 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * A service that tells the VPC of a container it runs from the record of what the container is for: an instance's, or
- * that of the subnets a job's request named. A service that has them at hand where it makes the container says it with
- * a label instead ({@link ContainerBuilder.Builder#inVpc}).
+ * A service that tells the VPC and the security groups of a container it runs from the record of what the container is
+ * for: an instance's, or those a job's request named. A service that has them at hand where it makes the container says
+ * them with a label instead ({@link ContainerBuilder.Builder#inVpcOf}).
  */
 public interface ContainerVpcSource {
 
-    /** What a service tells of a container's workload: the VPC it is in, or null for none. */
-    record Told(VpcNetworkOwner vpc) {
+    /**
+     * What a service tells of a container's workload.
+     *
+     * @param vpc    the VPC it is in, or null for none
+     * @param groups its security groups there, or null when they are not known
+     */
+    record Told(VpcNetworkOwner vpc, WorkloadGroups groups) {
 
         public static final Told NO_VPC = new Told(null);
         /** It is in one that cannot be told. */
         public static final Told UNKNOWN = new Told(VpcNetworkOwner.UNKNOWN);
 
-        /** In the VPC {@code vpcId} or that of {@code subnetIds} as {@code vpcs} finds it; with neither, in none. */
+        public Told(VpcNetworkOwner vpc) {
+            this(vpc, null);
+        }
+
+        /**
+         * In the VPC {@code vpcId} or that of {@code subnetIds} as {@code vpcs} finds it; with neither, in none.
+         * There it has {@code accountId}'s security groups {@code securityGroupIds}, null or none for unknown ones.
+         */
         public static Told of(SubnetVpcs vpcs, String accountId, String region, String vpcId,
-                              Collection<String> subnetIds) {
+                              Collection<String> subnetIds, Collection<String> securityGroupIds) {
             boolean named = vpcId != null && !vpcId.isBlank() || subnetIds != null && !subnetIds.isEmpty();
-            return named ? new Told(vpcs.vpcOf(accountId, region, vpcId, subnetIds)) : NO_VPC;
+            return named ? new Told(vpcs.vpcOf(accountId, region, vpcId, subnetIds),
+                    WorkloadGroups.of(accountId, securityGroupIds)) : NO_VPC;
         }
     }
 

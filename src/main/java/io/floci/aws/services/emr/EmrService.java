@@ -24,6 +24,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerVpcSource;
 import io.floci.aws.core.common.docker.SubnetVpcs;
+import io.floci.aws.core.common.docker.WorkloadGroups;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -63,6 +64,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
@@ -5880,7 +5882,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * The VPC of a cluster's subnet, for the containers of its nodes, steps, sessions and commands: the default one for
-     * a cluster that names no subnet, as EMR launches it.
+     * a cluster that names no subnet, as EMR launches it. One container does the work of the primary and the core
+     * nodes, so it is in the groups of both, as far as the cluster names them.
      */
     @Override
     public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
@@ -5897,20 +5900,36 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     .findFirst().map(cluster -> {
                         String subnetId = ec2Attribute(cluster, "Ec2SubnetId");
                         return new Told(subnetVpcs.vpcOf(named.accountId(), named.region(), null,
-                                subnetId == null || subnetId.isBlank() ? List.of() : List.of(subnetId)));
+                                subnetId == null || subnetId.isBlank() ? List.of() : List.of(subnetId)),
+                                WorkloadGroups.of(named.accountId(), nodeSecurityGroups(cluster)));
                     }).orElse(Told.UNKNOWN);
         });
     }
 
-    // RunJobFlow stored them as an object; one an earlier Floci stored may lack the attribute.
-    private static String ec2Attribute(EmrCluster cluster, String name) {
-        if (cluster.getEc2Attributes() == null) {
-            return null;
+    /** The security groups a cluster's nodes were launched with; none of those EMR would have made for it. */
+    private static List<String> nodeSecurityGroups(EmrCluster cluster) {
+        JsonNode attributes = ec2Attributes(cluster);
+        List<String> groups = new ArrayList<>();
+        for (String member : List.of("EmrManagedMasterSecurityGroup", "EmrManagedSlaveSecurityGroup")) {
+            groups.add(JsonNodes.asText(attributes.path(member), null));
         }
+        for (String member : List.of("AdditionalMasterSecurityGroups", "AdditionalSlaveSecurityGroups")) {
+            attributes.path(member).forEach(group -> groups.add(JsonNodes.asText(group, null)));
+        }
+        return groups;
+    }
+
+    private static String ec2Attribute(EmrCluster cluster, String name) {
+        return JsonNodes.asText(ec2Attributes(cluster).path(name), null);
+    }
+
+    // RunJobFlow stored them as an object; one an earlier Floci stored may lack an attribute.
+    private static JsonNode ec2Attributes(EmrCluster cluster) {
         try {
-            return JsonNodes.asText(SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes()).path(name), null);
+            return cluster.getEc2Attributes() == null ? MissingNode.getInstance()
+                    : SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes());
         } catch (JacksonException ignored) {
-            return null;
+            return MissingNode.getInstance();
         }
     }
 

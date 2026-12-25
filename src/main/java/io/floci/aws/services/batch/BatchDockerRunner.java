@@ -214,7 +214,8 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                     .withJavaTrustStore()
                     .withLabels(jobLabels(job));
             if (subnet.told()) {
-                builder.inVpcOf(job.getAccountId(), job.getRegion(), null, subnet.ids());
+                builder.inVpcOf(job.getAccountId(), job.getRegion(), null, subnet.ids(),
+                        subnet.securityGroupIds());
             } else {
                 builder.inVpc(VpcNetworkOwner.UNKNOWN);
             }
