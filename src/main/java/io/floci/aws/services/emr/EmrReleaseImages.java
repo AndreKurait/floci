@@ -9,8 +9,10 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -231,7 +233,7 @@ public class EmrReleaseImages implements ReleaseImages {
             Map<String, String> labels = new LinkedHashMap<>();
             labels.put(ContainerStorageHelper.SERVICE_LABEL, SERVICE);
             labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
-            labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+            labels.putAll(FlociOwnership.labels(config));
             labels.put(KIND_LABEL, kind);
             // Downloaded and checked before any container is made, but those converting Oozie's packages, and read
             // again by a copy Docker makes retry; each goes once the image is made, or a later download has failed.
@@ -271,26 +273,26 @@ public class EmrReleaseImages implements ReleaseImages {
                 String source = docker.createContainerCmd(hiveId).withLabels(labels).exec().getId();
                 containers.add(source);
                 for (Copy copy : copies) {
-                    RetryingTarCopier.copyStreamed(docker, target, copy.into(), copy.from(),
+                    StreamedCopies.copyStreamed(docker, target, copy.into(), copy.from(),
                             out -> copy(docker.copyArchiveFromContainerCmd(source, copy.from()).exec(), out, copy));
                 }
                 if (pigArchive != null) {
-                    RetryingTarCopier.copyStreamed(docker, target, PigDistribution.FOLDER, PigDistribution.HOME,
+                    StreamedCopies.copyStreamed(docker, target, PigDistribution.FOLDER, PigDistribution.HOME,
                             out -> PigDistribution.write(pigArchive, out));
                     RetryingTarCopier.copyBytes(docker, target, PigDistribution.COMMAND_FOLDER, PigDistribution.NAME,
                             PigDistribution.COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
                 }
                 if (sqoopArchive != null) {
-                    RetryingTarCopier.copyStreamed(docker, target, SqoopDistribution.FOLDER, SqoopDistribution.HOME,
+                    StreamedCopies.copyStreamed(docker, target, SqoopDistribution.FOLDER, SqoopDistribution.HOME,
                             out -> SqoopDistribution.write(sqoopArchive, out));
                     RetryingTarCopier.copyBytes(docker, target, SqoopDistribution.COMMAND_FOLDER,
                             SqoopDistribution.NAME, SqoopDistribution.COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
                 }
                 if (hbaseArchive != null) {
-                    RetryingTarCopier.copyStreamed(docker, target, HbaseDistribution.HBASE.folder(),
+                    StreamedCopies.copyStreamed(docker, target, HbaseDistribution.HBASE.folder(),
                             HbaseDistribution.HBASE.home(),
                             out -> HbaseDistribution.writeHbase(hbaseArchive, out, hbaseOnReleaseHadoop));
-                    RetryingTarCopier.copyStreamed(docker, target, HbaseDistribution.ZOOKEEPER.folder(),
+                    StreamedCopies.copyStreamed(docker, target, HbaseDistribution.ZOOKEEPER.folder(),
                             HbaseDistribution.ZOOKEEPER.home(),
                             out -> HbaseDistribution.writeZookeeper(zookeeperArchive, out));
                     RetryingTarCopier.copyBytes(docker, target, EmrHbase.COMMAND_FOLDER, EmrHbase.COMMAND_NAME,
@@ -299,30 +301,30 @@ public class EmrReleaseImages implements ReleaseImages {
                 if (phoenixArchive != null) {
                     // The Query Server's after Phoenix's, into the same folder, so of the launchers both have, the
                     // Query Server's daemon.py is the one its queryserver.py runs with.
-                    RetryingTarCopier.copyStreamed(docker, target, PhoenixDistribution.PHOENIX.folder(),
+                    StreamedCopies.copyStreamed(docker, target, PhoenixDistribution.PHOENIX.folder(),
                             PhoenixDistribution.PHOENIX.home(),
                             out -> PhoenixDistribution.writePhoenix(phoenixArchive, out));
-                    RetryingTarCopier.copyStreamed(docker, target, PhoenixDistribution.QUERY_SERVER.folder(),
+                    StreamedCopies.copyStreamed(docker, target, PhoenixDistribution.QUERY_SERVER.folder(),
                             PhoenixDistribution.QUERY_SERVER.home(),
                             out -> PhoenixDistribution.writeQueryServer(queryServerArchive, out));
                     RetryingTarCopier.copyBytes(docker, target, EmrPhoenix.COMMAND_FOLDER, EmrPhoenix.COMMAND_NAME,
                             EmrPhoenix.QUERY_SERVER_COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
                 }
                 if (livyArchive != null) {
-                    RetryingTarCopier.copyStreamed(docker, target, LivyDistribution.LIVY.folder(),
+                    StreamedCopies.copyStreamed(docker, target, LivyDistribution.LIVY.folder(),
                             LivyDistribution.LIVY.home(), out -> LivyDistribution.write(livyArchive, out));
                     RetryingTarCopier.copyBytes(docker, target, EmrLivy.COMMAND_FOLDER, EmrLivy.COMMAND_NAME,
                             EmrLivy.SERVER_COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
                 }
                 if (zeppelinArchive != null) {
-                    RetryingTarCopier.copyStreamed(docker, target, ZeppelinDistribution.ZEPPELIN.folder(),
+                    StreamedCopies.copyStreamed(docker, target, ZeppelinDistribution.ZEPPELIN.folder(),
                             ZeppelinDistribution.ZEPPELIN.home(),
                             out -> ZeppelinDistribution.write(zeppelinArchive, out));
                     RetryingTarCopier.copyBytes(docker, target, EmrZeppelin.COMMAND_FOLDER, EmrZeppelin.COMMAND_NAME,
                             EmrZeppelin.SERVER_COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
                 }
                 if (oozieServerArchive != null) {
-                    RetryingTarCopier.copyStreamed(docker, target, "/", EmrOozie.HOME,
+                    StreamedCopies.copyStreamed(docker, target, "/", EmrOozie.HOME,
                             out -> OozieDistribution.write(oozieClientArchive, oozieServerArchive, out));
                     RetryingTarCopier.copyBytes(docker, target, EmrOozie.COMMAND_FOLDER, EmrOozie.COMMAND_NAME,
                             EmrOozie.SERVER_COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
@@ -330,7 +332,7 @@ public class EmrReleaseImages implements ReleaseImages {
                 if (engineId != null) {
                     String cliSource = docker.createContainerCmd(engineId).withLabels(labels).exec().getId();
                     containers.add(cliSource);
-                    RetryingTarCopier.copyStreamed(docker, target, cli.into(), cli.from(),
+                    StreamedCopies.copyStreamed(docker, target, cli.into(), cli.from(),
                             out -> copy(docker.copyArchiveFromContainerCmd(cliSource, cli.from()).exec(), out,
                                     cli));
                     RetryingTarCopier.copyBytes(docker, target, EmrQueryEngine.COMMAND_FOLDER,
@@ -340,7 +342,7 @@ public class EmrReleaseImages implements ReleaseImages {
                     String flinkSource = docker.createContainerCmd(flinkId).withLabels(labels).exec().getId();
                     containers.add(flinkSource);
                     for (Copy copy : EmrFlink.COPIES) {
-                        RetryingTarCopier.copyStreamed(docker, target, copy.into(), copy.from(),
+                        StreamedCopies.copyStreamed(docker, target, copy.into(), copy.from(),
                                 out -> copy(docker.copyArchiveFromContainerCmd(flinkSource, copy.from()).exec(), out,
                                         copy));
                     }
@@ -352,7 +354,7 @@ public class EmrReleaseImages implements ReleaseImages {
             } finally {
                 for (String container : containers) {
                     try {
-                        docker.removeContainerCmd(container).withForce(true).exec();
+                        ContainerLifecycleManager.removeWithVolumes(docker, container);
                     } catch (RuntimeException e) {
                         LOG.warnv("Could not remove container {0}, left from making {1}:{2}: {3}", container,
                                 repository, tag, e.getMessage());

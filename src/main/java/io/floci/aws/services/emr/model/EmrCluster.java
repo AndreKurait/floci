@@ -55,6 +55,8 @@ public class EmrCluster {
     // The Amazon Linux release asked for, else the release's latest; null when neither is known.
     private String osReleaseLabel;
     private String logEncryptionKmsKeyId;
+    // RunJobFlow's AdditionalInfo as given: a JSON string for selecting additional features, which no API returns.
+    private String additionalInfo;
     private String repoUpgradeOnBoot;
     // The realm of the cluster's KerberosAttributes, and nothing else of them: their passwords are never kept.
     private String kerberosRealm;
@@ -220,6 +222,9 @@ public class EmrCluster {
     public void setLogEncryptionKmsKeyId(String logEncryptionKmsKeyId) {
         this.logEncryptionKmsKeyId = logEncryptionKmsKeyId;
     }
+
+    public String getAdditionalInfo() { return additionalInfo; }
+    public void setAdditionalInfo(String additionalInfo) { this.additionalInfo = additionalInfo; }
 
     public String getRepoUpgradeOnBoot() { return repoUpgradeOnBoot; }
     public void setRepoUpgradeOnBoot(String repoUpgradeOnBoot) { this.repoUpgradeOnBoot = repoUpgradeOnBoot; }

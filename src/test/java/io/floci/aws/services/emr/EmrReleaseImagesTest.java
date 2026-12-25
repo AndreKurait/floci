@@ -24,6 +24,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.core.docker.RetryingTarCopier;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -83,7 +84,7 @@ class EmrReleaseImagesTest {
     private static final String SPARK = "public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest";
     private static final String HIVE = "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest";
 
-    private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+    private final EmulatorConfig config = StateDirectories.config();
     private final DockerClient docker = mock(DockerClient.class);
     private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
     private final ContainerBuilder containerBuilder = mock(ContainerBuilder.class);

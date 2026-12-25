@@ -2,6 +2,7 @@ package io.floci.aws.services.emr;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -118,7 +119,7 @@ public class OozieDistribution {
             lifecycleManager.runHelper(lifecycleManager.getDockerClient().createContainerCmd(imageId)
                             .withLabels(labels).withUser("0").withEntrypoint("/bin/bash", "-c").withCmd(CONVERT),
                     "Converting " + rpm.getFileName(), CONVERT_TIMEOUT,
-                    helper -> RetryingTarCopier.copyFile(lifecycleManager.getDockerClient(), helper, "/tmp",
+                    helper -> StreamedCopies.copyFile(lifecycleManager.getDockerClient(), helper, "/tmp",
                             PACKAGE.substring("/tmp/".length()), rpm, 0644),
                     helper -> copyOut(lifecycleManager, helper, archive));
             return archive;
