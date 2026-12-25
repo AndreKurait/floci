@@ -88,6 +88,8 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 
 `UpdateAccessEntry` resets an omitted username to the principal's generated username and omitted Kubernetes groups to an empty list. Send both members to retain a previously configured value while changing the other. Entry identity, tags and access policies are retained.
 
+`CreateCluster` without a `roleArn` is refused with `InvalidParameterException`, `The roleArn parameter is required`.
+
 ## Access-entry management
 
 `ListAccessPolicies` serves `GET /access-policies` without requiring a cluster or access entry.

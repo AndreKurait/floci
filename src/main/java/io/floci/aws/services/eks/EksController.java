@@ -135,6 +135,9 @@ public class EksController {
             } catch (JacksonException e) {
                 throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
             }
+            if (request.getRoleArn() == null || request.getRoleArn().isEmpty()) {
+                throw new AwsException("InvalidParameterException", "The roleArn parameter is required", 400);
+            }
         }
         Cluster cluster = eksService.createCluster(request, body, Caller.signer(authorization));
         return Response.ok(Map.of("cluster", toClusterResponse(cluster))).build();

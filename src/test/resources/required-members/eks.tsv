@@ -1,0 +1,1 @@
+POST /clusters	{"name":"required-members","resourcesVpcConfig":{"subnetIds":["subnet-1"]}}	roleArn	InvalidParameterException	The roleArn parameter is required

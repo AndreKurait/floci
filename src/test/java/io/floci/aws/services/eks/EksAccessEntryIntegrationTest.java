@@ -234,7 +234,8 @@ class EksAccessEntryIntegrationTest {
                     .get("/clusters/" + name + "/access-entries").then().statusCode(400)
                     .body("__type", equalTo("InvalidRequestException"));
             eks(account, REGION)
-                    .body(Map.of("name", name + "-invalid", "accessConfig", Map.of("authenticationMode", "invalid")))
+                    .body(Map.of("name", name + "-invalid", "roleArn", "arn:aws:iam::" + account + ":role/cluster",
+                            "accessConfig", Map.of("authenticationMode", "invalid")))
                     .post("/clusters").then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
         } finally {
             eks(account, REGION).delete("/clusters/" + name)
