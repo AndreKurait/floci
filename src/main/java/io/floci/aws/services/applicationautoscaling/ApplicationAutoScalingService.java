@@ -1124,6 +1124,13 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 .toList();
     }
 
+    /** Names a policy's alarm. CloudWatch takes 255 characters and a resource can have more, so the resource is cut. */
+    static String alarmName(ScalingPolicy policy, String suffix) {
+        String start = "TargetTracking-" + policy.getResourceId();
+        String end = "-" + suffix + "-" + UUID.randomUUID();
+        return start.substring(0, Math.min(start.length(), 255 - end.length())) + end;
+    }
+
     /**
      * Creates the pair of CloudWatch alarms that AWS provisions on behalf of a target
      * tracking policy. The alarms are real: they show up in DescribeAlarms exactly as they
@@ -1132,8 +1139,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     private List<Alarm> createTargetTrackingAlarms(ScalingPolicy policy, String region) {
         List<Alarm> alarms = new ArrayList<>();
         for (String suffix : List.of("AlarmHigh", "AlarmLow")) {
-            String alarmName = "TargetTracking-" + policy.getResourceId() + "-" + suffix + "-"
-                    + UUID.randomUUID();
+            String alarmName = alarmName(policy, suffix);
             MetricAlarm alarm = new MetricAlarm();
             alarm.setActionsEnabled(true);
             alarm.setAlarmName(alarmName);
