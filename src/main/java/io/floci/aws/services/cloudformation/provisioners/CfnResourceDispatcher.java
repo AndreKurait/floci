@@ -5,7 +5,10 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ChosenResourceId;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
+import io.floci.aws.services.cloudformation.CfnHandlerPermissions;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnRequestRefusedException;
@@ -21,6 +24,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -504,6 +508,31 @@ public class CfnResourceDispatcher {
     }
 
     /**
+     * Refuses a reserved key among the {@code Tags} a Cloud Control create gives its resource, as the service's create
+     * request refuses it. Only the keys the desired state gives are read. A resource of a stack is not checked here:
+     * CloudFormation refuses those itself, at the resource, with its own reason.
+     */
+    private static void requireNoReservedDesiredTags(String resourceType, JsonNode properties,
+                                                     CloudFormationTemplateEngine engine) {
+        String pointer = CfnHandlerRequests.tagPointer(resourceType);
+        if (properties == null || pointer == null || pointer.indexOf('/', 1) > 0) {
+            return;
+        }
+        List<String> keys = new ArrayList<>(ProvisionContext.resolveTags(properties, pointer.substring(1), engine)
+                .keySet());
+        if (keys.isEmpty()) {
+            return;
+        }
+        List<String> actions = CfnHandlerPermissions.of(resourceType, CfnHandlerPermissions.Handler.CREATE)
+                .orElse(List.of());
+        String operation = actions.stream().filter(action -> action.contains(":Create")).findFirst()
+                .orElseGet(() -> actions.isEmpty() ? null : actions.get(0));
+        if (operation != null) {
+            ReservedTagKeys.requireNone(operation, keys, List.of(), false);
+        }
+    }
+
+    /**
      * The {@code Arn} attribute of the stub for {@code logicalId} in a stack of {@code region}, in that
      * Region's partition: {@code arn:<partition>:stub:::<LogicalId>}.
      */
@@ -616,6 +645,7 @@ public class CfnResourceDispatcher {
         CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(accountId, region,
                 STANDALONE_STACK, objectMapper,
                 value -> dynamicReferences.resolveDynamicReferences(value, region, false));
+        requireNoReservedDesiredTags(resourceType, properties, engine);
         StackResource resource = provision(STANDALONE_RESOURCE, resourceType, properties, engine, region, accountId,
                 STANDALONE_STACK, null, Map.of(), event -> {}, null, null, null, null, false);
         // No stack wraps a Cloud Control create, so it commits here; its attributes are kept for the

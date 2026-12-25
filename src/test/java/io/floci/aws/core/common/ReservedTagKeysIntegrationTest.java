@@ -25,6 +25,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -88,6 +89,30 @@ class ReservedTagKeysIntegrationTest {
         query("cloudformation", "Action=UpdateStack&StackName=" + stack + "&" + template
                 + "&Tags.member.1.Key=AWS:x&Tags.member.1.Value=v")
                 .then().statusCode(400).body(containsString("<Code>ValidationError</Code>"));
+    }
+
+    @Test
+    void aCloudControlCreateWithAReservedTagKeyFailsWithTheServicesAnswer() throws Exception {
+        String desired = MAPPER.createObjectNode().put("QueueName", unique("rk-cc"))
+                .set("Tags", MAPPER.createArrayNode().add(MAPPER.createObjectNode()
+                        .put("Key", "aws:x").put("Value", "v")))
+                .toString();
+        String body = MAPPER.createObjectNode().put("TypeName", "AWS::SQS::Queue").put("DesiredState", desired)
+                .toString();
+        String token = cloudControl("CloudApiService.CreateResource", body)
+                .then().statusCode(200).extract().path("ProgressEvent.RequestToken");
+
+        Response progress = null;
+        for (int i = 0; i < 60; i++) {
+            progress = cloudControl("CloudApiService.GetResourceRequestStatus", "{\"RequestToken\":\"" + token + "\"}");
+            if (!"IN_PROGRESS".equals(progress.path("ProgressEvent.OperationStatus"))) {
+                break;
+            }
+            Thread.sleep(500);
+        }
+        assertEquals("FAILED", progress.path("ProgressEvent.OperationStatus"), progress.asString());
+        assertTrue(progress.path("ProgressEvent.StatusMessage").toString()
+                .contains("Caller is an end user and not allowed to mutate system tags"), progress.asString());
     }
 
     // ── JSON protocols ──────────────────────────────────────────────────────
@@ -254,6 +279,11 @@ class ReservedTagKeysIntegrationTest {
                 """.formatted(unique("rk-emr")));
         assertEquals("FAILED", refused.jsonPath().getString("status"));
         assertEquals("Elasticmapreduce.ValidationException", refused.jsonPath().getString("error"));
+    }
+
+    private static Response cloudControl(String target, String body) {
+        return signed("cloudcontrol").header("X-Amz-Target", target)
+                .contentType("application/x-amz-json-1.0").body(body).post("/");
     }
 
     private static String tagging(String... keysAndValues) {
