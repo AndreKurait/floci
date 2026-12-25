@@ -2237,21 +2237,26 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
-    void failedDbInstanceRoleUpdateUndoesItsOwnChanges() {
+    void theRolesOfAFailedDbInstanceUpdateAreLeftToTheStacksRollback() {
         // The update removes the declared s3Import role, adds a Lambda role, then the next add is
         // refused: the Lambda role comes off again and the s3Import role goes back on.
         String old = "arn:aws:iam::000000000000:role/old";
         String lambda = "arn:aws:iam::000000000000:role/lambda";
-        String refused = "arn:aws:iam::000000000000:role/refused";
-        DbInstance before = stubInstanceOnFile("mydb");
-        when(before.getAssociatedRoles()).thenReturn(List.of(new DbRoleAssociation(old, "s3Import")));
-        DbInstance withoutOld = dbInstance("mydb");
-        DbInstance withLambda = dbInstance("mydb");
-        when(withLambda.getAssociatedRoles()).thenReturn(List.of(new DbRoleAssociation(lambda, "Lambda")));
-        when(rdsService.removeRoleFromDbInstance("us-east-1", "mydb", old, "s3Import")).thenReturn(withoutOld);
-        when(rdsService.addRoleToDbInstance("us-east-1", "mydb", lambda, "Lambda")).thenReturn(withLambda);
-        when(rdsService.addRoleToDbInstance("us-east-1", "mydb", refused, "s3Export"))
-                .thenThrow(new AwsException("InvalidDBInstanceState", "not available", 400));
+        DbInstance onFile = instanceOnFile();
+        onFile.setAssociatedRoles(List.of(new DbRoleAssociation(old, "s3Import")));
+        when(rdsService.removeRoleFromDbInstance(eq("us-east-1"), eq("mydb"), any(), any())).thenAnswer(call -> {
+            onFile.setAssociatedRoles(onFile.getAssociatedRoles().stream()
+                    .filter(role -> !role.getRoleArn().equals(call.getArgument(2))).toList());
+            return onFile;
+        });
+        when(rdsService.addRoleToDbInstance(eq("us-east-1"), eq("mydb"), any(), any())).thenAnswer(call -> {
+            if ("s3Export".equals(call.getArgument(3))) {
+                throw new AwsException("InvalidDBInstanceState", "not available", 400);
+            }
+            onFile.setAssociatedRoles(Stream.concat(onFile.getAssociatedRoles().stream(),
+                    Stream.of(new DbRoleAssociation(call.getArgument(2), call.getArgument(3)))).toList());
+            return onFile;
+        });
 
         StackResource r = provisionExisting("Db", "AWS::RDS::DBInstance", """
                 {"DBInstanceIdentifier":"mydb","Engine":"postgres","MasterUsername":"admin",
@@ -2262,13 +2267,71 @@ class RdsCfnProvisionerTest {
                 "__FlociAssociatedRoles", "[{\"RoleArn\":\"" + old + "\",\"FeatureName\":\"s3Import\"}]"));
 
         assertEquals("CREATE_FAILED", r.getStatus());
-        InOrder undo = inOrder(rdsService);
-        undo.verify(rdsService).removeRoleFromDbInstance("us-east-1", "mydb", lambda, "Lambda");
-        undo.verify(rdsService).addRoleToDbInstance("us-east-1", "mydb", old, "s3Import");
+        assertEquals(List.of(lambda), onFile.getAssociatedRoles().stream().map(DbRoleAssociation::getRoleArn).toList());
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals(List.of(old), onFile.getAssociatedRoles().stream().map(DbRoleAssociation::getRoleArn).toList());
         verify(rdsService, never()).deleteDbInstance(any(), any());
-        // The groups change last, so the engine, which restores this resource without calling
-        // rollbackUpdate, is right that the instance still has the groups it had.
         verify(rdsService, never()).setDbInstanceVpcSecurityGroups(any(), any(), any());
+    }
+
+    @Test
+    void theSettingsOfAFailedDbInstanceUpdateAreLeftToTheStacksRollback() {
+        DbInstance onFile = instanceOnFile();
+        StackResource r = failAfterTheModify(onFile, """
+                {"DBInstanceIdentifier":"mydb","Engine":"postgres","MasterUserPassword":"current-Pw-2",
+                 "EnableIAMDatabaseAuthentication":true,"VPCSecurityGroups":["sg-new"],"PromotionTier":3}
+                """);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals("current-Pw-2", onFile.getMasterPassword());
+        assertTrue(onFile.isIamDatabaseAuthenticationEnabled());
+        assertSavedWithoutPasswords(r);
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("previous-Pw-1", onFile.getMasterPassword());
+        assertFalse(onFile.isIamDatabaseAuthenticationEnabled());
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    @Test
+    void aFailedDbInstanceUpdateThatChangedNothingLeavesNothingToUndo() {
+        DbInstance onFile = instanceOnFile();
+        onFile.setIamDatabaseAuthenticationEnabled(true);
+        StackResource r = failAfterTheModify(onFile, """
+                {"DBInstanceIdentifier":"mydb","Engine":"postgres","MasterUserPassword":"previous-Pw-1",
+                 "EnableIAMDatabaseAuthentication":true,"PromotionTier":3}
+                """);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    /** A DB instance {@code mydb} on file that a modify gives another master password and IAM authentication. */
+    private DbInstance instanceOnFile() {
+        DbInstance onFile = new DbInstance();
+        onFile.setDbInstanceIdentifier("mydb");
+        onFile.setMasterPassword("previous-Pw-1");
+        when(rdsService.getDbInstance("mydb", "us-east-1")).thenReturn(onFile);
+        when(rdsService.modifyDbInstance(eq("mydb"), any(), any(), any(), any(), any(), any(), any(),
+                any(DbInstanceSettings.class), any(), any(), any(), any())).thenAnswer(call -> {
+                    if (call.getArgument(1) != null) {
+                        onFile.setMasterPassword(call.getArgument(1));
+                    }
+                    if (call.getArgument(2) != null) {
+                        onFile.setIamDatabaseAuthenticationEnabled(call.getArgument(2));
+                    }
+                    return onFile;
+                });
+        return onFile;
+    }
+
+    /** An update to {@code json} whose second write, that of the promotion tier, is refused. */
+    private StackResource failAfterTheModify(DbInstance onFile, String json) {
+        when(rdsService.setInstancePromotionTier("us-east-1", "mydb", 3))
+                .thenThrow(new AwsException("InvalidDBInstanceState", "not available", 400));
+        return provisionExisting("Db", "AWS::RDS::DBInstance", json, "us-east-1", onFile.getDbInstanceIdentifier(),
+                Map.of("DBInstanceIdentifier", "mydb"));
     }
 
     @Test
@@ -4383,13 +4446,13 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
-    void aRollbackOfAnUpdateThatAlsoChangedOtherSettingsPutsTheGroupsBackButIsNotComplete() {
-        // The instance reports IAM authentication off when the update starts and on once modified.
+    void aRollbackOfAnUpdateThatAlsoChangedTheEngineVersionPutsTheGroupsBackButIsNotComplete() {
+        // The instance reports the old version when the update starts and the new one once modified.
         StackResource r = updateFromFirstGroup("""
-                {"Engine":"postgres","VPCSecurityGroups":["sg-second"],"EnableIAMDatabaseAuthentication":true}
-                """, created -> when(created.onFile().isIamDatabaseAuthenticationEnabled()).thenReturn(false, true));
+                {"Engine":"postgres","VPCSecurityGroups":["sg-second"],"EngineVersion":"16.4"}
+                """, created -> when(created.onFile().getEngineVersion()).thenReturn("16.3", "16.4"));
 
-        assertFalse(provisioner.rollbackUpdate(r), "IAM authentication has no rollback here");
+        assertFalse(provisioner.rollbackUpdate(r), "the engine version has no rollback here");
         verify(rdsService).setDbInstanceVpcSecurityGroups("us-east-1", r.getPhysicalId(), List.of("sg-first"));
     }
 
@@ -4871,7 +4934,9 @@ class RdsCfnProvisionerTest {
         StackResource r = updateInstance(created, groupsAndProd);
 
         assertEquals("CREATE_FAILED", r.getStatus());
-        assertEquals(List.of("replaceTags", "replaceTags"), tagWrites());
+        assertEquals(List.of("replaceTags"), tagWrites());
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        assertTrue(provisioner.rollbackUpdate(r));
         assertEquals(Map.of("env", "hand", "team", "a", "outside", "x"), stored);
     }
 

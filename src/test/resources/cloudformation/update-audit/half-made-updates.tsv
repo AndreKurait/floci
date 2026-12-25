@@ -26,7 +26,9 @@ AWS::IoT::ThingGroup	iot-thing-groups.version	counts the update and its undo
 AWS::Lightsail::Instance	lightsail-resources.path	a detached disk keeps the path it was attached at
 AWS::Logs::Destination	kinesis-streams	the message that tries a destination out stays in its stream
 AWS::RAM::ResourceShare	ram-resource-share-invitations	the invitation of a principal outlives its place in the share
-AWS::RDS::DBInstance	rds-instances	gap: settings and tags stay
+AWS::RDS::DBInstance	rds-instances.allocatedStorage	storage does not become smaller
+AWS::RDS::DBInstance	rds-instances.engineVersion	an engine version does not go back
+AWS::RDS::DBInstance	status	an engine version does not go back, which fails the rollback
 AWS::SNS::TopicPolicy	sns-topics.Attributes.Policy	the topic's default policy, written out
 AWS::SSO::PermissionSet	ssoadmin-resource-tag-overrides	the same tags, kept apart from those of the create
 AWS::SecretsManager::Secret	secretsmanager-secrets	the version the update made stays, and each version keeps the key it had before

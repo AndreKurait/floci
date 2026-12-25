@@ -2348,9 +2348,11 @@ create-only.
   standalone instance is put on its VPC's default security group, as AWS's handler does; a cluster
   member, or an instance whose VPC has no default group, keeps its groups. While the template never
   declares groups, groups set outside the stack are kept.
-- A failed update puts the groups back. The rollback is complete when the update changed nothing
-  else, or only the instance class and settings that are put back with them; a change to the
-  password, IAM authentication, engine version, subnet group or roles is still reported as not rolled back.
+- A failed update puts the groups back, with the instance class, settings, master password, IAM authentication,
+  tags, `AssociatedRoles` and backup replication, also when it was the instance's own update that failed after a part of
+  it. A change to the engine version or subnet group, or the promotion of a read replica, is still reported as not
+  rolled back. So is a password that a restart of Floci since the update leaves unknown, unless the previous template
+  gave it as a dynamic reference.
 - A failed update of a kept `AWS::RDS::DBCluster` puts back what the update changed in place, as AWS
   sends the previous template's declared values on rollback: the master password, IAM authentication,
   backup and maintenance windows and `DeletionProtection` when that template declared them,

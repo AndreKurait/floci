@@ -514,6 +514,8 @@ class RdsInstanceSettingsCfnProvisionerTest {
                 "{" + WEST + "}", created.getAttributes());
 
         assertEquals("CREATE_FAILED", refused.getStatus());
+        assertTrue(provisioner.retainsFailedUpdateState(refused));
+        assertTrue(provisioner.rollbackUpdate(refused));
         assertEquals("{us-west-2=5 null}", replicas());
     }
 

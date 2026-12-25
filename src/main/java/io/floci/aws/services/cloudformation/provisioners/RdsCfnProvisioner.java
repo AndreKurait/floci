@@ -228,15 +228,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * What an update that kept a DB instance or cluster needs for {@link #rollbackUpdate}: the region
-     * and whether it changed anything else, which has no rollback here. An instance's record holds the
-     * VPC security groups it had when the update changed them; a cluster's holds all it can change
+     * and whether it changed anything else, which has no rollback here. An instance's record holds
+     * what the update changed ({@link #recordInPlaceUpdate}); a cluster's holds all it can change
      * (see {@link DbClusterInPlaceState}).
-     * A cluster's record holds no password: it names the one {@link #HELD_PASSWORDS} holds for the
-     * update, and the secret reference the previous template gave it by, if any.
+     * Neither holds a password: it names the one {@link #HELD_PASSWORDS} holds for the update, and
+     * the secret reference the previous template gave it by, if any.
      */
     static final String DB_INSTANCE_PRIOR_IN_PLACE_ATTR = "__FlociDbInstancePriorInPlaceUpdate";
     /**
-     * The previous master password of each in-place cluster update in flight, under the id its record
+     * The previous master password of each in-place update in flight, under the id its record
      * names: in memory, for the update alone, and dropped with the record at its commit or rollback.
      * The record is saved with the stack, so it never holds the password itself.
      */
@@ -499,6 +499,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return "AWS::RDS::DBInstance".equals(resource.getResourceType())
+                && resource.getAttributes().containsKey(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         clearPriorRecords(resource);
         ReplacementCleanup.clear(resource);
@@ -509,13 +515,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * or instance again and the replacement is deleted. The createOnly and roles records follow it
      * back, since {@link ReplacementCleanup} leaves {@code __Floci} attributes alone, even when the
      * replacement's delete fails, as the resource names the displaced one from then on. Without a
-     * record the update was in place: a cluster's settings are put back from its snapshot, and an
-     * instance's VPC security groups, and the rollback counts as done when the update changed nothing
-     * else. A record carrying the {@code cluster} flag puts back a DB cluster's settings and its roles;
-     * a role that cannot be put back fails the rollback and keeps the record, so a retry tries again.
-     * The tags an in-place update changed are put back first, whichever type it kept. Any other
-     * in-place change to an instance needs a snapshot this provisioner does not keep, so the engine
-     * keeps reporting it as not rolled back.
+     * record the update was in place: the settings, roles and VPC security groups of a cluster or an
+     * instance are put back from its snapshot. A role that cannot be put back fails the rollback and
+     * keeps the record, so a retry tries again. The tags an in-place update changed are put back
+     * first, whichever type it kept. An instance's engine version, subnet group and place as a read
+     * replica are not put back, so the engine reports such an update as not rolled back.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -727,59 +731,88 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back the VPC security groups an update that kept the instance changed, and answers whether
-     * that undid the whole update. The saved record is dropped only once the groups are back, so an
-     * instance gone since the update fails the rollback, and a retried one tries again. A record
-     * carrying the {@code cluster} flag puts back a DB cluster's settings the same way, and is kept
-     * too when a role could not be put back.
+     * Puts back what an update that kept the instance changed, and answers whether that undid the whole
+     * update. The saved record is dropped only once all of it is back, so an instance gone since the
+     * update fails the rollback, and a retried one tries again. A record carrying the {@code cluster}
+     * flag puts back a DB cluster's settings the same way.
      */
     private boolean restoreDbInstanceInPlaceUpdate(StackResource resource) {
-        String saved = resource.getAttributes().get(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
-        if (saved == null) {
+        JsonNode prior = inPlaceRecord(resource);
+        if (prior.isMissingNode()) {
             return false;
         }
-        JsonNode prior;
+        String id = resource.getPhysicalId();
+        String region = JsonNodes.asText(prior.path("region"));
+        boolean restored;
+        if (!JsonNodes.asBoolean(prior.path("cluster"), false)) {
+            restored = restoreDbInstance(id, region, prior);
+        } else if (!prior.path("httpEndpoint").isMissingNode()) {
+            restored = DbClusterInPlaceState.restore(rdsService, id, prior, recordPassword(prior),
+                    operationCaller.caller(region));
+        } else {
+            // a cluster record from before the settings were kept holds only the groups
+            if (prior.path("vpcSecurityGroups").isArray()) {
+                rdsService.setDbClusterRequestSettings(id, region, groups(prior), null, null);
+            }
+            restored = true;
+        }
+        if (!restored) {
+            return false;
+        }
+        dropInPlaceRecord(resource);
+        return !JsonNodes.asBoolean(prior.path("otherChanges"), true);
+    }
+
+    private static JsonNode inPlaceRecord(StackResource resource) {
+        String saved = resource.getAttributes().get(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
         try {
-            prior = MAPPER.readTree(saved);
+            return saved == null ? MAPPER.missingNode() : MAPPER.readTree(saved);
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the saved in-place update of "
                     + resource.getLogicalId(), e);
         }
-        JsonNode groups = prior.path("vpcSecurityGroups");
-        boolean otherChanges = JsonNodes.asBoolean(prior.path("otherChanges"), true);
-        if (JsonNodes.asBoolean(prior.path("cluster"), false) && !prior.path("httpEndpoint").isMissingNode()) {
-            if (!DbClusterInPlaceState.restore(rdsService, resource.getPhysicalId(), prior, recordPassword(prior),
-                    operationCaller.caller(JsonNodes.asText(prior.path("region"))))) {
-                return false;
-            }
-        } else if (groups.isArray()) {
-            List<String> groupIds = new ArrayList<>();
-            groups.forEach(group -> groupIds.add(JsonNodes.asText(group)));
-            String region = JsonNodes.asText(prior.path("region"));
-            if (JsonNodes.asBoolean(prior.path("cluster"), false)) {
-                // a cluster record from before the settings were kept holds only the groups
-                rdsService.setDbClusterRequestSettings(resource.getPhysicalId(), region, groupIds, null, null);
-            } else {
-                rdsService.setDbInstanceVpcSecurityGroups(region, resource.getPhysicalId(), groupIds);
-            }
+    }
+
+    private static List<String> groups(JsonNode prior) {
+        return prior.path("vpcSecurityGroups").valueStream().map(JsonNodes::asText).toList();
+    }
+
+    /** Puts back what the record {@code prior} has; false when a role or the password it names could not be. */
+    private boolean restoreDbInstance(String id, String region, JsonNode prior) {
+        if (prior.path("vpcSecurityGroups").isArray()) {
+            rdsService.setDbInstanceVpcSecurityGroups(region, id, groups(prior));
         }
         String instanceClass = textOrNull(prior.path("instanceClass"));
-        if (instanceClass != null) {
-            rdsService.modifyDbInstance(resource.getPhysicalId(), null, null, null, null, null,
-                    JsonNodes.asText(prior.path("region")), null, DbInstanceSettings.unchanged(), null,
-                    new DbInstanceScalingChanges(instanceClass, null, null, null), null);
+        String password = recordPassword(prior);
+        Boolean iamAuthentication = prior.has("iamAuthentication")
+                ? JsonNodes.asBoolean(prior.path("iamAuthentication"), false) : null;
+        if (instanceClass != null || password != null || iamAuthentication != null) {
+            rdsService.modifyDbInstance(id, password, iamAuthentication, null, null, null, region, null,
+                    DbInstanceSettings.unchanged(), null, new DbInstanceScalingChanges(instanceClass, null, null, null),
+                    null, null);
         }
         if (prior.path("instanceSettings").isObject()) {
-            rdsService.restoreDbInstanceSettings(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(),
+            rdsService.restoreDbInstanceSettings(region, id,
                     MAPPER.convertValue(prior.path("instanceSettings"), DbInstanceStoredSettings.class));
+        }
+        boolean restored = password != null || !prior.has("passwordHeld");
+        for (DbRoleAssociation role : readAssociatedRoles(prior.path("rolesAdded").toString())) {
+            if (containsRole(rdsService.getDbInstance(id, region).getAssociatedRoles(), role)) {
+                restored &= undoStep(() -> rdsService.removeRoleFromDbInstance(region, id, role.getRoleArn(),
+                        role.getFeatureName()), "remove", role, "DB instance", id);
+            }
+        }
+        for (DbRoleAssociation role : readAssociatedRoles(prior.path("rolesRemoved").toString())) {
+            if (!containsRole(rdsService.getDbInstance(id, region).getAssociatedRoles(), role)) {
+                restored &= undoStep(() -> rdsService.addRoleToDbInstance(region, id, role.getRoleArn(),
+                        role.getFeatureName()), "restore", role, "DB instance", id);
+            }
         }
         // After the settings, since a source that keeps no backups of its own cannot replicate any.
         if (prior.path("backupReplication").isObject()) {
-            restoreBackupReplication(rdsService.getDbInstance(resource.getPhysicalId(),
-                    JsonNodes.asText(prior.path("region"))), prior.path("backupReplication"));
+            restoreBackupReplication(rdsService.getDbInstance(id, region), prior.path("backupReplication"));
         }
-        dropInPlaceRecord(resource);
-        return !otherChanges;
+        return restored;
     }
 
     private void provisionDbSubnetGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
@@ -1037,6 +1070,34 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * Provisions an instance. An update that fails keeps what the rollback of the stack needs to undo the part of it
+     * that was made, or nothing where none was.
+     */
+    private void provisionDbInstance(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
+                                     ProvisionContext ctx, String region) {
+        String id = r.getPhysicalId();
+        DbInstance kept = sameNameExistingResource(id, id, name -> rdsService.getDbInstance(name, region));
+        if (kept == null) {
+            createOrUpdateDbInstance(r, props, engine, ctx, region, null);
+            return;
+        }
+        DbInstanceInPlaceState before = DbInstanceInPlaceState.of(kept);
+        dropInPlaceRecord(r);
+        recordTagUndo(r, null);
+        try {
+            createOrUpdateDbInstance(r, props, engine, ctx, region, before);
+        } catch (RuntimeException failure) {
+            DbInstance live = sameNameExistingResource(id, id, name -> rdsService.getDbInstance(name, region));
+            if (live != null) {
+                DbInstanceInPlaceState now = DbInstanceInPlaceState.of(live);
+                boolean regrouped = !Set.copyOf(before.vpcSecurityGroups()).equals(Set.copyOf(now.vpcSecurityGroups()));
+                recordInPlaceUpdate(r, before, now, regrouped, true, ctx);
+            }
+            throw failure;
+        }
+    }
+
+    /**
      * A DB instance on file under the same id is updated in place, unless {@code StorageEncrypted} or
      * {@code KmsKeyId}, createOnlyProperties of the {@code AWS::RDS::DBInstance} schema, its
      * {@code AvailabilityZone} or what it gets its data from changed (see {@link #DB_INSTANCE_STORAGE_ENCRYPTED},
@@ -1045,8 +1106,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * fails the update, as {@code provisionDbCluster} does for a cluster. A custom-named instance is
      * refused that update, as CloudFormation refuses it.
      */
-    private void provisionDbInstance(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
-                                     ProvisionContext ctx, String region) {
+    private void createOrUpdateDbInstance(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
+                                          ProvisionContext ctx, String region, DbInstanceInPlaceState stateBefore) {
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String explicitId = resolveOptional(props, "DBInstanceIdentifier", engine);
         String priorPhysicalId = r.getPhysicalId();
@@ -1129,7 +1190,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 : changedValue(props, "NetworkType", ctx);
         String deleteBackupsRecord = String.valueOf(!Boolean.FALSE.equals(
                 parseOptionalStrictBoolProp(props, "DeleteAutomatedBackups", engine)));
-        DbInstanceInPlaceState stateBefore = created ? null : DbInstanceInPlaceState.of(instance);
         String subnetGroupName = resolveOptional(props, "DBSubnetGroupName", engine);
         // Worked out and checked against the VPC the update leaves the instance in before anything
         // changes, so that nothing can fail between the changes a rollback cannot undo and the groups,
@@ -1250,33 +1310,21 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put("CertificateDetails.ValidTill", ca.validTill().toString());
         }
         // A kept instance's tags change in place; a created one, a replacement included, had them at its
-        // first write. Before the groups, which stay the last change: a step that fails after the tags
-        // changed puts them back, since the engine does not roll back the resource that failed.
-        TagUndo tagUndo = !created && !declaredTags.equals(tagsBefore)
-                ? changeStoredTags(instance.getDbInstanceArn(), tagsBefore, declaredTags) : null;
+        // first write.
+        recordTagUndo(r, !created && !declaredTags.equals(tagsBefore)
+                ? changeStoredTags(instance.getDbInstanceArn(), tagsBefore, declaredTags) : null);
         if (created) {
             r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
         } else {
-            ObjectNode replicationUndo = null;
-            try {
-                replicationUndo = backupReplicationChanges(props, ctx)
-                        ? changeBackupReplication(instance, replication, ctx) : null;
-                reconcileInstanceSecurityGroups(r, instance, desiredGroups, stateBefore, replicationUndo, ctx);
-            } catch (RuntimeException failure) {
-                if (replicationUndo != null) {
-                    undoBackupReplication(instance, replicationUndo, failure);
-                }
-                if (tagUndo != null) {
-                    undoTagChange(instance.getDbInstanceArn(), tagUndo, failure);
-                }
-                throw failure;
+            if (backupReplicationChanges(props, ctx)) {
+                changeBackupReplication(r, instance, replication, ctx);
             }
+            reconcileInstanceSecurityGroups(r, instance, desiredGroups, stateBefore, ctx);
         }
         DB_INSTANCE_STORAGE_ENCRYPTED.record(r, ctx, attributesBefore, encryptionRecord);
         DB_INSTANCE_KMS_KEY_ID.record(r, ctx, attributesBefore, kmsKeyIdRecord);
         DB_INSTANCE_DELETE_BACKUPS.record(r, ctx, attributesBefore, deleteBackupsRecord);
         recordDeclaredTags(r, ctx, attributesBefore, declaredTags);
-        recordTagUndo(r, tagUndo);
         // A provision that left the resource with a new physical id, for a new DBInstanceIdentifier or
         // a changed StorageEncrypted, replaced the instance: the displaced one is deleted once the update
         // commits (UpdateReplacePolicy: Retain keeps it, Snapshot takes its snapshot first), or kept if
@@ -1464,10 +1512,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Moves the replication of a kept instance's automated backups to what the template now declares: stopped where the
-     * previous template had it, which keeps the replica there as retained, then started. Answers what
-     * {@link #restoreBackupReplication} puts back, or null when nothing changed.
+     * previous template had it, which keeps the replica there as retained, then started. The record of the update has
+     * what {@link #restoreBackupReplication} puts back.
      */
-    private ObjectNode changeBackupReplication(DbInstance instance, BackupReplication wanted, ProvisionContext ctx) {
+    private void changeBackupReplication(StackResource r, DbInstance instance, BackupReplication wanted,
+                                         ProvisionContext ctx) {
         String previous = blankToNull(resolveOptional(ctx.priorProperties(), "AutomaticBackupReplicationRegion",
                 ctx.priorEngine()));
         ObjectNode undo = MAPPER.createObjectNode();
@@ -1477,18 +1526,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 undo.putObject("stopped").put("region", previous)
                         .put("retentionDays", replica.getBackupRetentionPeriod()).put("kmsKeyId", replica.getKmsKeyId());
                 rdsService.stopDbInstanceAutomatedBackupsReplication(previous, instance.getDbInstanceArn());
+                recordBackupReplication(r, undo);
             });
         }
         if (wanted != null) {
-            try {
-                startBackupReplication(instance, wanted);
-            } catch (RuntimeException refusal) {
-                undoBackupReplication(instance, undo, refusal);
-                throw refusal;
-            }
-            undo.put("started", wanted.region());
+            startBackupReplication(instance, wanted);
+            recordBackupReplication(r, undo.put("started", wanted.region()));
         }
-        return undo.isEmpty() ? null : undo;
+    }
+
+    private static void recordBackupReplication(StackResource r, ObjectNode undo) {
+        r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR,
+                MAPPER.createObjectNode().<ObjectNode>set("backupReplication", undo).toString());
     }
 
     /** Puts the replication back as {@link #changeBackupReplication} found it. A step already done is passed over. */
@@ -1502,14 +1551,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (region != null && rdsService.replicatingBackup(instance, region).isEmpty()) {
             startBackupReplication(instance, new BackupReplication(region,
                     JsonNodes.intValue(stopped.path("retentionDays")), textOrNull(stopped.path("kmsKeyId"))));
-        }
-    }
-
-    private void undoBackupReplication(DbInstance instance, ObjectNode undo, RuntimeException cause) {
-        try {
-            restoreBackupReplication(instance, undo);
-        } catch (RuntimeException undoFailure) {
-            cause.addSuppressed(undoFailure);
         }
     }
 
@@ -1555,71 +1596,97 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Brings a kept instance's VPC security groups to {@code desired}, the last change of the update:
-     * when an earlier step fails, the engine restores the resource without calling
-     * {@link #rollbackUpdate}, so only a change made after every other one can be put back there.
-     * What the instance had is saved first, with whether the update changed anything else, for
-     * {@link #rollbackUpdate}, except the groups of an instance the update moved to another VPC: a
-     * rollback does not move it back, and the old VPC's groups cannot go on it in the new one.
+     * Brings a kept instance's VPC security groups to {@code desired}, the last change of the update, once the resource
+     * has what undoing all of it takes.
      */
     private void reconcileInstanceSecurityGroups(StackResource r, DbInstance instance, List<String> desired,
-                                                 DbInstanceInPlaceState stateBefore, ObjectNode replicationUndo,
-                                                 ProvisionContext ctx) {
-        String id = instance.getDbInstanceIdentifier();
-        List<String> groupsBefore = stateBefore.vpcSecurityGroups();
-        boolean groupsChange = desired != null && !Set.copyOf(desired).equals(Set.copyOf(groupsBefore));
-        ObjectNode saved = MAPPER.createObjectNode().put("region", ctx.region());
-        if (groupsChange && Objects.equals(stateBefore.vpcId(), instance.getVpcId())) {
-            ArrayNode priorGroups = saved.putArray("vpcSecurityGroups");
-            groupsBefore.forEach(priorGroups::add);
-        }
-        if (!Objects.equals(stateBefore.instanceClass(), instance.getDbInstanceClass())) {
-            saved.put("instanceClass", stateBefore.instanceClass());
-        }
-        if (!stateBefore.settings().equals(DbInstanceStoredSettings.of(instance))) {
-            saved.set("instanceSettings", MAPPER.valueToTree(stateBefore.settings()));
-        }
-        if (replicationUndo != null) {
-            saved.set("backupReplication", replicationUndo);
-        }
-        saved.put("otherChanges", !stateBefore.sameSettingsAs(DbInstanceInPlaceState.of(instance)));
-        r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, saved.toString());
+                                                 DbInstanceInPlaceState stateBefore, ProvisionContext ctx) {
+        boolean groupsChange = desired != null
+                && !Set.copyOf(desired).equals(Set.copyOf(stateBefore.vpcSecurityGroups()));
+        recordInPlaceUpdate(r, stateBefore, DbInstanceInPlaceState.of(instance), groupsChange, false, ctx);
         if (groupsChange) {
-            rdsService.setDbInstanceVpcSecurityGroups(ctx.region(), id, desired);
+            rdsService.setDbInstanceVpcSecurityGroups(ctx.region(), instance.getDbInstanceIdentifier(), desired);
+        }
+    }
+
+    /**
+     * Saves for {@link #rollbackUpdate} what of {@code before} the update changed, and whether it changed anything that
+     * is not put back. The groups of an instance that the update moved to another VPC are left out: a rollback does not
+     * move it back, and the old VPC's groups cannot go on it in the new one. A failed update that changed nothing
+     * leaves no record, so its rollback asks for nothing.
+     */
+    private void recordInPlaceUpdate(StackResource r, DbInstanceInPlaceState before, DbInstanceInPlaceState now,
+                                     boolean regrouped, boolean failed, ProvisionContext ctx) {
+        ObjectNode saved = MAPPER.createObjectNode();
+        JsonNode replication = inPlaceRecord(r).path("backupReplication");
+        if (replication.isObject()) {
+            saved.set("backupReplication", replication);
+        }
+        dropInPlaceRecord(r);
+        if (regrouped && Objects.equals(before.vpcId(), now.vpcId())) {
+            ArrayNode groups = saved.putArray("vpcSecurityGroups");
+            before.vpcSecurityGroups().forEach(groups::add);
+        }
+        if (!Objects.equals(before.instanceClass(), now.instanceClass())) {
+            saved.put("instanceClass", before.instanceClass());
+        }
+        if (!before.settings().equals(now.settings())) {
+            saved.set("instanceSettings", MAPPER.valueToTree(before.settings()));
+        }
+        if (before.iamAuthentication() != now.iamAuthentication()) {
+            saved.put("iamAuthentication", before.iamAuthentication());
+        }
+        if (before.masterPassword() != null && !before.masterPassword().equals(now.masterPassword())) {
+            holdPassword(saved, before.masterPassword(), previousPasswordReference(ctx));
+        }
+        putRoles(saved, "rolesAdded", rolesWithout(now.roles(), before.roles()));
+        putRoles(saved, "rolesRemoved", rolesWithout(before.roles(), now.roles()));
+        boolean otherChanges = !before.sameInWhatStaysAs(now);
+        if (failed && saved.isEmpty() && !otherChanges && !r.getAttributes().containsKey(DB_TAGS_UNDO_ATTR)) {
+            return;
+        }
+        saved.put("region", ctx.region()).put("otherChanges", otherChanges);
+        r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, saved.toString());
+    }
+
+    private static List<DbRoleAssociation> rolesWithout(List<DbRoleAssociation> roles, List<DbRoleAssociation> others) {
+        return roles.stream().filter(role -> !containsRole(others, role)).toList();
+    }
+
+    private static void putRoles(ObjectNode record, String name, List<DbRoleAssociation> roles) {
+        if (!roles.isEmpty()) {
+            ArrayNode entries = record.putArray(name);
+            roles.forEach(role -> entries.addObject().put("RoleArn", role.getRoleArn())
+                    .put("FeatureName", role.getFeatureName()));
         }
     }
 
     /**
      * What an update that keeps a DB instance can change on it: the settings it hands
      * {@code modifyDbInstance}, the roles, and the VPC security groups, copied so the instance's later
-     * changes do not reach them. The groups, the class and {@code settings} have a rollback here. Storage cannot
-     * become smaller again, so CloudFormation leaves it as it is on a rollback.
+     * changes do not reach them. Storage cannot become smaller again, so CloudFormation leaves it as it is on a
+     * rollback.
      */
     private record DbInstanceInPlaceState(String instanceClass, String engineVersion, String masterPassword,
                                           boolean iamAuthentication, String subnetGroup, String replicaSource,
-                                          String vpcId, Set<String> roles, List<String> vpcSecurityGroups,
+                                          String vpcId, List<DbRoleAssociation> roles,
+                                          List<String> vpcSecurityGroups,
                                           DbInstanceStoredSettings settings) {
 
         static DbInstanceInPlaceState of(DbInstance instance) {
-            Set<String> roles = new HashSet<>();
-            for (DbRoleAssociation role : instance.getAssociatedRoles()) {
-                roles.add(role.getRoleArn() + " " + blankToNull(role.getFeatureName()));
-            }
             return new DbInstanceInPlaceState(instance.getDbInstanceClass(), instance.getEngineVersion(),
                     instance.getMasterPassword(),
                     instance.isIamDatabaseAuthenticationEnabled(), instance.getDbSubnetGroupName(),
-                    instance.getReadReplicaSourceDbInstanceIdentifier(), instance.getVpcId(), roles, List.copyOf(instance.getVpcSecurityGroupIds()),
+                    instance.getReadReplicaSourceDbInstanceIdentifier(), instance.getVpcId(),
+                    List.copyOf(instance.getAssociatedRoles()), List.copyOf(instance.getVpcSecurityGroupIds()),
                     DbInstanceStoredSettings.of(instance));
         }
 
         /** Whether {@code other} is the same in all that has no rollback here. */
-        boolean sameSettingsAs(DbInstanceInPlaceState other) {
+        boolean sameInWhatStaysAs(DbInstanceInPlaceState other) {
             return Objects.equals(engineVersion, other.engineVersion)
-                    && Objects.equals(masterPassword, other.masterPassword)
-                    && iamAuthentication == other.iamAuthentication
                     && Objects.equals(subnetGroup, other.subnetGroup)
-                    && Objects.equals(replicaSource, other.replicaSource)
-                    && roles.equals(other.roles);
+                    && Objects.equals(replicaSource, other.replicaSource);
         }
 
         @Override
@@ -2256,15 +2323,19 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                             ProvisionContext ctx, List<DbRoleAssociation> rolesAdded,
                                             List<DbRoleAssociation> rolesRemoved) {
         ObjectNode record = state.record(region, ctx, rolesAdded, rolesRemoved);
-        if (state.masterPassword() != null) {
+        holdPassword(record, state.masterPassword(), passwordReference);
+        return record;
+    }
+
+    private static void holdPassword(ObjectNode record, String password, String reference) {
+        if (password != null) {
             String held = UUID.randomUUID().toString();
-            HELD_PASSWORDS.put(held, state.masterPassword());
+            HELD_PASSWORDS.put(held, password);
             record.put("passwordHeld", held);
         }
-        if (passwordReference != null) {
-            record.put("passwordReference", passwordReference);
+        if (reference != null) {
+            record.put("passwordReference", reference);
         }
-        return record;
     }
 
     /**
@@ -2386,28 +2457,17 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 throw e;
             }
         } else {
-            List<DbRoleAssociation> removed = new ArrayList<>();
-            List<DbRoleAssociation> added = new ArrayList<>();
-            try {
-                List<DbRoleAssociation> current = instance.getAssociatedRoles();
-                for (DbRoleAssociation dropped : droppedRoles(r, roles)) {
-                    if (containsRole(current, dropped)) {
-                        instance = rdsService.removeRoleFromDbInstance(region, id, dropped.getRoleArn(),
-                                dropped.getFeatureName());
-                        removed.add(dropped);
-                    }
+            List<DbRoleAssociation> current = instance.getAssociatedRoles();
+            for (DbRoleAssociation dropped : droppedRoles(r, roles)) {
+                if (containsRole(current, dropped)) {
+                    instance = rdsService.removeRoleFromDbInstance(region, id, dropped.getRoleArn(),
+                            dropped.getFeatureName());
                 }
-                for (DbRoleAssociation role : roles) {
-                    if (!containsRole(instance.getAssociatedRoles(), role)) {
-                        instance = addInstanceRole(instance, id, role, region);
-                        if (containsRole(instance.getAssociatedRoles(), role)) {
-                            added.add(role);
-                        }
-                    }
+            }
+            for (DbRoleAssociation role : roles) {
+                if (!containsRole(instance.getAssociatedRoles(), role)) {
+                    instance = addInstanceRole(instance, id, role, region);
                 }
-            } catch (AwsException e) {
-                undoInstanceRoleChanges(id, region, added, removed);
-                throw e;
             }
         }
         return instance;
@@ -2452,24 +2512,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
-    }
-
-    /**
-     * Puts an instance's roles back as they were before a failed update: the roles it added are
-     * removed and the ones it removed are added again, so the instance matches the record the stack
-     * restores and a retry starts from there. A step that fails here is logged and the rest go on,
-     * so the original refusal is what the stack reports.
-     */
-    private void undoInstanceRoleChanges(String id, String region, List<DbRoleAssociation> added,
-                                         List<DbRoleAssociation> removed) {
-        for (DbRoleAssociation role : added) {
-            undoStep(() -> rdsService.removeRoleFromDbInstance(region, id, role.getRoleArn(), role.getFeatureName()),
-                    "remove", role, "DB instance", id);
-        }
-        for (DbRoleAssociation role : removed) {
-            undoStep(() -> rdsService.addRoleToDbInstance(region, id, role.getRoleArn(), role.getFeatureName()),
-                    "restore", role, "DB instance", id);
-        }
     }
 
     private static boolean undoStep(Runnable step, String verb, DbRoleAssociation role, String kind, String id) {
