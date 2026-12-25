@@ -19,10 +19,13 @@ import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.services.elbv2.model.TrustStore;
+import io.floci.aws.testing.ClientCertificates;
 import io.floci.aws.testing.LastBytes;
 import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParallelLocks;
@@ -30,12 +33,21 @@ import io.floci.aws.testing.RecordingVpcAdmission;
 import io.floci.aws.testing.TlsTrust;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.aws.testutil.RefusingListenerAddresses;
+import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.Http2Settings;
+import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpVersion;
+import io.vertx.core.http.RequestOptions;
+import io.vertx.core.http.StreamResetException;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.NetSocket;
+import io.vertx.core.net.PemKeyCertOptions;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.core.parsetools.RecordParser;
 import io.vertx.ext.web.Router;
@@ -57,6 +69,7 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -74,6 +87,7 @@ import java.security.cert.CertificateExpiredException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -83,6 +97,7 @@ import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -97,6 +112,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -122,6 +138,10 @@ class ElbV2DedicatedListenerSocketTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final byte TLS_HANDSHAKE_RECORD = 0x16;
+    private static final String QUOTAS_HOST = "quotas.example.test";
+    private static final String CUT_HOST = "cut.example.test";
+    private static final String VERIFY_HOST = "verify.example.test";
+    private static final String TRUST_ARN = "arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":truststore/verify/1";
 
     private Vertx vertx;
     private ElbV2DataPlane plane;
@@ -542,6 +562,113 @@ class ElbV2DedicatedListenerSocketTest {
         plane.awaitPort(sharedPort);
 
         assertNotEquals("h2", applicationProtocol(sharedPort, "first-1.elb.localhost.floci.io"));
+    }
+
+    /** The HTTP/2 of a listener's own HTTPS socket takes the quotas of an ALB: 60 KB of request headers, 128 streams. */
+    @Test
+    void anHttp2ConnectionOnAListenersOwnSocketTakesTheQuotasOfAnAlb() throws Exception {
+        CertificateGenerator.GeneratedCertificate pair = certificate(QUOTAS_HOST);
+        Listener a = listener("quotas", "HTTPS");
+        a.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/quotas");
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(a.getDefaultCertificate())))
+                .thenReturn(material("quotas", pair));
+        publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "served")));
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+        HttpClient client = http2Client(null);
+        try {
+            Future<String> headed = client.request(requestTo(port, QUOTAS_HOST, "/")).compose(request -> {
+                for (int header = 0; header < 4; header++) {
+                    request.putHeader("x-session-" + header, "s".repeat(15_000));
+                }
+                return request.send();
+            }).compose(response -> response.body().map(body -> response.statusCode() + " " + body));
+            assertEquals("200 served", awaitFuture(headed));
+
+            HttpClientRequest probe = awaitFuture(client.request(requestTo(port, QUOTAS_HOST, "/")));
+            assertEquals("200 served", answerTo(probe));
+            assertEquals(128, assertInstanceOf(Http2Settings.class, probe.connection().remoteSettings())
+                    .getMaxConcurrentStreams());
+
+            List<Future<String>> inFlight = new ArrayList<>();
+            for (int stream = 0; stream < 128; stream++) {
+                inFlight.add(client.request(requestTo(port, QUOTAS_HOST, "/" + stream))
+                        .compose(request -> request.send().compose(response -> response.body().map(body ->
+                                response.statusCode() + " " + body))));
+            }
+            for (Future<String> answer : inFlight) {
+                assertEquals("200 served", awaitFuture(answer));
+            }
+        } finally {
+            client.close();
+        }
+    }
+
+    /** One stream of an HTTP/2 connection on a listener's own socket whose target breaks its answer ends only itself. */
+    @Test
+    void aTargetThatBreaksOffItsAnswerEndsOnlyItsOwnStreamOnAListenersOwnSocket() throws Exception {
+        int targetPort = listen(new NetServerOptions(), socket -> socket.handler(bytes -> {
+            if (bytes.toString(StandardCharsets.US_ASCII).startsWith("GET /cut")) {
+                socket.write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart")
+                        .onSuccess(ignored -> socket.close());
+            } else {
+                socket.write("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nwhole");
+            }
+        }));
+        CertificateGenerator.GeneratedCertificate pair = certificate(CUT_HOST);
+        Listener a = listener("cut", "HTTPS");
+        a.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/cut");
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(a.getDefaultCertificate())))
+                .thenReturn(material("cut", pair));
+        TargetGroup group = targetGroup("cut", targetPort);
+        group.setProtocol("HTTP");
+        publishRuntime(plane, a, REGION, null, List.of(forward(a, group)));
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+        HttpClient client = http2Client(null);
+        try {
+            Future<String> cut = answerLater(client, port, CUT_HOST, "/cut");
+            Future<String> whole = answerLater(client, port, CUT_HOST, "/whole");
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> awaitFuture(cut));
+            assertEquals(0x2L, assertInstanceOf(StreamResetException.class, failure.getCause()).getCode());
+            assertEquals("200 whole", awaitFuture(whole));
+        } finally {
+            client.close();
+        }
+    }
+
+    /**
+     * A verifying listener's own socket, over HTTP/2: a client whose certificate its trust store vouches for is answered,
+     * and a client without one, or with one from another authority, is refused and reaches no rule.
+     */
+    @Test
+    void aVerifyingListenersOwnSocketAnswersOverHttp2OnlyTheClientsItsTrustStoreVouchesFor() throws Exception {
+        ClientCertificates.Identity root = ClientCertificates.root("Clients");
+        TrustStore store = new TrustStore(TRUST_ARN, "verify", root.pem(), 1, List.of(), 0, "v1");
+        plane.trustStores = mock(ElbV2TrustStores.class);
+        when(plane.trustStores.trust(TRUST_ARN)).thenReturn(Optional.of(ElbV2ClientTrust.of(store)));
+        CertificateGenerator.GeneratedCertificate pair = certificate(VERIFY_HOST);
+        Listener a = listener("verify", "HTTPS");
+        a.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/verify");
+        a.setMutualAuthentication(new MutualAuthentication("verify", TRUST_ARN, Boolean.FALSE, null, null));
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(a.getDefaultCertificate())))
+                .thenReturn(material("verify", pair));
+        publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "served")));
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+        ClientCertificates.Identity admitted = ClientCertificates.client("CN=admitted", root).sign();
+        ClientCertificates.Identity foreign = ClientCertificates.client("CN=foreign", ClientCertificates.root("Other"))
+                .sign();
+        HttpClient asAdmitted = http2Client(admitted);
+        HttpClient asNone = http2Client(null);
+        HttpClient asForeign = http2Client(foreign);
+        try {
+            assertEquals("200 served", awaitFuture(answerLater(asAdmitted, port, VERIFY_HOST, "/")));
+            assertEquals("200 served", awaitFuture(answerLater(asAdmitted, port, VERIFY_HOST, "/again")));
+            assertEquals("refused", answerOrRefusal(asNone, port));
+            assertEquals("refused", answerOrRefusal(asForeign, port));
+        } finally {
+            asAdmitted.close();
+            asNone.close();
+            asForeign.close();
+        }
     }
 
     @Test
@@ -1452,6 +1579,58 @@ class ElbV2DedicatedListenerSocketTest {
             socket.startHandshake();
             return socket.getApplicationProtocol();
         }
+    }
+
+    private HttpClient http2Client(ClientCertificates.Identity identity) {
+        HttpClientOptions options = new HttpClientOptions().setSsl(true).setTrustAll(true).setVerifyHost(false)
+                .setForceSni(true).setUseAlpn(true).setAlpnVersions(List.of(HttpVersion.HTTP_2))
+                .setProtocolVersion(HttpVersion.HTTP_2)
+                .setInitialSettings(new Http2Settings().setMaxHeaderListSize(ElbV2DataPlane.MAX_REQUEST_HEADER_SIZE));
+        if (identity != null) {
+            options.setKeyCertOptions(new PemKeyCertOptions()
+                    .setCertValue(Buffer.buffer(identity.pem()))
+                    .setKeyValue(Buffer.buffer(privateKeyPem(identity))));
+        }
+        return vertx.createHttpClient(options);
+    }
+
+    private static String privateKeyPem(ClientCertificates.Identity identity) {
+        return "-----BEGIN PRIVATE KEY-----\n"
+                + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
+                        .encodeToString(identity.key().getEncoded())
+                + "\n-----END PRIVATE KEY-----\n";
+    }
+
+    private static RequestOptions requestTo(int port, String host, String path) {
+        return new RequestOptions().setHost(host).setPort(port).setURI(path)
+                .setServer(SocketAddress.inetSocketAddress(port, "127.0.0.1"));
+    }
+
+    /** The status and body of an answer, read in the step that receives it: a body read later finds nothing left. */
+    private static Future<String> answerLater(HttpClient client, int port, String host, String path) {
+        return client.request(requestTo(port, host, path))
+                .compose(request -> request.send().compose(response -> response.body().map(body ->
+                        response.statusCode() + " " + body)));
+    }
+
+    private static String answerTo(HttpClientRequest request) throws Exception {
+        return awaitFuture(request.send().compose(response -> response.body().map(body ->
+                response.statusCode() + " " + body)));
+    }
+
+    /** The answer of a request, or {@code refused} when the connection is closed without one. */
+    private static String answerOrRefusal(HttpClient client, int port) {
+        try {
+            return awaitFuture(answerLater(client, port, VERIFY_HOST, "/"));
+        } catch (ExecutionException refused) {
+            return "refused";
+        } catch (Exception other) {
+            throw new IllegalStateException(other);
+        }
+    }
+
+    private static <T> T awaitFuture(Future<T> future) throws Exception {
+        return future.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
 
     private static CertificateGenerator.GeneratedCertificate certificate(String host) {
