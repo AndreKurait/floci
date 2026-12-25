@@ -1151,11 +1151,13 @@ class SecurityGroupFirewallManagerTest {
                         "us-east-1", Optional.empty(), Map.of(22, 2202), Map.of(), "127.0.0.1", null, false));
 
         assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv6.conf.default.disable_ipv6", "0",
-                CallerRelay.ACCEPT_MARK, "1"), helpers.get(0).linuxOptions().networkSysctls());
+                CallerRelay.ACCEPT_MARK, "1", CallerRelay.REFLECT_MARK, "1"),
+                helpers.get(0).linuxOptions().networkSysctls());
         assertEquals(Map.of("net.ipv6.conf.IFNAME.disable_ipv6", "0"),
                 helpers.get(0).linuxOptions().endpointSysctls(),
                 "Docker turns IPv6 off on an IPv4-only network's interface unless its endpoint asks otherwise");
-        assertEquals(Map.of(CallerRelay.ACCEPT_MARK, "1"), helpers.get(1).linuxOptions().networkSysctls(),
+        assertEquals(Map.of(CallerRelay.ACCEPT_MARK, "1", CallerRelay.REFLECT_MARK, "1"),
+                helpers.get(1).linuxOptions().networkSysctls(),
                 "a helper for an IPv4-only workload keeps Docker's default");
         assertEquals(Map.of(), helpers.get(1).linuxOptions().endpointSysctls());
     }
@@ -1183,6 +1185,7 @@ class SecurityGroupFirewallManagerTest {
                 "net.ipv6.conf.default.disable_ipv6", "0"));
         if (!shared) {
             sysctls.put(CallerRelay.ACCEPT_MARK, "1");
+            sysctls.put(CallerRelay.REFLECT_MARK, "1");
         }
         assertEquals(sysctls, helper.linuxOptions().networkSysctls());
         assertEquals(Map.of("net.ipv6.conf.IFNAME.disable_ipv6", "0"), helper.linuxOptions().endpointSysctls(),

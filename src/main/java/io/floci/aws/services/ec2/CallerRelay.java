@@ -22,8 +22,9 @@ import java.util.List;
  * route it. A relay there takes a connection from Floci alone, reads from its first line whose it is and where it goes,
  * and connects with the caller's address and port, or with a free port where the namespace has that one in use, as when
  * the endpoint calls itself. Its socket has a mark. The kernel gives that mark to the socket the endpoint's program
- * accepts ({@link #ACCEPT_MARK}), and a route rule keeps what has it on the loopback device. So the program's answers
- * reach the relay, whatever route the namespace has to the caller, or none.
+ * accepts ({@link #ACCEPT_MARK}) and to its own refusal where no program listens ({@link #REFLECT_MARK}), and a route
+ * rule keeps what has it on the loopback device. So the answers reach the relay, whatever route the namespace has to the
+ * caller, or none.
  *
  * <p>The endpoint's security groups decide on the caller, as on AWS: {@link SecurityGroupNftCompiler} does not take a
  * connection with the {@link #DECIDED} mark for the namespace's own traffic. No workload can forge one, as Floci
@@ -37,6 +38,8 @@ public final class CallerRelay {
     public static final int PORT = 61080;
     /** The namespace setting that hands a connection's mark on to the socket that is accepted for it. */
     static final String ACCEPT_MARK = "net.ipv4.tcp_fwmark_accept";
+    /** The namespace setting that hands a packet's mark on to what the kernel answers without a socket, such as a reset. */
+    static final String REFLECT_MARK = "net.ipv4.fwmark_reflect";
     /** The mark of a connection that the endpoint's security groups decide on. */
     static final int DECIDED = 0xf10c0;
     /** The mark of a connection that they admit already, by a rule that names the load balancer's group. */
@@ -47,7 +50,8 @@ public final class CallerRelay {
     /** How long either side may stay open and silent once the other ended: a Network Load Balancer's idle timeout. */
     private static final int HALF_OPEN_SECONDS = 350;
     private static final int CONNECT_SECONDS = 10;
-    private static final int START_SECONDS = 15;
+    /** A Docker that starts many containers at once can need long for a command. */
+    private static final int START_SECONDS = 60;
     private static final String CONNECT_SCRIPT = "/tmp/floci-caller.sh";
 
     private static final String CONNECT = """
