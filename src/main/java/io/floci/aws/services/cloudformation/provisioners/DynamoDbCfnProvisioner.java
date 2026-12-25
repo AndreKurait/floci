@@ -147,6 +147,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Set<String> requiredParts(String resourceType) {
+        return GLOBAL_TABLE.equals(resourceType) ? Set.of("Replicas[Region]/Tags") : Set.of();
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
             case "AWS::DynamoDB::Table" -> provisionTable(r, props, ctx, null);

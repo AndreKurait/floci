@@ -125,6 +125,15 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * The parts of the properties of {@code resourceType}, as {@code Replicas[Region]/Tags} is one of each entry of a
+     * list, for whose change the provisioner requires the requests itself. An update that changes nothing else needs
+     * no other.
+     */
+    default Set<String> requiredParts(String resourceType) {
+        return Set.of();
+    }
+
+    /**
      * Whether a create of {@code resourceType} writes over an entity that already has the physical ID, so that a
      * resource can take the entity another one of its stack leaves. The cleanup of the other one then keeps it.
      * Only for a type whose physical ID names one entity on its own.

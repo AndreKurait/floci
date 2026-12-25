@@ -186,7 +186,7 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         deleteStack(root);
     }
 
-    /** The tags of each entry in {@code Replicas} are its own table's, in its own Region. */
+    /** The tags of each entry in {@code Replicas} are its own table's, in its own Region, and need nothing more. */
     @Test
     void theTagsOfEachReplicaChangeOnlyAsTheCallerMay() {
         String make = String.join(",", home(CREATE), home(UPDATE), home(TAG), replica(WEST));
@@ -198,17 +198,19 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         assertEquals(Map.of("team", "red"), tags());
 
         String blueAtHome = tagged(tagged(globalTable("", HOME, WEST), HOME, "blue"), WEST, "red");
-        assertUpdateRefused(blueAtHome, TAG, arn(HOME), home(UPDATE), tagsWest);
+        assertUpdateRefused(blueAtHome, TAG, arn(HOME), tagsWest);
+        assertUpdateRefused(blueAtHome.replace("{\"Region\":\"" + HOME + "\"", "{\"Region\":\"" + HOME
+                + "\",\"DeletionProtectionEnabled\":true"), "dynamodb:", UPDATE, home(TAG));
         assertEquals(Map.of("team", "red"), tags());
-        deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), home(TAG)), blueAtHome, "UPDATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, home(TAG)), blueAtHome, "UPDATE_COMPLETE");
         assertEquals(Map.of("team", "blue"), tags());
 
         String none = globalTable("", HOME, WEST);
         String untagsWest = statement("Allow", UNTAG, arn(WEST));
-        assertUpdateRefused(none, UNTAG, arn(WEST), home(UPDATE), home(UNTAG), home(TAG), tagsWest);
-        assertUpdateRefused(none, UNTAG, arn(HOME), home(UPDATE), untagsWest, home(TAG), tagsWest);
+        assertUpdateRefused(none, UNTAG, arn(WEST), home(UNTAG), home(TAG), tagsWest);
+        assertUpdateRefused(none, UNTAG, arn(HOME), untagsWest, home(TAG), tagsWest);
         assertEquals(Map.of("team", "blue"), tags());
-        deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), home(UNTAG), untagsWest), none, "UPDATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, home(UNTAG), untagsWest), none, "UPDATE_COMPLETE");
         assertEquals(Map.of(), tags());
         deleteStack(root);
     }
@@ -321,6 +323,23 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         String none = globalTable(EXPIRING, HOME, WEST);
         assertUndoRefused(caller(STACKS_ONLY, home(UPDATE), untagsWest), none, TAG);
         continueRollback(caller(STACKS_ONLY, home(UPDATE), tagsWest), "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
+    /** Nothing but the tags changed, so putting them back needs nothing but their action either. */
+    @Test
+    void aRollbackOfTheTagsNeedsOnlyTheirAction() {
+        String none = globalTable("", HOME, WEST);
+        deploy("CreateStack", root, tagged(tagged(none, HOME, "red"), WEST, "red"), "CREATE_COMPLETE");
+        String blue = tagged(tagged(none, HOME, "blue"), WEST, "blue");
+
+        deploy("UpdateStack", caller(STACKS_ONLY, home(TAG), statement("Allow", TAG, arn(WEST))),
+                failingAfter("Resource", blue), "UPDATE_ROLLBACK_COMPLETE");
+
+        // The table was updated, so what is undone is its tags.
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: sns:CreateTopic"));
+        assertEquals(Map.of("team", "red"), tags());
         deleteStack(root);
     }
 

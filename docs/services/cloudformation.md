@@ -586,6 +586,7 @@ for the replicas and the witness it adds back or removes. The `Tags` of each ent
 `dynamodb:TagResource`, or `dynamodb:UntagResource` for those an update or a rollback takes away, on the
 table in that entry's Region, since AWS says
 [these permissions are needed "in all regions where you plan to have a global table replica"](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-dynamodb-globaltable.html).
+An update that changes only those tags needs nothing else, and neither does its rollback.
 
 A capacity of an `AWS::DynamoDB::GlobalTable` that [scales](#settings-of-a-dynamodb-global-table) needs what it changes
 with Application Auto Scaling, which the same page lists: `application-autoscaling:RegisterScalableTarget` when its limits

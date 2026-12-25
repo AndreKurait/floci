@@ -121,8 +121,9 @@ public final class CfnHandlerWork {
         }
         Side prior = new Side(PropertyChange::prior, ctx.priorEngine());
         Side current = new Side(PropertyChange::current, ctx.engine());
-        Done done = done(type, changes, prior, current, recovers);
-        if (done.works().isEmpty() && done.grants().isEmpty() && done.writes().isEmpty()) {
+        Set<String> required = owner.requiredParts(type);
+        Done done = done(type, changes, required, prior, current, recovers);
+        if (done.works().isEmpty() && done.grants().isEmpty() && done.writes().isEmpty() && !done.requiredByOwner()) {
             // A value that cannot be read counts as unchanged, and fails the resource as provisioning it would.
             ctx.engine().resolveNodeOmittingNoValue(properties);
             resource.getAttributes().put(WORK_ATTR, NONE);
@@ -136,7 +137,7 @@ public final class CfnHandlerWork {
                 resource.getAttributes(), updated, ctx.region());
         handlers.requireChange(type, done.works(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
-        Done undone = done(type, changes, current, prior, recovers);
+        Done undone = done(type, changes, required, current, prior, recovers);
         remember(resource, GRANTS_ATTR, recorded(undone.grants()));
         remember(resource, WRITTEN_ATTR, recorded(undone.writes()));
         remember(resource, VALUES_ATTR, Optional.ofNullable(updated.undo(type)).stream().toList());
@@ -161,25 +162,32 @@ public final class CfnHandlerWork {
     /**
      * What an update does.
      *
-     * @param grants what it does to each property saying who may use the resource
-     * @param writes what it does to each other one
-     * @param works  what it does beside those
+     * @param grants          what it does to each property saying who may use the resource
+     * @param writes          what it does to each other one
+     * @param works           what it does beside those
+     * @param requiredByOwner whether it writes a part too that the provisioner asks for itself
      */
-    private record Done(Map<String, List<Grant>> grants, Map<String, List<Grant>> writes, List<Work> works) {
+    private record Done(Map<String, List<Grant>> grants, Map<String, List<Grant>> writes, List<Work> works,
+                        boolean requiredByOwner) {
     }
 
-    /** @param again whether those are written again that did not change */
-    private static Done done(String resourceType, PropertyChanges changes, Side from, Side to, boolean again) {
+    /**
+     * @param required the parts that the provisioner asks for itself ({@link CfnResourceProvisioner#requiredParts})
+     * @param again    whether those are written again that did not change
+     */
+    private static Done done(String resourceType, PropertyChanges changes, Set<String> required, Side from, Side to,
+                             boolean again) {
         Set<String> written = again ? new LinkedHashSet<>(changes.byName().keySet()) : changes.written();
         List<Work> works = tagWorks(resourceType, changes, written, from, to);
         Map<String, List<Grant>> grants = updateGrants(resourceType, changes, from, to, again);
         written.removeIf(name -> grants.containsKey(name)
                 && !CfnHandlerRequests.writtenBeside(resourceType, name));
-        Map<String, List<Grant>> writes = writes(resourceType, changes, written, grants, from, to, again);
+        Map<String, List<Grant>> writes = writes(resourceType, changes, written, required, grants, from, to, again);
+        boolean requiredByOwner = writes.keySet().removeAll(required);
         if (again && writes.isEmpty()) {
             works.add(Work.UPDATE);
         }
-        return new Done(grants, writes, works);
+        return new Done(grants, writes, works, requiredByOwner);
     }
 
     /** What {@code side} of the changes gives a property that is written, or the part of one. */
@@ -200,18 +208,20 @@ public final class CfnHandlerWork {
      * actions of its own ({@link CfnHandlerRequests#parts}) is written by those, or is added to {@code grants}; where
      * nothing else of the property changed, nothing else is needed for it.
      *
-     * @param again whether those are written again that did not change
+     * @param required the parts that the provisioner asks for itself, which are parts too
+     * @param again    whether those are written again that did not change
      */
     private static Map<String, List<Grant>> writes(String resourceType, PropertyChanges changes, Set<String> written,
-                                                   Map<String, List<Grant>> grants, Side from, Side to,
-                                                   boolean again) {
+                                                   Set<String> required, Map<String, List<Grant>> grants, Side from,
+                                                   Side to, boolean again) {
         Map<String, List<Grant>> writes = new LinkedHashMap<>();
         for (String property : written) {
             PropertyChange change = changes.byName().get(property);
             JsonNode missing = CfnHandlerRequests.missing(resourceType, property);
             JsonNode prior = changes.written().contains(property) ? from.of(change, missing) : null;
             JsonNode current = to.of(change, missing);
-            Set<String> parts = CfnHandlerRequests.parts(resourceType, property);
+            Set<String> parts = new LinkedHashSet<>(CfnHandlerRequests.parts(resourceType, property));
+            required.stream().filter(part -> CfnPropertyValues.property(part).equals(property)).forEach(parts::add);
             boolean changed = false;
             for (String part : parts) {
                 boolean grant = CfnHandlerRequests.grants(resourceType, part);
