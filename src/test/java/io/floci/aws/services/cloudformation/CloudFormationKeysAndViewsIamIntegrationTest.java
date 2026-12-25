@@ -1,16 +1,27 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.paymentcryptography.PaymentCryptographyService;
+import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /** Each step a stack takes with a payment key, an index or a zone's query logging needs the right to that very step. */
 @QuarkusTest
@@ -26,6 +37,9 @@ class CloudFormationKeysAndViewsIamIntegrationTest extends CloudFormationEnforce
     private static final String POLICY = ", \"Policy\": \"" + ("{'Version':'2012-10-17','Statement':[{'Effect':'Allow',"
             + "'Principal':{'AWS':'222222222222'},'Action':'payment-cryptography:GetKey','Resource':'*'}]}")
             .replace("'", "\\\"") + "\"";
+
+    @Inject
+    PaymentCryptographyService keys;
 
     @Test
     void theRightToMakeAPaymentKeyIsNoneToGiveItAPolicy() {
@@ -57,6 +71,41 @@ class CloudFormationKeysAndViewsIamIntegrationTest extends CloudFormationEnforce
         assertUpdateRefused(caller(STACKS_ONLY, allow(SERVICE + "RemoveKeyReplicationRegions")), key(on),
                 SERVICE + "AddKeyReplicationRegions");
         deleteStack(root);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            false, "ReplicationRegions": [] | true, "ReplicationRegions": [] | StartKeyUsage | StopKeyUsage
+            true, "ReplicationRegions": [] | false, "ReplicationRegions": [] | StopKeyUsage | StartKeyUsage
+            true, "ReplicationRegions": [] | true, "ReplicationRegions": ["eu-west-1"] | AddKeyReplicationRegions \
+            | RemoveKeyReplicationRegions
+            true, "ReplicationRegions": ["eu-west-1"] | true, "ReplicationRegions": [] | RemoveKeyReplicationRegions \
+            | AddKeyReplicationRegions
+            true POLICY | true | DeleteResourcePolicy | PutResourcePolicy
+            true | true POLICY | PutResourcePolicy | DeleteResourcePolicy
+            """)
+    void aRollbackOfAPaymentKeyNeedsTheRightToWhatItDoes(String before, String after, String does, String undoes) {
+        deploy("CreateStack", root, key(settings(before)), "CREATE_COMPLETE");
+        JsonNode held = paymentKey();
+        assertUndoRefused(caller(STACKS_ONLY, allow(SERVICE + does)), key(settings(after)), SERVICE + undoes);
+        assertNotEquals(held, paymentKey());
+        continueRollback(caller(STACKS_ONLY, allow(SERVICE + undoes)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(held, paymentKey());
+        deleteStack(root);
+    }
+
+    private static String settings(String enabled) {
+        return ", \"Enabled\": " + enabled.replace(" POLICY", POLICY);
+    }
+
+    /** What an update can change of the stack's key. */
+    private JsonNode paymentKey() {
+        String arn = CfnRequests.physicalId(stack, "Resource", root.get("Authorization"));
+        return RequestScopes.callAs(account, "us-east-1", () -> {
+            PaymentCryptographyKey key = keys.findKey("us-east-1", arn);
+            return JacksonConfig.jsonMapper().createObjectNode().put("enabled", key.isEnabled())
+                    .put("policy", key.getResourcePolicy()).put("regions", key.getReplicationRegions().toString());
+        });
     }
 
     @Test

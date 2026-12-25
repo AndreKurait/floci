@@ -382,7 +382,9 @@ its name.
 
 With [IAM enforcement](cloudformation.md#permissions-for-a-stacks-resources) on, each step needs its own right on the
 key: a `Policy` needs `payment-cryptography:PutResourcePolicy`, starting or stopping a key `StartKeyUsage` or
-`StopKeyUsage`, and Regions `AddKeyReplicationRegions` or `RemoveKeyReplicationRegions`.
+`StopKeyUsage`, and Regions `AddKeyReplicationRegions` or `RemoveKeyReplicationRegions`. The rollback of an update
+needs the right to undo each step: to stop a key the update started, to remove the Regions it added, to delete a policy
+it gave the key, and the other way round.
 
 ## Configuration
 

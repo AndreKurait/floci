@@ -25,6 +25,7 @@ public class PaymentCryptographyCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String KEY = "AWS::PaymentCryptography::Key";
     private static final String ALIAS = "AWS::PaymentCryptography::Alias";
     private static final String REGIONS = "ReplicationRegions";
+    private static final String DELETE_POLICY = "payment-cryptography:DeleteResourcePolicy";
     /** "This data is immutable after the key is created", say their descriptions of the key's values. */
     private static final List<String> IMMUTABLE = List.of("KeyAttributes", "Exportable", "DeriveKeyUsage",
             "KeyCheckValueAlgorithm");
@@ -120,14 +121,18 @@ public class PaymentCryptographyCfnProvisioner extends InPlaceCfnLifecycle {
                 : before.stream().filter(target -> now.contains(target) && !wanted.contains(target)).toList();
         List<String> added = wanted == null ? List.of()
                 : wanted.stream().filter(target -> !now.contains(target)).toList();
+        ObjectNode named = MAPPER.createObjectNode().put("ResourceArn", arn);
         if (dropsPolicy) {
-            ctx.requireUpdateCall(r, "payment-cryptography:DeleteResourcePolicy",
-                    MAPPER.createObjectNode().put("ResourceArn", arn));
+            ctx.requireUpdateCall(r, DELETE_POLICY, named);
+            ctx.undoneBy(r, "payment-cryptography:PutResourcePolicy",
+                    named.deepCopy().put("Policy", found.getResourcePolicy()));
+        } else if (policy != null && found.getResourcePolicy() == null) {
+            ctx.undoneBy(r, DELETE_POLICY, named);
         }
-        require(r, "StartKeyUsage", starts, List.of(), ctx);
-        require(r, "StopKeyUsage", stops, List.of(), ctx);
-        require(r, "RemoveKeyReplicationRegions", !dropped.isEmpty(), dropped, ctx);
-        require(r, "AddKeyReplicationRegions", !added.isEmpty(), added, ctx);
+        require(r, "StartKeyUsage", "StopKeyUsage", starts, List.of(), ctx);
+        require(r, "StopKeyUsage", "StartKeyUsage", stops, List.of(), ctx);
+        require(r, "RemoveKeyReplicationRegions", "AddKeyReplicationRegions", !dropped.isEmpty(), dropped, ctx);
+        require(r, "AddKeyReplicationRegions", "RemoveKeyReplicationRegions", !added.isEmpty(), added, ctx);
         change(r, arn, tags, ctx, () -> {
             if (policy != null) {
                 attach(arn, policy, region);
@@ -150,8 +155,11 @@ public class PaymentCryptographyCfnProvisioner extends InPlaceCfnLifecycle {
         });
     }
 
-    /** Each step of an update is a request of its own, and the right to make one is no right to make another. */
-    private static void require(StackResource r, String operation, boolean made, List<String> regions,
+    /**
+     * Each step of an update is a request of its own, and the right to make one is no right to make another, as the
+     * one the rollback {@code undoes} it with.
+     */
+    private static void require(StackResource r, String operation, String undoes, boolean made, List<String> regions,
                                 ProvisionContext ctx) {
         if (made) {
             ObjectNode request = MAPPER.createObjectNode().put("KeyIdentifier", r.getPhysicalId());
@@ -159,6 +167,7 @@ public class PaymentCryptographyCfnProvisioner extends InPlaceCfnLifecycle {
                 regions.forEach(request.putArray(REGIONS)::add);
             }
             ctx.requireUpdateCall(r, "payment-cryptography:" + operation, request);
+            ctx.undoneBy(r, "payment-cryptography:" + undoes, request);
         }
     }
 
