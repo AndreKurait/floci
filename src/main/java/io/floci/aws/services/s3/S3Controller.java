@@ -25,6 +25,7 @@ import io.floci.aws.core.common.RequestSigning;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.RequestTagChecks;
 import io.floci.aws.core.common.RequestTransport;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.core.common.StreamingResponses;
@@ -3216,6 +3217,7 @@ public class S3Controller {
         String xml = new String(body, StandardCharsets.UTF_8);
         XmlTags.requireDistinctKeys(xml, "Tag", "Key");
         Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
+        ReservedTagKeys.requireNone("s3:PutBucketTagging", tags.keySet(), List.of(), true);
         s3Service.putBucketTaggingOutsideAbac(bucket, tags);
         return Response.noContent().build();
     }

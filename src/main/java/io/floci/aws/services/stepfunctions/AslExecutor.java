@@ -21,6 +21,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
@@ -1891,6 +1892,7 @@ public class AslExecutor {
         String clientContext = null;
         boolean logTail = false;
         StatesIntegration integration = StatesIntegration.parse(resource).orElse(null);
+        requireNoReservedTagKeys(integration, input);
 
         if (resource.contains(":lambda:") && resource.contains(":" + LambdaResourceType.FUNCTION.prefix())) { // partition-literal[arn-contains]: probes the service and resource-type words of a Task Resource, which carry no partition
             // Direct Lambda ARN: arn:<partition>:lambda:region:account:function:name[:qualifier]
@@ -2385,6 +2387,23 @@ public class AslExecutor {
             default -> throw new FailStateException("States.TaskFailed",
                     "Unsupported resource: " + integration.withoutSuffix());
         };
+    }
+
+    /**
+     * A task whose request tags a resource with a key beginning with {@code aws:} fails as the same request made
+     * directly is refused: the integration calls its service in-process, past the filter that refuses it on the wire.
+     */
+    private void requireNoReservedTagKeys(StatesIntegration integration, JsonNode input) {
+        if (integration == null || input == null || !input.isObject()) {
+            return;
+        }
+        String service = "sfn".equals(integration.service()) ? "states" : integration.service();
+        JsonNode request = "ecs".equals(service) ? recaseKeys(objectMapper, input, false) : input;
+        ReservedTagKeys.ofBody(service + ":" + capitalizeFirst(integration.api()), request).ifPresent(refusal -> {
+            String prefix = "cloudformation".equals(service)
+                    ? "CloudFormation" : capitalizeFirst(integration.service());
+            throw new FailStateException(sdkExceptionName(prefix, refusal.code()), refusal.message());
+        });
     }
 
     /**
