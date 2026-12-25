@@ -24,6 +24,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** With IAM enforcement on, a stack turns the rotation of a new key on, or the key off, only for whoever may. */
@@ -33,8 +34,8 @@ class CloudFormationKmsKeyAccessIntegrationTest {
 
     private static final String ROTATE = "kms:EnableKeyRotation";
     private static final String DISABLE = "kms:DisableKey";
-    private static final String CREATES = statement("Allow", "cloudformation:*", "*") + ","
-            + statement("Allow", "kms:CreateKey", "*");
+    private static final String STACKS = statement("Allow", "cloudformation:*", "*");
+    private static final String CREATES = STACKS + "," + statement("Allow", "kms:CreateKey", "*");
     private static final String ROTATED = "\"EnableKeyRotation\": true";
 
     @RegisterExtension
@@ -105,6 +106,42 @@ class CloudFormationKmsKeyAccessIntegrationTest {
         create(CREATES, "\"Enabled\": true, \"EnableKeyRotation\": false", "");
     }
 
+    /** Each setting has an action of its own, which an update needs for the ones it changes, so the others stay. */
+    @Test
+    void anUpdateLeavesTheSettingsOfAKeyThatItDoesNotChange() {
+        String settings = ROTATED + ", \"RotationPeriodInDays\": 180, \"Enabled\": true,"
+                + "\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}], \"Description\": ";
+        String keyUser = "," + keyStatement("Allow", "kms:CreateGrant");
+        root.createStack(request -> request.stackName(name).templateBody(template(settings + "\"one\"", keyUser)));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+        String key = keyId();
+        String outside = policyOf(keyStatement("Allow", "kms:ListGrants") + "," + keyOwner());
+        kms.disableKeyRotation(request -> request.keyId(key));
+        kms.putKeyPolicy(request -> request.keyId(key).policy(outside));
+        kms.tagResource(request -> request.keyId(key).tags(tag -> tag.tagKey("team").tagValue("blue")));
+        kms.disableKey(request -> request.keyId(key));
+        allow(STACKS + "," + statement("Allow", "kms:UpdateKeyDescription", "*"));
+
+        update(settings + "\"two\"", keyUser, "UPDATE_COMPLETE");
+
+        assertEquals("two", kms.describeKey(request -> request.keyId(key)).keyMetadata().description());
+        assertEquals(KeyState.DISABLED, state(key));
+        assertFalse(kms.getKeyRotationStatus(request -> request.keyId(key)).keyRotationEnabled());
+        assertEquals(outside, kms.getKeyPolicy(request -> request.keyId(key)).policy());
+        assertEquals("blue", kms.listResourceTags(request -> request.keyId(key)).tags().stream()
+                .filter(tag -> "team".equals(tag.tagKey())).findFirst().orElseThrow().tagValue());
+
+        kms.enableKey(request -> request.keyId(key));
+        String longer = settings.replace("180", "200") + "\"two\"";
+        update(longer, keyUser, "UPDATE_ROLLBACK_COMPLETE");
+        assertFalse(kms.getKeyRotationStatus(request -> request.keyId(key)).keyRotationEnabled());
+
+        allow(STACKS + "," + statement("Allow", ROTATE, "*"));
+        update(longer, keyUser, "UPDATE_COMPLETE");
+        assertEquals(200, kms.getKeyRotationStatus(request -> request.keyId(key)).rotationPeriodInDays());
+        assertEquals(outside, kms.getKeyPolicy(request -> request.keyId(key)).policy());
+    }
+
     /** The key is left to be deleted, as one cannot be removed outright. */
     private void assertRefused(String statements, String properties, String keyStatements, String action) {
         deploy(statements, properties, keyStatements, "ROLLBACK_COMPLETE");
@@ -118,20 +155,40 @@ class CloudFormationKmsKeyAccessIntegrationTest {
 
     private String create(String statements, String properties, String keyStatements) {
         deploy(statements, properties, keyStatements, "CREATE_COMPLETE");
+        return keyId();
+    }
+
+    private String keyId() {
         return root.describeStackResource(request -> request.stackName(name).logicalResourceId("Key"))
                 .stackResourceDetail().physicalResourceId();
     }
 
-    private void deploy(String statements, String properties, String keyStatements, String status) {
+    private void allow(String statements) {
         EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "stacks",
                 policyOf(statements));
-        String owner = """
+    }
+
+    private void deploy(String statements, String properties, String keyStatements, String status) {
+        allow(statements);
+        caller.createStack(request -> request.stackName(name).templateBody(template(properties, keyStatements)));
+        CfnStackWaits.awaitStatus(root, name, status);
+    }
+
+    private void update(String properties, String keyStatements, String status) {
+        caller.updateStack(request -> request.stackName(name).templateBody(template(properties, keyStatements)));
+        CfnStackWaits.awaitStatus(root, name, status);
+    }
+
+    private static String template(String properties, String keyStatements) {
+        return """
+                {"Resources": {"Key": {"Type": "AWS::KMS::Key", "Properties": {"KeyPolicy": %s, %s}}}}"""
+                .formatted(policyOf(keyOwner() + keyStatements), properties);
+    }
+
+    private static String keyOwner() {
+        return """
                 {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::%s:root"}, "Action": "kms:*", "Resource": "*"}"""
                 .formatted(ACCOUNT);
-        caller.createStack(request -> request.stackName(name).templateBody("""
-                {"Resources": {"Key": {"Type": "AWS::KMS::Key", "Properties": {"KeyPolicy": %s, %s}}}}"""
-                .formatted(policyOf(owner + keyStatements), properties)));
-        CfnStackWaits.awaitStatus(root, name, status);
     }
 
     private String keyStatement(String effect, String action) {

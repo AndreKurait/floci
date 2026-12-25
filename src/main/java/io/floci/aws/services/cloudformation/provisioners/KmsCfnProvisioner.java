@@ -23,6 +23,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /** Provisions {@code AWS::KMS::Key} and {@code AWS::KMS::Alias}. */
 @ApplicationScoped
@@ -243,14 +244,16 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
         String keyId = key.getKeyId();
         String region = ctx.region();
-        // A property the template drops goes back to its create default; one it never declared keeps
-        // the value set outside the stack (null: leave as is).
+        // A property the template drops goes back to its create default; one it never declared, or that this update
+        // leaves, keeps the value set outside the stack (null: leave as is). Each has an action of its own, which
+        // is required for the ones that change only.
         Set<String> dropped = changes.dropped();
-        String description = ctx.resolveOptional(props, "Description");
+        Predicate<String> left = property -> ctx.leaves(KEY, props, property);
+        String description = left.test("Description") ? null : ctx.resolveOptional(props, "Description");
         if (description == null && dropped.contains("Description")) {
             description = "";
         }
-        Boolean enabled = ctx.resolveOptionalBoolean(props, "Enabled");
+        Boolean enabled = left.test("Enabled") ? null : ctx.resolveOptionalBoolean(props, "Enabled");
         if (enabled == null && dropped.contains("Enabled")) {
             // A key waiting for its key material keeps its state.
             enabled = PENDING_IMPORT.equals(key.getKeyState()) ? key.isEnabled() : Boolean.TRUE;
@@ -262,6 +265,12 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         Integer rotationPeriod = rotationPeriod(props, ctx);
         if (rotationPeriod == null && dropped.contains("RotationPeriodInDays")) {
             rotationPeriod = KmsService.DEFAULT_ROTATION_PERIOD_DAYS;
+        }
+        // One request sets both: another period turns on again the rotation that the template has.
+        if (left.test("EnableKeyRotation")
+                && (left.test("RotationPeriodInDays") || Boolean.FALSE.equals(rotation))) {
+            rotation = null;
+            rotationPeriod = null;
         }
         Integer pendingWindow = pendingWindow(props, ctx);
         Map<String, String> requestedTags = parseCfnTags(props != null ? props.get("Tags") : null, ctx);
@@ -277,8 +286,9 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         Set<String> priorTagKeys = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         Set<String> managedTagKeys = new TreeSet<>(priorTagKeys);
         managedTagKeys.addAll(desiredTags.keySet());
+        boolean leavesTags = left.test("Tags");
         // Resolved before the snapshot: a template that cannot be read changes nothing.
-        String declaredPolicy = keyPolicy(props, ctx);
+        String declaredPolicy = left.test("KeyPolicy") ? null : keyPolicy(props, ctx);
         KmsService.GrantCaller caller = lockoutCaller(props, ctx);
         // AWS's KMS resource provider defaults both models before comparing their policies.
         // Removing a managed policy restores the account default; omission in both models leaves live drift alone.
@@ -304,7 +314,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         Integer finalRotationPeriod = rotationPeriod;
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () ->
                 converge(key, finalDescription, policy, finalEnabled, finalRotation, finalRotationPeriod,
-                        desiredTags, managedTagKeys, region, caller));
+                        leavesTags ? Map.of() : desiredTags, leavesTags ? Set.of() : managedTagKeys, region, caller));
         recordPendingWindow(r, pendingWindow);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
     }

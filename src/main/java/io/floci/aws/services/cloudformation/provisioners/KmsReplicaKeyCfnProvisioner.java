@@ -69,7 +69,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
             KmsService.pendingWindowInDays(pendingWindow);
         }
         if (update) {
-            update(r, description, policy, enabled, tags, ctx);
+            update(r, props, description, policy, enabled, tags, ctx);
         } else {
             create(r, ctx.resolveOptional(props, "PrimaryKeyArn"), description, policy, enabled, tags, ctx);
         }
@@ -124,9 +124,10 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * What the template declares, or declared until now, goes to the replica: a dropped description is empty and a
-     * dropped {@code Enabled} is true. A setting the stack never had keeps the value set outside it.
+     * dropped {@code Enabled} is true. A setting the stack never had, or that this update leaves, keeps the value set
+     * outside it: each has an action of its own, which is required for the ones that change only.
      */
-    private void update(StackResource r, String description, String policy, Boolean enabled,
+    private void update(StackResource r, JsonNode props, String description, String policy, Boolean enabled,
                         Map<String, String> tags, ProvisionContext ctx) {
         String region = ctx.region();
         String id = ctx.priorPhysicalId();
@@ -135,12 +136,19 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("NotFound", "Resource of type '" + TYPE + "' with identifier '" + id
                     + "' was not found.", 404);
         }
-        ObjectNode wanted = MAPPER.createObjectNode().put("policy", policy);
-        wanted.put("description", description == null && ctx.previouslyDeclared("Description") ? "" : description);
-        // A replica that waits for its key material can't be enabled.
-        wanted.put("enabled", enabled == null && ctx.previouslyDeclared("Enabled")
-                && !"PendingImport".equals(held.getKeyState()) ? Boolean.TRUE : enabled);
-        if (!policy.equals(held.getPolicy())) {
+        ObjectNode wanted = MAPPER.createObjectNode();
+        if (!ctx.leaves(TYPE, props, "KeyPolicy")) {
+            wanted.put("policy", policy);
+        }
+        if (!ctx.leaves(TYPE, props, "Description")) {
+            wanted.put("description", description == null && ctx.previouslyDeclared("Description") ? "" : description);
+        }
+        if (!ctx.leaves(TYPE, props, "Enabled")) {
+            // A replica that waits for its key material can't be enabled.
+            wanted.put("enabled", enabled == null && ctx.previouslyDeclared("Enabled")
+                    && !"PendingImport".equals(held.getKeyState()) ? Boolean.TRUE : enabled);
+        }
+        if (wanted.has("policy") && !policy.equals(held.getPolicy())) {
             access.require("kms:PutKeyPolicy", MAPPER.createObjectNode().put("KeyId", id).put("Policy", policy), region);
         }
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
@@ -152,8 +160,9 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         KmsService.GrantCaller caller = KmsCfnProvisioner.operationCaller(kms, ctx);
+        boolean leavesTags = ctx.leaves(TYPE, props, "Tags");
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r),
-                () -> settle(id, wanted, owned, tags, region, caller));
+                () -> settle(id, wanted, leavesTags ? Set.of() : owned, leavesTags ? Map.of() : tags, region, caller));
     }
 
     private void undo(StackResource r) {
@@ -190,7 +199,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
         boolean describes = description != null
                 && !description.equals(Objects.requireNonNullElse(held.getDescription(), ""));
         String policy = CfnRollback.snapshotText(wanted, "policy");
-        boolean changesPolicy = !Objects.equals(policy, held.getPolicy());
+        boolean changesPolicy = policy != null && !policy.equals(held.getPolicy());
         if (enabledNow && !enabled) {
             kms.disableKey(id, region);
         }

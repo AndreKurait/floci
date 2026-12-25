@@ -144,6 +144,29 @@ class CloudFormationKmsReplicaKeyIntegrationTest extends CloudFormationEnforceme
         assertEquals("Enabled", key(id).getString("KeyMetadata.KeyState"));
     }
 
+    /** Each setting has an action of its own, which an update needs for the ones it changes, so the others stay. */
+    @Test
+    void anUpdateLeavesTheSettingsOfAReplicaThatItDoesNotChange() {
+        JsonPath primary = primary();
+        String settings = "\"Enabled\":true," + BEFORE;
+        deploy("CreateStack", root, template(primary, "first", settings, ""), "CREATE_COMPLETE");
+        String id = output("Id");
+        String outside = policy(id).replace("first", "outside");
+        kms(REPLICA, "PutKeyPolicy", "{\"KeyId\":\"" + id + "\",\"Policy\":\""
+                + outside.replace("\"", "\\\"") + "\"}", 200);
+        kms(REPLICA, "TagResource", "{\"KeyId\":\"" + id
+                + "\",\"Tags\":[{\"TagKey\":\"stage\",\"TagValue\":\"outside\"}]}", 200);
+        kms(REPLICA, "DisableKey", "{\"KeyId\":\"" + id + "\"}", 200);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("kms:UpdateKeyDescription")),
+                template(primary, "first", settings.replace("one", "three"), ""), "UPDATE_COMPLETE");
+
+        assertEquals("three", key(id).getString("KeyMetadata.Description"));
+        assertEquals("Disabled", key(id).getString("KeyMetadata.KeyState"));
+        assertEquals(outside, policy(id));
+        assertEquals(List.of("outside"), tags(id));
+    }
+
     private void assertBefore(String id) {
         assertEquals("one", key(id).getString("KeyMetadata.Description"));
         assertEquals("Enabled", key(id).getString("KeyMetadata.KeyState"));

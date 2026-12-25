@@ -10,7 +10,9 @@ cryptographic material. Changes to immutable `KeySpec`, `KeyUsage`, `Origin`, or
 `MultiRegion` fail before mutable properties are applied. Omitting the key spec
 and usage creates a symmetric encryption key. Dropping a previously declared
 `KeyPolicy` restores the account default; a policy the template never declared
-stays unchanged. A retained `floci:override-id` must equal the key's ID and any
+stays unchanged. An update changes only the settings, the policy and the tags that the template changed, each with the
+action it needs: one that was changed outside the stack stays as it is until then, on an `AWS::KMS::ReplicaKey` too.
+A retained `floci:override-id` must equal the key's ID and any
 other `floci:` reserved tag is rejected before the update changes the key.
 Failed updates restore the prior key settings and stack-owned tags, preserving
 tags added outside the stack. A key that leaves its stack is
