@@ -230,9 +230,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
      * after a create that fails while the caller waits.
      */
     private void startAfterImagePull(Domain domain, String accountId, String key) {
-        restoringDomains.add(accountId + "/" + key);
-        domainStore.putForAccount(accountId, key, domain);
-        RestoringDomain starting = new RestoringDomain(accountId, key, domain, true, gate.enter(accountId));
+        RestoringDomain starting = storeStarting(domain, accountId, key);
         CompletableFuture.runAsync(() -> {
             try (ResetGate.Pass pass = starting.pass()) {
                 pass.call(() -> {
@@ -247,6 +245,29 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                 endRestore(starting);
             }
         }, Thread::startVirtualThread);
+    }
+
+    /**
+     * Stores the domain as processing, then starts its container while the caller waits, so a read or a retry meanwhile
+     * finds the domain, as it does on AWS. It ends as a start after an image download does: a delete meanwhile finishes
+     * once the start is through, and a container that does not start leaves no domain, the failure reaching the caller.
+     */
+    private void startWhileCallerWaits(Domain domain, String accountId, String key) {
+        RestoringDomain starting = storeStarting(domain, accountId, key);
+        try (ResetGate.Pass pass = starting.pass()) {
+            pass.call(() -> {
+                restoreDomain(starting);
+                return null;
+            });
+        } finally {
+            endRestore(starting);
+        }
+    }
+
+    private RestoringDomain storeStarting(Domain domain, String accountId, String key) {
+        restoringDomains.add(accountId + "/" + key);
+        domainStore.putForAccount(accountId, key, domain);
+        return new RestoringDomain(accountId, key, domain, true, gate.enter(accountId));
     }
 
     private void restoreDomain(RestoringDomain restoring) {
@@ -496,10 +517,9 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                 return domain;
             } else {
                 domain.setProcessing(true);
-                if (!domainManager.tryStartDomain(domain)) {
-                    domain.setProcessing(false);
-                    domain.setEndpoint(synthesizedEndpoint(domain));
-                }
+                startWhileCallerWaits(domain, accountId, storageKey(region, domainName));
+                LOG.infov("Created OpenSearch domain: {0}", domainName);
+                return domain;
             }
             domainStore.putForAccount(accountId, storageKey(region, domainName), domain);
         } finally {
@@ -1203,15 +1223,12 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
      * @throws AwsException {@code ResourceNotFoundException} when the domain is no longer stored
      */
     private Domain underStoredDomainLock(Domain domain, Function<Domain, Domain> change) {
-        AwsArnUtils.Arn arn;
-        try {
-            arn = AwsArnUtils.parse(domain.getArn());
-        } catch (IllegalArgumentException e) {
+        DomainKey where = domainKey(domain).orElse(null);
+        if (where == null) {
             return change.apply(domain);
         }
-        String key = storageKey(arn.region(), domain.getDomainName());
-        synchronized (storedDomainLock(arn.accountId(), key)) {
-            Domain stored = domainStore.getForAccount(arn.accountId(), key)
+        synchronized (storedDomainLock(where.accountId(), where.key())) {
+            Domain stored = domainStore.getForAccount(where.accountId(), where.key())
                     .filter(current -> Objects.equals(current.getCreatedAt(), domain.getCreatedAt()))
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                             "Domain not found: " + domain.getDomainName(), 409));
@@ -1223,30 +1240,35 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         return domainStore.scanAllAccounts();
     }
 
-    /** The account and storage key the domain's ARN names, as its restore is known by; empty for an unparsable ARN. */
-    private static String restoringKey(Domain domain) {
+    /** The account and storage key the domain's ARN names; empty, with a warning, for an unparsable ARN. */
+    private static Optional<DomainKey> domainKey(Domain domain) {
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
-            return arn.accountId() + "/" + storageKey(arn.region(), domain.getDomainName());
+            return Optional.of(new DomainKey(arn.accountId(), storageKey(arn.region(), domain.getDomainName())));
         } catch (IllegalArgumentException e) {
-            return "";
+            LOG.warnv("OpenSearch domain {0} has an ARN {1} that cannot be parsed",
+                    domain.getDomainName(), domain.getArn());
+            return Optional.empty();
+        }
+    }
+
+    private static String restoringKey(Domain domain) {
+        return domainKey(domain).map(DomainKey::lockKey).orElse("");
+    }
+
+    private record DomainKey(String accountId, String key) {
+        String lockKey() {
+            return accountId + "/" + key;
         }
     }
 
     /**
      * Persists a domain under the key its ARN names, so the poller writes a record back to the
      * account and region that own it rather than to whatever account the background thread
-     * happens to run under. A record whose ARN cannot be parsed is left un-persisted, with a
-     * warning, rather than guessed at.
+     * happens to run under. A record whose ARN cannot be parsed is left un-persisted.
      */
     private void putDomain(Domain domain) {
-        try {
-            AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
-            domainStore.putForAccount(arn.accountId(), storageKey(arn.region(), domain.getDomainName()), domain);
-        } catch (IllegalArgumentException e) {
-            LOG.warnv("Not persisting OpenSearch domain {0}: its ARN {1} cannot be parsed",
-                    domain.getDomainName(), domain.getArn());
-        }
+        domainKey(domain).ifPresent(where -> domainStore.putForAccount(where.accountId(), where.key(), domain));
     }
 
     /**
