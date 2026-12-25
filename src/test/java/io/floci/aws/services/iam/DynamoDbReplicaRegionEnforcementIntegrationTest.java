@@ -19,7 +19,9 @@ import software.amazon.awssdk.services.dynamodb.model.MultiRegionConsistency;
 import software.amazon.awssdk.services.dynamodb.model.ReplicaDescription;
 import software.amazon.awssdk.services.dynamodb.model.ReplicationGroupUpdate;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
+import software.amazon.awssdk.services.dynamodb.model.TimeToLiveStatus;
 import software.amazon.awssdk.services.dynamodb.model.UpdateTableRequest;
+import software.amazon.awssdk.services.dynamodb.model.UpdateTimeToLiveRequest;
 
 import java.net.URI;
 import java.util.List;
@@ -142,6 +144,40 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
             assertEquals(List.of("us-east-1", "us-west-2"), admin.describeTable(r -> r.tableName(table)).table()
                     .replicas().stream().map(ReplicaDescription::regionName).sorted().toList());
         }
+    }
+
+    /** "in all Regions containing replicas", which the table says and the request does not. */
+    @Test
+    void timeToLiveNeedsItsActionInTheRegionOfEachReplica() {
+        String table = tableName();
+        String action = "dynamodb:UpdateTimeToLive";
+        String home = allow(List.of(action), arn("us-east-1", table));
+        User local = userWith(home);
+        User half = userWith(home + "," + allow(List.of(action), arn("eu-west-1", table)));
+        User called = userWith(home + "," + Stream.of("eu-west-1", "us-west-2")
+                .map(region -> inRegions(region, List.of(action))).collect(Collectors.joining(",")));
+        try (DynamoDbClient admin = admin();
+             DynamoDbClient asLocal = local.client();
+             DynamoDbClient asHalf = half.client();
+             DynamoDbClient asCalled = called.client()) {
+            create(admin, table);
+            asLocal.updateTimeToLive(timeToLive(table, true));
+            admin.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"), created("us-west-2")));
+            assertDenied(local, action, arn("eu-west-1", table),
+                    () -> asLocal.updateTimeToLive(timeToLive(table, false)));
+            assertDenied(half, action, arn("us-west-2", table),
+                    () -> asHalf.updateTimeToLive(timeToLive(table, false)));
+            assertEquals(TimeToLiveStatus.ENABLED, admin.describeTimeToLive(r -> r.tableName(table))
+                    .timeToLiveDescription().timeToLiveStatus());
+            asCalled.updateTimeToLive(timeToLive(arn("us-east-1", table), false));
+            admin.updateTable(r -> r.tableName(table).replicaUpdates(deleted("eu-west-1"), deleted("us-west-2")));
+            asLocal.updateTimeToLive(timeToLive(table, true));
+        }
+    }
+
+    private static UpdateTimeToLiveRequest timeToLive(String table, boolean enabled) {
+        return UpdateTimeToLiveRequest.builder().tableName(table)
+                .timeToLiveSpecification(ttl -> ttl.attributeName("until").enabled(enabled)).build();
     }
 
     /** The policies that page gives for a witness allow its action on the two replicas' tables, not in its Region. */

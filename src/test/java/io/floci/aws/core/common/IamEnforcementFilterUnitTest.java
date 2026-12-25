@@ -11,6 +11,8 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for the static helper that reads the bucket and key of a denied S3 request's resource
@@ -91,6 +93,24 @@ class IamEnforcementFilterUnitTest {
         assertEquals("DeleteDBInstances", instances.member());
         assertEquals(List.of("arn:aws:rds:eu-west-1:123456789012:db:i1", "arn:aws:rds:eu-west-1:123456789012:db:i2"),
                 IamEnforcementFilter.heldBy(instances, List.of(CLUSTER), SERVICES));
+    }
+
+    /** Each Region the record names is checked, the resource's own only for another action than the request's. */
+    @Test
+    void aCompanionInTheRegionsARecordNamesIsCheckedOnTheResourceInEach() {
+        IamAuthorizedActions.Companion ttl = companion("dynamodb:UpdateTimeToLive", "dynamodb:UpdateTimeToLive");
+        String table = "arn:aws:dynamodb:eu-west-1:123456789012:table/t";
+        StoredResourceArns tables = mock(StoredResourceArns.class);
+        when(tables.recordedValues(table, List.of("Replicas.RegionName")))
+                .thenReturn(Map.of("Replicas.RegionName", List.of("cn-north-1", "eu-west-1")));
+        List<String> checkedOn = List.of(table, table + "2", "*");
+
+        Map<String, List<String>> replica =
+                Map.of("cn-north-1", List.of("arn:aws-cn:dynamodb:cn-north-1:123456789012:table/t"));
+        assertEquals(replica, IamEnforcementFilter.heldIn(ttl, ttl.action(), checkedOn, each -> tables, "aws"));
+        assertEquals(Map.of("cn-north-1", replica.get("cn-north-1"), "eu-west-1", List.of(table)),
+                IamEnforcementFilter.heldIn(ttl, "dynamodb:Other", checkedOn, each -> tables, "aws"));
+        assertEquals(Map.of(), IamEnforcementFilter.heldIn(ttl, ttl.action(), checkedOn, each -> null, "aws"));
     }
 
     private static IamAuthorizedActions.Companion companion(String operation, String action) {

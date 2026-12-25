@@ -545,6 +545,30 @@ class IamAuthorizedActionsTest {
         }
     }
 
+    /** The Regions a resource's record names, a global table's replicas, are none its request names. */
+    @Test
+    void aCompanionInTheRegionsARecordNamesNamesNoMemberAndItsTypes() throws IOException {
+        IamAuthorizedActions.Companion ttl = IamAuthorizedActions.companions("dynamodb:UpdateTimeToLive").getFirst();
+        assertEquals(List.of("dynamodb:UpdateTimeToLive", "Replicas.RegionName", List.of("table")),
+                List.of(ttl.action(), ttl.held(), ttl.types()));
+        assertTrue(ttl.namesRegion());
+
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"dynamodb\": {\"UpdateTimeToLive\": [";
+        for (String companion : List.of(
+                "{\"action\": \"dynamodb:A\", \"held\": \"R.N\", \"namesRegion\": true}",
+                "{\"action\": \"dynamodb:A\", \"held\": \"R.N\", \"namesRegion\": false, \"types\": [\"table\"]}",
+                "{\"action\": \"dynamodb:A\", \"held\": \"R.N\", \"namesRegion\": true, \"regionsAt\": \"a.b\", "
+                        + "\"types\": [\"table\"]}",
+                "{\"action\": \"dynamodb:A\", \"held\": \"R.N\", \"regions\": {\"X\": \"us-west-2\"}, "
+                        + "\"types\": [\"table\"]}",
+                "{\"action\": \"dynamodb:A\", \"held\": \"R.N\", \"namesRegion\": true, \"member\": \"Flag\", "
+                        + "\"values\": [\"true\"], \"types\": [\"table\"]}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
     @Test
     void onlyACompanionEveryRequestOrAPathToAMemberCallsForIsCheckedOnAnyResourceAndEachKeyHasOneSource()
             throws IOException {

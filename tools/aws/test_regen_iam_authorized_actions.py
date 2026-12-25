@@ -7743,6 +7743,67 @@ def test_the_vendored_pages_give_a_witness_its_action_in_the_replicas_regions_an
                 if action in statement["Action"] and statement["Resource"] != "*"} == {("us-east-1", "us-east-2")}
 
 
+HELD_REGIONS_TEXT = ("To update Time to Live settings with the UpdateTimeToLive API, you must have the following "
+                     "permission on the table resource in all Regions containing replicas:")
+
+
+def held_regions_source(text: str = HELD_REGIONS_TEXT, code: tuple[str, ...] = ("UpdateTimeToLive",),
+                        action: str = "dynamodb:UpdateTimeToLive") -> dict:
+    """The pages' requirement of an action in each Region of a table's replicas."""
+    return {"pages": [{"page": "https://docs.aws.amazon.com/", "requirements": [
+        {"section": "Updating global tables", "text": text, "code": list(code), "actions": [action]}]}]}
+
+
+def held_regions_models(replicas: str = "Replicas", region: str = "RegionName") -> dict:
+    """botocore's dynamodb DescribeTable, naming the Region of each of its table's replicas and witnesses."""
+    listed = {"type": "list", "member": {"shape": "ReplicaDescription"}}
+    return {"dynamodb": {"operations": {"DescribeTable": {
+        "input": {"shape": "DescribeTableInput"}, "output": {"shape": "DescribeTableOutput"}}}, "shapes": {
+        "DescribeTableInput": {"type": "structure", "members": {"TableName": {"shape": "S"}}},
+        "DescribeTableOutput": {"type": "structure", "members": {"Table": {"shape": "TableDescription"}}},
+        "TableDescription": {"type": "structure", "members": {
+            "TableName": {"shape": "S"}, replicas: {"shape": "Listed"}, "GlobalTableWitnesses": {"shape": "Listed"}}},
+        "Listed": listed, "S": {"type": "string"},
+        "ReplicaDescription": {"type": "structure", "members": {region: {"shape": "S"}, "Status": {"shape": "S"}}}}}}
+
+
+def held_regions_document(types: tuple[str, ...] = ("table",)) -> dict:
+    """The reference's UpdateTimeToLive and DescribeTable, each on a table."""
+    return {"Name": "dynamodb", "Operations": [{"Name": name, "SDK": [{"Name": "dynamodb"}]}
+                                               for name in ("DescribeTable", "UpdateTimeToLive")],
+            "Actions": [{"Name": "UpdateTimeToLive", "Resources": [{"Name": each} for each in types]}]}
+
+
+def test_an_action_needed_in_all_regions_containing_replicas_is_checked_in_those_the_tables_description_names():
+    companion = {"action": "dynamodb:UpdateTimeToLive", "held": "Replicas.RegionName", "namesRegion": True,
+                 "types": ["table"], "callerPolicyWhenChained": False}
+    source = held_regions_source()
+    source["pages"] *= 2
+    assert r.held_region_companions([held_regions_document()], source, held_regions_models()) == {
+        "dynamodb": {"UpdateTimeToLive": [companion]}}
+    # Nothing of another sentence, or of another namespace's action, whose resource the table is not.
+    for other in (held_regions_source(text="You must have the following permissions:"),
+                  held_regions_source(action="application-autoscaling:PutScalingPolicy"),
+                  held_regions_source(code=("UpdateTable",)), None):
+        assert r.held_region_companions([held_regions_document()], other, held_regions_models()) == {}
+    assert r._companion_source_holds("dynamodb", companion)
+    for change in ({"namesRegion": False}, {"types": []}, {"member": "Flag"}, {"regionsAt": "a.b"}, {"keys": {}}):
+        assert not r._companion_source_holds("dynamodb", {**companion, **change})
+    assert json.loads(r.OUTPUT.read_text())["companions"]["dynamodb"]["UpdateTimeToLive"] == [companion]
+
+
+@pytest.mark.parametrize("document, source, models, message", [
+    (held_regions_document(), held_regions_source(code=("DescribeTable", "UpdateTimeToLive")), held_regions_models(),
+     "by 2 operations"),
+    (held_regions_document(types=()), held_regions_source(), held_regions_models(), "acts on \\[\\]"),
+    (held_regions_document(), held_regions_source(), held_regions_models(replicas="Copies"), "not one member"),
+    (held_regions_document(), held_regions_source(), held_regions_models(region="Location"), "not one member"),
+])
+def test_regions_the_reference_or_botocore_no_longer_place_fail_the_generation(document, source, models, message):
+    with pytest.raises(ValueError, match=message):
+        r.held_region_companions([document], source, models)
+
+
 # The MWAA user guide's and the AWS KMS developer guide's pages, as tools/aws/fetch_mwaa_kms_permissions.py copies them.
 MWAA_KMS = {
     "caller": {"actions": ["kms:DescribeKey", "kms:ListGrants", "kms:CreateGrant", "kms:ReEncrypt*"]},

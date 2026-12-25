@@ -393,6 +393,11 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public List<String> storedReplicaRegions(String arn) {
+        return dynamoDbService.storedReplicaRegions(arn);
+    }
+
+    @Override
     public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                                List<String> removeRegions) {
         return RequestScopes.callAs(scope.accountId(),

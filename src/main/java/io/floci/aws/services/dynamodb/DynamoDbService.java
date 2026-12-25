@@ -5144,6 +5144,14 @@ public class DynamoDbService {
     }
 
     /**
+     * The Regions of the replicas of the global table {@code arn} names, its own among them, found as
+     * {@link #storedTags} finds it; none for a plain table or any other ARN.
+     */
+    public List<String> storedReplicaRegions(String arn) {
+        return storedTableOf(arn).map(TableDefinition::regionsWithReplicas).orElse(List.of());
+    }
+
+    /**
      * The resource policy of the table {@code arn} names, or of the table of the index it names, which governs the
      * table and its indexes, found as {@link #storedTags} finds it, in the account and Region the ARN names, whichever
      * account asks, or of the stream it names, which a table's policy does not cover; empty for another ARN, one

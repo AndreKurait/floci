@@ -7220,7 +7220,8 @@ def companions(documents: list[dict], page: dict | None,
     Exports' tables needs (`exports`, `DATA_EXPORTS_PERMISSIONS`, `data_exports_companions`).
     And the actions a request needs in a Region a member of it names, from botocore's documentation of the action it
     invokes there and the DynamoDB developer guide's global tables security pages (`global_tables`,
-    `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`, `destination_region_companions`).
+    `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`, `destination_region_companions`), and those these pages say one needs in
+    every Region its table has a replica in (`held_region_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
     boolean member named after them, where it sets it to true (`member_flag_companions`). Each request is read in
@@ -7250,7 +7251,8 @@ def companions(documents: list[dict], page: dict | None,
                                   *ses_deed_companions(documents, deed, None, models).items(),
                                   *bulk_companions(documents, bulk, renamed).items(),
                                   *data_exports_companions(documents, exports).items(),
-                                  *destination_region_companions(documents, global_tables, models).items()]:
+                                  *destination_region_companions(documents, global_tables, models).items(),
+                                  *held_region_companions(documents, global_tables, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for reading in (documented_companions, member_flag_companions):
@@ -7473,6 +7475,9 @@ REGION_MEMBER_RE = re.compile(r"(?:^|[a-z])Region(?:Name)?$")
 # deletes, and of where the witness of a policy they give is (`_participating_companions`).
 PARTICIPATING_RE = re.compile(r"\bin all participating Regions\b")
 WITNESS_PLACED_RE = re.compile(r"\ba witness in (?P<region>[a-z]{2}(?:-[a-z]+)+-[0-9]+)\b")
+# And of an action needed in every Region that holds something of the resource a request names, by the resource's member
+# listing them (`held_region_companions`: "in all Regions containing replicas", a table's `Replicas`).
+REGIONS_CONTAINING_RE = re.compile(r"\bin all Regions containing (?P<held>[a-z]+)\b")
 
 
 def _request_structures(shapes: dict, spec: dict):
@@ -7601,6 +7606,70 @@ def _participating_companions(namespace: str, name: str, actions: dict[str, dict
         needed.append({"action": action, "member": member, "namesRegion": True, "regionsAt": placed[asking],
                        "types": types, "keys": {}, "callerPolicyWhenChained": False})
     return needed
+
+
+def held_region_companions(documents: list[dict], source: dict | None,
+                           models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions the vendored pages say an operation needs "on the table resource in all Regions containing replicas"
+    (`source`: "To update Time to Live settings with the UpdateTimeToLive API, you must have the following permission
+    ..."), which the request does not name: the record of its resource does. The operation is the one of DynamoDB's
+    reference the sentence sets as code. Each action of its own namespace is needed on its own resources of the action's types in
+    each Region (`namesRegion`) their record holds where botocore describes the resource (`held`): in the response of
+    the operation describing that type (`DescribeTable`), the resource's list named as the sentence names what the
+    Regions contain (`Replicas`) and its entries' one member naming a Region (`RegionName`). An action of another
+    namespace is not read here, as the operation's own resources are none of its types, nor is an operation the
+    reference does not list. A sentence naming several operations, or an action that shares no type with its own, or a
+    description without that one member, fails the generation: the pages, the reference or botocore's model changed."""
+    loaded: dict[str, dict | None] = {}
+    data = None if models is not None else resolve_botocore_data(None)[0]
+    namespace = "dynamodb"
+    document = next((each for each in documents if each.get("Name") == namespace), None)
+    if document is None:
+        return {}
+    actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+    operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+    found: dict[str, list[dict]] = {}
+    for requirement in (each for page in (source or {}).get("pages", []) for each in page["requirements"]):
+        containing = REGIONS_CONTAINING_RE.search(requirement["text"])
+        if containing is None or not requirement["actions"]:
+            continue
+        said = f"the global tables pages say {', '.join(requirement['actions'])} is needed {containing.group()}"
+        asked = [name for name in operations if name in requirement["code"]]
+        if not asked:
+            continue
+        if len(asked) != 1:
+            raise ValueError(f"{said}, by {len(asked)} operations of the reference, not one")
+        name = asked[0]
+        for action in (each for each in requirement["actions"] if each.split(":", 1)[0] == namespace):
+            types = _own_types(actions, action.split(":", 1)[1], name)[1]
+            held = {path for kind in types for path in _described_regions(
+                _client_requests(namespace, operations.get("Describe" + kind[:1].upper() + kind[1:], {}), models,
+                                 loaded, data), containing["held"])}
+            if len(held) != 1:
+                raise ValueError(f"{said}, and {name} acts on {types}, whose description names {sorted(held)}, not "
+                                 f"one member with the Regions")
+            companion = {"action": action, "held": held.pop(), "namesRegion": True, "types": types,
+                         "callerPolicyWhenChained": False}
+            needed = found.setdefault(name, [])
+            if companion not in needed:
+                needed.append(companion)
+    return {namespace: found} if found else {}
+
+
+def _described_regions(requests: list[tuple[dict, dict]], held: str) -> set[str]:
+    """Where the response of an operation describing a resource names the Region of each thing of the resource's list
+    `held` names in lower case, as `<list>.<member>` (`Replicas.RegionName`)."""
+    found = set()
+    for shapes, spec in requests:
+        described = shapes[spec["output"]["shape"]].get("members", {}) if "output" in spec else {}
+        for resource in (shapes[each["shape"]] for each in described.values()):
+            for field, member in (resource.get("members", {}) if resource["type"] == "structure" else {}).items():
+                listed = shapes[member["shape"]]
+                entry = shapes[listed["member"]["shape"]] if listed["type"] == "list" else {}
+                if field.lower() == held and entry.get("type") == "structure":
+                    found |= {f"{field}.{name}" for name, each in entry["members"].items()
+                              if REGION_MEMBER_RE.search(name) and shapes[each["shape"]]["type"] == "string"}
+    return found
 
 
 def _plain(html: str) -> str:
@@ -9239,11 +9308,15 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
     # A flag of the request may call for it on what the record holds there (an RDS DeleteDBCluster setting
     # DeleteDBInstances needs rds:DeleteDBInstance on each instance its cluster's DBClusterMembers name), the held
     # member one of each of a list's entries.
-    if fields in ({"held"}, {"held", "types"}, {"held", "types", "member", "values"}):
+    # The values held may be Regions, the action checked on the operation's resource of `types` in each (`namesRegion`):
+    # a DynamoDB UpdateTimeToLive needs its own action on the table in the Region of each of its Replicas.
+    if fields in ({"held"}, {"held", "types"}, {"held", "types", "namesRegion"},
+                  {"held", "types", "member", "values"}):
         types = companion.get("types", ["Held"])
         values = companion.get("values", ["true"])
         held = str(companion["held"]).split(".")
         return len(held) <= 2 and all(NAME_RE.match(part) for part in held) \
+            and companion.get("namesRegion", True) is True \
             and ("member" not in fields or bool(NAME_RE.match(str(companion["member"])))) \
             and isinstance(values, list) and values == ["true"] \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \

@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -360,6 +361,15 @@ public class TableDefinition {
     public List<String> getReplicaRegions() {
         return replicaRegions != null ? replicaRegions : new ArrayList<>();
     }
+    /** The Regions DescribeTable names a replica in, the global table's home Region last; none for a plain table. */
+    public List<String> regionsWithReplicas() {
+        LinkedHashSet<String> regions = new LinkedHashSet<>(getReplicaRegions());
+        if (globalTableHomeRegion != null && !globalTableHomeRegion.isBlank()) {
+            regions.add(globalTableHomeRegion);
+        }
+        return List.copyOf(regions);
+    }
+
     public void setReplicaRegions(List<String> replicaRegions) {
         this.replicaRegions = replicaRegions != null ? replicaRegions : new ArrayList<>();
     }

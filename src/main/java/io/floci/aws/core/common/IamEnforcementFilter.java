@@ -939,6 +939,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         credentialScope, companion.member(), ctx))) {
                     continue;
                 }
+                if (companion.namesRegion()) {
+                    for (Map.Entry<String, List<String>> there : heldIn(companion, action, checkedOn,
+                            arnBuilder::storedResourceArns, requestPartition()).entrySet()) {
+                        if (abortIfDenied(ctx, caller, principal, companion.action(), action, credentialScope,
+                                there.getValue(), targetContexts.stream().map(context ->
+                                        IamConditionContextResolver.invokedIn(context, there.getKey())).toList(),
+                                region, accountId, akid)) {
+                            return;
+                        }
+                    }
+                    continue;
+                }
                 List<String> heldOn = heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
                 if (!heldOn.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
                         credentialScope, heldOn, targetContexts, region, accountId, akid)) {
@@ -1785,6 +1797,33 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
         return found.stream().distinct().toList();
+    }
+
+    /**
+     * As {@link #heldBy}, for a companion whose record names Regions ({@link Companion#namesRegion}): the resources
+     * among {@code checkedOn} to check it on in each Region their records name, by Region, but for a resource's own
+     * where the operation is checked there as the same action ({@code operationAction}).
+     */
+    static Map<String, List<String>> heldIn(Companion companion, String operationAction, List<String> checkedOn,
+                                            Function<String, StoredResourceArns> services, String partition) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        for (String resource : checkedOn) {
+            if (!AwsArnUtils.isArn(resource)) {
+                continue;
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+            StoredResourceArns stored = services.apply(arn.service());
+            List<String> regions = stored == null ? List.of()
+                    : stored.recordedValues(resource, List.of(companion.held())).getOrDefault(companion.held(),
+                            List.of());
+            for (String region : regions) {
+                if (!region.equals(arn.region()) || !companion.action().equals(operationAction)) {
+                    found.computeIfAbsent(region, each -> new ArrayList<>())
+                            .addAll(RequestResources.inRegion(List.of(resource), region, partition));
+                }
+            }
+        }
+        return found;
     }
 
     /** What {@link PassedRoles} looks up, in the request's account and Region. */

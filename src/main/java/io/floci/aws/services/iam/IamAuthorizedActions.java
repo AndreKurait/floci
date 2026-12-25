@@ -1066,7 +1066,10 @@ public final class IamAuthorizedActions {
      * record holds there of those types: a PublishPortal needs {@code apigateway:GetPortalProduct} on each portal
      * product its portal includes. With a {@code member} and its {@code values} too, only a request setting that flag
      * needs it: an RDS DeleteDBCluster setting {@code DeleteDBInstances} needs {@code rds:DeleteDBInstance} on each DB
-     * instance its cluster's {@code DBClusterMembers} name.
+     * instance its cluster's {@code DBClusterMembers} name. With {@code namesRegion}, each value the record holds there
+     * names a Region, and the action is checked on the resource in it, invoked there: a DynamoDB UpdateTimeToLive of a
+     * global table needs {@code dynamodb:UpdateTimeToLive} on the table in the Region of each of its
+     * {@code Replicas}.
      *
      * <p>With {@code keyResource}, the action is checked on the resource that condition key holds the ARN of, where
      * the request names one: a Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it.
@@ -3658,7 +3661,10 @@ public final class IamAuthorizedActions {
                             || (member == null) != values.isEmpty() || member != null && (member.indexOf('.') >= 0
                             || member.startsWith("/") || member.startsWith("?") || !companion.has("types"))
                             || companion.has("on") || companion.has("keys")
-                            || companion.has("types") && texts(companion.path("types")).isEmpty()) {
+                            || companion.has("types") && texts(companion.path("types")).isEmpty()
+                            || companion.has("regions") || companion.has("regionsAt")
+                            || companion.has("namesRegion") && (member != null || !companion.has("types")
+                            || !JsonNodes.asBoolean(companion.path("namesRegion"), false))) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion a resource's record calls for that names "
                                 + "another source or no type");
@@ -3667,7 +3673,7 @@ public final class IamAuthorizedActions {
                             member, null, null, null, null,
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                             texts(companion.path("types")), null, values, false, null, false, false, Map.of(),
-                            List.of(), held, null));
+                            List.of(), held, null, Map.of(), companion.has("namesRegion"), null));
                     continue;
                 }
                 boolean namesRegion = JsonNodes.asBoolean(companion.path("namesRegion"), false);

@@ -485,8 +485,10 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         // What the same request made directly also needs (RequestChecks): the tags a CreateTable sends, as condition
         // keys of its own action, merged with DynamoDB's, and dynamodb:TagResource on the table it creates.
         // It may need its own action on another resource too: an UpdateTable changing a replica needs
-        // dynamodb:UpdateTable on the table in the replica's Region.
-        List<Permission> direct = input.isObject() ? requestChecks(namedAs, input, machine, null, lookups) : List.of();
+        // dynamodb:UpdateTable on the table in the replica's Region, and an UpdateTimeToLive its own in the Region of
+        // each replica.
+        List<Permission> direct = input.isObject() ? requestChecks(namedAs, input, machine,
+                DynamoDbStoredResourceArns.reading(lookups::table), lookups) : List.of();
         Predicate<Permission> own = check -> check.action().equals(action) && checkedOn.contains(check.resourceArn());
         List<Map<String, List<String>>> tagContexts = direct.stream().filter(own)
                 .map(Permission::conditionKeys).distinct().toList();

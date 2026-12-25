@@ -63,6 +63,9 @@ table of that name, the one DynamoDB acts on.
   with the witness. The page's text names the witness's Region too, but its policies do not, so it is not checked there.
   `aws:RequestedRegion` is the replica's Region in these checks, as in the policies that page gives, and the Region the
   request is sent to in the one of `UpdateTable` on the table there.
+- An `UpdateTimeToLive` of a global table is also checked on the table in the Region of each of its replicas, as that page
+  says it needs its action "in all Regions containing replicas". The request does not name them, so they are read from
+  the table.
 - A `StartBulkPutItems` is checked as each action the
   [bulk put items page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
   lists for it, on its scope: `dynamodb:StartBulkOperation` on `bulk-operation/*` and `dynamodb:BulkPutItems` on

@@ -1146,6 +1146,33 @@ class TaskPermissionsTest {
                          "TableClassOverride":"STANDARD_INFREQUENT_ACCESS"}}]}"""));
     }
 
+    /** An UpdateTimeToLive needs its own action on the table in the Region of each replica the table has. */
+    @Test
+    void timeToLiveIsCheckedInTheRegionOfEachReplica() throws Exception {
+        TableDefinition orders = new TableDefinition();
+        orders.setTableName("orders");
+        orders.setTableArn(table("orders"));
+        String request = """
+                {"TableName":"orders","TimeToLiveSpecification":{"AttributeName":"until","Enabled":true}}""";
+        List<Permission> home = List.of(new Permission("dynamodb:UpdateTimeToLive", table("orders"), Map.of()));
+        assertEquals(home, timeToLive(request, orders));
+        assertEquals(home, timeToLive(request, null));
+
+        orders.setReplicaRegions(List.of("us-west-2"));
+        orders.setGlobalTableHomeRegion("eu-west-1");
+        assertEquals(List.of(home.getFirst(), new Permission("dynamodb:UpdateTimeToLive",
+                        "arn:aws:dynamodb:us-west-2:" + ACCOUNT + ":table/orders",
+                        IamConditionContextResolver.invokedIn(Map.of(), "us-west-2"))),
+                timeToLive(request, orders));
+    }
+
+    private static List<Permission> timeToLive(String request, TableDefinition orders) throws Exception {
+        return TaskPermissions.of(integration("aws-sdk:dynamodb:updateTimeToLive"), json(request), machine("aws"), null,
+                null, false, new TaskPermissions.ControlServices(null, null, null, null, null),
+                new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()),
+                name -> "orders".equals(name) ? orders : null)).orElseThrow().permissions();
+    }
+
     /** IAM's role {@code service}, under a path, and the profile holding {@code cluster}; ECS's roles of {@code orders}. */
     private static TaskPermissions.RequestLookups roles() {
         IamService iam = mock(IamService.class);

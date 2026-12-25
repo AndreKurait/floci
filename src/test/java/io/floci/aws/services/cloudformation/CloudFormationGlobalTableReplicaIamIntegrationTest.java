@@ -148,8 +148,10 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         assertEquals(Set.of(WEST, IRELAND), replicas());
 
         String expiring = "\"TimeToLiveSpecification\":{\"AttributeName\":\"until\",\"Enabled\":true},";
-        deploy("UpdateStack", caller(STACKS_ONLY, home(TTL)), globalTable(expiring, HOME, WEST, IRELAND),
-                "UPDATE_COMPLETE");
+        assertUpdateRefused(globalTable(expiring, HOME, WEST, IRELAND), TTL, arn(IRELAND), home(TTL),
+                statement("Allow", TTL, arn(WEST)));
+        deploy("UpdateStack", caller(STACKS_ONLY, home(TTL), statement("Allow", TTL, arn(WEST)),
+                statement("Allow", TTL, arn(IRELAND))), globalTable(expiring, HOME, WEST, IRELAND), "UPDATE_COMPLETE");
         assertEquals(TimeToLiveStatus.ENABLED, dynamoDb.describeTimeToLive(request -> request.tableName(table))
                 .timeToLiveDescription().timeToLiveStatus());
 

@@ -132,6 +132,15 @@ public interface DynamoDbTableAccess {
      */
     Map<String, String> storedTags(String arn);
 
+    /**
+     * The Regions of the replicas of the global table {@code arn} names, its own among them, in the account and Region
+     * the ARN names, read without changing anything; empty for a table with none, as every table of a backend that has
+     * no replicas is, and for any other ARN.
+     */
+    default List<String> storedReplicaRegions(String arn) {
+        return List.of();
+    }
+
     TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                         List<String> removeRegions);
 

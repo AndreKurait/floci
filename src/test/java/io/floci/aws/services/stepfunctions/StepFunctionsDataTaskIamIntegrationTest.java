@@ -912,6 +912,13 @@ class StepFunctionsDataTaskIamIntegrationTest {
                         "TableClassOverride", "STANDARD_INFREQUENT_ACCESS")))));
     }
 
+    /** So does an UpdateTimeToLive, whose request names no replica. */
+    @Test
+    void timeToLiveNeedsItsActionInTheRegionOfEachReplica() throws Exception {
+        assertNeededInTheReplicasRegionToo("updateTimeToLive", "dynamodb:UpdateTimeToLive",
+                Map.of("TimeToLiveSpecification", Map.of("AttributeName", "expires", "Enabled", true)));
+    }
+
     private void assertNeededInTheReplicasRegionToo(String api, String action, Map<String, Object> change)
             throws Exception {
         String table = table();

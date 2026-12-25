@@ -3459,6 +3459,17 @@
           "keys": {},
           "callerPolicyWhenChained": false
         }
+      ],
+      "UpdateTimeToLive": [
+        {
+          "action": "dynamodb:UpdateTimeToLive",
+          "held": "Replicas.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "callerPolicyWhenChained": false
+        }
       ]
     },
     "elasticache": {
