@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationUpdateAuditTest.Held;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.ArcContainer;
@@ -25,9 +24,8 @@ import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
-import software.amazon.awssdk.services.cloudformation.model.Output;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -62,10 +60,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * the resource has afterwards what it had before, the changes of the calls before it included.
  *
  * <p>The cases are those of {@link CloudFormationUpdateAuditTest}, each with other tags besides where an update can
- * change them. The test stands between the provisioners and the services. It first lets an update through and notes
- * which calls change what the services have stored. Then it makes the update once for each of these calls but the first, and
- * refuses that one. A type whose update makes only one such call has nothing to undo, and a call that takes away what a
- * replacement has replaced does not fail the update.
+ * change them, and those of {@link CloudFormationTagUpdateTest} for the types that the audit has none of. The test
+ * stands between the provisioners and the services. It first lets an update through and notes which calls change what
+ * the services have stored. Then it makes the update once for each of these calls but the first, and refuses that one.
+ * A type whose update makes only one such call has nothing to undo, and a call that takes away what a replacement has
+ * replaced does not fail the update.
  *
  * <p>{@code half-made-updates.tsv} has what stays: a type, the start of a field, and the reason. A reason that begins
  * with "gap:" is still to be repaired. The test fails for a row that nothing needs any more, so the file only shrinks.
@@ -81,9 +80,9 @@ class CloudFormationHalfMadeUpdateTest {
     private static final Logger LOG = Logger.getLogger(CloudFormationHalfMadeUpdateTest.class);
     private static final Path RESOURCES = Path.of("src/test/resources/cloudformation/update-audit");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final int PARTS = 10;
+    private static final int PARTS = 14;
     /** Files that the audit leaves out, as other resources change them, too, by the types that keep their own there. */
-    private static final Map<String, String> OWN_FILES = Map.of("AWS::Config::", "|(?<!app)config-",
+    private static final Map<String, String> OWN_FILES = Map.of("AWS::Config::", "|(?<![a-z-])config-",
             "AWS::CloudWatch::", "|cwalarms", "AWS::ResourceExplorer2::", "|resourceexplorer2",
             "AWS::Scheduler::", "|scheduler-groups");
     private static final ServiceCalls CALLS = new ServiceCalls();
@@ -92,9 +91,9 @@ class CloudFormationHalfMadeUpdateTest {
     /** The call that makes the log group which {@link #withLater} adds. */
     private static final String LATER = "CloudWatchLogsService.createLogGroup#1";
 
-    private static JsonNode cases;
-    /** The {@link #cases} and those of the types that only their previous properties put back. */
-    private static JsonNode continuedCases;
+    private static Map<String, JsonNode> cases;
+    /** The {@link #cases} and more of the types that only their previous properties put back. */
+    private static Map<String, JsonNode> continuedCases;
 
     /** What an update left, or a line of half-made-updates.tsv, which has a reason in the place of the text. */
     private record Left(String type, String field, String text) {
@@ -175,7 +174,7 @@ class CloudFormationHalfMadeUpdateTest {
      * A rollback of which each call is refused leaves the resource as the update made it. Once ContinueUpdateRollback
      * succeeds, nothing of the update is left: neither of one that failed for a later resource, nor of one that failed
      * at its last call. What stays has its rows in {@code continued-rollbacks.tsv}. {@code replayed-cases.json} adds
-     * the types that only their previous properties put back and that the other tests have no case for.
+     * cases of types that only their previous properties put back, some of which the other tests have no case for.
      */
     @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
     @MethodSource("parts")
@@ -200,33 +199,32 @@ class CloudFormationHalfMadeUpdateTest {
         List<Left> found = new ArrayList<>();
         Set<String> own = new TreeSet<>();
         services.storage = storage;
-        try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test",
-                Region.US_EAST_1)) {
-            services.cloudFormation = client;
-            if (cases == null) {
-                String text = Files.readString(RESOURCES.resolve("cases.json"));
-                String replayed = Files.readString(RESOURCES.resolve("replayed-cases.json"));
-                for (Output output : CloudFormationUpdateAuditTest.deployTheCommonStack(client)) {
-                    text = text.replace("@{" + output.outputKey() + "}", output.outputValue());
-                    replayed = replayed.replace("@{" + output.outputKey() + "}", output.outputValue());
-                }
-                cases = MAPPER.readTree(text);
-                continuedCases = ((ObjectNode) MAPPER.readTree(text)).setAll((ObjectNode) MAPPER.readTree(replayed));
+        if (cases == null) {
+            Map<String, String> outputs = CloudFormationUpdateAuditTest.deployTheCommonStack();
+            cases = cases(outputs);
+            continuedCases = new TreeMap<>(cases);
+            MAPPER.readTree(CloudFormationUpdateAuditTest.filled("update-audit/replayed-cases.json", outputs))
+                    .properties().forEach(one -> continuedCases.put(one.getKey(), one.getValue()));
+        }
+        CALLS.standBeforeTheServices(Path.of(storage));
+        List<String> types = typesWithACase(continued);
+        for (int number = part; number < types.size(); number += PARTS) {
+            own.add(types.get(number));
+        }
+        for (Map.Entry<String, JsonNode> named : (continued ? continuedCases : cases).entrySet()) {
+            String name = named.getKey();
+            JsonNode one = named.getValue();
+            if (!own.contains(one.get("type").asString())) {
+                continue;
             }
-            CALLS.standBeforeTheServices(Path.of(storage));
-            List<String> types = typesWithACase(continued);
-            for (int number = part; number < types.size(); number += PARTS) {
-                own.add(types.get(number));
-            }
-            for (Map.Entry<String, JsonNode> named : (continued ? continuedCases : cases).properties()) {
-                String name = named.getKey();
-                JsonNode one = named.getValue();
-                if (!own.contains(one.get("type").asString())) {
-                    continue;
-                }
-                fail(client, name + "ab", one, one.get("a"), one.get("b"), failure, found);
-                if (!one.has("oneWay")) {
-                    fail(client, name + "ba", one, one.get("b"), one.get("a"), failure, found);
+            JsonNode first = one.path("a");
+            JsonNode second = one.path("b");
+            try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(one)) {
+                services.cloudFormation = client;
+                fail(client, name + "ab", one, first, second, failure, found);
+                // Without settings of its own a case only changes tags, which is the same both ways.
+                if (!one.has("oneWay") && one.has("b")) {
+                    fail(client, name + "ba", one, second, first, failure, found);
                 }
             }
         }
@@ -235,16 +233,32 @@ class CloudFormationHalfMadeUpdateTest {
         assertEquals(List.of(), found.stream()
                         .filter(left -> known.stream().noneMatch(one -> one.covers(left))).toList(),
                 "An update that failed half way left something changed. < is what the resource had, > what it has now");
-        List<String> types = typesWithACase(continued);
         assertEquals(List.of(), known.stream()
                         .filter(one -> own.contains(one.type) && found.stream().noneMatch(one::covers)
                                 || !types.contains(one.type)).toList(),
                 "These differences are gone, so their rows in " + rows + " go, too");
     }
 
+    /** The cases of the audit, and those of the tag updates for the types that the audit has none of. */
+    private static Map<String, JsonNode> cases(Map<String, String> outputs) throws IOException {
+        Map<String, JsonNode> cases = new TreeMap<>();
+        Set<String> types = new TreeSet<>();
+        MAPPER.readTree(CloudFormationUpdateAuditTest.filled("update-audit/cases.json", outputs)).properties()
+                .forEach(one -> {
+                    cases.put(one.getKey(), one.getValue());
+                    types.add(one.getValue().get("type").asString());
+                });
+        MAPPER.readTree(CloudFormationUpdateAuditTest.filled("update-tags/cases.json", outputs)).properties()
+                .stream().filter(one -> !types.contains(one.getValue().get("type").asString()))
+                .filter(one -> one.getValue().has("b")
+                        || !CloudFormationTagUpdateTest.tagsReplace(one.getValue().get("type").asString()))
+                .forEach(one -> cases.put(one.getKey(), one.getValue()));
+        return cases;
+    }
+
     /** The types in the order in which the parts take them. All cases of a type are in one part, as are its rows. */
     private static List<String> typesWithACase(boolean continued) {
-        return (continued ? continuedCases : cases).valueStream().map(one -> one.get("type").asString()).distinct()
+        return (continued ? continuedCases : cases).values().stream().map(one -> one.get("type").asString()).distinct()
                 .sorted().toList();
     }
 
@@ -290,7 +304,7 @@ class CloudFormationHalfMadeUpdateTest {
             try {
                 String update = template(one, type, second, stack, true);
                 client.updateStack(request -> request.stackName(stack).templateBody(update));
-                status = CfnStackWaits.awaitTerminal(id).status();
+                status = CfnStackWaits.awaitTerminal(client, id).stackStatusAsString();
             } finally {
                 refused = CALLS.refused();
             }
@@ -323,7 +337,7 @@ class CloudFormationHalfMadeUpdateTest {
             try {
                 String update = template(one, type, second, stack, true);
                 client.updateStack(request -> request.stackName(stack).templateBody(update).disableRollback(true));
-                status = CfnStackWaits.awaitTerminal(id).status();
+                status = CfnStackWaits.awaitTerminal(client, id).stackStatusAsString();
             } finally {
                 CALLS.refused();
             }
@@ -337,9 +351,10 @@ class CloudFormationHalfMadeUpdateTest {
             } else {
                 client.rollbackStack(request -> request.stackName(stack));
             }
-            CfnStackWaits.StackState ended = CfnStackWaits.awaitTerminal(id);
-            if (!(updates ? "UPDATE_COMPLETE" : "UPDATE_ROLLBACK_COMPLETE").equals(ended.status())) {
-                report(found, type, name, call, "status", ended.toString());
+            Stack ended = CfnStackWaits.awaitTerminal(client, id);
+            if (!(updates ? "UPDATE_COMPLETE" : "UPDATE_ROLLBACK_COMPLETE").equals(ended.stackStatusAsString())) {
+                report(found, type, name, call, "status",
+                        ended.stackStatusAsString() + ": " + ended.stackStatusReason());
             }
             compare(type, name, stack, call, before, found);
             return true;
@@ -361,7 +376,7 @@ class CloudFormationHalfMadeUpdateTest {
                 String update = template(one, type, second, stack, true);
                 client.updateStack(request -> request.stackName(stack)
                         .templateBody(LATER.equals(call) ? withLater(update) : update));
-                status = CfnStackWaits.awaitTerminal(id).status();
+                status = CfnStackWaits.awaitTerminal(client, id).stackStatusAsString();
             } finally {
                 CALLS.refused();
             }
@@ -370,10 +385,10 @@ class CloudFormationHalfMadeUpdateTest {
             }
             if ("UPDATE_ROLLBACK_FAILED".equals(status)) {
                 client.continueUpdateRollback(request -> request.stackName(stack));
-                CfnStackWaits.StackState ended = CfnStackWaits.awaitTerminal(id);
-                status = ended.status();
+                Stack ended = CfnStackWaits.awaitTerminal(client, id);
+                status = ended.stackStatusAsString();
                 if (!"UPDATE_ROLLBACK_COMPLETE".equals(status)) {
-                    report(found, type, name, call, "status", ended.toString());
+                    report(found, type, name, call, "status", status + ": " + ended.stackStatusReason());
                 }
             }
             LOG.info("CONTINUED\t" + type + "\t" + name + "\t" + call + "\t" + status);
@@ -428,7 +443,7 @@ class CloudFormationHalfMadeUpdateTest {
     /** An account has only so many of some resources. One that is protected from its deletion may stay. */
     private static void delete(CloudFormationClient client, String id) {
         client.deleteStack(request -> request.stackName(id));
-        CfnStackWaits.awaitTerminal(id);
+        CfnStackWaits.awaitTerminal(client, id);
     }
 
     private static String template(JsonNode one, String type, JsonNode properties, String stack, boolean updated)
@@ -452,6 +467,8 @@ class CloudFormationHalfMadeUpdateTest {
         private static final String SERVICES = "io.floci.aws.services.";
         private static final String CLOUD_FORMATION = CfnHandlerRequests.class.getPackageName();
         private static final String PROVISIONERS = CfnResourceDispatcher.class.getPackageName();
+        /** Something else is written during a call that reads, which can be one of many until a resource is ready. */
+        private static final Pattern READS = Pattern.compile("[.:](?i:get|describe|list|is|find|batchGet)(?=[A-Z]|$)");
 
         private final Map<String, Integer> made = new TreeMap<>();
         /** Whether the thread is in such a call. What a service asks of another one is part of the call. */
@@ -547,7 +564,7 @@ class CloudFormationHalfMadeUpdateTest {
                 return passesOn.answer(call);
             } finally {
                 inCall.set(false);
-                if (watched && !written().equals(before)) {
+                if (watched && !READS.matcher(method).find() && !written().equals(before)) {
                     synchronized (this) {
                         if (changing != null) {
                             changing.add(name);

@@ -198,13 +198,18 @@ public final class CfnStackWaits {
         return awaitStatus(client, stackName, expectedStatus);
     }
 
-    /** Waits for prior work, deletes through the SDK, and follows the retained stack id until deletion completes. */
-    public static void deleteStack(CloudFormationClient client, String stackName) {
+    /** As {@link #awaitTerminal(String)}, for a stack in the account and the Region of {@code client}. */
+    public static Stack awaitTerminal(CloudFormationClient client, String stackName) {
         DescribeStacksRequest request = DescribeStacksRequest.builder().stackName(stackName).build();
-        Stack stack = await("Stack " + stackName + " to finish before cleanup")
+        return await("Stack " + stackName + " to reach a terminal status")
                 .atMost(TIMEOUT).pollDelay(Duration.ZERO).pollInterval(POLL)
                 .until(() -> describeStack(client, request),
                         current -> TERMINAL.contains(current.stackStatusAsString()));
+    }
+
+    /** Waits for prior work, deletes through the SDK, and follows the retained stack id until deletion completes. */
+    public static void deleteStack(CloudFormationClient client, String stackName) {
+        Stack stack = awaitTerminal(client, stackName);
         if ("DELETE_COMPLETE".equals(stack.stackStatusAsString())) {
             return;
         }
