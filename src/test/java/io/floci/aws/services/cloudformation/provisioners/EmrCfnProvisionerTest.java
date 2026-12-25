@@ -280,6 +280,19 @@ class EmrCfnProvisionerTest {
     }
 
     @Test
+    void anUpdateOfASettingLeavesTagsGivenOutsideTheStack() {
+        StackResource r = created();
+        JsonNode before = json(clusterProps(2, "m5.xlarge", ""));
+        JsonNode after = json(clusterProps(2, "m5.xlarge", ", \"StepConcurrencyLevel\": 2"));
+
+        provisioner.provision(r, after, ProvisionContexts.changing("AWS::EMR::Cluster", CLUSTER_ID, before, after));
+
+        verify(emr).modifyCluster(CLUSTER_ID, 2);
+        verify(emr, never()).addTags(any(), any());
+        verify(emr, never()).removeTags(any(), any());
+    }
+
+    @Test
     void additionalInfoReachesRunJobFlowAsTextWhetherTheTemplateGivesAnObjectOrItsText() {
         when(handler.clusterFrom(any(), any())).thenReturn(new EmrCluster());
         when(emr.runJobFlow(any(), eq("us-east-1"))).thenReturn(emrCluster(CLUSTER_ID, "STARTING"));

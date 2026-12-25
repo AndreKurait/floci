@@ -493,8 +493,10 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
                         apply(id, ctx.region(), setting.getKey(), setting.getValue());
                         applied.add(setting.getKey());
                     }
-                    tagsTouched.set(true);
-                    reconcileTags(id, Ec2Tags.touched(owned, tags), tags);
+                    if (!ctx.leavesTags(r)) {
+                        tagsTouched.set(true);
+                        reconcileTags(id, Ec2Tags.touched(owned, tags), tags);
+                    }
                     Ec2Tags.recordKeys(r, CLUSTER_TAG_KEYS_ATTR, tags);
                 });
     }

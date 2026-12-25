@@ -193,8 +193,10 @@ public class EmrServerlessCfnProvisioner implements CfnResourceProvisioner {
                         jobRuns.updateApplication(id, MAPPER.convertValue(update, UpdateApplicationRequest.class));
                         settingsChanged.set(true);
                     }
-                    tagsTouched.set(true);
-                    reconcileTags(live.getArn(), tags);
+                    if (!ctx.leavesTags(r)) {
+                        tagsTouched.set(true);
+                        reconcileTags(live.getArn(), tags);
+                    }
                 });
     }
 

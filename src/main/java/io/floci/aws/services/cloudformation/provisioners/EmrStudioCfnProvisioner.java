@@ -229,8 +229,10 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
                         studios.updateStudio(id, name, description, subnetIds, location, null);
                         settingsChanged.set(true);
                     }
-                    tagsTouched.set(true);
-                    reconcileTags(id, Ec2Tags.touched(owned, tags), tags);
+                    if (!ctx.leavesTags(r)) {
+                        tagsTouched.set(true);
+                        reconcileTags(id, Ec2Tags.touched(owned, tags), tags);
+                    }
                     Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
                 });
     }

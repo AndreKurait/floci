@@ -123,7 +123,16 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 "{'DeliveryStreamName':'{name}'}"))
                         .read(json("firehose", "Firehose_20150804.DescribeDeliveryStream",
                                 "{'DeliveryStreamName':'{name}'}"), "\"DISABLED\"")
-                        .then("'first/'", "'second/'", "firehose:UpdateDestination"));
+                        .then("'first/'", "'second/'", "firehose:UpdateDestination"),
+                kept("AWS::EMRServerless::Application", """
+                        'Name':'{name}','ReleaseLabel':'emr-7.5.0','Type':'SPARK',
+                        'AutoStopConfiguration':{'Enabled':true,'IdleTimeoutMinutes':15}""" + LIST)
+                        .change(rest("emr-serverless", "POST",
+                                "/tags/arn:aws:emr-serverless:us-east-1:{account}:%2Fapplications%2F{id}",
+                                "{'tags':{'team':'outside'}}"))
+                        .read(rest("emr-serverless", "GET", "/applications/{id}", null), "outside")
+                        .then("'IdleTimeoutMinutes':15", "'IdleTimeoutMinutes':20",
+                                "emr-serverless:UpdateApplication"));
     }
 
     static Stream<Kept> watchers() {

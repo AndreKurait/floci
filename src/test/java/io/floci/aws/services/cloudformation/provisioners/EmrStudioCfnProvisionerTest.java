@@ -138,6 +138,19 @@ class EmrStudioCfnProvisionerTest {
     }
 
     @Test
+    void anUpdateOfTheNameLeavesTagsGivenOutsideTheStack() {
+        when(studios.describeStudio(STUDIO_ID)).thenReturn(studio("notebooks", Map.of("stage", "outside")));
+        ObjectNode renamed = studioProps("renamed", "v1");
+
+        provisioner.provision(provisionedStudio(), renamed, ProvisionContexts.changing("AWS::EMR::Studio", STUDIO_ID,
+                studioProps("notebooks", "v1"), renamed));
+
+        verify(studios).updateStudio(STUDIO_ID, "renamed", null, null, null, null);
+        verify(studios, never()).addTags(any(), any());
+        verify(studios, never()).removeTags(any(), any());
+    }
+
+    @Test
     void aRollbackPutsBackTheNameAndTheTags() {
         when(studios.describeStudio(STUDIO_ID)).thenReturn(studio("notebooks", Map.of("stage", "v1")));
         StackResource r = provisionedStudio();
