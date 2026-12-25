@@ -356,11 +356,11 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
 
     /**
      * What is left to do for a load balancer whose interfaces are there: those to start a network process for, after
-     * clearing the earlier one of the {@code recovered} ones, those that have one, in the order of the zones, and those
-     * of subnets that the load balancer has left.
+     * clearing the earlier one of the {@code recovered} ones, those that have one, in the order of the zones, those
+     * of subnets that the load balancer has left, and by interface the IPv6 addresses that its zone no longer has.
      */
     private record Plan(List<Launch> launches, List<String> recovered, List<String> zones,
-                        Map<String, Attachment> ready, List<String> leaving) {}
+                        Map<String, Attachment> ready, List<String> leaving, Map<String, List<String>> leftIpv6) {}
 
     /** Gives every zone of the load balancer its network interface, and those that run already their new policy. */
     private Plan plan(LoadBalancer balancer, Runnable persist) {
@@ -374,6 +374,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         List<String> recovered = new ArrayList<>();
         List<String> zones = new ArrayList<>();
         Map<String, Attachment> ready = new LinkedHashMap<>();
+        Map<String, List<String>> leftIpv6 = new LinkedHashMap<>();
         List<NetworkInterface> interfaces = new ArrayList<>();
         for (String eniId : List.copyOf(balancer.getBackendNetworkInterfaceIds())) {
             try {
@@ -391,8 +392,8 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
             }
         }
         for (AvailabilityZone zone : balancer.getAvailabilityZones()) {
-            NetworkInterface eni = interfaces.stream().filter(candidate -> serves(candidate, zone)).findFirst()
-                    .orElse(null);
+            NetworkInterface eni = interfaces.stream().filter(candidate -> hasPrivateAddress(candidate, zone))
+                    .findFirst().orElse(null);
             boolean created = eni == null;
             if (created) {
                 eni = createInterface(balancer, zone);
@@ -400,6 +401,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                 persist.run();
             } else {
                 interfaces.remove(eni);
+                eni = withIpv6Address(region, eni, zone, leftIpv6);
             }
             ec2.holdNetworkInterfaceForService(region, eni.getNetworkInterfaceId());
             List<String> groups = nodeGroups(balancer, region, eni, persist);
@@ -422,15 +424,41 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
             }
         }
         return new Plan(launches, recovered, zones, ready,
-                interfaces.stream().map(NetworkInterface::getNetworkInterfaceId).toList());
+                interfaces.stream().map(NetworkInterface::getNetworkInterfaceId).toList(), leftIpv6);
+    }
+
+    private static boolean serves(NetworkInterface eni, AvailabilityZone zone) {
+        return hasPrivateAddress(eni, zone)
+                && (zone.getIpv6Address() == null || eni.getIpv6Addresses().contains(zone.getIpv6Address()));
     }
 
     /** An interface cannot change its private address, so a zone that is given another one leaves its interface. */
-    private static boolean serves(NetworkInterface eni, AvailabilityZone zone) {
+    private static boolean hasPrivateAddress(NetworkInterface eni, AvailabilityZone zone) {
         return Objects.equals(zone.getSubnetId(), eni.getSubnetId())
                 && (zone.getPrivateIpv4Address() == null
-                        || zone.getPrivateIpv4Address().equals(eni.getPrivateIpAddress()))
-                && (zone.getIpv6Address() == null || eni.getIpv6Addresses().contains(zone.getIpv6Address()));
+                        || zone.getPrivateIpv4Address().equals(eni.getPrivateIpAddress()));
+    }
+
+    /**
+     * Gives an interface the static IPv6 address of its zone. Those it has besides stay until the change is done, so a
+     * failure can go back to them.
+     */
+    private NetworkInterface withIpv6Address(String region, NetworkInterface eni, AvailabilityZone zone,
+                                             Map<String, List<String>> left) {
+        String address = zone.getIpv6Address();
+        if (address == null || List.of(address).equals(eni.getIpv6Addresses())) {
+            return eni;
+        }
+        String eniId = eni.getNetworkInterfaceId();
+        List<String> others = eni.getIpv6Addresses().stream().filter(held -> !held.equals(address)).toList();
+        if (!others.isEmpty()) {
+            left.put(eniId, others);
+        }
+        if (eni.getIpv6Addresses().contains(address)) {
+            return eni;
+        }
+        ec2.assignIpv6Addresses(region, eniId, List.of(address), null);
+        return ec2.describeNetworkInterfaces(region, List.of(eniId), Map.of()).networkInterfaces().getFirst();
     }
 
     private NetworkInterface createInterface(LoadBalancer balancer, AvailabilityZone zone) {
@@ -460,6 +488,8 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
             probeVpcs.put(arn, balancer.getVpcId());
         }
         attachments.put(arn, plan.zones().stream().map(plan.ready()::get).toList());
+        plan.leftIpv6().forEach((eniId, addresses) ->
+                ec2.unassignIpv6Addresses(balancer.getRegion(), eniId, addresses));
     }
 
     /**

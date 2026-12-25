@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.lang.reflect.Field;
 import java.net.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -37,6 +38,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -504,6 +506,52 @@ class ElbV2VpcNetworkManagerTest {
         verify(ec2, never()).deleteNetworkInterface("us-east-1", "eni-old");
     }
 
+    /** The private address stays with its interface, so a second one for the zone could not have it. */
+    @Test
+    void aZoneGivenAnotherIpv6AddressKeepsItsInterface() throws Exception {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        NetworkInterface before = nodeInterface("eni-node", "10.0.1.10");
+        before.setIpv6Addresses(new ArrayList<>(List.of("2001:db8::1")));
+        NetworkInterface both = nodeInterface("eni-node", "10.0.1.10");
+        both.setIpv6Addresses(new ArrayList<>(List.of("2001:db8::1", "2001:db8::2")));
+        AtomicReference<NetworkInterface> stored = new AtomicReference<>(before);
+        when(ec2.describeNetworkInterfaces("us-east-1", List.of("eni-node"), Map.of()))
+                .thenAnswer(invocation -> new NetworkInterfaceListResult(List.of(stored.get()), null));
+        when(ec2.assignIpv6Addresses("us-east-1", "eni-node", List.of("2001:db8::2"), null))
+                .thenAnswer(invocation -> {
+                    stored.set(both);
+                    return List.of("2001:db8::2");
+                });
+        doThrow(new IllegalStateException("the test ends here")).when(firewall)
+                .createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap());
+        LoadBalancer balancer = networkLoadBalancer("static");
+        balancer.setSecurityGroups(List.of());
+        balancer.setBackendNetworkInterfaceIds(new ArrayList<>(List.of("eni-node")));
+        AvailabilityZone zone = zone("subnet-a", "10.0.1.10");
+        zone.setIpv6Address("2001:db8::2");
+        balancer.setAvailabilityZones(List.of(zone));
+
+        assertThrows(IllegalStateException.class, () -> manager.reconcile(balancer, () -> {}));
+        assertEquals(List.of("eni-node"), balancer.getBackendNetworkInterfaceIds());
+        verify(ec2, never()).unassignIpv6Addresses(anyString(), anyString(), anyList());
+
+        runs(balancer, new ElbV2VpcNetworkManager.Attachment("eni-node", "helper", "172.18.0.9", "172.18.0.2"));
+        manager.reconcile(balancer, () -> {});
+        assertEquals(List.of("eni-node"), balancer.getBackendNetworkInterfaceIds());
+        verify(ec2).assignIpv6Addresses("us-east-1", "eni-node", List.of("2001:db8::2"), null);
+        verify(ec2).unassignIpv6Addresses("us-east-1", "eni-node", List.of("2001:db8::1"));
+    }
+
+    /** As after a start of the node's processes, which need Docker. */
+    @SuppressWarnings("unchecked")
+    private void runs(LoadBalancer balancer, ElbV2VpcNetworkManager.Attachment node) throws Exception {
+        Field attachments = ElbV2VpcNetworkManager.class.getDeclaredField("attachments");
+        attachments.setAccessible(true);
+        ((Map<String, List<ElbV2VpcNetworkManager.Attachment>>) attachments.get(manager))
+                .put(balancer.getLoadBalancerArn(), List.of(node));
+    }
+
     @Test
     void aSubnetIsServedWhileTheLoadBalancersInterfaceHasTheZonesAddresses() {
         nativeDocker();
@@ -517,6 +565,9 @@ class ElbV2VpcNetworkManagerTest {
                         new NetworkInterfaceListResult(List.of(nodeInterface("eni-old", "10.0.1.10")), null));
         assertEquals(Set.of("subnet-a"), manager.subnetsServed(balancer, zones));
         assertEquals(Set.of(), manager.subnetsServed(balancer, List.of(zone("subnet-a", "10.0.1.11"))));
+        AvailabilityZone zone = zone("subnet-a", "10.0.1.10");
+        zone.setIpv6Address("2001:db8::1");
+        assertEquals(Set.of(), manager.subnetsServed(balancer, List.of(zone)));
     }
 
     private static NetworkInterface nodeInterface(String id, String address) {
