@@ -154,11 +154,16 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
         } else {
             if (users != null) {
                 List<String> now = findAcl(r.getPhysicalId(), region).getUserNames();
-                ObjectNode request = MAPPER.createObjectNode().put("ACLName", r.getPhysicalId());
-                added(users, now).forEach(request.putArray("UserNamesToAdd")::add);
-                added(now, users).forEach(request.putArray("UserNamesToRemove")::add);
-                // As the request itself, which names each user that an ACL gets or loses.
-                ctx.requireCall(r, "memorydb:UpdateACL", request);
+                List<String> add = added(users, now);
+                List<String> remove = added(now, users);
+                // An update that changes no member makes no UpdateACL call, which AWS refuses, so it needs no right
+                // to make one. Otherwise the call is checked as the request itself, which names each user gained or lost.
+                if (!add.isEmpty() || !remove.isEmpty()) {
+                    ObjectNode request = MAPPER.createObjectNode().put("ACLName", r.getPhysicalId());
+                    add.forEach(request.putArray("UserNamesToAdd")::add);
+                    remove.forEach(request.putArray("UserNamesToRemove")::add);
+                    ctx.requireCall(r, "memorydb:UpdateACL", request);
+                }
             }
             change(r, arn(ACL, r.getPhysicalId(), region), tags, ctx, () -> {
                 if (users != null) {

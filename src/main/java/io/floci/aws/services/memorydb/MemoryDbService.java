@@ -995,7 +995,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
                     .or(() -> DEFAULT_ACL.equals(filterName)
                             ? Optional.of(List.of(builtinOpenAccessAcl(region)))
                             : Optional.empty())
-                    .orElseThrow(() -> new AwsException("ACLNotFoundFault", "ACL not found.", 400));
+                    .orElseThrow(() -> new AwsException("ACLNotFoundFault", "ACL " + filterName + " not found", 400));
         }
         migrateLegacyAcls(region);
         List<Acl> all = new ArrayList<>();
@@ -1010,8 +1010,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
 
     public Acl deleteAcl(String name, String region) {
         if (DEFAULT_ACL.equals(name)) {
-            throw new AwsException("InvalidParameterValueException",
-                    "The open-access ACL cannot be deleted.", 400);
+            throw new AwsException("InvalidParameterValueException", "open-access ACL can't be deleted.", 400);
         }
         Acl acl = resourceGet(acls, name, region).orElseThrow(() ->
                 new AwsException("ACLNotFoundFault", "ACL not found.", 400));
