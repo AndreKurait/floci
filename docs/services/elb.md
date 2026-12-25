@@ -957,8 +957,15 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   opens a TLS connection to the target and, as "The load balancer does not validate these
   certificates" (Network Load Balancer user guide), accepts a self-signed or expired certificate.
   When that handshake fails, the client's connection closes and nothing is sent in plain text.
-  A TCP listener still passes encrypted traffic through unchanged. Floci stores `AlpnPolicy` but
-  does not negotiate ALPN.
+  A TCP listener still passes encrypted traffic through unchanged. HTTPS listeners offer HTTP/2 through ALPN
+  unless the load balancer's `routing.http2.enabled` is `false`; Floci stores `AlpnPolicy` and does not use it
+  to choose the protocol. On a shared TLS port, an HTTP/2 request gets `421 Misdirected Request` when its
+  `:authority` resolves to another load balancer's listener than the connection's (aliases and certificate
+  names included) and either the `:authority` is that load balancer's own DNS name, or the connection's server
+  name is not a load balancer's own DNS name. A connection opened for one load balancer's own name keeps that
+  listener for an alias of another load balancer, as on AWS, where the client addressed the balancer itself.
+  An unknown name is served by the connection's listener. This is Floci's own rule: no AWS page describes it,
+  and on AWS two load balancers never share an address.
 - Floci's DNS server answers the load balancer's DNS name with the addresses of its nodes, and a
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
   that node's address. A public hosted zone's Route 53 alias record that points at the load

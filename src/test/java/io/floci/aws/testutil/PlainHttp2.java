@@ -8,6 +8,13 @@ import io.netty.handler.codec.http2.DefaultHttp2HeadersDecoder;
 import io.netty.handler.codec.http2.DefaultHttp2HeadersEncoder;
 import io.netty.handler.codec.http2.Http2Headers;
 
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -15,6 +22,8 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.cert.X509Certificate;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -49,6 +58,46 @@ public final class PlainHttp2 {
     public static Answer get(int port, Start start, String scheme, String path, Map<String, String> headers)
             throws Exception {
         return get("127.0.0.1", port, start, scheme, "localhost:" + port, path, headers);
+    }
+
+    /**
+     * One request over TLS with the server name {@code sni} and the HTTP/2 {@code authority}, which may name another host
+     * than the server name, as a browser's reused connection does. Trusts any certificate.
+     */
+    public static Answer getOverTls(int port, String sni, String authority, String path) throws Exception {
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, new TrustManager[] {new X509TrustManager() {
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String type) {
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String type) {
+            }
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return new X509Certificate[0];
+            }
+        }}, null);
+        try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket("127.0.0.1", port)) {
+            socket.setSoTimeout(15_000);
+            SSLParameters parameters = socket.getSSLParameters();
+            parameters.setServerNames(List.of(new SNIHostName(sni)));
+            parameters.setApplicationProtocols(new String[] {"h2"});
+            socket.setSSLParameters(parameters);
+            socket.startHandshake();
+            OutputStream out = socket.getOutputStream();
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            out.write(PREFACE);
+            frame(out, SETTINGS, 0, 0, new byte[0]);
+            Http2Headers request = new DefaultHttp2Headers().method("GET").scheme("https")
+                    .authority(authority).path(path);
+            ByteBuf block = Unpooled.buffer();
+            new DefaultHttp2HeadersEncoder().encodeHeaders(1, request, block);
+            frame(out, HEADERS, END_STREAM_AND_HEADERS, 1, ByteBufUtil.getBytes(block));
+            return answer(in, out, 1);
+        }
     }
 
     /** As above, connecting from the local address {@code from} and naming {@code authority} as the host. */

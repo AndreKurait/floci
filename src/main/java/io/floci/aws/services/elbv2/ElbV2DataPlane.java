@@ -2603,12 +2603,14 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         PortState state = portStates.get(port);
         RoutingView routing = state == null ? null : state.routing;
         RoutedListener listener = null;
+        String serverName = null;
         SocketAddress client = req.remoteAddress();
         if (routing != null) {
             if (behindProxy) {
                 PinnedRoute pin = tlsProxyServer.pinnedRoute(req.localAddress().port(), req.remoteAddress());
                 if (pin != null) {
                     listener = routing.listeners().get(pin.routeId());
+                    serverName = pin.serverName();
                     client = peerAddresses.resolve(req.remoteAddress(), req.localAddress());
                 }
             } else {
@@ -2619,6 +2621,12 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
         if (listener == null) {
             req.response().setStatusCode(502).end("No listener for host");
+            return;
+        }
+        if (behindProxy && req.version() == HttpVersion.HTTP_2 && misdirected(routing, req, listener, serverName)) {
+            // A browser reuses one HTTP/2 connection for every host that shares its address and certificate, so a
+            // request can name another load balancer of the port than the one the connection's server name selected.
+            req.response().setStatusCode(421).end("Misdirected Request");
             return;
         }
         RoutedListener chosen = listener;
@@ -2637,6 +2645,25 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             }
             handleListener(admitted, from, chosen);
         }).handle(req);
+    }
+
+    /**
+     * True when an HTTP/2 request on a shared TLS port names a listener other than the connection's, as the proxy
+     * resolves names (aliases and certificate names included), and either names that load balancer by its own DNS
+     * name, or the connection's server name is not a load balancer's own DNS name. A client that opened the connection
+     * for one load balancer's own name and then sent another load balancer's alias is served by the connection's
+     * listener, as on AWS, where the client addressed that balancer itself. Floci's rule: on AWS two load balancers
+     * never share an address.
+     */
+    private boolean misdirected(RoutingView routing, HttpServerRequest req, RoutedListener connection,
+                                String serverName) {
+        String authority = normalizeHost(RequestHost.of(req));
+        RoutedListener named = resolveListener(routing, authority, false);
+        if (named == null || named.arn().equals(connection.arn())) {
+            return false;
+        }
+        return routing.hosts().containsKey(authority)
+                || serverName == null || !routing.hosts().containsKey(normalizeHost(serverName));
     }
 
     private void handleListener(HttpServerRequest req, RoutedListener listener) {

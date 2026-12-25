@@ -235,8 +235,12 @@ public class TlsProxyServer {
         }
     }
 
-    /** The route a loopback connection was pinned to from its ClientHello. */
-    public record PinnedRoute(String routeId) {}
+    /** The route a loopback connection was pinned to from its ClientHello, and the name that ClientHello claimed. */
+    public record PinnedRoute(String routeId, String serverName) {
+        public PinnedRoute(String routeId) {
+            this(routeId, null);
+        }
+    }
 
     /** Arms the one deadline a partial ClientHello has to complete by, from its first bytes. */
     interface ClientHelloDeadline {
@@ -1102,7 +1106,7 @@ public class TlsProxyServer {
                 unregister = removePeer;
             } else {
                 BackendConnection key = new BackendConnection(port, backend.localAddress());
-                Pin pin = new Pin(backend, new PinnedRoute(target.routeId()));
+                Pin pin = new Pin(backend, new PinnedRoute(target.routeId(), TlsClientHello.serverName(buffer)));
                 pins.put(key, pin);
                 unregister = () -> {
                     removePeer.run();
