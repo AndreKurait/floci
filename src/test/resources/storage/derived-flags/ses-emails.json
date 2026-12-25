@@ -1,0 +1,58 @@
+{
+  "stored" : {
+    "raw" : true,
+    "MessageId" : "MessageId-1",
+    "Region" : "Region-1",
+    "Source" : "Source-1",
+    "ReturnPath" : "ReturnPath-1",
+    "Destination" : [ "Destination-1" ],
+    "CcAddresses" : [ "CcAddresses-1" ],
+    "BccAddresses" : [ "BccAddresses-1" ],
+    "Subject" : "Subject-1",
+    "ReplyToAddresses" : [ "ReplyToAddresses-1" ],
+    "BodyText" : "BodyText-1",
+    "BodyHtml" : "BodyHtml-1",
+    "RawData" : "RawData-1",
+    "Headers" : [ {
+      "Name" : "Name-1",
+      "Value" : "Value-1",
+      "safe" : true
+    } ],
+    "Attachments" : [ {
+      "FileName" : "FileName-1",
+      "ContentType" : "ContentType-1",
+      "ContentDisposition" : "ContentDisposition-1",
+      "ContentId" : "ContentId-1",
+      "ContentDescription" : "ContentDescription-1",
+      "Size" : 1
+    } ],
+    "MimeData" : "MimeData-1",
+    "SentAt" : "2026-12-01T00:00:00Z",
+    "RejectReason" : "RejectReason-1",
+    "EmailTags" : [ {
+      "Name" : "Name-1",
+      "Value" : "Value-1"
+    } ],
+    "ConfigurationSetName" : "ConfigurationSetName-1",
+    "TenantName" : "TenantName-1",
+    "Insights" : [ {
+      "Destination" : "Destination-1",
+      "Isp" : "Isp-1",
+      "Events" : [ {
+        "Timestamp" : "2026-12-01T00:00:00Z",
+        "Type" : "Type-1",
+        "Details" : {
+          "Bounce" : {
+            "BounceType" : "BounceType-1",
+            "BounceSubType" : "BounceSubType-1",
+            "DiagnosticCode" : "DiagnosticCode-1"
+          },
+          "Complaint" : {
+            "ComplaintSubType" : "ComplaintSubType-1",
+            "ComplaintFeedbackType" : "ComplaintFeedbackType-1"
+          }
+        }
+      } ]
+    } ]
+  }
+}

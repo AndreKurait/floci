@@ -1,0 +1,33 @@
+{
+  "stored" : {
+    "id" : "id-1",
+    "arn" : "arn-1",
+    "name" : "name-1",
+    "distributionId" : "distributionId-1",
+    "connectionGroupId" : "connectionGroupId-1",
+    "domains" : [ "domains-1" ],
+    "customizations" : {
+      "webAclAction" : "webAclAction-1",
+      "webAclArn" : "webAclArn-1",
+      "certificateArn" : "certificateArn-1",
+      "geoRestrictionType" : "geoRestrictionType-1",
+      "geoLocations" : [ "geoLocations-1" ],
+      "empty" : false
+    },
+    "parameters" : {
+      "a" : "parameters-1"
+    },
+    "enabled" : true,
+    "status" : "status-1",
+    "createdTime" : "2026-12-01T00:00:00Z",
+    "lastModifiedTime" : "2026-12-01T00:00:00Z",
+    "etag" : "etag-1",
+    "managedCertificateArn" : "managedCertificateArn-1",
+    "managedCertificateRequest" : {
+      "validationTokenHost" : "validationTokenHost-1",
+      "primaryDomainName" : "primaryDomainName-1",
+      "certificateTransparencyLoggingPreference" : "certificateTransparencyLoggingPreference-1"
+    },
+    "managedCertificateStatus" : "managedCertificateStatus-1"
+  }
+}

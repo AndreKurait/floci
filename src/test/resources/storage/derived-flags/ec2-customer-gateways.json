@@ -1,0 +1,13 @@
+{
+  "stored" : {
+    "customerGatewayId" : "customerGatewayId-1",
+    "state" : "state-1",
+    "type" : "type-1",
+    "ipAddress" : "ipAddress-1",
+    "bgpAsn" : 1,
+    "bgpAsnExtended" : 1,
+    "certificateArn" : "certificateArn-1",
+    "deviceName" : "deviceName-1",
+    "deleted" : false
+  }
+}

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -33,6 +34,7 @@ public record MessageHeader(
      * neither name nor value may contain CR/LF, otherwise it could inject additional headers. Used to
      * filter user-supplied headers consistently across storage, relay, and event publishing.
      */
+    @JsonIgnore
     public boolean isSafe() {
         return name != null && !name.isBlank() && noCrlf(name) && value != null && noCrlf(value);
     }

@@ -1,0 +1,17 @@
+{
+  "stored" : {
+    "terminal" : false,
+    "JobId" : "JobId-1",
+    "Region" : "Region-1",
+    "AccountId" : "AccountId-1",
+    "ExportSourceType" : "ExportSourceType-1",
+    "JobStatus" : "JobStatus-1",
+    "DataFormat" : "DataFormat-1",
+    "DataSource" : "DataSource-1",
+    "ObjectKey" : "ObjectKey-1",
+    "CreatedTimestamp" : "2026-12-01T00:00:00Z",
+    "CompletedTimestamp" : "2026-12-01T00:00:00Z",
+    "ErrorMessage" : "ErrorMessage-1",
+    "ProcessedRecordsCount" : 1
+  }
+}

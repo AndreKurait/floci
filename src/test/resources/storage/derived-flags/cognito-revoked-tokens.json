@@ -1,0 +1,11 @@
+{
+  "stored" : {
+    "jti" : "jti-1",
+    "tokenType" : "tokenType-1",
+    "username" : "username-1",
+    "userPoolId" : "userPoolId-1",
+    "revokedAt" : 1,
+    "expiresAt" : 1,
+    "expired" : true
+  }
+}

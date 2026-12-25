@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudhsmv2.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -181,6 +182,7 @@ public class Cluster {
     }
 
     /** True when the cluster has been initialized and has at least one HSM. */
+    @JsonIgnore
     public boolean isReadyForActive() {
         return state == ClusterState.INITIALIZED && !hsms.isEmpty();
     }

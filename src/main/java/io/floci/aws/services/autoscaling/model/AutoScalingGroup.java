@@ -1,5 +1,6 @@
 package io.floci.aws.services.autoscaling.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -38,6 +39,8 @@ public class AutoScalingGroup {
     /** Changed with the group's lock held, but described and measured without it. */
     private List<AsgInstance> instances = new CopyOnWriteArrayList<>();
     private List<String> terminationPolicies = new ArrayList<>();
+    // Stored as suspendedProcesses and suspendedProcessTimes.
+    @JsonIgnore
     private volatile SuspensionState suspensionState = new SuspensionState(List.of(), Map.of());
     // AttachTrafficSources (the modern elbv2/vpc-lattice ASG-to-load-balancer wiring API,
     // which aws_autoscaling_traffic_source_attachment uses instead of the older

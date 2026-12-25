@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudfront.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
@@ -35,6 +36,7 @@ public class TenantCustomizations {
     public List<String> getGeoLocations() { return geoLocations; }
     public void setGeoLocations(List<String> geoLocations) { this.geoLocations = geoLocations; }
 
+    @JsonIgnore
     public boolean isEmpty() {
         return webAclAction == null && certificateArn == null && geoRestrictionType == null;
     }

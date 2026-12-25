@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
@@ -22,6 +23,7 @@ public record CustomerGateway(
     public static final String AVAILABLE = "available";
     public static final String DELETED = "deleted";
 
+    @JsonIgnore
     public boolean isDeleted() {
         return DELETED.equals(state);
     }

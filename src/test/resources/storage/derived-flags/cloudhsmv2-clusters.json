@@ -1,0 +1,49 @@
+{
+  "stored" : {
+    "clusterId" : "clusterId-1",
+    "state" : "CREATE_IN_PROGRESS",
+    "stateMessage" : "stateMessage-1",
+    "hsmType" : "hsmType-1",
+    "vpcId" : "vpcId-1",
+    "sourceBackupId" : "sourceBackupId-1",
+    "certificates" : {
+      "clusterCsr" : "clusterCsr-1",
+      "hsmCertificate" : "hsmCertificate-1",
+      "awsHardwareCertificate" : "awsHardwareCertificate-1",
+      "manufacturerHardwareCertificate" : "manufacturerHardwareCertificate-1",
+      "clusterCertificate" : "clusterCertificate-1"
+    },
+    "hsms" : [ {
+      "hsmId" : "hsmId-1",
+      "availabilityZone" : "availabilityZone-1",
+      "clusterId" : "clusterId-1",
+      "subnetId" : "subnetId-1",
+      "eniId" : "eniId-1",
+      "eniIp" : "eniIp-1",
+      "ipAddress" : "ipAddress-1",
+      "state" : "state-1",
+      "stateMessage" : "stateMessage-1",
+      "createdAt" : "2026-12-01T00:00:00Z",
+      "eniIpV6" : "eniIpV6-1",
+      "hsmType" : "hsmType-1"
+    } ],
+    "subnetIds" : [ "subnetIds-1" ],
+    "subnetMapping" : {
+      "a" : "subnetMapping-1"
+    },
+    "securityGroup" : "securityGroup-1",
+    "createTimestamp" : "2026-12-01T00:00:00Z",
+    "tagList" : {
+      "a" : "tagList-1"
+    },
+    "backupPolicy" : "backupPolicy-1",
+    "backupRetentionPolicy" : {
+      "type" : "type-1",
+      "value" : "value-1"
+    },
+    "resourcePolicy" : "resourcePolicy-1",
+    "mode" : "mode-1",
+    "networkType" : "networkType-1",
+    "readyForActive" : false
+  }
+}
