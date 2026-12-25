@@ -5,6 +5,8 @@ import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -236,5 +238,66 @@ class ApiGatewayRestApiSettingsIntegrationTest {
                 .body(Map.of("name", "settings-security-create-blank", "securityPolicy", " "))
                 .post("/restapis")
                 .then().statusCode(400);
+    }
+
+    /** Swagger 2.0 has the extension at the top of the definition, OpenAPI 3.0 at its servers. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "'swagger':'2.0','x-amazon-apigateway-endpoint-configuration':{'disableExecuteApiEndpoint':true}",
+            "'openapi':'3.0.1','servers':[{'url':'/','x-amazon-apigateway-endpoint-configuration':"
+                    + "{'disableExecuteApiEndpoint':true}}]",
+            "'openapi':'3.0.1','servers':[{'x-amazon-apigateway-endpoint-configuration':"
+                    + "{'disableExecuteApiEndpoint':true}},{'url':'/v2','x-amazon-apigateway-endpoint-configuration':"
+                    + "{'disableExecuteApiEndpoint':false}}]"})
+    void anImportedDefinitionDisablesTheExecuteApiEndpoint(String version) {
+        String definition = definition(version);
+        String made = importApi(definition, Map.of());
+        String updated = createApi(Map.of("name", "settings-put"));
+
+        get(made).body("disableExecuteApiEndpoint", equalTo(true));
+        put(updated, definition).body("disableExecuteApiEndpoint", equalTo(true));
+        // A definition that does not say leaves it.
+        put(updated, definition("'openapi':'3.0.1'")).body("disableExecuteApiEndpoint", equalTo(true));
+        put(updated, definition.replace("true", "false")).body("disableExecuteApiEndpoint", equalTo(false));
+    }
+
+    @Test
+    void anImportMakesAnApiOfTheEndpointTypeItAsksForWithTheSettingsOfItsDefinition() {
+        String apiId = importApi(definition("""
+                'openapi':'3.0.1','x-amazon-apigateway-security-policy':'SecurityPolicy_TLS13_1_3_2025_09',
+                'x-amazon-apigateway-endpoint-access-mode':'STRICT','servers':[{'url':'/',
+                'x-amazon-apigateway-endpoint-configuration':{'vpcEndpointIds':['vpce-1','vpce-2']}}]"""),
+                Map.of("endpointConfigurationTypes", "PRIVATE"));
+
+        get(apiId)
+                .body("endpointConfiguration.types", contains("PRIVATE"))
+                .body("endpointConfiguration.vpcEndpointIds", contains("vpce-1", "vpce-2"))
+                .body("disableExecuteApiEndpoint", equalTo(false))
+                .body("securityPolicy", equalTo("SecurityPolicy_TLS13_1_3_2025_09"))
+                .body("endpointAccessMode", equalTo("STRICT"));
+    }
+
+    @Test
+    void anImportWithAnUnknownEndpointTypeIsRefused() {
+        given().contentType(ContentType.JSON).body(definition("'openapi':'3.0.1'"))
+                .queryParam("mode", "import").queryParam("endpointConfigurationTypes", "LOCAL").post("/restapis")
+                .then().statusCode(400);
+    }
+
+    private static String definition(String members) {
+        return "{%s,'info':{'title':'settings-import','version':'1'},'paths':{}}".formatted(members)
+                .replace('\'', '"');
+    }
+
+    private String importApi(String definition, Map<String, String> parameters) {
+        String id = given().contentType(ContentType.JSON).body(definition).queryParam("mode", "import")
+                .queryParams(parameters).post("/restapis").then().statusCode(201).extract().path("id");
+        apiIds.add(id);
+        return id;
+    }
+
+    private static ValidatableResponse put(String apiId, String definition) {
+        return given().contentType(ContentType.JSON).body(definition).put("/restapis/" + apiId)
+                .then().statusCode(200);
     }
 }

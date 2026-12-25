@@ -552,6 +552,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String description = ctx.resolveOptional(props, "Description");
         JsonNode endpoint = props != null ? props.get("EndpointConfiguration") : null;
         List<String> endpointTypes = endpoint != null ? ctx.resolveStringList(endpoint, "Types") : List.of();
+        List<String> vpcEndpointIds = endpoint != null ? ctx.resolveStringList(endpoint, "VpcEndpointIds") : List.of();
         // CreateRestApi rejects more than one type. An update rejects them too, before anything changes.
         if (endpointTypes.size() > 1) {
             throw new AwsException("BadRequestException",
@@ -627,7 +628,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             if (endpoint != null) {
                 operations.addAll(endpointPatchOps(existing.getEndpointConfiguration(),
                         endpointTypes.isEmpty() ? null : endpointTypes.getFirst(),
-                        ctx.resolveStringList(endpoint, "VpcEndpointIds")));
+                        vpcEndpointIds));
             }
             api = apiGatewayService.updateRestApi(region, existing.getId(), operations);
         } else {
@@ -661,7 +662,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             if (endpoint != null) {
                 Map<String, Object> epReq = new HashMap<>();
                 epReq.put("types", endpointTypes);
-                epReq.put("vpcEndpointIds", ctx.resolveStringList(endpoint, "VpcEndpointIds"));
+                epReq.put("vpcEndpointIds", vpcEndpointIds);
                 req.put("endpointConfiguration", epReq);
             }
             ctx.requireCreate(r, props);
@@ -703,14 +704,17 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                                 openApiDocument.toString(), Boolean.TRUE.equals(failOnWarnings));
                         markDocumentApplied(r);
                         // putRestApi overwrites Name and Description from the document's info, and the
-                        // API key source, compression size and binary media types from its extensions,
-                        // so the declared ones are applied again.
+                        // settings its extensions name, so the declared ones are applied again.
                         List<Map<String, String>> declared = new ArrayList<>(nameAndDescription);
                         declared.addAll(settings);
                         if (declaresBinaryMediaTypes) {
                             declared.addAll(binaryMediaTypePatchOps(
                                     apiGatewayService.getRestApi(region, api.getId()).getBinaryMediaTypes(),
                                     binaryMediaTypes));
+                        }
+                        if (!vpcEndpointIds.isEmpty()) {
+                            declared.addAll(endpointPatchOps(apiGatewayService.getRestApi(region, api.getId())
+                                    .getEndpointConfiguration(), null, vpcEndpointIds));
                         }
                         apiGatewayService.updateRestApi(region, api.getId(), declared);
                     }

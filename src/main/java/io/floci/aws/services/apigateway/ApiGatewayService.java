@@ -66,6 +66,7 @@ import io.swagger.v3.oas.models.media.Schema;
 import io.swagger.v3.oas.models.parameters.Parameter;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
+import io.swagger.v3.oas.models.servers.Server;
 import io.swagger.v3.parser.core.models.ParseOptions;
 import io.swagger.v3.parser.core.models.SwaggerParseResult;
 import io.swagger.v3.parser.util.DeserializationUtils;
@@ -190,6 +191,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     private static final String EPC_TYPES_KEY = "types";
     private static final String EPC_VPC_IDS_KEY = "vpcEndpointIds";
     private static final String EPC_TYPES_PATH = "/endpointConfiguration/types/";
+    private static final String EPC_EXTENSION = "x-amazon-apigateway-endpoint-configuration";
     private static final String EPC_VPC_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
     private static final String MIN_COMPRESSION_PATH = "/minimumCompressionSize";
     private static final String DISABLE_EXECUTE_API_PATH = "/disableExecuteApiEndpoint";
@@ -6336,10 +6338,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     }
 
     public synchronized RestApi importRestApi(String region, String specBody) {
-        return importRestApi(region, specBody, false);
+        return importRestApi(region, specBody, false, null);
     }
 
-    public synchronized RestApi importRestApi(String region, String specBody, boolean failOnWarnings) {
+    /** @param endpointType the {@code endpointConfigurationTypes} parameter of the import, or null */
+    public synchronized RestApi importRestApi(String region, String specBody, boolean failOnWarnings,
+                                              String endpointType) {
         ParsedOpenApi parsed = parseOpenApiSpec(region, specBody, failOnWarnings);
         OpenAPI openAPI = parsed.openAPI();
 
@@ -6349,6 +6353,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         Map<String, Object> request = new HashMap<>();
         request.put("name", name);
         request.put("description", description);
+        if (endpointType != null) {
+            request.put(EPC_KEY, Map.of(EPC_TYPES_KEY, List.of(endpointType(endpointType).name())));
+        }
         RestApi api = createRestApi(region, request);
 
         try {
@@ -6826,6 +6833,37 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 400);
     }
 
+    /** Gives the API what the definition says of its endpoint; what it does not say stays as it is. */
+    private void importEndpoint(String region, String apiId, OpenAPI openAPI) {
+        RestApi api = getRestApi(region, apiId);
+        importedEndpointDisabled(openAPI).ifPresent(api::setDisableExecuteApiEndpoint);
+        List<String> vpcEndpointIds = importedEndpointConfigurations(openAPI)
+                .map(configuration -> configuration.get(EPC_VPC_IDS_KEY)).filter(List.class::isInstance)
+                .flatMap(ids -> ((List<?>) ids).stream()).map(String::valueOf).distinct().toList();
+        if (!vpcEndpointIds.isEmpty()) {
+            api.setEndpointConfiguration(endpointConfigurationOf(
+                    endpointConfigurationOf(api).getTypes().getFirst(), vpcEndpointIds));
+        }
+        apiStore.put(apiKey(region, apiId), api);
+    }
+
+    /** Whether the definition disables the default endpoint, as one that disables it anywhere does; empty if unsaid. */
+    private static Optional<Boolean> importedEndpointDisabled(OpenAPI openAPI) {
+        return importedEndpointConfigurations(openAPI)
+                .map(configuration -> configuration.get("disableExecuteApiEndpoint")).filter(Objects::nonNull)
+                .map(disabled -> booleanValue("disableExecuteApiEndpoint", String.valueOf(disabled)))
+                .reduce(Boolean::logicalOr);
+    }
+
+    /** What the definition says of the endpoint, at its top as Swagger 2.0 does or at its servers as OpenAPI 3.0. */
+    private static Stream<Map<?, ?>> importedEndpointConfigurations(OpenAPI openAPI) {
+        List<Server> servers = openAPI.getServers() == null ? List.of() : openAPI.getServers();
+        return Stream.concat(Stream.ofNullable(openAPI.getExtensions()),
+                        servers.stream().map(Server::getExtensions).filter(Objects::nonNull))
+                .map(extensions -> extensions.get(EPC_EXTENSION))
+                .flatMap(value -> value instanceof Map<?, ?> configuration ? Stream.of(configuration) : Stream.empty());
+    }
+
     @SuppressWarnings("unchecked")
     private void applyOpenApiSpec(String region, String apiId, OpenAPI openAPI) {
         // Import schemas as Models
@@ -6845,6 +6883,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 storeModel(region, apiId, modelReq);
             }
         }
+
+        importEndpoint(region, apiId, openAPI);
 
         // Import x-amazon-apigateway-request-validators as RequestValidators
         Map<String, String> validatorNameToId = new HashMap<>();
@@ -6872,6 +6912,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             Object compression = topExtensions.get("x-amazon-apigateway-minimum-compression-size");
             if (compression != null) {
                 api.setMinimumCompressionSize(minimumCompressionSize(compression));
+            }
+            Object securityPolicy = topExtensions.get("x-amazon-apigateway-security-policy");
+            if (securityPolicy != null) {
+                api.setSecurityPolicy(securityPolicy(securityPolicy));
+            }
+            Object accessMode = topExtensions.get("x-amazon-apigateway-endpoint-access-mode");
+            if (accessMode != null) {
+                api.setEndpointAccessMode(requireEndpointAccessMode(String.valueOf(accessMode)));
             }
             apiStore.put(apiKey(region, apiId), api);
             Map<String, Object> validators = (Map<String, Object>) topExtensions

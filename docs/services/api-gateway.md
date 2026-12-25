@@ -188,6 +188,16 @@ throughout the definition before parsing it. Values come from the request region
 account, so the same definition can be imported across regions and partitions. This
 includes mapping templates and applies to both `ImportRestApi` and `PutRestApi`.
 
+A definition sets the API's default endpoint with
+[`x-amazon-apigateway-endpoint-configuration`](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-swagger-extensions-endpoint-configuration.html),
+at its top level in Swagger 2.0 and on a server object in OpenAPI 3.0: `disableExecuteApiEndpoint`, and the
+`vpcEndpointIds` of a private API. `x-amazon-apigateway-security-policy` and
+`x-amazon-apigateway-endpoint-access-mode` set its security policy and endpoint access mode. What a definition does not
+name stays as it is on `PutRestApi`, and a property a stack declares replaces what its `Body` says. `ImportRestApi`
+takes the endpoint type from its
+[`endpointConfigurationTypes` parameter](https://docs.aws.amazon.com/apigateway/latest/api/API_ImportRestApi.html), and
+makes a `REGIONAL` API without it.
+
 An imported OpenAPI or Swagger definition can refer only to itself. A `$ref` that does not start
 with `#` is refused with `400 BadRequestException` and the message
 `$ref cannot be used to reference other files.`, before anything is read or changed. This covers

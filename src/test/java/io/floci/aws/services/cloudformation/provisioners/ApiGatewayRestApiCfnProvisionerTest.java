@@ -872,6 +872,26 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void restApiKeepsTheVpcEndpointsItsTemplateDeclaresWhereItsDocumentNamesOthers() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "PRIVATE");
+        existing.getEndpointConfiguration().setVpcEndpointIds(List.of("vpce-1"));
+        existingApi(existing);
+        RestApi imported = restApi("api-1", "shop", null, "PRIVATE");
+        imported.getEndpointConfiguration().setVpcEndpointIds(List.of("vpce-2"));
+        when(api.getRestApi("us-east-1", "api-1")).thenReturn(existing).thenReturn(imported);
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "EndpointConfiguration": {"Types": ["PRIVATE"], "VpcEndpointIds": ["vpce-1"]},
+                 "Body": {"openapi": "3.0.1", "paths": {}}}
+                """), ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("add", "/endpointConfiguration/vpcEndpointIds", "vpce-1"),
+                op("remove", "/endpointConfiguration/vpcEndpointIds", "vpce-2")));
+    }
+
+    @Test
     void resourcePublishesResourceId() throws Exception {
         ApiGatewayResource res = new ApiGatewayResource();
         res.setId("res-1");

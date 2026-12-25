@@ -425,10 +425,11 @@ public class ApiGatewayController {
     public Response createRestApi(@Context HttpHeaders headers,
                                   @QueryParam("mode") String mode,
                                   @QueryParam("failonwarnings") boolean failOnWarnings,
+                                  @QueryParam("endpointConfigurationTypes") String endpointType,
                                   String body) {
         String region = regionResolver.resolveRegion(headers);
         if ("import".equals(mode)) {
-            RestApi api = service.importRestApi(region, body, failOnWarnings);
+            RestApi api = service.importRestApi(region, body, failOnWarnings, endpointType);
             return Response.status(201).entity(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
         }
         try {
