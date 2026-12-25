@@ -715,7 +715,17 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .tags("guardduty:TagResource")
                         .change(rest("guardduty", "PATCH", "/malware-protection-plan/{ref}",
                                 "{'actions':{'tagging':{'status':'DISABLED'}}}"))
-                        .read(rest("guardduty", "GET", "/malware-protection-plan/{ref}", null), "DISABLED"));
+                        .read(rest("guardduty", "GET", "/malware-protection-plan/{ref}", null), "DISABLED"),
+                kept("AWS::Pipes::Pipe", """
+                        'Name':'{name}','RoleArn':'{role}','DesiredState':'STOPPED','Description':'template',
+                        'Source':'arn:aws:sqs:us-east-1:{account}:{name}',
+                        'Target':'arn:aws:sqs:us-east-1:{account}:{name}'"""
+                        + MAP)
+                        .before(query("sqs", "CreateQueue", "QueueName", "{name}"))
+                        .tags("pipes:TagResource")
+                        .change(rest("pipes", "PUT", "/v1/pipes/{name}",
+                                "{'RoleArn':'{role}','DesiredState':'STOPPED','Description':'outside'}"))
+                        .read(rest("pipes", "GET", "/v1/pipes/{name}", null), "outside"));
     }
 
     private static Kept kept(String type, String properties) {

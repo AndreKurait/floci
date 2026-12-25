@@ -126,10 +126,13 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         }
         snapshotPipeBeforeUpdate(r, existingPipe, ctx.region());
         try {
-            Pipe pipe = pipesService.updatePipe(name, target, roleArn, description, desiredState,
-                    enrichment, sourceParameters, targetParameters, enrichmentParameters, settings,
-                    ctx.region());
-            reconcileTags(pipe, tags, ctx.region());
+            Pipe pipe = ctx.changesTagsAlone(r) ? existingPipe
+                    : pipesService.updatePipe(name, target, roleArn, description, desiredState,
+                            enrichment, sourceParameters, targetParameters, enrichmentParameters, settings,
+                            ctx.region());
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(pipe, tags, ctx.region());
+            }
             return pipe;
         } catch (RuntimeException updateFailure) {
             restorePipeAfterFailedUpdate(r, updateFailure);
