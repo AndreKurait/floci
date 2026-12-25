@@ -1744,6 +1744,19 @@ matches the live permission. Verify the intended group, direction, protocol, por
 source before adopting a rule, and compare the live permission with the template before
 later updates. AWS does not support automatic drift detection for these two rule types.
 
+## Tags changed by an update
+
+An update gives a resource the tags the template adds or changes, and takes away those the template no longer has, all
+of them where it drops `Tags`. The tags of the stack stay. Where the rollback puts the resource back, it puts back its
+tags too. With IAM enforcement on, [giving a tag and taking one away](#permissions-for-a-stacks-resources) need their
+actions.
+
+- A type whose tags only a new resource can have, such as `AWS::EC2::KeyPair` or `AWS::Batch::ComputeEnvironment`, is
+  replaced. With a name of its own in the template it needs a new one, as for every replacement.
+- `AWS::Batch::JobDefinition` registers a new revision with the tags of the template and leaves the one before as it is.
+- `AWS::AppConfig::Deployment`, `AWS::SSM::Association` and `AWS::SSM::Document` do not take `Tags`: a resource with them
+  fails.
+
 ## Updates With Nothing to Change
 
 An `UpdateStack` that changes none of the stack's resources and outputs is refused with

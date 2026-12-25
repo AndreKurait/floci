@@ -1,0 +1,9 @@
+AWS::APS::AnomalyDetector	its workspace needs a container
+AWS::AppConfig::Deployment	Floci refuses the property: the create of a deployment with tags fails
+AWS::ElastiCache::Snapshot	taken of a running cache cluster, which needs a container
+AWS::Redshift::Cluster	starting one needs a container
+AWS::Redshift::Snapshot	taken of a cluster, which needs a container
+AWS::RedshiftServerless::Workgroup	starting one needs a container
+AWS::SSM::Association	Floci refuses the property: the create of an association with tags fails
+AWS::SSM::Document	Floci refuses the property: the create of a document with tags fails
+AWS::SageMaker::Endpoint	starting one needs a container

@@ -1,0 +1,447 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.QuarkusTestProfile;
+import io.quarkus.test.junit.TestProfile;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.organizations.OrganizationsClient;
+import software.amazon.awssdk.services.organizations.model.PolicyType;
+import software.amazon.awssdk.services.s3.S3Client;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * An update that changes only the tags of a resource leaves it the tags of the template: it gives the ones that are
+ * new or changed and takes away the ones that are gone, all of them where the template has no tags left. The rollback
+ * of such an update gives them back. The tags of the stack stay throughout.
+ *
+ * <p>Every resource type whose schema has tags goes through it. The first case with tags that
+ * {@code update-audit/cases.json} has for a type makes the resource, and {@code update-tags/cases.json} has a case for
+ * the types that have none there. The test reads what the services hold from their persistent storage, and so knows
+ * nothing about any type. {@code {S}} in a case is the name of the stack, and {@code {N}} one that every template of it
+ * has of its own, for a type that must be named and whose tags only a new resource can have.
+ *
+ * <p>{@code update-tags/not-made.tsv} has the types this test cannot make, each with the reason, and
+ * {@code update-tags/known-gaps.tsv} has what is not so: a type, the step, what was found, and the reason. A reason
+ * that begins with "gap:" is still to be repaired. The file only shrinks.
+ */
+@QuarkusTest
+@TestProfile(CloudFormationTagUpdateTest.Profile.class)
+class CloudFormationTagUpdateTest {
+
+    private static final Path RESOURCES = Path.of("src/test/resources/cloudformation");
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String ACCOUNT = "000000000000";
+    private static final int PARTS = 6;
+    /** Stores of templates and of requests, which have the tags of the template too. */
+    private static final Pattern OTHER_STORES = Pattern.compile("cloudformation-stacks$|cloudformation-stackset-|"
+            + "cloudtrail-event|eks-updates|-operations$|-idempotency$");
+    /**
+     * Where a record keeps the tags its resource was made with, beside the store of the tags it has. Nobody reads them
+     * once that store has the resource.
+     */
+    private static final Pattern MADE_WITH = Pattern.compile("(cloudfront-distributions|ec2-vpc-peering-connections|"
+            + "ssoadmin-(instances|applications|application-update-overrides|permission-sets)) .* tags .*");
+    /** What a resource remembers of the request that made it, to tell a retry from another request. */
+    private static final Pattern OF_REQUEST = Pattern.compile("request(Tags|Parameters)|creation(Tags|Parameters)|"
+            + "createRequest");
+    private static final String SYSTEM_TAG = "aws:cloudformation:stack-name";
+    private static final String EMPTY_CRL = "-----BEGIN X509 CRL-----\nMAA=\n-----END X509 CRL-----\n";
+
+    /** The cases with the outputs of the common stack filled in. */
+    private static Map<String, JsonNode> deployableCases;
+
+    @ConfigProperty(name = "floci.storage.persistent-path")
+    String storage;
+
+    public static class Profile implements QuarkusTestProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            return Map.of("floci.storage.mode", "persistent", "floci.services.rds.mock", "true",
+                    "floci.services.docdb.mock", "true", "floci.services.neptune.mock", "true",
+                    "floci.storage.services.resourceexplorer2.mode", "persistent",
+                    "floci.storage.persistent-path", "target/update-tags-" + UUID.randomUUID());
+        }
+    }
+
+    /** A line of known-gaps.tsv, or what the test found, which has no reason. */
+    private record Gap(String type, String step, String found, String reason) {
+
+        static Gap of(String line) {
+            String[] parts = line.split("\t");
+            assertEquals(4, parts.length, "Expected type, step, what was found and reason in known-gaps.tsv: " + line);
+            return new Gap(parts[0], parts[1], parts[2], parts[3]);
+        }
+
+        boolean covers(Gap gap) {
+            return type.equals(gap.type) && step.equals(gap.step) && gap.found.startsWith(found);
+        }
+    }
+
+    /** What the storage holds of one case: which of its tag values and where, and how often a stack's own tag. */
+    private record Held(Map<String, Set<String>> values, int systemTags) { }
+
+    static IntStream parts() {
+        return IntStream.range(0, PARTS);
+    }
+
+    @AfterAll
+    static void forgetTheCases() {
+        deployableCases = null;
+    }
+
+    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
+    @MethodSource("parts")
+    void anUpdateLeavesTheTagsOfTheTemplate(int part) throws IOException {
+        deployTheCommonStackOnce();
+        List<String> types = List.copyOf(deployableCases.keySet());
+        List<Gap> found = new ArrayList<>();
+        Set<String> own = new TreeSet<>();
+        for (int number = part; number < types.size(); number += PARTS) {
+            own.add(types.get(number));
+            update(types.get(number), number, deployableCases.get(types.get(number)), found);
+        }
+        List<Gap> known = knownGaps();
+        assertEquals(List.of(), found.stream().filter(gap -> known.stream().noneMatch(one -> one.covers(gap)))
+                .map(gap -> String.join("\t", gap.type, gap.step, gap.found)).toList(),
+                "An update left a resource other tags than the template has, or a case could not be deployed");
+        assertEquals(List.of(), known.stream().filter(gap -> own.contains(gap.type))
+                        .filter(gap -> found.stream().noneMatch(gap::covers)).toList(),
+                "These gaps are gone, so their rows in known-gaps.tsv go, too");
+    }
+
+    @Test
+    void everyTypeWithTagsHasOneCase() throws IOException {
+        Set<String> tagged = new TreeSet<>();
+        for (String line : Files.readAllLines(RESOURCES.resolve("supported-resource-types.tsv"))) {
+            String type = line.split("\t")[0];
+            if (CfnHandlerRequests.tagPointer(type) != null) {
+                tagged.add(type);
+            }
+        }
+        Map<String, JsonNode> cases = cases(Map.of());
+        Set<String> notMade = notMade();
+        assertEquals(Set.of(), new TreeSet<>(notMade.stream().filter(type -> !tagged.contains(type)).toList()),
+                "Types of not-made.tsv without tags");
+        tagged.removeAll(notMade);
+        assertEquals(tagged, new TreeSet<>(cases.keySet()), "A new resource type with tags needs a case in "
+                + "update-audit/cases.json, or in update-tags/cases.json when that one has none");
+        assertEquals(Set.of(), new TreeSet<>(knownGaps().stream().map(Gap::type)
+                .filter(type -> !cases.containsKey(type)).toList()),
+                "Types of known-gaps.tsv that no part would check");
+    }
+
+    private static List<Gap> knownGaps() throws IOException {
+        return Files.readAllLines(RESOURCES.resolve("update-tags/known-gaps.tsv")).stream().map(Gap::of).toList();
+    }
+
+    private static Set<String> notMade() throws IOException {
+        return Files.readAllLines(RESOURCES.resolve("update-tags/not-made.tsv")).stream()
+                .map(line -> line.split("\t")[0]).collect(Collectors.toSet());
+    }
+
+    /**
+     * The case of each type, by its name: the test's own, or the first of the audit's that has tags.
+     *
+     * @param outputs what the names in the cases stand for
+     */
+    private static Map<String, JsonNode> cases(Map<String, String> outputs) throws IOException {
+        Map<String, JsonNode> cases = new TreeMap<>();
+        MAPPER.readTree(filled("update-audit/cases.json", outputs)).forEach(one -> {
+            String type = one.get("type").asString();
+            String pointer = CfnHandlerRequests.tagPointer(type);
+            if (pointer != null && (!cases.containsKey(type)
+                    || given(cases.get(type), pointer) == null && given(one, pointer) != null)) {
+                cases.put(type, one);
+            }
+        });
+        MAPPER.readTree(filled("update-tags/cases.json", outputs))
+                .forEach(one -> cases.put(one.get("type").asString(), one));
+        cases.keySet().removeAll(notMade());
+        return cases;
+    }
+
+    private void deployTheCommonStackOnce() throws IOException {
+        if (deployableCases != null) {
+            return;
+        }
+        Map<String, String> outputs = new LinkedHashMap<>();
+        try (CloudFormationClient client = client(ACCOUNT, "us-east-1")) {
+            CloudFormationUpdateAuditTest.deployTheCommonStack(client)
+                    .forEach(output -> outputs.put(output.outputKey(), output.outputValue()));
+        }
+        CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
+                .generateSelfSignedCertificate("tags.example.com", List.of(), KeyAlgorithm.RSA_2048);
+        outputs.put("CertificateBody", certificate.certificatePem());
+        outputs.put("PrivateKey", certificate.privateKeyPem());
+        outputs.put("Crl", EMPTY_CRL);
+        try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT, Region.US_EAST_1)) {
+            for (String key : List.of("ca.pem", "a.zip", "dags/dag.py")) {
+                s3.putObject(request -> request.bucket(outputs.get("BucketA")).key(key),
+                        RequestBody.fromString(certificate.certificatePem()));
+            }
+        }
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            outputs.put("PrimaryKey", kms.createKey(request -> request.multiRegion(true)).keyMetadata().arn());
+        }
+        try (OrganizationsClient organizations = AwsTestClients.create(OrganizationsClient.builder(), ACCOUNT,
+                Region.US_EAST_1)) {
+            String root = organizations.listRoots(request -> { }).roots().getFirst().id();
+            organizations.enablePolicyType(request -> request.rootId(root)
+                    .policyType(PolicyType.SERVICE_CONTROL_POLICY));
+        }
+        deployableCases = cases(outputs);
+    }
+
+    private static String filled(String file, Map<String, String> outputs) throws IOException {
+        String cases = Files.readString(RESOURCES.resolve(file));
+        for (Map.Entry<String, String> output : outputs.entrySet()) {
+            String quoted = MAPPER.writeValueAsString(output.getValue());
+            cases = cases.replace("@{" + output.getKey() + "}", quoted.substring(1, quoted.length() - 1));
+        }
+        return cases;
+    }
+
+    private static CloudFormationClient client(String account, String region) {
+        return AwsTestClients.create(CloudFormationClient.builder(), account, Region.of(region));
+    }
+
+    /** Takes the resource of one case through its updates. The values of its tags tell it from every other. */
+    private void update(String type, int number, JsonNode one, List<Gap> found) throws IOException {
+        String stack = "tags" + number;
+        String value = "v" + number;
+        Map<String, String> first = tags("Kept", value + "kept", "Changed", value + "old",
+                "Dropped", value + "dropped");
+        Map<String, String> second = tags("Kept", value + "kept", "Changed", value + "new", "Added", value + "added");
+        String step = "create";
+        try (CloudFormationClient client = client(one.path("account").asString(ACCOUNT),
+                one.path("region").asString("us-east-1"))) {
+            try {
+                String template = template(type, one, stack, step, first, false);
+                int before = held(value).systemTags();
+                client.createStack(request -> request.stackName(stack).templateBody(template)
+                        .tags(tag -> tag.key("Stack").value(value + "stack")));
+                CfnStackWaits.awaitStatus(client, stack, "CREATE_COMPLETE");
+                Held created = held(value);
+                compare(type, step, first, created, created, 0, found);
+                String resource = resource(client, stack);
+                step = "change";
+                CfnStackWaits.updateStack(client, stack, template(type, one, stack, step, second, false), "UPDATE_COMPLETE");
+                compare(type, step, second, held(value), created, created.systemTags() - before, found);
+                if (!resource.equals(resource(client, stack)) && !tagsReplace(type)) {
+                    found.add(new Gap(type, step, "replaced", ""));
+                }
+                if (!rollbackPolicies().getOrDefault(type, "").startsWith("none")) {
+                    step = "rollback";
+                    CfnStackWaits.updateStack(client, stack, template(type, one, stack, step, Map.of(), true),
+                            "UPDATE_ROLLBACK_COMPLETE");
+                    compare(type, step, second, held(value), created, created.systemTags() - before, found);
+                }
+                step = "drop";
+                CfnStackWaits.updateStack(client, stack, template(type, one, stack, step, Map.of(), false),
+                        "UPDATE_COMPLETE");
+                compare(type, step, Map.of(), held(value), created, created.systemTags() - before, found);
+            } catch (RuntimeException | AssertionError failure) {
+                found.add(new Gap(type, step, "failed: " + failure.getMessage().replaceAll("\\s+", " ")
+                        + failures(client, stack), ""));
+            }
+        }
+    }
+
+    private static String resource(CloudFormationClient client, String stack) {
+        return client.describeStackResource(request -> request.stackName(stack).logicalResourceId("R"))
+                .stackResourceDetail().physicalResourceId();
+    }
+
+    /** Whether a change of the tags of {@code type} makes another resource. */
+    private static boolean tagsReplace(String type) {
+        return CfnCreateOnlyProperties.isCreateOnly(type, CfnHandlerRequests.tagPointer(type).split("/")[1]);
+    }
+
+    /** What the rollback of a stack does with an updated resource of a type; "none" where it cannot put one back. */
+    private static Map<String, String> rollbackPolicies() throws IOException {
+        Map<String, String> policies = new TreeMap<>();
+        for (String line : Files.readAllLines(Path.of("src/main/resources/cloudformation/rollback-policy.tsv"))) {
+            String[] parts = line.split("\t");
+            if (parts.length > 1) {
+                policies.put(parts[0], parts[1]);
+            }
+        }
+        return policies;
+    }
+
+    /** Why the resources of {@code stack} failed, the latest first. */
+    private static String failures(CloudFormationClient client, String stack) {
+        try {
+            return client.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                    .filter(event -> event.resourceStatusAsString().endsWith("_FAILED") && !event.logicalResourceId()
+                            .equals(stack) && !event.logicalResourceId().equals("Later"))
+                    .map(event -> " " + event.logicalResourceId() + ": " + event.resourceStatusReason())
+                    .distinct().collect(Collectors.joining());
+        } catch (CloudFormationException noStack) {
+            return "";
+        }
+    }
+
+    private static Map<String, String> tags(String... keysAndValues) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            tags.put(keysAndValues[i], keysAndValues[i + 1]);
+        }
+        return tags;
+    }
+
+    /** Adds what {@code held} has too much and too little of {@code wanted}, and of what the stack gave of its own. */
+    private static void compare(String type, String step, Map<String, String> wanted, Held held, Held created,
+                                int systemTags, List<Gap> found) {
+        Map<String, Set<String>> values = new TreeMap<>(held.values());
+        Set<String> ofStack = values.remove("stack");
+        if (ofStack == null && created.values().containsKey("stack")) {
+            found.add(new Gap(type, step, "missing: stack", ""));
+        }
+        for (String value : wanted.values()) {
+            String name = value.replaceFirst("^v\\d+", "");
+            if (values.remove(name) == null) {
+                found.add(new Gap(type, step, "missing: " + name, ""));
+            }
+        }
+        values.forEach((name, places) -> {
+            places.removeIf(place -> MADE_WITH.matcher(place).matches());
+            if (!places.isEmpty()) {
+                found.add(new Gap(type, step, "left: " + name + " in " + places, ""));
+            }
+        });
+        if (held.systemTags() - created.systemTags() != 0) {
+            found.add(new Gap(type, step, "system tags: " + systemTags + " after the create, "
+                    + (systemTags + held.systemTags() - created.systemTags()) + " now", ""));
+        }
+    }
+
+    /** The template of {@code one} with {@code tags}, and with a resource after it that fails where {@code fails}. */
+    private static String template(String type, JsonNode one, String stack, String step, Map<String, String> tags,
+                                   boolean fails) throws IOException {
+        ObjectNode template = MAPPER.createObjectNode();
+        ObjectNode resources = template.putObject("Resources");
+        one.path("extra").properties().forEach(extra -> resources.set(extra.getKey(), extra.getValue()));
+        ObjectNode resource = resources.putObject("R").put("Type", type);
+        if (one.has("dependsOn")) {
+            resource.set("DependsOn", one.get("dependsOn"));
+        }
+        ObjectNode properties = resource.putObject("Properties");
+        Stream.of("fixed", "a").flatMap(part -> one.path(part).properties().stream())
+                .forEach(property -> properties.set(property.getKey(), property.getValue()));
+        tag(CfnHandlerRequests.tagPointer(type), one, properties, tags);
+        String text = template.toString().replace("{S}", stack).replace("{N}", stack + step);
+        return fails ? text.substring(0, text.length() - 2) + CfnStackWaits.failingResourceAfter("R") + "}}" : text;
+    }
+
+    /** What the case has where the schema says the type's tags are. */
+    private static JsonNode given(JsonNode one, String pointer) {
+        String holder = pointer.split("/")[1];
+        return Stream.of("fixed", "a", "b").map(part -> one.path(part).get(holder)).filter(value -> value != null)
+                .findFirst().orElse(null);
+    }
+
+    /** Gives {@code properties} the {@code tags}, in the form the case has them, or none of them. */
+    private static void tag(String pointer, JsonNode one, ObjectNode properties, Map<String, String> tags) {
+        String holder = pointer.split("/")[1];
+        properties.remove(holder);
+        if (tags.isEmpty()) {
+            return;
+        }
+        JsonNode given = given(one, pointer);
+        if (pointer.endsWith("/Tags") && pointer.length() > "/Tags".length()) {
+            ArrayNode specifications = (ArrayNode) given.deepCopy();
+            specifications.forEach(specification -> ((ObjectNode) specification).set("Tags",
+                    list(specification.path("Tags").path(0), tags)));
+            properties.set(holder, specifications);
+        } else if ("map".equals(one.path("tags").asString("")) || given != null && given.isObject()) {
+            ObjectNode map = properties.putObject(holder);
+            tags.forEach(map::put);
+        } else {
+            properties.set(holder, list(given == null ? MAPPER.createObjectNode() : given.path(0), tags));
+        }
+    }
+
+    /** A list of {@code tags} whose entries have what {@code entry} has beside its key and value. */
+    private static ArrayNode list(JsonNode entry, Map<String, String> tags) {
+        ArrayNode list = MAPPER.createArrayNode();
+        tags.forEach((key, value) -> {
+            ObjectNode tag = entry.isObject() ? (ObjectNode) entry.deepCopy() : MAPPER.createObjectNode();
+            list.add(tag.put("Key", key).put("Value", value));
+        });
+        return list;
+    }
+
+    private Held held(String value) throws IOException {
+        Pattern values = Pattern.compile("\\b" + value + "(kept|old|dropped|new|added|stack)\\b");
+        Map<String, Set<String>> held = new TreeMap<>();
+        int systemTags = 0;
+        Path folder = Path.of(storage);
+        for (Path path : CloudFormationUpdateAuditTest.storedFiles(folder)) {
+            String store = CloudFormationUpdateAuditTest.storeName(folder.relativize(path));
+            if (store.isEmpty() || OTHER_STORES.matcher(store).find()) {
+                continue;
+            }
+            String text;
+            try {
+                text = Files.readString(path);
+            } catch (NoSuchFileException gone) {
+                continue;
+            }
+            systemTags += text.split(Pattern.quote(SYSTEM_TAG), -1).length - 1;
+            if (values.matcher(text).find()) {
+                collect(MAPPER.readTree(text), store, values, held);
+            }
+        }
+        return new Held(held, systemTags);
+    }
+
+    /** Adds to {@code held} where the texts in {@code node} have one of {@code values}. */
+    private static void collect(JsonNode node, String place, Pattern values, Map<String, Set<String>> held) {
+        if (node.isString()) {
+            values.matcher(node.asString()).results().forEach(match ->
+                    held.computeIfAbsent(match.group(1), ignored -> new TreeSet<>()).add(place));
+        }
+        node.properties().stream().filter(member -> !OF_REQUEST.matcher(member.getKey()).matches())
+                .forEach(member -> collect(member.getValue(), place + " " + member.getKey(), values, held));
+        if (node.isArray()) {
+            node.forEach(element -> collect(element, place, values, held));
+        }
+    }
+}

@@ -14,7 +14,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Output;
-import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.cloudformation.model.StackResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -181,19 +180,23 @@ class CloudFormationUpdateAuditTest {
             return;
         }
         try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
-            // Its repository also starts the image registry, which lists what earlier tests left in it, before a case.
-            // Its permission set stores the account's Identity Center instance, which Floci makes when it is first used.
-            // Its rule groups start Cortex where Docker is there, whose image takes longer to pull than a case waits.
-            String template = Files.readString(RESOURCES.resolve("common-stack.json"));
-            client.createStack(request -> request.stackName("update-audit-common").templateBody(template));
-            CfnStackWaits.awaitStatusWithin("update-audit-common", "CREATE_COMPLETE", Duration.ofMinutes(1));
-            Stack common = CfnStackWaits.awaitStatus(client, "update-audit-common", "CREATE_COMPLETE");
             String cases = Files.readString(RESOURCES.resolve("cases.json"));
-            for (Output output : common.outputs()) {
+            for (Output output : deployTheCommonStack(client)) {
                 cases = cases.replace("@{" + output.outputKey() + "}", output.outputValue());
             }
             deployableCases = cases;
         }
+    }
+
+    /** Deploys what the cases share, and returns its outputs. */
+    static List<Output> deployTheCommonStack(CloudFormationClient client) throws IOException {
+        // Its repository also starts the image registry, which lists what earlier tests left in it, before a case.
+        // Its permission set stores the account's Identity Center instance, which Floci makes when it is first used.
+        // Its rule groups start Cortex where Docker is there, whose image takes longer to pull than a case waits.
+        String template = Files.readString(RESOURCES.resolve("common-stack.json"));
+        client.createStack(request -> request.stackName("update-audit-common").templateBody(template));
+        CfnStackWaits.awaitStatusWithin("update-audit-common", "CREATE_COMPLETE", Duration.ofMinutes(1));
+        return CfnStackWaits.awaitStatus(client, "update-audit-common", "CREATE_COMPLETE").outputs();
     }
 
     @AfterAll
@@ -320,23 +323,8 @@ class CloudFormationUpdateAuditTest {
     /** Everything the services hold: "file key" to the record's JSON. */
     private Map<String, String> stored() throws IOException {
         Map<String, String> stored = new HashMap<>();
-        List<Path> paths = new ArrayList<>();
         Path folder = Path.of(storage);
-        Files.walkFileTree(folder, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
-                if (path.toString().endsWith(".json")) {
-                    paths.add(path);
-                }
-                return FileVisitResult.CONTINUE;
-            }
-
-            @Override
-            public FileVisitResult visitFileFailed(Path path, IOException gone) {
-                return FileVisitResult.CONTINUE; // a temporary file that has its final name by now
-            }
-        });
-        for (Path path : paths) {
+        for (Path path : storedFiles(folder)) {
             String name = storeName(folder.relativize(path));
             if (name.isEmpty() || OTHER_FILES.matcher(name).find()) {
                 continue;
@@ -354,11 +342,30 @@ class CloudFormationUpdateAuditTest {
         return stored;
     }
 
+    static List<Path> storedFiles(Path folder) throws IOException {
+        List<Path> paths = new ArrayList<>();
+        Files.walkFileTree(folder, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
+                if (path.toString().endsWith(".json")) {
+                    paths.add(path);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path path, IOException gone) {
+                return FileVisitResult.CONTINUE; // a temporary file that has its final name by now
+            }
+        });
+        return paths;
+    }
+
     /**
      * The name of the store a file holds, without its ending: a store with a Region in its keys keeps its records in
      * {@code regional-v2/<its encoded name>/<generation>/data.json}. Empty for the receipt beside them.
      */
-    private static String storeName(Path file) {
+    static String storeName(Path file) {
         String name = file.toString();
         if (file.startsWith("regional-v2")) {
             if (file.endsWith("ready.json")) {

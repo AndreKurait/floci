@@ -1,0 +1,493 @@
+{
+  "ACMPCACertificateAuthority": {
+    "type": "AWS::ACMPCA::CertificateAuthority",
+    "fixed": {"Type": "ROOT", "KeyAlgorithm": "RSA_2048", "SigningAlgorithm": "SHA256WITHRSA", "Subject": {"CommonName": "{S}"}}
+  },
+  "ApiGatewayV2Api": {
+    "type": "AWS::ApiGatewayV2::Api",
+    "fixed": {"Name": "{S}", "ProtocolType": "HTTP"},
+    "tags": "map"
+  },
+  "ApiGatewayV2DomainName": {
+    "type": "AWS::ApiGatewayV2::DomainName",
+    "fixed": {"DomainName": "{S}.example.com", "DomainNameConfigurations": [{"CertificateArn": "@{CertificateA}", "EndpointType": "REGIONAL", "SecurityPolicy": "TLS_1_2"}]},
+    "tags": "map"
+  },
+  "ApiGatewayV2Stage": {
+    "type": "AWS::ApiGatewayV2::Stage",
+    "extra": {"X": {"Type": "AWS::ApiGatewayV2::Api", "Properties": {"Name": "{S}", "ProtocolType": "HTTP"}}},
+    "fixed": {"ApiId": {"Ref": "X"}, "StageName": "live"},
+    "tags": "map"
+  },
+  "ApiGatewayV2VpcLink": {
+    "type": "AWS::ApiGatewayV2::VpcLink",
+    "fixed": {"Name": "{S}", "SubnetIds": ["@{SubnetA}"], "SecurityGroupIds": ["@{SgAId}"]},
+    "tags": "map"
+  },
+  "AppSyncGraphQLApi": {
+    "type": "AWS::AppSync::GraphQLApi",
+    "fixed": {"Name": "{S}", "AuthenticationType": "API_KEY"}
+  },
+  "BackupBackupVault": {
+    "type": "AWS::Backup::BackupVault",
+    "fixed": {"BackupVaultName": "{S}"},
+    "tags": "map"
+  },
+  "BatchComputeEnvironment": {
+    "type": "AWS::Batch::ComputeEnvironment",
+    "fixed": {"ComputeEnvironmentName": "{N}", "Type": "UNMANAGED"},
+    "tags": "map"
+  },
+  "BatchJobDefinition": {
+    "type": "AWS::Batch::JobDefinition",
+    "fixed": {"JobDefinitionName": "{S}", "Type": "container", "ContainerProperties": {"Image": "busybox", "ResourceRequirements": [{"Type": "VCPU", "Value": "1"}, {"Type": "MEMORY", "Value": "128"}]}},
+    "tags": "map"
+  },
+  "BatchJobQueue": {
+    "type": "AWS::Batch::JobQueue",
+    "extra": {"X": {"Type": "AWS::Batch::ComputeEnvironment", "Properties": {"ComputeEnvironmentName": "x-{S}", "Type": "UNMANAGED"}}},
+    "fixed": {"JobQueueName": "{S}", "Priority": 1, "ComputeEnvironmentOrder": [{"Order": 1, "ComputeEnvironment": {"Ref": "X"}}]},
+    "tags": "map"
+  },
+  "BedrockApplicationInferenceProfile": {
+    "type": "AWS::Bedrock::ApplicationInferenceProfile",
+    "fixed": {"InferenceProfileName": "{S}", "ModelSource": {"CopyFrom": "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-micro-v1:0"}}
+  },
+  "BedrockAgentCoreMemory": {
+    "type": "AWS::BedrockAgentCore::Memory",
+    "fixed": {"Name": "tag_memory", "EventExpiryDuration": 30},
+    "tags": "map"
+  },
+  "BedrockAgentCoreRuntime": {
+    "type": "AWS::BedrockAgentCore::Runtime",
+    "fixed": {"AgentRuntimeName": "tag_runtime", "AgentRuntimeArtifact": {"ContainerConfiguration": {"ContainerUri": "000000000000.dkr.ecr.us-east-1.amazonaws.com/agent:latest"}}, "RoleArn": "@{RoleAArn}", "NetworkConfiguration": {"NetworkMode": "PUBLIC"}},
+    "tags": "map"
+  },
+  "BedrockAgentCoreRuntimeEndpoint": {
+    "type": "AWS::BedrockAgentCore::RuntimeEndpoint",
+    "extra": {"X": {"Type": "AWS::BedrockAgentCore::Runtime", "Properties": {"AgentRuntimeName": "tag_endpoint_runtime", "AgentRuntimeArtifact": {"ContainerConfiguration": {"ContainerUri": "000000000000.dkr.ecr.us-east-1.amazonaws.com/agent:latest"}}, "RoleArn": "@{RoleAArn}", "NetworkConfiguration": {"NetworkMode": "PUBLIC"}}}},
+    "fixed": {"AgentRuntimeId": {"Fn::GetAtt": ["X", "AgentRuntimeId"]}, "Name": "prod"},
+    "tags": "map"
+  },
+  "CloudFormationStackSet": {
+    "type": "AWS::CloudFormation::StackSet",
+    "fixed": {"StackSetName": "{S}-set", "PermissionModel": "SELF_MANAGED", "TemplateBody": "{\"Resources\":{\"Q\":{\"Type\":\"AWS::SQS::Queue\"}}}"}
+  },
+  "CloudFrontConnectionGroup": {
+    "type": "AWS::CloudFront::ConnectionGroup",
+    "fixed": {"Name": "{S}", "Enabled": true}
+  },
+  "CloudFrontDistribution": {
+    "type": "AWS::CloudFront::Distribution",
+    "fixed": {"DistributionConfig": {"Enabled": true, "Origins": [{"Id": "o", "DomainName": "example.com", "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}}], "DefaultCacheBehavior": {"TargetOriginId": "o", "ViewerProtocolPolicy": "redirect-to-https", "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6"}}}
+  },
+  "CloudFrontDistributionTenant": {
+    "type": "AWS::CloudFront::DistributionTenant",
+    "extra": {"X": {"Type": "AWS::CloudFront::Distribution", "Properties": {"DistributionConfig": {"Enabled": true, "Origins": [{"Id": "o", "DomainName": "example.com", "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}}], "DefaultCacheBehavior": {"TargetOriginId": "o", "ViewerProtocolPolicy": "redirect-to-https", "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6"}, "ConnectionMode": "tenant-only"}}}},
+    "fixed": {"DistributionId": {"Ref": "X"}, "Name": "{S}", "Domains": ["{S}.example.com"]}
+  },
+  "CloudFrontFunction": {
+    "type": "AWS::CloudFront::Function",
+    "fixed": {"Name": "{S}", "AutoPublish": true, "FunctionCode": "function handler(event) { return event.request; }", "FunctionConfig": {"Comment": "c", "Runtime": "cloudfront-js-2.0"}}
+  },
+  "CodeBuildProject": {
+    "type": "AWS::CodeBuild::Project",
+    "fixed": {"Name": "{S}", "ServiceRole": "@{RoleAArn}", "Artifacts": {"Type": "NO_ARTIFACTS"}, "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"}, "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL", "Image": "busybox"}}
+  },
+  "CodePipelineCustomActionType": {
+    "type": "AWS::CodePipeline::CustomActionType",
+    "fixed": {"Category": "Build", "Provider": "TagBuilder", "Version": "1", "InputArtifactDetails": {"MinimumCount": 0, "MaximumCount": 1}, "OutputArtifactDetails": {"MinimumCount": 0, "MaximumCount": 1}}
+  },
+  "CodePipelinePipeline": {
+    "type": "AWS::CodePipeline::Pipeline",
+    "fixed": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "ArtifactStore": {"Type": "S3", "Location": "@{BucketA}"}, "Stages": [{"Name": "Source", "Actions": [{"Name": "Source", "ActionTypeId": {"Category": "Source", "Owner": "AWS", "Provider": "S3", "Version": "1"}, "Configuration": {"S3Bucket": "@{BucketA}", "S3ObjectKey": "a.zip"}, "OutputArtifacts": [{"Name": "src"}]}]}, {"Name": "Gate", "Actions": [{"Name": "Gate", "ActionTypeId": {"Category": "Approval", "Owner": "AWS", "Provider": "Manual", "Version": "1"}}]}]}
+  },
+  "CodePipelineWebhook": {
+    "type": "AWS::CodePipeline::Webhook",
+    "extra": {"X": {"Type": "AWS::CodePipeline::Pipeline", "Properties": {"Name": "x-{S}", "RoleArn": "@{RoleAArn}", "ArtifactStore": {"Type": "S3", "Location": "@{BucketA}"}, "Stages": [{"Name": "Source", "Actions": [{"Name": "Source", "ActionTypeId": {"Category": "Source", "Owner": "AWS", "Provider": "S3", "Version": "1"}, "Configuration": {"S3Bucket": "@{BucketA}", "S3ObjectKey": "a.zip"}, "OutputArtifacts": [{"Name": "src"}]}]}, {"Name": "Gate", "Actions": [{"Name": "Gate", "ActionTypeId": {"Category": "Approval", "Owner": "AWS", "Provider": "Manual", "Version": "1"}}]}]}}},
+    "fixed": {"Name": "{S}", "Authentication": "IP", "AuthenticationConfiguration": {"AllowedIPRange": "192.0.2.0/24"}, "Filters": [{"JsonPath": "$.ref", "MatchEquals": "x"}], "TargetAction": "Source", "TargetPipeline": {"Ref": "X"}, "TargetPipelineVersion": 1}
+  },
+  "ConfigAggregationAuthorization": {
+    "type": "AWS::Config::AggregationAuthorization",
+    "fixed": {"AuthorizedAccountId": "471100000003", "AuthorizedAwsRegion": "eu-west-3"}
+  },
+  "DSQLCluster": {
+    "type": "AWS::DSQL::Cluster",
+    "fixed": {"DeletionProtectionEnabled": false}
+  },
+  "EC2DHCPOptions": {
+    "type": "AWS::EC2::DHCPOptions",
+    "fixed": {"DomainName": "example.com", "DomainNameServers": ["AmazonProvidedDNS"]}
+  },
+  "EC2EgressOnlyInternetGateway": {
+    "type": "AWS::EC2::EgressOnlyInternetGateway",
+    "fixed": {"VpcId": "@{Vpc}"}
+  },
+  "EC2KeyPair": {
+    "type": "AWS::EC2::KeyPair",
+    "fixed": {"KeyName": "{N}"}
+  },
+  "EC2NetworkAcl": {
+    "type": "AWS::EC2::NetworkAcl",
+    "fixed": {"VpcId": "@{Vpc}"}
+  },
+  "EC2PlacementGroup": {
+    "type": "AWS::EC2::PlacementGroup",
+    "fixed": {"Strategy": "cluster"}
+  },
+  "EC2TransitGatewayAttachment": {
+    "type": "AWS::EC2::TransitGatewayAttachment",
+    "extra": {"V": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.77.0.0/16"}}, "N": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "V"}, "CidrBlock": "10.77.1.0/24"}}},
+    "fixed": {"TransitGatewayId": "@{Transit}", "VpcId": {"Ref": "V"}, "SubnetIds": [{"Ref": "N"}]}
+  },
+  "EC2TransitGatewayVpcAttachment": {
+    "type": "AWS::EC2::TransitGatewayVpcAttachment",
+    "extra": {"V": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.77.0.0/16"}}, "N": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "V"}, "CidrBlock": "10.77.1.0/24"}}},
+    "fixed": {"TransitGatewayId": "@{Transit}", "VpcId": {"Ref": "V"}, "SubnetIds": [{"Ref": "N"}]}
+  },
+  "ECSCapacityProvider": {
+    "type": "AWS::ECS::CapacityProvider",
+    "fixed": {"AutoScalingGroupProvider": {"AutoScalingGroupArn": "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:x:autoScalingGroupName/asg-x"}}
+  },
+  "EMRCluster": {
+    "type": "AWS::EMR::Cluster",
+    "fixed": {"Name": "{S}", "ReleaseLabel": "emr-7.5.0", "JobFlowRole": "EMR_EC2_DefaultRole", "ServiceRole": "EMR_DefaultRole", "Instances": {"KeepJobFlowAliveWhenNoSteps": true, "MasterInstanceGroup": {"InstanceCount": 1, "InstanceType": "m5.xlarge"}}}
+  },
+  "EMRStudio": {
+    "type": "AWS::EMR::Studio",
+    "fixed": {"Name": "{S}", "AuthMode": "IAM", "VpcId": "@{Vpc}", "SubnetIds": ["@{SubnetA}"], "ServiceRole": "@{RoleAArn}", "WorkspaceSecurityGroupId": "@{SgAId}", "EngineSecurityGroupId": "@{SgBId}", "DefaultS3Location": "s3://@{BucketA}/studio"}
+  },
+  "EMRContainersVirtualCluster": {
+    "type": "AWS::EMRContainers::VirtualCluster",
+    "fixed": {"Name": "{S}", "ContainerProvider": {"Type": "EKS", "Id": "eks-tags", "Info": {"EksInfo": {"Namespace": "tags"}}}}
+  },
+  "EMRServerlessApplication": {
+    "type": "AWS::EMRServerless::Application",
+    "fixed": {"Name": "{S}", "ReleaseLabel": "emr-7.5.0", "Type": "SPARK"}
+  },
+  "ElastiCacheCacheCluster": {
+    "type": "AWS::ElastiCache::CacheCluster",
+    "fixed": {"Engine": "redis", "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1}
+  },
+  "ElastiCacheReplicationGroup": {
+    "type": "AWS::ElastiCache::ReplicationGroup",
+    "fixed": {"ReplicationGroupDescription": "{S}", "Engine": "redis", "CacheNodeType": "cache.t3.micro", "NumCacheClusters": 1}
+  },
+  "ElastiCacheServerlessCache": {
+    "type": "AWS::ElastiCache::ServerlessCache",
+    "fixed": {"ServerlessCacheName": "{S}", "Engine": "valkey"}
+  },
+  "ElastiCacheSubnetGroup": {
+    "type": "AWS::ElastiCache::SubnetGroup",
+    "fixed": {"Description": "d", "SubnetIds": ["@{SubnetA}"]}
+  },
+  "ElastiCacheUser": {
+    "type": "AWS::ElastiCache::User",
+    "fixed": {"UserId": "{S}", "UserName": "tagged", "Engine": "redis", "AccessString": "on ~* +@all", "NoPasswordRequired": true}
+  },
+  "ElastiCacheUserGroup": {
+    "type": "AWS::ElastiCache::UserGroup",
+    "extra": {"X": {"Type": "AWS::ElastiCache::User", "Properties": {"UserId": "x-{S}", "UserName": "default", "Engine": "redis", "AccessString": "off -@all", "NoPasswordRequired": true}}},
+    "fixed": {"UserGroupId": "{S}", "Engine": "redis", "UserIds": [{"Ref": "X"}]}
+  },
+  "ElasticLoadBalancingLoadBalancer": {
+    "type": "AWS::ElasticLoadBalancing::LoadBalancer",
+    "fixed": {"AvailabilityZones": ["us-east-1a"], "Listeners": [{"Protocol": "HTTP", "LoadBalancerPort": "80", "InstancePort": "8080"}]}
+  },
+  "ElasticLoadBalancingV2TrustStore": {
+    "type": "AWS::ElasticLoadBalancingV2::TrustStore",
+    "fixed": {"CaCertificatesBundleS3Bucket": "@{BucketA}", "CaCertificatesBundleS3Key": "ca.pem"}
+  },
+  "EventsV2EventBus": {
+    "type": "AWS::EventsV2::EventBus",
+    "fixed": {"Name": "{S}"}
+  },
+  "EventsV2Subscriber": {
+    "type": "AWS::EventsV2::Subscriber",
+    "extra": {"X": {"Type": "AWS::EventsV2::EventBus", "Properties": {"Name": "x-{S}"}}},
+    "fixed": {"Name": "{S}", "EventBusArn": {"Fn::GetAtt": ["X", "EventBusArn"]}, "Type": "UNORDERED", "InvokeConfiguration": {"TargetArn": "@{QueueAArn}", "RoleArn": "@{RoleAArn}"}}
+  },
+  "GuardDutyDetector": {
+    "type": "AWS::GuardDuty::Detector",
+    "region": "eu-west-1",
+    "fixed": {"Enable": true}
+  },
+  "GuardDutyMalwareProtectionPlan": {
+    "type": "AWS::GuardDuty::MalwareProtectionPlan",
+    "fixed": {"Role": "@{RoleAArn}", "ProtectedResource": {"S3Bucket": {"BucketName": "@{BucketA}"}}}
+  },
+  "IAMServerCertificate": {
+    "type": "AWS::IAM::ServerCertificate",
+    "fixed": {"ServerCertificateName": "{S}", "CertificateBody": "@{CertificateBody}", "PrivateKey": "@{PrivateKey}"}
+  },
+  "IoTAuthorizer": {
+    "type": "AWS::IoT::Authorizer",
+    "fixed": {"AuthorizerName": "{S}", "AuthorizerFunctionArn": "@{FunctionAArn}", "SigningDisabled": true}
+  },
+  "IoTDomainConfiguration": {
+    "type": "AWS::IoT::DomainConfiguration",
+    "fixed": {"DomainConfigurationName": "{S}", "DomainName": "{S}.example.com", "ServerCertificateArns": ["@{CertificateA}"]}
+  },
+  "IoTJobTemplate": {
+    "type": "AWS::IoT::JobTemplate",
+    "fixed": {"JobTemplateId": "{N}", "Description": "d", "Document": "{}"}
+  },
+  "IoTPolicy": {
+    "type": "AWS::IoT::Policy",
+    "fixed": {"PolicyName": "{S}", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "iot:Connect", "Resource": "*"}]}}
+  },
+  "IoTTopicRule": {
+    "type": "AWS::IoT::TopicRule",
+    "fixed": {"RuleName": "tag_rule", "TopicRulePayload": {"Sql": "SELECT * FROM 'a'", "Actions": [{"Sqs": {"QueueUrl": "@{QueueA}", "RoleArn": "@{RoleAArn}"}}]}}
+  },
+  "KMSReplicaKey": {
+    "type": "AWS::KMS::ReplicaKey",
+    "region": "eu-west-1",
+    "fixed": {"PrimaryKeyArn": "@{PrimaryKey}", "KeyPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::000000000000:root"}, "Action": "kms:*", "Resource": "*"}]}}
+  },
+  "KinesisStreamConsumer": {
+    "type": "AWS::Kinesis::StreamConsumer",
+    "fixed": {"ConsumerName": "{N}", "StreamARN": "@{StreamAArn}"}
+  },
+  "LambdaCodeSigningConfig": {
+    "type": "AWS::Lambda::CodeSigningConfig",
+    "extra": {"X": {"Type": "AWS::Signer::SigningProfile", "Properties": {"PlatformId": "AWSLambda-SHA384-ECDSA"}}},
+    "fixed": {"AllowedPublishers": {"SigningProfileVersionArns": [{"Fn::GetAtt": ["X", "ProfileVersionArn"]}]}}
+  },
+  "LambdaMicrovmImage": {
+    "type": "AWS::Lambda::MicrovmImage",
+    "fixed": {"Name": "{S}", "BaseImageArn": "arn:aws:lambda:us-east-1:aws:microvm-image:al2023-1", "BuildRoleArn": "@{RoleAArn}", "CodeArtifact": {"Uri": "s3://@{BucketA}/a.zip"}}
+  },
+  "LambdaNetworkConnector": {
+    "type": "AWS::Lambda::NetworkConnector",
+    "fixed": {"Name": "{S}", "OperatorRole": "@{RoleAArn}", "Configuration": {"VpcEgressConfiguration": {"AssociatedComputeResourceTypes": ["MicroVm"], "SubnetIds": ["@{SubnetA}"], "SecurityGroupIds": ["@{SgAId}"], "NetworkProtocol": "IPv4"}}}
+  },
+  "LambdaWebFunction": {
+    "type": "AWS::Lambda::WebFunction",
+    "fixed": {"FunctionName": "{S}"}
+  },
+  "MSKServerlessCluster": {
+    "type": "AWS::MSK::ServerlessCluster",
+    "fixed": {"ClusterName": "{N}", "VpcConfigs": [{"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}], "ClientAuthentication": {"Sasl": {"Iam": {"Enabled": true}}}},
+    "tags": "map"
+  },
+  "MWAAEnvironment": {
+    "type": "AWS::MWAA::Environment",
+    "fixed": {"Name": "{S}", "DagS3Path": "dags", "SourceBucketArn": "@{BucketAArn}", "ExecutionRoleArn": "@{RoleAArn}", "NetworkConfiguration": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"], "SecurityGroupIds": ["@{SgAId}"]}},
+    "tags": "map"
+  },
+  "MemoryDBCluster": {
+    "type": "AWS::MemoryDB::Cluster",
+    "fixed": {"ClusterName": "{S}", "NodeType": "db.t4g.small", "ACLName": "open-access"}
+  },
+  "OamSink": {
+    "type": "AWS::Oam::Sink",
+    "region": "eu-west-1",
+    "fixed": {"Name": "{S}", "Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", "Resource": "*", "Action": ["oam:CreateLink", "oam:UpdateLink"]}]}},
+    "tags": "map"
+  },
+  "OamLink": {
+    "type": "AWS::Oam::Link",
+    "region": "eu-west-2",
+    "extra": {"X": {"Type": "AWS::Oam::Sink", "Properties": {"Name": "{S}", "Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", "Resource": "*", "Action": ["oam:CreateLink", "oam:UpdateLink"]}]}}}},
+    "fixed": {"LabelTemplate": "$AccountName", "ResourceTypes": ["AWS::CloudWatch::Metric"], "SinkIdentifier": {"Ref": "X"}},
+    "tags": "map"
+  },
+  "OpenSearchServiceDomain": {
+    "type": "AWS::OpenSearchService::Domain",
+    "fixed": {"DomainName": "{S}", "EngineVersion": "OpenSearch_2.17", "ClusterConfig": {"InstanceType": "r7g.large.search", "InstanceCount": 1}, "EBSOptions": {"EBSEnabled": true, "VolumeSize": 20, "VolumeType": "gp3"}}
+  },
+  "OrganizationsOrganizationalUnit": {
+    "type": "AWS::Organizations::OrganizationalUnit",
+    "fixed": {"Name": "{S}", "ParentId": "@{OuOneId}"}
+  },
+  "OrganizationsPolicy": {
+    "type": "AWS::Organizations::Policy",
+    "fixed": {"Name": "{S}", "Type": "SERVICE_CONTROL_POLICY", "Content": {"Version": "2012-10-17", "Statement": [{"Effect": "Deny", "Action": "glacier:*", "Resource": "*"}]}}
+  },
+  "OrganizationsResourcePolicy": {
+    "type": "AWS::Organizations::ResourcePolicy",
+    "fixed": {"Content": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "organizations:Describe*", "Resource": "*"}]}}
+  },
+  "RDSDBCluster": {
+    "type": "AWS::RDS::DBCluster",
+    "fixed": {"Engine": "aurora-postgresql", "MasterUsername": "dbadmin", "MasterUserPassword": "password123"}
+  },
+  "RDSDBClusterEndpoint": {
+    "type": "AWS::RDS::DBClusterEndpoint",
+    "extra": {"X": {"Type": "AWS::RDS::DBCluster", "Properties": {"Engine": "aurora-postgresql", "MasterUsername": "dbadmin", "MasterUserPassword": "password123"}}},
+    "fixed": {"DBClusterIdentifier": {"Ref": "X"}, "DBClusterEndpointIdentifier": "{S}", "CustomEndpointType": "READER"}
+  },
+  "RDSDBClusterParameterGroup": {
+    "type": "AWS::RDS::DBClusterParameterGroup",
+    "fixed": {"Description": "g", "Family": "aurora-postgresql16", "Parameters": {"timezone": "UTC"}}
+  },
+  "RDSDBParameterGroup": {
+    "type": "AWS::RDS::DBParameterGroup",
+    "fixed": {"Description": "g", "Family": "postgres16"}
+  },
+  "RDSDBProxy": {
+    "type": "AWS::RDS::DBProxy",
+    "fixed": {"DBProxyName": "{S}", "EngineFamily": "POSTGRESQL", "RoleArn": "@{RoleAArn}", "DefaultAuthScheme": "IAM_AUTH", "VpcSubnetIds": ["@{SubnetA}", "@{SubnetB}"]}
+  },
+  "RDSDBProxyEndpoint": {
+    "type": "AWS::RDS::DBProxyEndpoint",
+    "extra": {"X": {"Type": "AWS::RDS::DBProxy", "Properties": {"DBProxyName": "{S}", "EngineFamily": "POSTGRESQL", "RoleArn": "@{RoleAArn}", "DefaultAuthScheme": "IAM_AUTH", "VpcSubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}},
+    "fixed": {"DBProxyName": {"Ref": "X"}, "DBProxyEndpointName": "{S}", "VpcSubnetIds": ["@{SubnetA}", "@{SubnetB}"]}
+  },
+  "RDSDBProxyTargetGroup": {
+    "type": "AWS::RDS::DBProxyTargetGroup",
+    "extra": {"X": {"Type": "AWS::RDS::DBProxy", "Properties": {"DBProxyName": "{S}", "EngineFamily": "POSTGRESQL", "RoleArn": "@{RoleAArn}", "DefaultAuthScheme": "IAM_AUTH", "VpcSubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}},
+    "fixed": {"DBProxyName": {"Ref": "X"}, "TargetGroupName": "default"}
+  },
+  "RDSDBSubnetGroup": {
+    "type": "AWS::RDS::DBSubnetGroup",
+    "fixed": {"DBSubnetGroupDescription": "d", "SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}
+  },
+  "RDSEventSubscription": {
+    "type": "AWS::RDS::EventSubscription",
+    "fixed": {"SnsTopicArn": "@{TopicA}"}
+  },
+  "RDSGlobalCluster": {
+    "type": "AWS::RDS::GlobalCluster",
+    "fixed": {"GlobalClusterIdentifier": "{S}", "Engine": "aurora-postgresql"}
+  },
+  "RDSIntegration": {
+    "type": "AWS::RDS::Integration",
+    "extra": {"X": {"Type": "AWS::RDS::DBCluster", "Properties": {"Engine": "aurora-postgresql", "MasterUsername": "dbadmin", "MasterUserPassword": "password123"}}, "N": {"Type": "AWS::RedshiftServerless::Namespace", "Properties": {"NamespaceName": "{S}"}}},
+    "fixed": {"SourceArn": {"Fn::GetAtt": ["X", "DBClusterArn"]}, "TargetArn": {"Fn::GetAtt": ["N", "Namespace.NamespaceArn"]}, "DataFilter": "include: orders.*.*"}
+  },
+  "RDSOptionGroup": {
+    "type": "AWS::RDS::OptionGroup",
+    "fixed": {"EngineName": "mysql", "MajorEngineVersion": "8.0", "OptionGroupDescription": "d"}
+  },
+  "RedshiftClusterParameterGroup": {
+    "type": "AWS::Redshift::ClusterParameterGroup",
+    "fixed": {"ParameterGroupFamily": "redshift-1.0", "Description": "d"}
+  },
+  "RedshiftClusterSubnetGroup": {
+    "type": "AWS::Redshift::ClusterSubnetGroup",
+    "fixed": {"Description": "d", "SubnetIds": ["@{SubnetA}"]}
+  },
+  "RedshiftEventSubscription": {
+    "type": "AWS::Redshift::EventSubscription",
+    "fixed": {"SubscriptionName": "{S}", "SnsTopicArn": "@{TopicA}"}
+  },
+  "RedshiftServerlessNamespace": {
+    "type": "AWS::RedshiftServerless::Namespace",
+    "fixed": {"NamespaceName": "{S}"}
+  },
+  "ResourceExplorer2Index": {
+    "type": "AWS::ResourceExplorer2::Index",
+    "region": "eu-west-1",
+    "fixed": {"Type": "LOCAL"},
+    "tags": "map"
+  },
+  "RolesAnywhereTrustAnchor": {
+    "type": "AWS::RolesAnywhere::TrustAnchor",
+    "fixed": {"Name": "{S}", "Source": {"SourceType": "CERTIFICATE_BUNDLE", "SourceData": {"X509CertificateData": "@{CertificateBody}"}}}
+  },
+  "RolesAnywhereProfile": {
+    "type": "AWS::RolesAnywhere::Profile",
+    "fixed": {"Name": "{S}", "RoleArns": ["@{RoleAArn}"]}
+  },
+  "RolesAnywhereCRL": {
+    "type": "AWS::RolesAnywhere::CRL",
+    "extra": {"X": {"Type": "AWS::RolesAnywhere::TrustAnchor", "Properties": {"Name": "{S}", "Source": {"SourceType": "CERTIFICATE_BUNDLE", "SourceData": {"X509CertificateData": "@{CertificateBody}"}}}}},
+    "fixed": {"Name": "{S}", "CrlData": "@{Crl}", "TrustAnchorArn": {"Fn::GetAtt": ["X", "TrustAnchorArn"]}}
+  },
+  "Route53HealthCheck": {
+    "type": "AWS::Route53::HealthCheck",
+    "fixed": {"HealthCheckConfig": {"Type": "HTTP", "IPAddress": "192.0.2.10", "Port": 80, "ResourcePath": "/x"}}
+  },
+  "S3VectorsVectorBucket": {
+    "type": "AWS::S3Vectors::VectorBucket",
+    "fixed": {"VectorBucketName": "{S}"}
+  },
+  "S3VectorsIndex": {
+    "type": "AWS::S3Vectors::Index",
+    "extra": {"X": {"Type": "AWS::S3Vectors::VectorBucket", "Properties": {"VectorBucketName": "x-{S}"}}},
+    "fixed": {"IndexName": "{S}", "DataType": "float32", "Dimension": 4, "DistanceMetric": "cosine", "VectorBucketArn": {"Fn::GetAtt": ["X", "VectorBucketArn"]}}
+  },
+  "SESConfigurationSet": {
+    "type": "AWS::SES::ConfigurationSet",
+    "fixed": {"Name": "{S}"}
+  },
+  "SESContactList": {
+    "type": "AWS::SES::ContactList",
+    "fixed": {"ContactListName": "{S}"}
+  },
+  "SESEmailIdentity": {
+    "type": "AWS::SES::EmailIdentity",
+    "fixed": {"EmailIdentity": "{S}@example.com"}
+  },
+  "SSMPatchBaseline": {
+    "type": "AWS::SSM::PatchBaseline",
+    "fixed": {"Name": "{S}", "OperatingSystem": "AMAZON_LINUX_2"}
+  },
+  "SSOApplication": {
+    "type": "AWS::SSO::Application",
+    "fixed": {"InstanceArn": "arn:aws:sso:::instance/ssoins-7223b02a5d9f7c8e", "Name": "{S}", "ApplicationProviderArn": "arn:aws:sso::aws:applicationProvider/custom"}
+  },
+  "SSOInstance": {
+    "type": "AWS::SSO::Instance",
+    "account": "471100000011",
+    "fixed": {"Name": "{S}"}
+  },
+  "SecurityHubHub": {
+    "type": "AWS::SecurityHub::Hub",
+    "region": "eu-west-1",
+    "fixed": {"EnableDefaultStandards": false},
+    "tags": "map"
+  },
+  "ServiceDiscoveryHttpNamespace": {
+    "type": "AWS::ServiceDiscovery::HttpNamespace",
+    "fixed": {"Name": "{S}"}
+  },
+  "ServiceDiscoveryPublicDnsNamespace": {
+    "type": "AWS::ServiceDiscovery::PublicDnsNamespace",
+    "fixed": {"Name": "{S}.example.com"}
+  },
+  "SignerSigningProfile": {
+    "type": "AWS::Signer::SigningProfile",
+    "fixed": {"PlatformId": "AWSLambda-SHA384-ECDSA"}
+  },
+  "StepFunctionsActivity": {
+    "type": "AWS::StepFunctions::Activity",
+    "fixed": {"Name": "{S}"}
+  },
+  "TransferServer": {
+    "type": "AWS::Transfer::Server",
+    "fixed": {"Protocols": ["SFTP"], "IdentityProviderType": "SERVICE_MANAGED", "EndpointType": "PUBLIC"}
+  },
+  "TransferUser": {
+    "type": "AWS::Transfer::User",
+    "extra": {"X": {"Type": "AWS::Transfer::Server", "Properties": {"Protocols": ["SFTP"], "IdentityProviderType": "SERVICE_MANAGED", "EndpointType": "PUBLIC"}}},
+    "fixed": {"ServerId": {"Fn::GetAtt": ["X", "ServerId"]}, "UserName": "{S}", "Role": "@{RoleAArn}"}
+  },
+  "VerifiedPermissionsPolicyStore": {
+    "type": "AWS::VerifiedPermissions::PolicyStore",
+    "fixed": {"ValidationSettings": {"Mode": "OFF"}}
+  },
+  "SecurityHubConfigurationPolicy": {
+    "type": "AWS::SecurityHub::ConfigurationPolicy",
+    "account": "471100000012",
+    "extra": {"O": {"Type": "AWS::Organizations::Organization", "Properties": {"FeatureSet": "ALL"}}, "H": {"Type": "AWS::SecurityHub::Hub", "Properties": {"EnableDefaultStandards": false}}, "D": {"Type": "AWS::SecurityHub::DelegatedAdmin", "Properties": {"AdminAccountId": "471100000012"}, "DependsOn": ["O", "H"]}, "F": {"Type": "AWS::SecurityHub::FindingAggregator", "Properties": {"RegionLinkingMode": "ALL_REGIONS"}, "DependsOn": "D"}, "C": {"Type": "AWS::SecurityHub::OrganizationConfiguration", "Properties": {"AutoEnable": false, "AutoEnableStandards": "NONE", "ConfigurationType": "CENTRAL"}, "DependsOn": "F"}},
+    "fixed": {"Name": "{S}", "ConfigurationPolicy": {"SecurityHub": {"ServiceEnabled": false}}},
+    "tags": "map",
+    "dependsOn": "C"
+  },
+  "CodeGuruReviewerRepositoryAssociation": {
+    "type": "AWS::CodeGuruReviewer::RepositoryAssociation",
+    "fixed": {"Type": "S3Bucket", "Name": "{N}", "BucketName": "codeguru-reviewer-a"}
+  },
+  "RedshiftServerlessSnapshot": {
+    "type": "AWS::RedshiftServerless::Snapshot",
+    "extra": {"X": {"Type": "AWS::RedshiftServerless::Namespace", "Properties": {"NamespaceName": "{S}"}}},
+    "fixed": {"SnapshotName": "{N}", "NamespaceName": {"Ref": "X"}}
+  },
+  "EC2ClientVpnEndpoint": {
+    "type": "AWS::EC2::ClientVpnEndpoint",
+    "fixed": {"ClientCidrBlock": "10.100.0.0/22", "AuthenticationOptions": [{"Type": "certificate-authentication", "MutualAuthentication": {"ClientRootCertificateChainArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555550"}}], "ServerCertificateArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555550", "ConnectionLogOptions": {"Enabled": false}, "TagSpecifications": [{"ResourceType": "client-vpn-endpoint", "Tags": []}]}
+  }
+}

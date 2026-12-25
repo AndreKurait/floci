@@ -1,0 +1,7 @@
+AWS::Batch::JobDefinition	change	left: 	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	change	replaced	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	drop	left: 	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	rollback	left: 	An update registers a new revision and leaves the one before as it was.
+AWS::EC2::EC2Fleet	change	left: 	A deleted fleet is still described for a while, with its tags.
+AWS::EC2::EC2Fleet	drop	left: 	A deleted fleet is still described for a while, with its tags.
+AWS::EC2::EC2Fleet	rollback	left: 	A deleted fleet is still described for a while, with its tags.
