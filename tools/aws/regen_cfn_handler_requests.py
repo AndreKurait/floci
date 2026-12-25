@@ -295,7 +295,8 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",),
 # create has one when it makes this request, and `without` those of which it has none then; for an update, those of
 # which the resource has one before. `elsewhere`: the
 # properties whose action is needed on another resource than the type's, with the members that name it. `writes`: the
-# actions of an update of which any one writes a property where no request says so, none where a part of it decides.
+# actions of an update of which any one writes a property where no request says so, none where a part of it decides
+# or the stack asks for the one it makes.
 # `reads`: the property giving a member of the request that a condition key reads, where the two are named apart, for
 # `Subscription[]/Protocol` in the request of each entry and for `VPCs[0]/VPCId` of the first alone.
 STORED_QUERY = {
@@ -595,13 +596,13 @@ GLOBAL_CLUSTER = by("rds:RemoveFromGlobalCluster", "GlobalClusterIdentifier")
 # monitoring for a running instance", "disable [it]".
 INSTANCE_PARTS = {"Volumes": ("ec2:AttachVolume", "ec2:DetachVolume"),
                   "Monitoring": ("ec2:MonitorInstances", "ec2:UnmonitorInstances")}
-# "assign one or more IPv6 addresses to a network interface", "assign one or more secondary private IP addresses to a
-# network interface", "unassign [them]", "modify public hostname options for a network interface".
+# A lower number of addresses, or others than before, does not say whether the update assigns or unassigns any: that
+# depends on those the interface has, so the stack asks for the one it makes. "modify public hostname options for a
+# network interface".
 INTERFACE_ADDRESSES = {
-    **{name: ("ec2:AssignIpv6Addresses", "ec2:UnassignIpv6Addresses")
-       for name in ("Ipv6AddressCount", "Ipv6PrefixCount", "Ipv6Prefixes")},
-    **{name: ("ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses")
-       for name in ("Ipv4PrefixCount", "Ipv4Prefixes", "SecondaryPrivateIpAddressCount")},
+    **{name: () for name in (
+        "Ipv4PrefixCount", "Ipv4Prefixes", "Ipv6AddressCount", "Ipv6Addresses", "Ipv6PrefixCount", "Ipv6Prefixes",
+        "PrivateIpAddress", "PrivateIpAddresses", "SecondaryPrivateIpAddressCount")},
     **by("ec2:ModifyPublicIpDnsNameOptions", "PublicIpDnsHostnameTypeSpecification")}
 # "associate a CIDR block with a subnet", "disassociate a CIDR block from a subnet", "modify an attribute of a subnet".
 SUBNET_PARTS = {"Ipv6CidrBlock": ("ec2:AssociateSubnetCidrBlock", "ec2:DisassociateSubnetCidrBlock"),
