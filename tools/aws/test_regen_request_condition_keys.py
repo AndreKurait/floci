@@ -3900,3 +3900,39 @@ def test_the_vendored_table_reads_what_a_sagemaker_request_names_at_every_depth(
         "sagemaker:ModelArn"]["each"]
     # An operation whose request has no member of a key's takes no key of it.
     assert "sagemaker:InstanceTypes" not in document["actions"].get("sagemaker:CreateModel", [])
+
+
+def test_a_key_the_guide_gives_as_the_vpc_of_the_subnets_is_read_from_them_and_from_the_stored_function(monkeypatch):
+    key = "lambda:VpcIds"
+    vpc_of = {"subnets": "VpcConfig.SubnetIds", "absent": "VpcConfig", "stored": frozenset({"Update"})}
+    monkeypatch.setitem(r.SERVICES, "lambda", {**r.NO_SERVICE, "models": {key: "lambda"}, "operations": {
+        key: frozenset({"Create", "Update"})}, "vpcOf": {key: vpc_of}})
+    lists = {"type": "list", "member": {"shape": "SubnetId"}}
+    model = {"metadata": {"protocol": "rest-json"},
+             "operations": {"Create": {"input": {"shape": "In"}}, "Update": {"input": {"shape": "In"}}},
+             "shapes": {"In": {"type": "structure", "members": {"VpcConfig": {"shape": "Vpc"}}},
+                        "Vpc": {"type": "structure", "members": {"SubnetIds": {"shape": "SubnetIdList"}}},
+                        "SubnetIdList": lists, "SubnetId": {"type": "string"}}}
+    monkeypatch.setattr(r, "_model", lambda data, client: model)
+    actions = {"lambda:Create": [key], "lambda:Update": [key]}
+    assert r.vpc_of_members(actions, None) == {
+        "lambda:Create": {key: {"subnets": "VpcConfig.SubnetIds", "absent": "VpcConfig", "stored": False}},
+        "lambda:Update": {key: {"subnets": "VpcConfig.SubnetIds", "absent": "VpcConfig", "stored": True}}}
+    # The subnets must be a list of strings in botocore's model, else the run fails.
+    lists["member"]["shape"] = "Number"
+    model["shapes"]["Number"] = {"type": "integer"}
+    with pytest.raises(ValueError, match="not a list of strings"):
+        r.vpc_of_members(actions, None)
+    lists["member"]["shape"] = "SubnetId"
+    del model["shapes"]["In"]["members"]["VpcConfig"]
+    with pytest.raises(ValueError, match="does not model|does not carry"):
+        r.vpc_of_members(actions, None)
+
+
+def test_the_vendored_table_gives_the_vpc_of_the_subnets_on_both_operations():
+    document = json.loads(OUTPUT.read_text())
+    assert document["actions"]["lambda:CreateFunction"].count("lambda:VpcIds") == 1
+    assert document["actions"]["lambda:UpdateFunctionConfiguration"].count("lambda:VpcIds") == 1
+    assert document["vpcOf"]["lambda:UpdateFunctionConfiguration"]["lambda:VpcIds"]["stored"] is True
+    assert document["vpcOf"]["lambda:CreateFunction"]["lambda:VpcIds"]["stored"] is False
+    assert "lambda:VpcIds" not in document["members"]["lambda:CreateFunction"]

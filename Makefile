@@ -528,6 +528,13 @@ tagging-api-exceptions-fetch: ## Read what AWS's pages say of the types and acti
 tagging-api-exceptions-verify: ## Fail when a page tools/aws/sources/tagging-api-exceptions.json vendors no longer says what the file does (network)
 	$(PYTHON) tools/aws/fetch_tagging_api_exceptions.py --verify
 
+.PHONY: lambda-vpc-conditions-fetch lambda-vpc-conditions-verify
+lambda-vpc-conditions-fetch: ## Read the Lambda guide's VPC condition keys into tools/aws/sources/lambda-vpc-condition-keys.json (network)
+	$(PYTHON) tools/aws/fetch_lambda_vpc_conditions.py
+
+lambda-vpc-conditions-verify: ## Fail when the Lambda guide no longer says what tools/aws/sources/lambda-vpc-condition-keys.json does (network)
+	$(PYTHON) tools/aws/fetch_lambda_vpc_conditions.py --verify
+
 .PHONY: lambda-cross-account-actions-fetch lambda-cross-account-actions-verify
 lambda-cross-account-actions-fetch: ## Read the Lambda guide's list of what a function's policy can grant other accounts into tools/aws/sources/lambda-cross-account-actions.json (network; commit the result, then make iam-request-resources-sync)
 	$(PYTHON) tools/aws/fetch_lambda_cross_account_actions.py
@@ -1399,7 +1406,9 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/ec2-attribute-condition-key.json tools/aws/fetch_ec2_attribute_key.py \
 	tools/aws/test_fetch_ec2_attribute_key.py \
 	tools/aws/sources/lambda-condition-keys.json tools/aws/fetch_lambda_conditions.py \
-	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/apigateway-condition-keys.json \
+	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/lambda-vpc-condition-keys.json \
+	tools/aws/fetch_lambda_vpc_conditions.py tools/aws/test_fetch_lambda_vpc_conditions.py \
+	tools/aws/sources/apigateway-condition-keys.json \
 	tools/aws/fetch_apigateway_conditions.py tools/aws/test_fetch_apigateway_conditions.py \
 	tools/aws/sources/ec2-instance-connect-tunnel-parameters.json \
 	tools/aws/fetch_eic_tunnel_parameters.py tools/aws/test_fetch_eic_tunnel_parameters.py \
