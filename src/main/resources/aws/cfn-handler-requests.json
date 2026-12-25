@@ -3383,7 +3383,8 @@
               "LoadBalancerNames[]": "LoadBalancerNames",
               "MaxSize": "MaxSize",
               "MinSize": "MinSize",
-              "TargetGroupARNs[]": "TargetGroupARNs"
+              "TargetGroupARNs[]": "TargetGroupARNs",
+              "TrafficSources": "TrafficSources"
             },
             "requestTags": true
           }
@@ -3476,6 +3477,9 @@
             "call": "autoscaling:AttachTrafficSources",
             "members": {
               "AutoScalingGroupName": "AutoScalingGroupName"
+            },
+            "changed": {
+              "TrafficSources": "TrafficSources"
             }
           },
           {
@@ -3483,6 +3487,9 @@
             "call": "autoscaling:DetachTrafficSources",
             "members": {
               "AutoScalingGroupName": "AutoScalingGroupName"
+            },
+            "changed": {
+              "TrafficSources": "TrafficSources"
             }
           },
           {
@@ -3666,6 +3673,9 @@
               "call": "autoscaling:DetachTrafficSources",
               "members": {
                 "AutoScalingGroupName": "AutoScalingGroupName"
+              },
+              "changed": {
+                "TrafficSources": "TrafficSources"
               }
             }
           ],
@@ -3686,6 +3696,9 @@
               "call": "autoscaling:AttachTrafficSources",
               "members": {
                 "AutoScalingGroupName": "AutoScalingGroupName"
+              },
+              "changed": {
+                "TrafficSources": "TrafficSources"
               }
             }
           ]
@@ -3707,6 +3720,9 @@
               "call": "autoscaling:AttachTrafficSources",
               "members": {
                 "AutoScalingGroupName": "AutoScalingGroupName"
+              },
+              "changed": {
+                "TrafficSources": "TrafficSources"
               }
             }
           ],
@@ -3726,6 +3742,9 @@
               "call": "autoscaling:DetachTrafficSources",
               "members": {
                 "AutoScalingGroupName": "AutoScalingGroupName"
+              },
+              "changed": {
+                "TrafficSources": "TrafficSources"
               }
             }
           ]
@@ -3737,6 +3756,9 @@
               "call": "autoscaling:AttachTrafficSources",
               "members": {
                 "AutoScalingGroupName": "AutoScalingGroupName"
+              },
+              "changed": {
+                "TrafficSources": "TrafficSources"
               }
             }
           ],
@@ -3746,6 +3768,9 @@
               "call": "autoscaling:DetachTrafficSources",
               "members": {
                 "AutoScalingGroupName": "AutoScalingGroupName"
+              },
+              "changed": {
+                "TrafficSources": "TrafficSources"
               }
             }
           ]
