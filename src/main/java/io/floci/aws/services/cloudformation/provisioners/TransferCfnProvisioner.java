@@ -110,10 +110,13 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                     existing.getSettings());
             resource.getAttributes().put(UPDATE_SNAPSHOT, MAPPER.valueToTree(previous).toString());
             try {
-                server = transferService.replaceServerConfiguration(existing.getServerId(), protocols, endpointType,
-                        endpointDetails, identityProviderDetails, loggingRole, securityPolicyName,
-                        existing.getSettings().mergedWith(settings));
-                reconcileTags(server.getArn(), managedTagKeys(previousTemplateTagKeys), tags);
+                server = ctx.changesTagsAlone(resource) ? existing
+                        : transferService.replaceServerConfiguration(existing.getServerId(), protocols, endpointType,
+                                endpointDetails, identityProviderDetails, loggingRole, securityPolicyName,
+                                existing.getSettings().mergedWith(settings));
+                if (!ctx.leavesTags(resource)) {
+                    reconcileTags(server.getArn(), managedTagKeys(previousTemplateTagKeys), tags);
+                }
             } catch (RuntimeException failure) {
                 try {
                     rollbackUpdate(resource);
@@ -262,8 +265,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         boolean inPlace = prior != null && prior.serverId().equals(serverId) && prior.userName().equals(userName);
         User user;
         if (inPlace) {
-            user = updateUserInPlace(resource, serverId, userName, role, homeDirectory, homeDirectoryType, mappings,
-                    sshKeys, tags, policy, posixProfile);
+            user = updateUserInPlace(resource, props, ctx, serverId, userName, role, homeDirectory,
+                    homeDirectoryType, mappings, sshKeys, tags, policy, posixProfile);
         } else {
             ctx.requireCreate(resource, props);
             user = createUserWithKeys(serverId, ctx.region(), userName, role, homeDirectory, homeDirectoryType,
@@ -301,8 +304,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                 mappings, tags, policy, posixProfile, sshKeys);
     }
 
-    private User updateUserInPlace(StackResource resource, String serverId, String userName, String role,
-                                   String homeDirectory, String homeDirectoryType,
+    private User updateUserInPlace(StackResource resource, JsonNode props, ProvisionContext ctx, String serverId,
+                                   String userName, String role, String homeDirectory, String homeDirectoryType,
                                    List<HomeDirectoryMapping> mappings, List<String> sshKeys,
                                    Map<String, String> tags, String policy, PosixProfile posixProfile) {
         User existing = transferService.getUser(serverId, userName);
@@ -313,12 +316,18 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                 sshKeys, previousTemplateTagKeys, previousTemplateSshKeys);
         resource.getAttributes().put(USER_UPDATE_SNAPSHOT, MAPPER.valueToTree(previous).toString());
         try {
-            User user = transferService.updateUser(serverId, userName, role,
-                    homeDirectory != null && !homeDirectory.isBlank() ? homeDirectory : "/",
-                    homeDirectoryType != null && !homeDirectoryType.isBlank() ? homeDirectoryType : "PATH",
-                    mappings, policy, posixProfile);
-            reconcileSshKeys(user, sshKeys, managedValues(previousTemplateSshKeys));
-            reconcileUserTags(user.getArn(), tags, previousTemplateTagKeys);
+            // The keys and the tags have actions of their own, so each is written only where the update changes it.
+            User user = ctx.leavesAllBut(USER_TYPE, props, "SshPublicKeys", "Tags") ? existing
+                    : transferService.updateUser(serverId, userName, role,
+                            homeDirectory != null && !homeDirectory.isBlank() ? homeDirectory : "/",
+                            homeDirectoryType != null && !homeDirectoryType.isBlank() ? homeDirectoryType : "PATH",
+                            mappings, policy, posixProfile);
+            if (!ctx.leaves(USER_TYPE, props, "SshPublicKeys")) {
+                reconcileSshKeys(user, sshKeys, managedValues(previousTemplateSshKeys));
+            }
+            if (!ctx.leavesTags(resource)) {
+                reconcileUserTags(user.getArn(), tags, previousTemplateTagKeys);
+            }
             return user;
         } catch (RuntimeException failure) {
             try {

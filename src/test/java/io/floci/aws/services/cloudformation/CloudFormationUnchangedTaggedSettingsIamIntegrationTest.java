@@ -41,7 +41,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     private static final Pattern VERSION = Pattern.compile("\"(?:Version|currentVersion)\":\"([^\"]+)\"");
 
     @ParameterizedTest
-    @MethodSource({"stores", "watchers", "devices", "deployments", "others"})
+    @MethodSource({"stores", "watchers", "devices", "networks", "deployments", "others"})
     void aSettingStaysAsTheUpdateFindsIt(Kept kept) {
         String role = EnforcementFixtures.createRole(cleanup, port(), account, "/", "given-" + suffix, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*","Service":[
@@ -213,6 +213,34 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 \\"Effect\\":\\"Deny\\",
                                 \\"Action\\":\\"iot:Publish\\",\\"Resource\\":\\"*\\"}]}'}""".replace("\n", "")))
                         .read(rest("iot", "GET", "/policies/{name}", null), "iot:Publish"));
+    }
+
+    static Stream<Kept> networks() {
+        return Stream.of(
+                kept("AWS::Transfer::User", """
+                        'ServerId':{'Fn::GetAtt':['Server','ServerId']},'UserName':'kept','Role':'{role}',
+                        'HomeDirectory':'/template','SshPublicKeys':[]""" + LIST)
+                        .with("""
+                                'Server':{'Type':'AWS::Transfer::Server','Properties':{'Protocols':['SFTP'],
+                                'IdentityProviderType':'SERVICE_MANAGED','EndpointType':'PUBLIC'}}""",
+                                "${Server.ServerId}")
+                        .tags("transfer:TagResource")
+                        .change(json("transfer", "TransferService.UpdateUser",
+                                "{'ServerId':'{ref}','UserName':'kept','HomeDirectory':'/outside'}"))
+                        .read(json("transfer", "TransferService.DescribeUser",
+                                "{'ServerId':'{ref}','UserName':'kept'}"),
+                                "/outside")
+                        .then("'SshPublicKeys':[]", "'SshPublicKeys':['ssh-ed25519 "
+                                + "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl']",
+                                "transfer:ImportSshPublicKey"),
+                kept("AWS::Transfer::Server", """
+                        'Protocols':['SFTP'],'IdentityProviderType':'SERVICE_MANAGED','EndpointType':'PUBLIC',
+                        'SecurityPolicyName':'TransferSecurityPolicy-2024-01'""" + LIST)
+                        .tags("transfer:TagResource")
+                        .change(json("transfer", "TransferService.UpdateServer",
+                                "{'ServerId':'{id}','SecurityPolicyName':'TransferSecurityPolicy-2020-06'}"))
+                        .read(json("transfer", "TransferService.DescribeServer", "{'ServerId':'{id}'}"),
+                                "TransferSecurityPolicy-2020-06"));
     }
 
     static Stream<Kept> deployments() {
