@@ -31690,7 +31690,14 @@
             "action": "s3:PutBucketCORS"
           },
           {
-            "action": "s3:PutInventoryConfiguration"
+            "action": "s3:PutInventoryConfiguration",
+            "call": "s3:PutBucketInventoryConfiguration",
+            "members": {
+              "Bucket": "BucketName"
+            },
+            "changed": {
+              "InventoryConfiguration.OptionalFields[]": "InventoryConfigurations[]/OptionalFields"
+            }
           },
           {
             "action": "s3:PutLifecycleConfiguration"

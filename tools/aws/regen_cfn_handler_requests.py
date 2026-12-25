@@ -605,6 +605,9 @@ TRANSITIONS = {"DisableInboundStageTransitions": ("codepipeline:EnableStageTrans
 # "add targets to a database proxy target group", "remove targets from a database proxy target group".
 PROXY_TARGETS = ("rds:RegisterDBProxyTargets", "rds:DeregisterDBProxyTargets")
 # "add a source identifier to an existing RDS event notification subscription", "remove a source identifier from [it]".
+# An inventory's own request has the fields it includes: "Contains the optional fields that are included in the
+# inventory results", in the template and in the request.
+INVENTORY_FIELDS = {"InventoryConfiguration.OptionalFields[]": "InventoryConfigurations[]/OptionalFields"}
 EVENT_SOURCES = ("rds:AddSourceIdentifierToSubscription", "rds:RemoveSourceIdentifierFromSubscription")
 PAGES = {
     # "Required permissions: kms:CreateKey (IAM policy)", of a request whose Policy is the key policy.
@@ -613,15 +616,13 @@ PAGES = {
     # "if you specify an access control list (ACL) and set it to public-read, public-read-write, authenticated-read, or if
     # you explicitly specify any other custom ACLs, both s3:CreateBucket and s3:PutBucketAcl permissions are required.
     # [...] if you set the ACL to private, or if you don't specify any ACLs, only the s3:CreateBucket permission".
-    # An inventory's own request has the fields it includes: "Contains the optional fields that are included in the
-    # inventory results", in the template and in the request.
     ("AWS::S3::Bucket", CREATE): {
         "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html",
         "own": {"AccessControl": ("s3:PutBucketAcl",)}, "unless": {"AccessControl": "Private"},
-        "reads": {"InventoryConfiguration.OptionalFields[]": "InventoryConfigurations[]/OptionalFields"}},
+        "reads": INVENTORY_FIELDS},
     ("AWS::S3::Bucket", UPDATE): {
         "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAcl.html",
-        "own": {"AccessControl": ("s3:PutBucketAcl",)},
+        "own": {"AccessControl": ("s3:PutBucketAcl",)}, "reads": INVENTORY_FIELDS,
         "writes": by("s3:PutBucketObjectLockConfiguration", "ObjectLockEnabled")},
     ("AWS::Redshift::Cluster", CREATE): NAMESPACE_POLICY | {"own": NAMESPACE_POLICY["own"] | {
         "LoggingProperties": ("redshift:EnableLogging",)},
@@ -1585,6 +1586,10 @@ class Needs:
         call = named if named in calls else action if action in calls else next(
             (call for call in calls if self.does(resource_type, call, operation) & nouns(resource_type)), None) \
             if operation in VERBS else calls[0] if len(calls) == 1 else None
+        if call is None:
+            # The one a page gives a member of: the PutBucketInventoryConfiguration of `s3:PutInventoryConfiguration`.
+            call = next((call for call in calls if said_apart(resource_type, operation, members_read(
+                self.condition_keys.get(call, {}), self.inputs.get(call)))), None)
         if call is None:
             return {"action": action}
         identifier = [name for name in self.permissions[resource_type]["identifier"] if "/" not in name]

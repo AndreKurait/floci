@@ -7,6 +7,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * The values an update gives the members of its requests that condition keys read ({@link Need#changed}). Only what it
@@ -76,10 +77,22 @@ public final class CfnUpdatedValues {
                                         CfnHandlerRequests.whole(read.getValue())) != null));
     }
 
-    /** Adds to {@code body}, the request of {@code need}, each member it is known to have. */
-    void addTo(ObjectNode body, String resourceType, Need need) {
+    /**
+     * The request {@code body} of {@code need} with each member it is known to have: one for each entry that is new or
+     * changed of a list whose entries are in requests of their own, as the inventories of a bucket.
+     */
+    Stream<ObjectNode> requests(ObjectNode body, String resourceType, Need need) {
         need.changed().forEach((member, property) -> CfnHandlerRequests.add(body, member, property,
                 whole -> given(resourceType, need, member, whole)));
+        String list = CfnHandlerRequests.listOfRequests(need.changed());
+        JsonNode entries = list == null ? null : beside(CfnPropertyValues.entries(after.apply(list)),
+                again ? null : CfnPropertyValues.entries(before.apply(list)));
+        return entries == null ? Stream.of(body) : CfnHandlerRequests.oneByOne(need.changed(),
+                property -> property.equals(list) ? entries : null).stream().map(entry -> {
+                    ObjectNode request = body.deepCopy();
+                    CfnHandlerRequests.addConditions(request, need.changed(), entry);
+                    return request;
+                });
     }
 
     /**

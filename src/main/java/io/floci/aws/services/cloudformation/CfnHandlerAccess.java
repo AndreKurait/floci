@@ -296,12 +296,12 @@ public final class CfnHandlerAccess {
                 && arns.stream().noneMatch(arn -> AwsArnUtils.isArnFor(arn, service(need.action())))) {
             // The request deleting the resource takes the name it is known by.
             Need delete = deletes.getFirst();
-            List<ObjectNode> bodies = bodiesOfHeld(delete, known);
-            bodies.forEach(body -> updated.addTo(body, resourceType, need));
+            List<ObjectNode> bodies = bodiesOfHeld(delete, known).stream()
+                    .flatMap(body -> updated.requests(body, resourceType, need)).toList();
             return refusal(further(delete, need, delete.call()), bodies, region);
         }
-        List<ObjectNode> bodies = bodiesOfHeld(need, known);
-        bodies.forEach(body -> updated.addTo(body, resourceType, need));
+        List<ObjectNode> bodies = bodiesOfHeld(need, known).stream()
+                .flatMap(body -> updated.requests(body, resourceType, need)).toList();
         return refusal(new Needed(need.action(), need.call(), null, on, need.apart() ? List.of() : arns, Map.of(),
                 ANY_TAGS), bodies, region);
     }

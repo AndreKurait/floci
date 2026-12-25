@@ -447,9 +447,7 @@ public final class CfnHandlerRequests {
      */
     static List<Function<String, JsonNode>> oneByOne(Map<String, String> conditions,
                                                      Function<String, JsonNode> given) {
-        String list = conditions.entrySet().stream().filter(condition -> !isEntry(condition.getKey()))
-                .map(condition -> ENTRY_PROPERTY.split(condition.getValue(), 2)).filter(steps -> steps.length == 2)
-                .map(steps -> steps[0]).findFirst().orElse(null);
+        String list = listOfRequests(conditions);
         ArrayNode entries = list == null ? null : CfnPropertyValues.entries(given.apply(list));
         if (entries == null || entries.isEmpty()) {
             return List.of(given);
@@ -460,6 +458,13 @@ public final class CfnHandlerRequests {
             return property -> property.startsWith(prefix) ? own.apply(property.substring(prefix.length()))
                     : given.apply(property);
         }).toList();
+    }
+
+    /** The list of whose entries each is in a request of its own that has {@code conditions}, or null for none. */
+    static String listOfRequests(Map<String, String> conditions) {
+        return conditions.entrySet().stream().filter(condition -> !isEntry(condition.getKey()))
+                .map(condition -> ENTRY_PROPERTY.split(condition.getValue(), 2)).filter(steps -> steps.length == 2)
+                .map(steps -> steps[0]).findFirst().orElse(null);
     }
 
     private static boolean isEntry(String member) {

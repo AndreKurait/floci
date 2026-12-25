@@ -491,6 +491,31 @@ class CloudFormationHandlerAccessIntegrationTest {
                 + CfnStackWaits.failingResourceAfter("Bucket") + "}}", "UPDATE_ROLLBACK_FAILED");
     }
 
+    /** A policy on the fields of an inventory holds for each that an update gives a bucket, and for none it leaves. */
+    @Test
+    void anInventoryGetsOnlyTheFieldsItsCallerMayInclude() {
+        CfnStackWaits.createStack(root, stack, inventories("Size", "ETag"), "CREATE_COMPLETE");
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": "s3:PutInventoryConfiguration", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"s3:InventoryAccessibleOptionalFields": "ETag"}}}""");
+
+        CfnStackWaits.updateStack(deployer, stack, inventories("ETag", "ETag"), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "s3:PutInventoryConfiguration");
+        CfnStackWaits.updateStack(deployer, stack, inventories("StorageClass", "ETag"), "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, inventories("StorageClass"), "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, inventories("StorageClass", "ETag"), "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    private String inventories(String... fields) {
+        return """
+                {"Resources": {"Bucket": {"Type": "AWS::S3::Bucket", "Properties": {
+                  "BucketName": "%s", "InventoryConfigurations": [%s]}}}}""".formatted(stack,
+                IntStream.range(0, fields.length).mapToObj(i -> """
+                        {"Id": "i%d", "Enabled": true, "IncludedObjectVersions": "All", "ScheduleFrequency": "Weekly",
+                         "OptionalFields": ["%s"], "Destination": {"BucketArn": "arn:aws:s3:::reports", "Format": "CSV"}}
+                        """.formatted(i, fields[i])).collect(Collectors.joining(",")));
+    }
+
     /** A policy on the days a vault keeps its backups holds for the lock a stack puts on one. */
     @Test
     void aVaultIsLockedOnlyForTheDaysItsCallerMayChoose() {

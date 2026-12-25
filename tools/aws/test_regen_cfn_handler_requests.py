@@ -221,16 +221,18 @@ def test_an_update_gives_the_member_associating_its_resource_with_another_and_an
         {"FunctionName": "FunctionName"}, {"FunctionName": "FunctionName"}, None]
 
 
-@pytest.mark.parametrize("resource_type, call, member, given", [
+@pytest.mark.parametrize("resource_type, action, member, given", [
     ("AWS::EC2::Instance", "ec2:ModifyInstanceAttribute", "DisableApiTermination.Value", "DisableApiTermination"),
     ("AWS::EC2::Instance", "ec2:ModifyInstanceAttribute", "Kernel.Value", "KernelId"),
     ("AWS::EC2::Instance", "ec2:ModifyInstanceMetadataOptions", "HttpTokens", "MetadataOptions/HttpTokens"),
     ("AWS::EC2::Subnet", "ec2:ModifySubnetAttribute", "EnableResourceNameDnsARecordOnLaunch.Value",
      "PrivateDnsNameOptionsOnLaunch/EnableResourceNameDnsARecord"),
-    ("AWS::EC2::VPC", "ec2:ModifyVpcAttribute", "EnableDnsSupport.Value", "EnableDnsSupport")])
-def test_an_update_gives_the_new_value_of_each_attribute_it_changes(resource_type, call, member, given):
+    ("AWS::EC2::VPC", "ec2:ModifyVpcAttribute", "EnableDnsSupport.Value", "EnableDnsSupport"),
+    ("AWS::S3::Bucket", "s3:PutInventoryConfiguration", "InventoryConfiguration.OptionalFields[]",
+     "InventoryConfigurations[]/OptionalFields")])
+def test_an_update_gives_the_new_value_of_what_its_requests_name_otherwise(resource_type, action, member, given):
     needed = json.loads(r.OUTPUT.read_text())["types"][resource_type]["needs"]["update"]
-    assert next(need for need in needed if need["call"] == call)["changed"][member] == given
+    assert next(need for need in needed if need["action"] == action)["changed"][member] == given
 
 
 def test_a_member_named_value_is_the_property_unless_its_structure_has_one():
