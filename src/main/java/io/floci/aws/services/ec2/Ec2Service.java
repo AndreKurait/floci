@@ -12442,6 +12442,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public Vpc createVpc(String region, String requestedCidrBlock, boolean isDefault,
                          boolean amazonProvidedIpv6CidrBlock, String instanceTenancy, boolean dryRun) {
         requireNotDryRun(dryRun);
+        return createVpc(region, requestedCidrBlock, isDefault, amazonProvidedIpv6CidrBlock, null, instanceTenancy);
+    }
+
+    /** {@code ipamIpv6} is a block of an IPAM pool the VPC is to have ({@link Ec2IpamService#createVpc}), or null. */
+    Vpc createVpc(String region, String requestedCidrBlock, boolean isDefault, boolean amazonProvidedIpv6CidrBlock,
+                  VpcIpv6CidrBlockAssociation ipamIpv6, String instanceTenancy) {
         // AWS stores the CIDR in canonical form: "100.68.0.18/18" becomes "100.68.0.0/18".
         String cidrBlock = canonicalizeIpv4Cidr(requestedCidrBlock);
         rejectOutOfRangePrefix(cidrBlock, "InvalidVpc.Range");
@@ -12466,6 +12472,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 vpcs.put(key(region, vpcId), vpc);
             }
         } else {
+            if (ipamIpv6 != null) {
+                vpc.getIpv6CidrBlockAssociationSet().add(ipamIpv6);
+            }
             vpcs.put(key(region, vpcId), vpc);
         }
         declareVpcNetwork(region, vpcId, cidrBlock);
@@ -12985,6 +12994,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * assign_generated_ipv6_cidr_block is turned on for a VPC that already exists.
      */
     public VpcIpv6CidrBlockAssociation associateAmazonProvidedIpv6CidrBlock(String region, String vpcId) {
+        return associateIpv6CidrBlock(region, vpcId, vpc -> amazonProvidedIpv6Association(region));
+    }
+
+    /** Gives an existing VPC a block of an IPAM pool ({@link Ec2IpamService#associateVpcIpv6CidrBlock}). */
+    VpcIpv6CidrBlockAssociation associateIpamIpv6CidrBlock(String region, String vpcId,
+                                                           VpcIpv6CidrBlockAssociation association) {
+        return associateIpv6CidrBlock(region, vpcId, vpc -> {
+            for (VpcIpv6CidrBlockAssociation held : vpc.getIpv6CidrBlockAssociationSet()) {
+                if (IpamCidrs.overlaps(held.getIpv6CidrBlock(), association.getIpv6CidrBlock())) {
+                    throw new AwsException("InvalidVpc.Range", "The CIDR '" + association.getIpv6CidrBlock()
+                            + "' overlaps the CIDR block " + held.getIpv6CidrBlock() + " of the VPC.", 400);
+                }
+            }
+            return association;
+        });
+    }
+
+    private VpcIpv6CidrBlockAssociation associateIpv6CidrBlock(String region, String vpcId,
+                                                               Function<Vpc, VpcIpv6CidrBlockAssociation> block) {
         ensureDefaultResources(region);
         VpcIpv6CidrBlockAssociation association;
         boolean first;
@@ -12993,7 +13021,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 Vpc vpc = getRequiredVpc(region, vpcId);
                 synchronized (amazonProvidedIpv6AllocationLock) {
                     first = vpc.getIpv6CidrBlockAssociationSet().isEmpty();
-                    association = amazonProvidedIpv6Association(region);
+                    association = block.apply(vpc);
                     vpc.getIpv6CidrBlockAssociationSet().add(association);
                     vpcs.put(key(region, vpcId), vpc);
                 }
@@ -13046,6 +13074,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private VpcIpv6CidrBlockAssociation amazonProvidedIpv6Association(String region) {
         // AWS gives each VPC its own Amazon-provided block, so a block another VPC holds, in any account of this
         // deployment, is drawn again.
+        Set<String> held = ipv6BlocksOfAllVpcs();
+        String block = unusedAmazonProvidedIpv6Block(held, () -> CidrCanonicalizer.canonicalize(
+                "2600:1f18:" + randomHex(4) + ":" + randomHex(2) + "00::/56").orElseThrow());
+        return new VpcIpv6CidrBlockAssociation("vpc-cidr-assoc-" + randomHex(8), block, region);
+    }
+
+    /** The IPv6 blocks of the VPCs of every account and Region. */
+    Set<String> ipv6BlocksOfAllVpcs() {
         Set<String> held = new HashSet<>();
         for (Vpc vpc : vpcs instanceof AccountAwareStorageBackend<Vpc> aware
                 ? aware.scanAllAccounts() : vpcs.scan(k -> true)) {
@@ -13056,9 +13092,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 held.add(association.getIpv6CidrBlock());
             }
         }
-        String block = unusedAmazonProvidedIpv6Block(held, () -> CidrCanonicalizer.canonicalize(
-                "2600:1f18:" + randomHex(4) + ":" + randomHex(2) + "00::/56").orElseThrow());
-        return new VpcIpv6CidrBlockAssociation("vpc-cidr-assoc-" + randomHex(8), block, region);
+        return held;
+    }
+
+    /** Whether {@code accountId}'s VPC {@code vpcId} still has the block {@code cidr}. */
+    boolean vpcHasCidrBlock(String accountId, String region, String vpcId, String cidr) {
+        Optional<Vpc> vpc = vpcs instanceof AccountAwareStorageBackend<Vpc> aware
+                ? aware.getForAccount(accountId, key(region, vpcId)) : vpcs.get(key(region, vpcId));
+        return vpc.map(held -> Stream.concat(vpcCidrBlocks(held).stream(), held.getIpv6CidrBlockAssociationSet().stream()
+                .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock))
+                .anyMatch(block -> CidrCanonicalizer.sameBlock(block, cidr))).orElse(false);
     }
 
     /**

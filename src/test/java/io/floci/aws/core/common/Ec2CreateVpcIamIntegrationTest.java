@@ -14,6 +14,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.CreateVpcRequest;
+import software.amazon.awssdk.services.ec2.model.Ipam;
+import software.amazon.awssdk.services.ec2.model.IpamPool;
 import software.amazon.awssdk.services.ec2.model.ResourceType;
 import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.TagSpecification;
@@ -86,14 +88,19 @@ class Ec2CreateVpcIamIntegrationTest {
         String name = "vpc-pool-" + UUID.randomUUID();
         UserCredentials credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(),
                 auth("000000000000", "iam"), name);
-        String resource = pool.equals("ipv6-pool")
-                ? "arn:aws:ec2:us-east-1:000000000000:ipv6pool-ec2/ipv6pool-one"
-                : "arn:aws:ec2::000000000000:ipam-pool/ipam-pool-one";
+        String resource = "arn:aws:ec2:us-east-1:000000000000:ipv6pool-ec2/ipv6pool-one";
         CreateVpcRequest.Builder request = tagged("integration-test").toBuilder();
-        switch (pool) {
-            case "ipv4-ipam" -> request.ipv4IpamPoolId("ipam-pool-one");
-            case "ipv6-ipam" -> request.ipv6IpamPoolId("ipam-pool-one");
-            default -> request.ipv6Pool("ipv6pool-one");
+        if (pool.equals("ipv6-pool")) {
+            request.ipv6Pool("ipv6pool-one");
+        } else {
+            boolean ipv4 = pool.equals("ipv4-ipam");
+            IpamPool made = ipamPool(ipv4 ? "ipv4" : "ipv6", ipv4 ? "10.200.0.0/16" : "fd12:3456:7800::/56");
+            resource = made.ipamPoolArn();
+            if (ipv4) {
+                request.ipv4IpamPoolId(made.ipamPoolId());
+            } else {
+                request.ipv6IpamPoolId(made.ipamPoolId()).ipv6NetmaskLength(56);
+            }
         }
         String vpc = """
                 {"Effect":"Allow","Action":["ec2:CreateVpc","ec2:CreateTags"],
@@ -113,6 +120,16 @@ class Ec2CreateVpcIamIntegrationTest {
             policy(name, vpc + "," + grant + "," + grant.replace("Allow", "Deny"));
             denied(client, request.build());
         }
+    }
+
+    private IpamPool ipamPool(String addressFamily, String cidr) {
+        Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "000000000000", Region.US_EAST_1, endpoint);
+        Ipam ipam = admin.createIpam(r -> {}).ipam();
+        cleanup.register(() -> admin.deleteIpam(r -> r.ipamId(ipam.ipamId()).cascade(true)));
+        IpamPool pool = admin.createIpamPool(r -> r.ipamScopeId(ipam.privateDefaultScopeId())
+                .addressFamily(addressFamily).locale("us-east-1")).ipamPool();
+        admin.provisionIpamPoolCidr(r -> r.ipamPoolId(pool.ipamPoolId()).cidr(cidr));
+        return pool;
     }
 
     private CreateVpcRequest tagged(String owner) {

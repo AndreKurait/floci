@@ -2155,8 +2155,20 @@ public class Ec2QueryHandler {
         String cidrBlock = p.getFirst("CidrBlock");
         boolean amazonProvidedIpv6 = "true".equalsIgnoreCase(p.getFirst("AmazonProvidedIpv6CidrBlock"));
         List<Tag> vpcTags = parseTagsForResource(p, Ec2ResourceType.VPC.typeName());
-        Vpc vpc = service.createVpc(region, cidrBlock, false, amazonProvidedIpv6,
-                p.getFirst("InstanceTenancy"), Boolean.parseBoolean(p.getFirst("DryRun")));
+        Ec2IpamService.WantedBlock ipv4 = wantedBlock(p, "CidrBlock", "Ipv4IpamPoolId", "Ipv4NetmaskLength");
+        Ec2IpamService.WantedBlock ipv6 = wantedBlock(p, "Ipv6CidrBlock", "Ipv6IpamPoolId", "Ipv6NetmaskLength");
+        if (!ipv4.ofPool() && !isSet(cidrBlock)) {
+            throw new AwsException("MissingParameter",
+                    "Either 'cidrBlock' or 'ipv4IpamPoolId' should be provided.", 400);
+        }
+        Vpc vpc;
+        if (ipv4.ofPool() || ipv6.ofPool()) {
+            checkDryRun(p);
+            vpc = ipamService.createVpc(region, ipv4, ipv6, amazonProvidedIpv6, p.getFirst("InstanceTenancy"), vpcTags);
+        } else {
+            vpc = service.createVpc(region, cidrBlock, false, amazonProvidedIpv6,
+                    p.getFirst("InstanceTenancy"), Boolean.parseBoolean(p.getFirst("DryRun")));
+        }
         applyResourceTags(vpcTags, region, vpc.getVpcId());
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVpcResponse", AwsNamespaces.EC2)
@@ -2164,6 +2176,12 @@ public class Ec2QueryHandler {
                 .start("vpc").raw(vpcXml(vpc)).end("vpc")
                 .end("CreateVpcResponse");
         return xmlResponse(xml.build());
+    }
+
+    private Ec2IpamService.WantedBlock wantedBlock(MultivaluedMap<String, String> p, String cidr, String pool,
+                                                   String netmaskLength) {
+        return new Ec2IpamService.WantedBlock(p.getFirst(cidr), p.getFirst(pool),
+                parseOptionalInt(p.getFirst(netmaskLength)));
     }
 
     private Response handleDescribeVpcs(MultivaluedMap<String, String> p, String region) {
@@ -3201,6 +3219,8 @@ public class Ec2QueryHandler {
                 .elem("ipamPoolAllocationId", allocation.getIpamPoolAllocationId())
                 .elem("cidr", allocation.getCidr())
                 .elem("resourceType", allocation.getResourceType())
+                .elem("resourceId", allocation.getResourceId())
+                .elem("resourceRegion", allocation.getResourceRegion())
                 .elem("resourceOwner", allocation.getResourceOwner());
         if (allocation.getDescription() != null) {
             xml.elem("description", allocation.getDescription());
@@ -4198,8 +4218,12 @@ public class Ec2QueryHandler {
     private Response handleAssociateVpcCidrBlock(MultivaluedMap<String, String> p, String region) {
         String vpcId = p.getFirst("VpcId");
         String cidrBlock = p.getFirst("CidrBlock");
-        if ("true".equalsIgnoreCase(p.getFirst("AmazonProvidedIpv6CidrBlock"))) {
-            VpcIpv6CidrBlockAssociation ipv6 = service.associateAmazonProvidedIpv6CidrBlock(region, vpcId);
+        Ec2IpamService.WantedBlock ofIpv4Pool = wantedBlock(p, "CidrBlock", "Ipv4IpamPoolId", "Ipv4NetmaskLength");
+        Ec2IpamService.WantedBlock ofIpv6Pool = wantedBlock(p, "Ipv6CidrBlock", "Ipv6IpamPoolId", "Ipv6NetmaskLength");
+        if ("true".equalsIgnoreCase(p.getFirst("AmazonProvidedIpv6CidrBlock")) || ofIpv6Pool.ofPool()) {
+            VpcIpv6CidrBlockAssociation ipv6 = ofIpv6Pool.ofPool()
+                    ? ipamService.associateVpcIpv6CidrBlock(region, vpcId, ofIpv6Pool)
+                    : service.associateAmazonProvidedIpv6CidrBlock(region, vpcId);
             XmlBuilder ipv6Xml = new XmlBuilder()
                     .start("AssociateVpcCidrBlockResponse", AwsNamespaces.EC2)
                     .elem("requestId", UUID.randomUUID().toString())
@@ -4210,7 +4234,9 @@ public class Ec2QueryHandler {
                     .end("AssociateVpcCidrBlockResponse");
             return xmlResponse(ipv6Xml.build());
         }
-        VpcCidrBlockAssociation assoc = service.associateVpcCidrBlock(region, vpcId, cidrBlock);
+        VpcCidrBlockAssociation assoc = ofIpv4Pool.ofPool()
+                ? ipamService.associateVpcCidrBlock(region, vpcId, ofIpv4Pool)
+                : service.associateVpcCidrBlock(region, vpcId, cidrBlock);
         XmlBuilder xml = new XmlBuilder()
                 .start("AssociateVpcCidrBlockResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -4230,6 +4256,8 @@ public class Ec2QueryHandler {
                 .elem("ipv6CidrBlock", assoc.getIpv6CidrBlock())
                 .start("ipv6CidrBlockState").elem("state", assoc.getIpv6CidrBlockState()).end("ipv6CidrBlockState")
                 .elem("ipv6Pool", assoc.getIpv6Pool())
+                .elem("ipSource", assoc.getIpSource())
+                .elem("ipv6AddressAttribute", assoc.getIpv6AddressAttribute())
                 .elem("networkBorderGroup", assoc.getNetworkBorderGroup())
                 .build();
     }

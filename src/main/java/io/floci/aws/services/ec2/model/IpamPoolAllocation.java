@@ -12,6 +12,8 @@ public class IpamPoolAllocation {
     private String description;
     private String resourceType;
     private String resourceId;
+    /** The Region of the resource that has the block; null for an allocation made by hand. */
+    private String resourceRegion;
     private String resourceOwner;
     /** Idempotency token of the AllocateIpamPoolCidr call that created this allocation. */
     private String clientToken;
@@ -32,6 +34,9 @@ public class IpamPoolAllocation {
 
     public String getResourceId() { return resourceId; }
     public void setResourceId(String resourceId) { this.resourceId = resourceId; }
+
+    public String getResourceRegion() { return resourceRegion; }
+    public void setResourceRegion(String resourceRegion) { this.resourceRegion = resourceRegion; }
 
     public String getResourceOwner() { return resourceOwner; }
     public void setResourceOwner(String resourceOwner) { this.resourceOwner = resourceOwner; }
