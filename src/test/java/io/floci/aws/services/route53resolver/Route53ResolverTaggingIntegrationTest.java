@@ -98,7 +98,7 @@ class Route53ResolverTaggingIntegrationTest {
     @Test
     void resolverRule_isTaggable() {
         String arn = call("CreateResolverRule", """
-                {"Name":"r","RuleType":"FORWARD","DomainName":"example.com",
+                {"Name":"r","CreatorRequestId":"r1","RuleType":"FORWARD","DomainName":"example.com",
                  "TargetIps":[{"Ip":"10.0.0.2","Port":53}],
                  "Tags":[{"Key":"k","Value":"v"}]}""")
             .statusCode(200)
@@ -113,7 +113,7 @@ class Route53ResolverTaggingIntegrationTest {
     @Test
     void firewallDomainList_isTaggable() {
         String arn = call("CreateFirewallDomainList", """
-                {"Name":"fdl","Tags":[{"Key":"k","Value":"v"}]}""")
+                {"CreatorRequestId":"l0","Name":"fdl","Tags":[{"Key":"k","Value":"v"}]}""")
             .statusCode(200)
             .extract().path("FirewallDomainList.Arn");
 
@@ -170,14 +170,14 @@ class Route53ResolverTaggingIntegrationTest {
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"));
         call("CreateResolverRule", """
-                {"Name":"ok","RuleType":"SYSTEM","DomainName":"ok.example","Tags":%s}""".formatted(tags(200)))
+                {"Name":"ok","CreatorRequestId":"r2","RuleType":"SYSTEM","DomainName":"ok.example","Tags":%s}""".formatted(tags(200)))
             .statusCode(200);
         call("CreateResolverRule", """
-                {"Name":"over","RuleType":"SYSTEM","DomainName":"over.example","Tags":%s}""".formatted(tags(201)))
+                {"Name":"over","CreatorRequestId":"r3","RuleType":"SYSTEM","DomainName":"over.example","Tags":%s}""".formatted(tags(201)))
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"));
-        call("CreateFirewallDomainList", "{\"Name\":\"ok\",\"Tags\":" + tags(200) + "}").statusCode(200);
-        call("CreateFirewallDomainList", "{\"Name\":\"over\",\"Tags\":" + tags(201) + "}")
+        call("CreateFirewallDomainList", "{\"CreatorRequestId\":\"l1\",\"Name\":\"ok\",\"Tags\":" + tags(200) + "}").statusCode(200);
+        call("CreateFirewallDomainList", "{\"CreatorRequestId\":\"l2\",\"Name\":\"over\",\"Tags\":" + tags(201) + "}")
             .statusCode(400)
             .body("__type", equalTo("ValidationException"));
     }
@@ -260,7 +260,7 @@ class Route53ResolverTaggingIntegrationTest {
 
         int before = call("ListResolverRules", "{}").statusCode(200).extract().path("ResolverRules.size()");
         call("CreateResolverRule", """
-                {"Name":"bad","RuleType":"SYSTEM","DomainName":"bad.example","Tags":[{"Key":"","Value":"v"}]}""")
+                {"Name":"bad","CreatorRequestId":"r4","RuleType":"SYSTEM","DomainName":"bad.example","Tags":[{"Key":"","Value":"v"}]}""")
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"));
         call("ListResolverRules", "{}").statusCode(200).body("ResolverRules", hasSize(before));

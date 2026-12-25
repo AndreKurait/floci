@@ -118,18 +118,6 @@ class Route53ResolverCustomResourcesConsumerTest {
     }
 
     @Test
-    void createFirewallDomainList_withoutCreatorRequestId_createsDistinctLists() {
-        String body = "{\"Name\":\"ab-noidem-fdl\"}";
-
-        String first = call("CreateFirewallDomainList", body)
-                .then().statusCode(200).extract().path("FirewallDomainList.Id");
-        String second = call("CreateFirewallDomainList", body)
-                .then().statusCode(200).extract().path("FirewallDomainList.Id");
-
-        assertNotEquals(first, second);
-    }
-
-    @Test
     void createResolverEndpoint_replayedCreatorRequestId_returnsOriginalEndpoint() {
         String body = "{\"Name\":\"ab-idem-endpoint\",\"Direction\":\"INBOUND\","
                 + "\"SecurityGroupIds\":[\"sg-abc123\"],\"IpAddressRequests\":[{\"SubnetId\":\"subnet-abc\","
@@ -202,20 +190,6 @@ class Route53ResolverCustomResourcesConsumerTest {
         .then()
             .statusCode(200)
             .body("ResolverRules.findAll { it.CreatorRequestId == 'tok-idem-rule' }.size()", equalTo(1));
-    }
-
-    @Test
-    void createResolverRule_withoutCreatorRequestId_createsDistinctRules() {
-        String body = "{\"Name\":\"ab-noidem-rule\",\"RuleType\":\"FORWARD\","
-                + "\"DomainName\":\"ab-noidem-rule.example.com.\","
-                + "\"TargetIps\":[{\"Ip\":\"10.0.0.1\",\"Port\":53}]}";
-
-        String first = call("CreateResolverRule", body)
-                .then().statusCode(200).extract().path("ResolverRule.Id");
-        String second = call("CreateResolverRule", body)
-                .then().statusCode(200).extract().path("ResolverRule.Id");
-
-        assertNotEquals(first, second);
     }
 
     // ---------- A replayed token with different parameters is a conflict ----------

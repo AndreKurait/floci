@@ -61,6 +61,13 @@
 | `ListTagsForResource` | Lists a resource's tags, paginated by `MaxResults` (default and maximum 100) and `NextToken`. |
 <!-- floci:actions:end -->
 
+`CreateFirewallDomainList`, `CreateResolverRule`, `UpdateResolverRule` and `UpdateResolverEndpoint` answer a request
+without a member they require, or with a null one, with `ValidationException`, naming every such member.
+`CreatorRequestId` is one of them, as the
+[CreateResolverRule](https://docs.aws.amazon.com/Route53/latest/APIReference/API_route53resolver_CreateResolverRule.html)
+and [CreateFirewallDomainList](https://docs.aws.amazon.com/Route53/latest/APIReference/API_route53resolver_CreateFirewallDomainList.html)
+pages say.
+
 ## CloudFormation
 
 A stack makes `AWS::Route53Resolver::ResolverEndpoint`, `ResolverRule`, `ResolverRuleAssociation` and

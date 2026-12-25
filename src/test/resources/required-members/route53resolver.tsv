@@ -1,0 +1,4 @@
+1.1 Route53Resolver.UpdateResolverEndpoint	{"Name":"n"}	ResolverEndpointId	ValidationException	1 validation error detected: Value null at 'resolverEndpointId' failed to satisfy constraint: Member must not be null
+1.1 Route53Resolver.UpdateResolverRule	{"Config":{"Name":"n"}}	ResolverRuleId	ValidationException	1 validation error detected: Value null at 'resolverRuleId' failed to satisfy constraint: Member must not be null
+1.1 Route53Resolver.CreateFirewallDomainList	{"CreatorRequestId":"r","Name":"n"}	CreatorRequestId	ValidationException	1 validation error detected: Value null at 'creatorRequestId' failed to satisfy constraint: Member must not be null
+1.1 Route53Resolver.CreateResolverRule	{"CreatorRequestId":"r","RuleType":"SYSTEM","DomainName":"example.com"}	CreatorRequestId	ValidationException	1 validation error detected: Value null at 'creatorRequestId' failed to satisfy constraint: Member must not be null

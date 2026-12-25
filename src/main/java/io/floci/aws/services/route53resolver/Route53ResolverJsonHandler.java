@@ -3,6 +3,8 @@ package io.floci.aws.services.route53resolver;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequiredMembers;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -24,6 +26,8 @@ import java.util.Optional;
 public class Route53ResolverJsonHandler {
 
     private static final Logger LOG = Logger.getLogger(Route53ResolverJsonHandler.class);
+    private static final RequiredMembers REQUIRED = new RequiredMembers("route53resolver", Route53ResolverService.VALIDATION,
+            SmithyValidationErrors.Violations.QUOTED, false);
 
     private final Route53ResolverService service;
     private final DnsFirewallService firewall;
@@ -49,7 +53,7 @@ public class Route53ResolverJsonHandler {
                 case "ListFirewallDomainLists" -> handleListFirewallDomainLists(region);
                 case "GetFirewallDomainList" -> handleGetFirewallDomainList(request, region);
                 case "CreateFirewallDomainList" -> firewallDomainListResponse(
-                        service.createFirewallDomainList(request, region, accountId));
+                        service.createFirewallDomainList(REQUIRED.checked(action, request), region, accountId));
                 case "DeleteFirewallDomainList" -> firewallDomainListResponse(
                         firewall.deleteDomainList(text(request, "FirewallDomainListId"), region));
                 case "ListFirewallDomains" -> Response.ok(firewall.listDomains(request, region)).build();
@@ -116,10 +120,11 @@ public class Route53ResolverJsonHandler {
                 case "ListResolverEndpointIpAddresses" -> handleListResolverEndpointIpAddresses(
                         text(request, "ResolverEndpointId"), region);
                 case "UpdateResolverEndpoint" -> resolverEndpointResponse(
-                        service.updateResolverEndpoint(text(request, "ResolverEndpointId"), request, region));
+                        service.updateResolverEndpoint(text(REQUIRED.checked(action, request), "ResolverEndpointId"),
+                                request, region));
 
                 case "CreateResolverRule" -> resolverRuleResponse(
-                        service.createResolverRule(request, region, accountId));
+                        service.createResolverRule(REQUIRED.checked(action, request), region, accountId));
                 case "DeleteResolverRule" -> resolverRuleResponse(
                         service.deleteResolverRule(text(request, "ResolverRuleId"), region));
                 case "GetResolverRule" -> resolverRuleResponse(
@@ -128,7 +133,8 @@ public class Route53ResolverJsonHandler {
                         request.get("Filters"), request.get("MaxResults"), text(request, "NextToken"),
                         region)).build();
                 case "UpdateResolverRule" -> resolverRuleResponse(
-                        service.updateResolverRule(text(request, "ResolverRuleId"), request.path("Config"), region));
+                        service.updateResolverRule(text(REQUIRED.checked(action, request), "ResolverRuleId"),
+                                request.path("Config"), region));
 
                 case "AssociateResolverRule" -> resolverRuleAssociationResponse(
                         service.associateResolverRule(request, region));
