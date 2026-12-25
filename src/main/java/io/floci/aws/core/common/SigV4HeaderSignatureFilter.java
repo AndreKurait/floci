@@ -437,7 +437,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             signatureDoesNotMatch(ctx, resource, MISMATCH_MESSAGE);
         } else if (verifiedRequest != null) {
             verifiedRequest.recordVerifiedSignature(scope.accessKeyId());
-            verifiedRequest.setVerifiedSession(nativeSession, secretKey.get(), token);
+            verifiedRequest.setVerifiedSession(nativeSession, secretKey.get(), iamService.withoutAddition(token));
             if (localLookup) {
                 verifiedRequest.setVerifiedAccountId(iamService.resolveAccountId(scope.accessKeyId()).orElse(null));
             }

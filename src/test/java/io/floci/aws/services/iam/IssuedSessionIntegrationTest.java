@@ -370,7 +370,7 @@ class IssuedSessionIntegrationTest {
         return response.extract().path("AssumeRoleResponse.AssumeRoleResult." + suffix);
     }
 
-    private static Map<String, String> proof(String key, String token, String secret) throws Exception {
+    static Map<String, String> proof(String key, String token, String secret) throws Exception {
         String timestamp = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'")
                 .withZone(ZoneOffset.UTC).format(Instant.now());
         String date = timestamp.substring(0, 8);

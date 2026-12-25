@@ -23,6 +23,8 @@ import static io.floci.aws.services.iam.DerivedSigningKeyCallerAuthenticator.Out
 import static io.floci.aws.services.iam.DerivedSigningKeyCallerAuthenticator.Outcome.REFUSED;
 import static io.floci.aws.services.iam.DerivedSigningKeyCallerAuthenticator.Outcome.REPLAYED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -52,6 +54,7 @@ class DerivedSigningKeyCallerAuthenticatorTest {
     void setUp() {
         iam = mock(IamService.class);
         sessions = mock(IssuedSessionVerifier.class);
+        when(sessions.carries(eq(TOKEN), any())).thenReturn(true);
         authenticator = new DerivedSigningKeyCallerAuthenticator(iam, sessions);
     }
 
