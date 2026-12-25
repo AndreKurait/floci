@@ -7,18 +7,22 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <time.h>
 #include <unistd.h>
 
 /*
- * The kernel's /proc/stat, /proc/loadavg, /proc/meminfo and /proc/swaps are those of the whole machine, so a program
- * that watches its EC2 instance would take what all containers use for the instance's own. Floci makes a directory here
- * for each instance, with the four files that Docker lays over the kernel's, a file that names the instance's container,
- * and one that says where and how large its swap space is, if it has one. This program keeps the four current from the
- * cgroup v2 of that container, the first ten times a second.
+ * The kernel's /proc/stat, /proc/loadavg, /proc/meminfo, /proc/swaps and /proc/diskstats are those of the whole
+ * machine, so a program that watches its EC2 instance would take what all containers use for the instance's own. Floci
+ * makes a directory here for each instance, with the five files that Docker lays over the kernel's, a file that names
+ * the instance's container, one that says where and how large its swap space is, if it has one, and a directory
+ * "volumes" with an empty file for each volume that it has as a loop device. This program keeps the five current from
+ * the cgroup v2 of that container and from what the kernel counts on those devices.
  */
 #define INSTANCES "/instances"
-#define FILES 4
+#define FILES 5
+/* An instance of an earlier Floci lacks the files from this one on. */
+#define LATER_FILES 3
 #define IDENTIFIER 64
 #define HEXADECIMAL "0123456789abcdef"
 
@@ -28,6 +32,7 @@ struct instance {
     int present, files[FILES], lengths[FILES];
     /* The cgroup's files, or -1 while the container does not run. */
     int cpu_max, cpu_stat, memory_max, memory_current, memory_stat, swap_current;
+    DIR *volumes;
     char swap_device[IDENTIFIER];
     /* In KiB, 0 for none. */
     unsigned long long swap;
@@ -179,11 +184,92 @@ static int swap_spaces(struct instance *instance, char *text, size_t size) {
     return length;
 }
 
+/* Which volume each loop device of the machine holds, or what else it is there for. */
+static struct {
+    char volume[IDENTIFIER];
+    unsigned int number;
+} loops[4096];
+static size_t loop_count;
+
+static void find_loops(void) {
+    char path[NAME_MAX + 32], file[PATH_MAX];
+    DIR *disks = opendir("/sys/block");
+    loop_count = 0;
+    for (struct dirent *disk; disks != NULL && loop_count < sizeof(loops) / sizeof(loops[0])
+                              && (disk = readdir(disks)) != NULL;) {
+        if (sscanf(disk->d_name, "loop%u", &loops[loop_count].number) == 1) {
+            snprintf(path, sizeof(path), "/sys/block/%s/loop/backing_file", disk->d_name);
+            /* Floci keeps each volume in a file with its name. */
+            const char *name = strrchr(contents_of(AT_FDCWD, path, file, sizeof(file)), '/');
+            loop_count += name != NULL && sscanf(name, "/%63[^.].raw", loops[loop_count].volume) == 1;
+        }
+    }
+    if (disks != NULL) {
+        closedir(disks);
+    }
+}
+
+/*
+ * The line of a root volume. Its files are the container's, and Docker keeps them on a disk that all containers share,
+ * so the line has the name of that disk and counts nothing. It is empty for a file system that lies on no one disk.
+ */
+static char root_volume[NAME_MAX + 64];
+
+static void name_root_volume(int instances) {
+    char path[NAME_MAX + 32], disk[PATH_MAX], numbers[32];
+    unsigned int first, second;
+    struct stat found;
+    if (fstat(instances, &found) != 0) {
+        return;
+    }
+    snprintf(path, sizeof(path), "/sys/dev/block/%u:%u", major(found.st_dev), minor(found.st_dev));
+    if (realpath(path, disk) == NULL) {
+        return;
+    }
+    char *name = strrchr(disk, '/') + 1;
+    snprintf(path, sizeof(path), "/sys/class/block/%.*s/partition", NAME_MAX, name);
+    if (access(path, F_OK) == 0) {
+        /* A partition lies in the directory of its disk. */
+        name[-1] = '\0';
+        name = strrchr(disk, '/') + 1;
+    }
+    snprintf(path, sizeof(path), "/sys/class/block/%.*s/dev", NAME_MAX, name);
+    if (sscanf(contents_of(AT_FDCWD, path, numbers, sizeof(numbers)), "%u:%u", &first, &second) == 2) {
+        snprintf(root_volume, sizeof(root_volume), "%4u %7u %.*s 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n", first, second,
+                 NAME_MAX, name);
+    }
+}
+
+/* That line, and the kernel's about the loop devices that hold the instance's other volumes. */
+static int disk_counters(struct instance *instance, char *text, size_t size) {
+    char path[64], counters[512];
+    int length = snprintf(text, size, "%s", root_volume);
+    if (instance->volumes == NULL) {
+        return length;
+    }
+    rewinddir(instance->volumes);
+    for (struct dirent *volume; (volume = readdir(instance->volumes)) != NULL;) {
+        for (size_t each = 0; each < loop_count; each++) {
+            if (strcmp(loops[each].volume, volume->d_name) == 0) {
+                snprintf(path, sizeof(path), "/sys/block/loop%u/stat", loops[each].number);
+                contents_of(AT_FDCWD, path, counters, sizeof(counters));
+                if (counters[0] != '\0') {
+                    length += snprintf(text + length, size - (size_t)length, "   7 %7u loop%u %s", loops[each].number,
+                                       loops[each].number, counters);
+                }
+            }
+        }
+    }
+    return length;
+}
+
+/* A program compares counters over a moment, so those are written ten times a second and the others once. */
 static const struct {
     const char *name;
     int (*write)(struct instance *, char *, size_t);
-} own_files[FILES] = {{"stat", cpu_times}, {"loadavg", load_averages}, {"meminfo", memory_sizes},
-                      {"swaps", swap_spaces}};
+    int counts;
+} own_files[FILES] = {{"stat", cpu_times, 1}, {"loadavg", load_averages, 0}, {"meminfo", memory_sizes, 0},
+                      {"swaps", swap_spaces, 0}, {"diskstats", disk_counters, 1}};
 
 /*
  * Goes to the cgroup of a container and returns whether there is one, as there is while the container runs. Docker
@@ -220,6 +306,7 @@ static int find_cgroup(struct instance *instance, int directory) {
     instance->memory_current = open("memory.current", O_RDONLY | O_CLOEXEC);
     instance->memory_stat = open("memory.stat", O_RDONLY | O_CLOEXEC);
     instance->swap_current = open("memory.swap.current", O_RDONLY | O_CLOEXEC);
+    instance->volumes = fdopendir(openat(directory, "volumes", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     /* A guest with a clock of its own has booted now. The processes of any other count from the machine's boot. */
     double now = seconds(CLOCK_BOOTTIME);
     instance->booted = strstr(container, " own-clock") != NULL ? now : 0;
@@ -239,6 +326,13 @@ static void refresh(struct instance *instance, int each) {
     /* Room for a line of about 60 bytes for each of the 8,192 CPUs that a Linux kernel can have at most. */
     static char text[1 << 20];
     int length = own_files[each].write(instance, text, sizeof(text));
+    if (length == 0) {
+        /* The last volume has gone. */
+        if (instance->lengths[each] > 0 && ftruncate(instance->files[each], 0) == 0) {
+            instance->lengths[each] = 0;
+        }
+        return;
+    }
     for (; length < instance->lengths[each]; length++) {
         text[length - 1] = ' ';
         text[length] = '\n';
@@ -250,13 +344,17 @@ static void refresh(struct instance *instance, int each) {
 
 static void close_all(struct instance *instance) {
     int *const files[] = {&instance->files[0], &instance->files[1], &instance->files[2], &instance->files[3],
-                          &instance->cpu_max, &instance->cpu_stat, &instance->memory_max, &instance->memory_current,
-                          &instance->memory_stat, &instance->swap_current};
+                          &instance->files[4], &instance->cpu_max, &instance->cpu_stat, &instance->memory_max,
+                          &instance->memory_current, &instance->memory_stat, &instance->swap_current};
     for (size_t each = 0; each < sizeof(files) / sizeof(files[0]); each++) {
         if (*files[each] >= 0) {
             close(*files[each]);
         }
         *files[each] = -1;
+    }
+    if (instance->volumes != NULL) {
+        closedir(instance->volumes);
+        instance->volumes = NULL;
     }
 }
 
@@ -270,8 +368,7 @@ static void keep_current(struct instance *instance, int directory) {
     for (int each = 0; each < FILES; each++) {
         if (instance->files[each] < 0) {
             instance->files[each] = openat(directory, own_files[each].name, O_WRONLY | O_CLOEXEC);
-            if (instance->files[each] < 0 && own_files[each].write == swap_spaces) {
-                /* An earlier Floci made this instance. */
+            if (instance->files[each] < 0 && each >= LATER_FILES) {
                 continue;
             }
             if (instance->files[each] < 0 || fstat(instance->files[each], &found) != 0) {
@@ -283,8 +380,7 @@ static void keep_current(struct instance *instance, int directory) {
     int started = instance->cpu_stat < 0;
     if (!started || find_cgroup(instance, directory)) {
         for (int each = 0; each < FILES; each++) {
-            /* A program compares the CPUs' times over a moment. The others are averages and sizes. */
-            if (instance->files[each] >= 0 && (each == 0 || beat == 0 || started)) {
+            if (instance->files[each] >= 0 && (own_files[each].counts || beat == 0 || started)) {
                 refresh(instance, each);
             }
         }
@@ -303,7 +399,7 @@ static struct instance *remembered(struct instance **instances, const char *name
         exit(EXIT_FAILURE);
     }
     snprintf(added->name, sizeof(added->name), "%s", name);
-    added->files[0] = added->files[1] = added->files[2] = added->files[3] = -1;
+    added->files[0] = added->files[1] = added->files[2] = added->files[3] = added->files[4] = -1;
     added->cpu_max = added->cpu_stat = added->memory_max = added->memory_current = added->memory_stat = -1;
     added->swap_current = -1;
     added->next = *instances;
@@ -324,7 +420,11 @@ int main(int count, char **arguments) {
         perror("Cannot list the instances");
         return EXIT_FAILURE;
     }
+    name_root_volume(dirfd(all));
     for (;;) {
+        if (beat == 0) {
+            find_loops();
+        }
         rewinddir(all);
         for (struct dirent *entry = readdir(all); entry != NULL; entry = readdir(all)) {
             if (entry->d_name[0] != '.') {
