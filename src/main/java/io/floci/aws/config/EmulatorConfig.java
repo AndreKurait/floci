@@ -2087,6 +2087,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int maxPointInTimeChanges();
 
         /**
+         * Seconds for which a caller who was allowed to use the KMS key of a table is not checked for it again. AWS
+         * asks KMS once every five minutes for each caller, which 300 gives. 0 checks each request, so a permission
+         * that is taken away stops the next one.
+         * Env: FLOCI_SERVICES_DYNAMODB_TABLE_KEY_REFRESH_SECONDS
+         */
+        @WithDefault("0")
+        int tableKeyRefreshSeconds();
+
+        /**
          * Open shards in each DynamoDB stream of the native engine. An item's changes always go to the shard its
          * partition key picks, so they stay in order. AWS gives each table partition a shard of its own.
          * Env: FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT

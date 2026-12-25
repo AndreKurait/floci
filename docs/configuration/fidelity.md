@@ -32,6 +32,7 @@ The profile sets:
 | `floci.services.elb.vpc-frontends` | `FLOCI_SERVICES_ELB_VPC_FRONTENDS` | `true` |
 | `floci.services.elbv2.dns-name-strategy` | `FLOCI_SERVICES_ELBV2_DNS_NAME_STRATEGY` | `aws` |
 | `floci.services.elbv2.alb-zone-rule` | `FLOCI_SERVICES_ELBV2_ALB_ZONE_RULE` | `aws` |
+| `floci.services.dynamodb.table-key-refresh-seconds` | `FLOCI_SERVICES_DYNAMODB_TABLE_KEY_REFRESH_SECONDS` | `300` |
 | `floci.services.sqs.endpoint-strategy` | `FLOCI_SERVICES_SQS_ENDPOINT_STRATEGY` | `aws` |
 | `floci.services.opensearch.endpoint-strategy` | `FLOCI_SERVICES_OPENSEARCH_ENDPOINT_STRATEGY` | `aws` |
 | `floci.services.cloudformation.allow-stub-unsupported-resource-types` | `FLOCI_SERVICES_CLOUDFORMATION_ALLOW_STUB_UNSUPPORTED_RESOURCE_TYPES` | `false` |
