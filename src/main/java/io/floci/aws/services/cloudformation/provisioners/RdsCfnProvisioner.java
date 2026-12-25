@@ -1231,7 +1231,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             DbInstanceSettings changes = changedInstanceSettings(props, ctx, instance)
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
-            // Neither is sent when the template leaves it as it was, as AWS's handler does it.
+            // None of the three is sent when the template leaves it as it was or drops it, as AWS's handler does it.
+            Boolean publicAccess = ctx.leaves(r.getResourceType(), props, "PubliclyAccessible")
+                    ? null : publiclyAccessible;
             Boolean iamAuthentication = ctx.leaves(r.getResourceType(), props, "EnableIAMDatabaseAuthentication")
                     ? null : parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
             boolean changesPassword = !ctx.leaves(r.getResourceType(), props, "MasterUserPassword");
@@ -1256,9 +1258,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         changesPassword ? masterPassword : null,
                         iamAuthentication,
                         subnetGroupName, null, changedValue(props, "OptionGroupName", ctx), region,
-                        changedBoolean(props, "AutoMinorVersionUpgrade", ctx), changes,
-                        publiclyAccessible != null ? publiclyAccessible
-                                : ctx.previouslyDeclared("PubliclyAccessible") ? Boolean.FALSE : null,
+                        changedBoolean(props, "AutoMinorVersionUpgrade", ctx), changes, publicAccess,
                         changedScaling(props, ctx),
                         // A dropped DeletionProtection is sent as nothing: the stored setting stays, as AWS handles it.
                         deletionProtection, changedValue(props, "DBParameterGroupName", ctx));

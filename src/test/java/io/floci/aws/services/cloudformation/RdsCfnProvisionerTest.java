@@ -4750,6 +4750,21 @@ class RdsCfnProvisionerTest {
                 any(DbInstanceSettings.class), eq(false), any(), isNull(), isNull());
     }
 
+    /** Dropped or as it was, public access is not sent, and the instance keeps what it has. */
+    @ParameterizedTest
+    @CsvSource({"true, , ", "true, true, ", ", , ", "true, false, false", "false, true, true", ", true, true"})
+    void anUpdateSendsPublicAccessOnlyWhenItsTemplateChangesIt(String before, String after, Boolean sent) {
+        String setting = ",\"PubliclyAccessible\":";
+        Created created = createInstance("{\"Engine\":\"postgres\",\"BackupRetentionPeriod\":2"
+                + (before == null ? "" : setting + before) + "}");
+
+        updateInstance(created, "{\"Engine\":\"postgres\",\"BackupRetentionPeriod\":3"
+                + (after == null ? "" : setting + after) + "}");
+
+        verify(rdsService).modifyDbInstance(eq(created.id()), any(), any(), any(), any(), any(), any(), any(),
+                any(DbInstanceSettings.class), eq(sent), any(), any(), any());
+    }
+
     /** Dropped or as it was, the password is not sent, and the instance keeps what it has. */
     @ParameterizedTest
     @CsvSource({"declared, declared, ", "declared, , ", "declared, rotated, rotated", ", added, added"})

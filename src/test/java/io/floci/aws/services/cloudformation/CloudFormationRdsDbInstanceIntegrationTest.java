@@ -221,6 +221,18 @@ class CloudFormationRdsDbInstanceIntegrationTest {
     }
 
     @Test
+    void anUpdateThatDropsPublicAccessLeavesIt() {
+        String id = output(stack.create(withSettings(", \"PubliclyAccessible\": false", false)), "DbId");
+        assertFalse(instance(id).publiclyAccessible());
+
+        stack.update(withSettings(", \"PubliclyAccessible\": true", false), "UPDATE_COMPLETE");
+        assertTrue(instance(id).publiclyAccessible());
+
+        stack.update(withSettings("", false), "UPDATE_COMPLETE");
+        assertTrue(instance(id).publiclyAccessible());
+    }
+
+    @Test
     void anUpdateChangesIamSignInOnlyWhenItsTemplateDoes() {
         String iam = ", \"EnableIAMDatabaseAuthentication\": ";
         String retention = ", \"BackupRetentionPeriod\": ";
