@@ -38,6 +38,12 @@ final class DynamoDbPointInTimeRecovery {
     /** {@code oldItem} or {@code newItem} is null when the item did not exist then. */
     record ItemChange(JsonNode oldItem, JsonNode newItem, Instant lastWrite) {}
 
+    /** Until it is closed, no change of the table goes for the limit, so its window stays what it was. */
+    interface Reading extends AutoCloseable {
+        @Override
+        void close();
+    }
+
     /** The changes of one table, oldest first. */
     private static final class Changes {
         private final ArrayDeque<PointInTimeChange> list = new ArrayDeque<>();
@@ -45,6 +51,9 @@ final class DynamoDbPointInTimeRecovery {
         private boolean dropped;
         // itemsAt leaves out a change recorded after it read the list, so that change must fall after its time.
         private Instant notBefore = Instant.MIN;
+        // Changes until then have gone for the limit, so no earlier time can be brought back.
+        private Instant completeFrom = Instant.MIN;
+        private int readings;
     }
 
     private final StorageBackend<String, PointInTimeChange> store;
@@ -52,6 +61,7 @@ final class DynamoDbPointInTimeRecovery {
     private final Clock clock;
     // Keyed like DynamoDbService.itemsByTable: "<account>/<region>::<table>".
     private final ConcurrentHashMap<String, Changes> changesByTable = new ConcurrentHashMap<>();
+    private volatile int maxChanges = Integer.MAX_VALUE;
 
     DynamoDbPointInTimeRecovery(StorageBackend<String, PointInTimeChange> store, String defaultAccountId,
                                 Duration latestLag, Clock clock) {
@@ -74,7 +84,16 @@ final class DynamoDbPointInTimeRecovery {
                         .list.add(entry.getValue()));
         for (Changes changes : changesByTable.values()) {
             changes.nextSequence = changes.list.getLast().getSequence() + 1;
+            if (changes.list.getFirst().getSequence() > 0) {
+                // The store does not say why the changes before it have gone. The limit can be the reason.
+                changes.completeFrom = nextSecond(changes.list.getFirst().getTime());
+            }
         }
+    }
+
+    /** Keeps at most this many changes of a table from its next one on. The oldest go first. 0 or less keeps all. */
+    void keepAtMost(int changes) {
+        maxChanges = changes > 0 ? changes : Integer.MAX_VALUE;
     }
 
     void clear() {
@@ -144,13 +163,36 @@ final class DynamoDbPointInTimeRecovery {
             while (changes.list.getFirst().getTime().isBefore(cutoff)) {
                 delete(accountId, storageKey, changes.list.removeFirst());
             }
+            while (changes.list.size() > maxChanges && changes.readings == 0) {
+                PointInTimeChange oldest = changes.list.removeFirst();
+                delete(accountId, storageKey, oldest);
+                changes.completeFrom = nextSecond(oldest.getTime());
+            }
         }
     }
 
+    Reading reading(String accountId, String storageKey) {
+        Changes changes = changesByTable.computeIfAbsent(key(accountId, storageKey), ignored -> new Changes());
+        synchronized (changes) {
+            changes.readings++;
+        }
+        return () -> {
+            synchronized (changes) {
+                changes.readings--;
+            }
+        };
+    }
+
     /** AWS words an InvalidRestoreTimeException with the latest time to the nanosecond. */
-    RestoreWindow window(TableDefinition table) {
+    RestoreWindow window(String accountId, String storageKey, TableDefinition table) {
         Instant now = clock.instant();
         Instant earliest = later(table.getPointInTimeRecoveryStartDateTime(), now.minus(recoveryPeriod(table)));
+        Changes changes = changesByTable.get(key(accountId, storageKey));
+        if (changes != null) {
+            synchronized (changes) {
+                earliest = later(earliest, changes.completeFrom);
+            }
+        }
         return new RestoreWindow(earliest, later(earliest, now.minus(latestLag)));
     }
 
@@ -301,6 +343,11 @@ final class DynamoDbPointInTimeRecovery {
 
     private static Instant later(Instant a, Instant b) {
         return a.isAfter(b) ? a : b;
+    }
+
+    /** The first full second after {@code time}: EarliestRestorableDateTime is answered in full seconds. */
+    private static Instant nextSecond(Instant time) {
+        return time.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1);
     }
 
     private static String key(String accountId, String storageKey) {

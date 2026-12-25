@@ -2069,6 +2069,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int latestRestorableLagSeconds();
 
         /**
+         * Item changes kept for each table with point-in-time recovery enabled. Each holds the item that it replaced,
+         * in memory, so a busy table would fill the heap long before its recovery period of up to 35 days has passed.
+         * The oldest go first, and EarliestRestorableDateTime moves along. 0 or less keeps all of the period.
+         * Env: FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES
+         */
+        @WithDefault("100000")
+        int maxPointInTimeChanges();
+
+        /**
          * Open shards in each DynamoDB stream of the native engine. An item's changes always go to the shard its
          * partition key picks, so they stay in order. AWS gives each table partition a shard of its own.
          * Env: FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT

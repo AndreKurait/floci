@@ -5890,6 +5890,33 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void aTableWithMoreChangesThanItKeepsRestoresAndExportsFromItsNewEarliestTimeOn() {
+        String region = "us-east-1";
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        DynamoDbService pitr = pointInTimeService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), changes, 0);
+        pitr.keepPointInTimeChanges(2);
+        String tableArn = pitr.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region).getTableArn();
+        Instant enabled = pitr.updateContinuousBackups("Users", true, null, region).window().earliest();
+        for (String userId : List.of("u1", "u2", "u3", "u4")) {
+            clock.advance(Duration.ofSeconds(1));
+            pitr.putItem("Users", item("userId", userId), null, null, null, region, null);
+        }
+
+        assertEquals(2, changes.keys().size());
+        Instant earliest = pitr.describeContinuousBackups("Users", region).window().earliest();
+        assertEquals(enabled.plusSeconds(3), earliest);
+        assertEquals(List.of("u1", "u2"), userIds(pitr.pointInTimeState("Users", region, region, false, earliest)));
+        Instant tooEarly = earliest.minusSeconds(1);
+        assertEquals("InvalidRestoreTimeException", assertThrows(AwsException.class,
+                () -> pitr.pointInTimeState("Users", region, region, false, tooEarly)).getErrorCode());
+        assertEquals("InvalidExportTimeException", assertThrows(AwsException.class,
+                () -> pitr.exportTable(Map.of("TableArn", tableArn, "S3Bucket", "exports"), tooEarly, null, region,
+                        DynamoDbS3Access.unchecked(null))).getErrorCode());
+    }
+
+    @Test
     void aTableEnabledBeforeTheHistoryExistedKeepsItsEarliestTimeAcrossARestart(@TempDir Path dir) {
         String region = "us-east-1";
         Path tableFile = dir.resolve("dynamodb-tables.json");
