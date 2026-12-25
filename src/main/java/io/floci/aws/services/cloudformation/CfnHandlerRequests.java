@@ -451,7 +451,7 @@ public final class CfnHandlerRequests {
      */
     public static void addBucketRegion(ObjectNode body, String call, String region) {
         if (makesBucket(call) && !US_EAST_1.equals(region)) {
-            body.put("LocationConstraint", region);
+            structure(body, "CreateBucketConfiguration").put("LocationConstraint", region);
         }
     }
 
