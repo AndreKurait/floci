@@ -313,6 +313,8 @@ are launched before their consumers and their declared volumes are inherited wit
 read-only or read-write access mode. Startup ordering also respects FireLens router dependencies;
 cycles involving both volume inheritance and log routing are rejected before containers start.
 
+`RegisterTaskDefinition` without a `family` is refused with `ClientException`, `Family should not be null or empty.`
+
 ### Tasks
 
 | Operation | Description |

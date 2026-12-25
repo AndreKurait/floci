@@ -1320,6 +1320,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public TaskDefinition registerTaskDefinition(RegisterTaskDefinitionRequest request, String region) {
+        if (request.getFamily() == null || request.getFamily().isEmpty()) {
+            throw new AwsException("ClientException", "Family should not be null or empty.", 400);
+        }
         List<ContainerDefinition> containerDefs = request.getContainerDefinitions();
         boolean fargate = request.isFargate();
         validateHealthChecks(containerDefs);

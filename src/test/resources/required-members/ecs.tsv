@@ -1,0 +1,1 @@
+1.1 AmazonEC2ContainerServiceV20141113.RegisterTaskDefinition	{"containerDefinitions":[{"name":"c","image":"i","memory":128}]}	family	ClientException	Family should not be null or empty.
