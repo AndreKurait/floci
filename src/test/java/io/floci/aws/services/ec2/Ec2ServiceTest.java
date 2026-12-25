@@ -1163,6 +1163,30 @@ class Ec2ServiceTest {
         assertEquals(stored, Set.copyOf(raw.keys()));
     }
 
+    /** Default VPCs from before their IDs were made per account share one; a participant of a VPC sees its owner's. */
+    @Test
+    void anInstanceIsFoundInTheVpcOfItsOwnerNotInAnotherOfThatId() {
+        InMemoryStorage<String, Vpc> vpcs = new InMemoryStorage<>();
+        InMemoryStorage<String, Instance> instances = new InMemoryStorage<>();
+        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of(
+                "ec2-vpcs.json", new AccountAwareStorageBackend<>(vpcs, null, "000000000000"),
+                "ec2-instances.json", new AccountAwareStorageBackend<>(instances, null, "000000000000"))));
+        for (String account : List.of("111111111111", "222222222222")) {
+            vpcs.put(account + "/us-east-1::vpc-default", new Vpc());
+        }
+        Instance held = new Instance();
+        held.setInstanceId("i-1");
+        held.setOwnerId("111111111111");
+        held.setVpcId("vpc-default");
+        held.setState(InstanceState.running());
+        instances.put("111111111111/us-east-1::i-1", held);
+
+        assertTrue(service.instanceInVpc("111111111111", "us-east-1", "vpc-default", "i-1").isPresent());
+        assertTrue(service.instanceInVpc("222222222222", "us-east-1", "vpc-default", "i-1").isEmpty());
+        vpcs.delete("222222222222/us-east-1::vpc-default");
+        assertTrue(service.instanceInVpc("222222222222", "us-east-1", "vpc-default", "i-1").isPresent());
+    }
+
     @Test
     void describeInstancesScansTheVolumeStoreOnceWhateverTheInstanceCount() {
         InMemoryStorage<String, Volume> volumeStore = spy(new InMemoryStorage<String, Volume>());

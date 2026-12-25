@@ -48,7 +48,7 @@ public class Ec2ResourceNameDnsRecordSource implements DnsRecordSource {
                 || !asked.substring(dot + 1).equals(AwsRegions.ec2PrivateDnsDomain(origin.region()))) {
             return Optional.empty();
         }
-        return ec2.instanceInVpc(origin.region(), origin.vpcId(), asked.substring(0, dot))
+        return ec2.instanceInVpc(origin.accountId(), origin.region(), origin.vpcId(), asked.substring(0, dot))
                 .map(instance -> answer(instance, type));
     }
 

@@ -17873,10 +17873,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** The instance of the ID in the VPC, whoever's it is, as a shared subnet has instances of several accounts. */
-    Optional<Instance> instanceInVpc(String region, String vpcId, String instanceId) {
+    /**
+     * The instance of the ID in the VPC a resource of {@code accountId} is in, whoever's it is, as a shared subnet has
+     * instances of several accounts. The VPC's owner tells apart two default VPCs that share an ID.
+     */
+    Optional<Instance> instanceInVpc(String accountId, String region, String vpcId, String instanceId) {
+        Optional<String> owner = accountHoldingVpc(accountId, region, vpcId);
         return AccountAwareStorageBackend.entryInAnyAccount(instances, callerAccountId(), key(region, instanceId),
-                instance -> vpcId.equals(instance.getVpcId()) && !isMissingOrTerminated(instance))
+                instance -> vpcId.equals(instance.getVpcId()) && !isMissingOrTerminated(instance)
+                        && owner.equals(accountHoldingVpc(accountOrDefault(instance.getOwnerId()), region, vpcId)))
                 .map(AccountAwareStorageBackend.AccountEntry::value);
     }
 
