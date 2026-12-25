@@ -132,6 +132,22 @@ class Ec2OwnUsageDockerIntegrationTest {
         assertEquals(List.of("SwapTotal: 2097148 kB", "SwapFree: 2097148 kB"), swapInMeminfo(with));
     }
 
+    /** As when a root volume is replaced after the swap volume was detached. */
+    @Test
+    void anotherContainerWithoutTheSwapVolumeHasNoSwapSpace() throws InterruptedException {
+        String instance = "i-" + UUID.randomUUID();
+        String with = start(create(instance, IDLE, true, 2));
+        Thread.sleep(2_000);
+        assertEquals(2, read(with, "/proc/swaps").lines().count());
+
+        Guest replacement = create(instance, IDLE);
+        docker.stopContainerCmd(with).withTimeout(0).exec();
+        String without = start(replacement);
+        Thread.sleep(2_000);
+        assertEquals(1, read(without, "/proc/swaps").lines().count());
+        assertEquals(List.of("SwapTotal: 0 kB", "SwapFree: 0 kB"), swapInMeminfo(without));
+    }
+
     private List<String> swapInMeminfo(String guest) {
         return read(guest, "/proc/meminfo").lines()
                 .filter(line -> line.startsWith("SwapTotal") || line.startsWith("SwapFree"))

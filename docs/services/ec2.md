@@ -3632,7 +3632,9 @@ swapDevice: /dev/sdc
 An instance that is launched with a volume there may swap as much as the volume holds, to whatever swap space the Docker
 host has: its container gets the volume's size in `memory-swap` beyond its memory. The instance finds the device with its
 size and its use in `/proc/swaps`, and both in `/proc/meminfo`. The image's boot has nothing to do for it. Without a
-volume there, the instance has no swap space. Nothing is written to the volume.
+volume there, the instance has no swap space. Nothing is written to the volume. What is attached or detached there later
+counts from the next replacement of the root volume on. A reboot, or a stop and a start, keep what the launch gave,
+where on AWS the image's boot looks again.
 
 ### Image-owned data-volume mounts
 
