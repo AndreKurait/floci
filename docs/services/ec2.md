@@ -1634,13 +1634,21 @@ A subnet of a default VPC is never shared.
   ends in the state `failed`; this follows the interface call and is not run in Floci's tests, which have no Docker.
 - **Owner:** the owner cannot delete the subnet or the VPC while a participant holds a network interface or a group in
   them, with `DependencyViolation`, and this also holds once the share has ended: what a participant launched keeps
-  running.
+  running. The owner [can describe](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-share-limitations.html) the
+  network interfaces participants hold in its shared subnets (`DescribeNetworkInterfaces`, by ID or filter) and the
+  security groups they made in its VPC (`DescribeSecurityGroups`), each with the participant as `OwnerId` and no tags,
+  which a participant does not share; they stay listed once the share has ended, as they stay in the subnet. An
+  interface a participant holds in its own VPC, or in a VPC of its owner that is not shared with it, stays out. Nothing
+  else is the owner's to work with: a write on one of them, such as `DeleteNetworkInterface`, `CreateTags` or
+  `AuthorizeSecurityGroupIngress`, is answered as for an ID the owner has none of, and `DescribeInstances` and
+  `DescribeSecurityGroupRules` do not list what the participant has in the shared subnet. Whatever IAM enforcement
+  reads of an interface or group is unchanged.
 - **IAM:** with enforcement on, the shared subnet and its VPC are named by the owner's ARN in `Resource`, and the
   `ec2:Subnet` and `ec2:Vpc` keys of what a launch uses or makes (the interface, and the group in the shared VPC) hold
   the owner's ARNs. The keys of the shared VPC itself, such as `ec2:ResourceTag/<key>` and `ec2:Vpc`, are read in the
   owner's account. A Deny written with the owner's ARN is met, and an Allow needs it.
-- **Not done yet:** the owner describing a participant's interfaces and groups, a route table, network ACL and
-  prefix list in or of a shared VPC; a container started for an instance is not attached to the owner's Docker
+- **Not done yet:** a participant describing the route tables, network ACLs, internet gateway and DHCP options of a
+  shared VPC; a container started for an instance is not attached to the owner's Docker
   network, and with security groups enforced it does not start, and the same holds, by reading the code and not by a
   run, for a participant's Lambda function and load balancer when VPC networks are enabled (an invoke of the function
   fails, the load balancer ends `failed`); automatic IPv6 addresses in a shared subnet; fleets, EFS, EKS, Client VPN

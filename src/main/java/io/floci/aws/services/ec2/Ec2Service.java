@@ -15972,6 +15972,44 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .collect(Collectors.toList());
     }
 
+    /**
+     * As {@link #describeSecurityGroups}, for the Describe operation itself, and with the groups other accounts made in
+     * a VPC of the caller's own that is not a default one: a participant's group in a VPC the caller shares, as the
+     * owner sees it, with its participant as owner and no tags, which a participant does not share. Stays so after the
+     * share ends, as the group does. The caller's own group of an id comes first.
+     */
+    List<SecurityGroup> describeSecurityGroupsWithParticipants(String region, List<String> groupIds,
+                                                               List<String> groupNames,
+                                                               List<Map.Entry<String, List<String>>> filters) {
+        List<SecurityGroup> described = describeSecurityGroups(region, groupIds, groupNames, filters);
+        Set<String> sharedVpcIds = new HashSet<>();
+        for (Vpc vpc : vpcs.scan(k -> k.startsWith(region + "::"))) {
+            if (!vpc.isDefault()) {
+                sharedVpcIds.add(vpc.getVpcId());
+            }
+        }
+        if (sharedVpcIds.isEmpty()) {
+            return described;
+        }
+        Set<String> describedIds = new HashSet<>();
+        described.forEach(group -> describedIds.add(group.getGroupId()));
+        List<SecurityGroup> withParticipants = new ArrayList<>(described);
+        for (SecurityGroup stored : heldByOtherAccounts(securityGroups, region)) {
+            if (!region.equals(stored.getRegion()) || !sharedVpcIds.contains(stored.getVpcId())
+                    || describedIds.contains(stored.getGroupId())
+                    || !groupIds.isEmpty() && !groupIds.contains(stored.getGroupId())
+                    || !groupNames.isEmpty() && !groupNames.contains(stored.getGroupName())) {
+                continue;
+            }
+            SecurityGroup view = REPLAY_MAPPER.convertValue(stored, SecurityGroup.class);
+            view.setTags(new ArrayList<>());
+            if (matchesFilters(view, filters, region)) {
+                withParticipants.add(withMergedPermissions(view));
+            }
+        }
+        return withParticipants;
+    }
+
     public List<SecurityGroup> getSecurityGroupsForVpc(String region, String vpcId,
                                                         Map<String, List<String>> filters) {
         return getSecurityGroupsForVpc(region, vpcId, filterList(filters));
@@ -30187,7 +30225,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                          List<String> networkInterfaceIds,
                                                          List<Map.Entry<String, List<String>>> filters,
                                                          int maxResults, String nextToken) {
-        return describeNetworkInterfaces(accountId, region, networkInterfaceIds, filters, maxResults, nextToken, false);
+        return describeNetworkInterfaces(accountId, region, networkInterfaceIds, filters, maxResults, nextToken, false,
+                false);
+    }
+
+    /**
+     * As {@link #describeNetworkInterfaces(String, List, List, int, String)} for the Describe operation itself, which
+     * lists with the caller's own the interfaces other accounts made in a subnet the caller stores and shares
+     * ({@link #interfacesOfParticipants}). Nothing else sees them, so no other operation reaches one by its id.
+     */
+    NetworkInterfaceListResult describeNetworkInterfacesWithParticipants(String region,
+                                                                         List<String> networkInterfaceIds,
+                                                                         List<Map.Entry<String, List<String>>> filters,
+                                                                         int maxResults, String nextToken) {
+        return describeNetworkInterfaces(callerAccountId(), region, networkInterfaceIds, filters, maxResults,
+                nextToken, false, true);
     }
 
     /**
@@ -30240,7 +30292,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // lacks would fail the whole lookup with InvalidNetworkInterfaceID.NotFound.
         Map<String, Object> held = new HashMap<>();
         describeNetworkInterfaces(callerAccountId(), region, List.of(),
-                List.of(Map.entry("network-interface-id", List.copyOf(ids))), 0, null, true)
+                List.of(Map.entry("network-interface-id", List.copyOf(ids))), 0, null, true, false)
                 .networkInterfaces().stream()
                 .filter(ni -> ids.contains(ni.getNetworkInterfaceId()))
                 .forEach(ni -> held.put(ni.getNetworkInterfaceId(), ni));
@@ -30473,15 +30525,58 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The network interfaces other accounts hold in the caller's shared subnets, as the owner sees them: each with its
+     * participant as owner and no tags, which a participant does not share. Whatever the share's state now: an
+     * interface that outlived its share is still in the subnet. An interface of a participant outside those subnets, or
+     * one the account holds in its own VPC, is that account's alone. Reads only.
+     */
+    private List<NetworkInterface> interfacesOfParticipants(String region) {
+        Set<String> shared = ownSubnetIdsOfNonDefaultVpcs(region);
+        if (shared.isEmpty()) {
+            return List.of();
+        }
+        String caller = callerAccountId();
+        Set<String> participants = new TreeSet<>();
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry
+                : entriesOnceInEveryAccount(networkInterfaces, defaultAccountId, k -> k.startsWith(region + "::"))) {
+            if (shared.contains(entry.value().getSubnetId())) {
+                participants.add(entry.accountId());
+            }
+        }
+        for (AccountAwareStorageBackend.AccountEntry<Instance> entry
+                : entriesOnceInEveryAccount(instances, defaultAccountId, k -> k.startsWith(region + "::"))) {
+            if (nullToEmpty(entry.value().getNetworkInterfaces()).stream()
+                    .anyMatch(eni -> shared.contains(eni.getSubnetId()))) {
+                participants.add(entry.accountId());
+            }
+        }
+        participants.remove(caller);
+        List<NetworkInterface> interfaces = new ArrayList<>();
+        for (String participant : participants) {
+            for (NetworkInterface ni : describeNetworkInterfaces(participant, region, List.of(), List.of(), 0, null,
+                    true, false).networkInterfaces()) {
+                if (participant.equals(ni.getOwnerId()) && shared.contains(ni.getSubnetId())) {
+                    NetworkInterface view = ni.copy();
+                    view.setTagSet(new ArrayList<>());
+                    interfaces.add(view);
+                }
+            }
+        }
+        return interfaces;
+    }
+
+    /**
      * As {@link #describeNetworkInterfaces(String, String, List, List, int, String)}; {@code readOnly} for a read that
      * must leave the store as it is, as IAM's reads of the interface a request names must ({@link #heldResources}): it
      * makes no default resources, and answers an interface whose instance has ended released without writing it.
+     * {@code withParticipants} adds the interfaces of {@link #interfacesOfParticipants}, for the Describe operation
+     * only.
      */
     private NetworkInterfaceListResult describeNetworkInterfaces(String accountId, String region,
                                                                  List<String> networkInterfaceIds,
                                                                  List<Map.Entry<String, List<String>>> filters,
                                                                  int maxResults, String nextToken,
-                                                                 boolean readOnly) {
+                                                                 boolean readOnly, boolean withParticipants) {
         requireSupportedFilters(filterNames(filters), DESCRIBE_NETWORK_INTERFACES_FILTER_NAMES);
         // Validate pagination parameters
         if (maxResults > 0 && !networkInterfaceIds.isEmpty()) {
@@ -30686,6 +30781,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             managedNi.getTagSet().addAll(tagsOf(safeAccount, region, managedEniId).orElse(List.of()));
             if (matchesFilters(managedNi, filters, region)) {
                 result.add(managedNi);
+            }
+        }
+
+        if (withParticipants) {
+            for (NetworkInterface participantNi : interfacesOfParticipants(region)) {
+                String participantEniId = participantNi.getNetworkInterfaceId();
+                if (foundIds.contains(participantEniId)
+                        || !networkInterfaceIds.isEmpty() && !networkInterfaceIds.contains(participantEniId)) {
+                    continue;
+                }
+                foundIds.add(participantEniId);
+                if (matchesFilters(participantNi, filters, region)) {
+                    result.add(participantNi);
+                }
             }
         }
 

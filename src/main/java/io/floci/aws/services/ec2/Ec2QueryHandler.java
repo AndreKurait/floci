@@ -4498,7 +4498,7 @@ public class Ec2QueryHandler {
         List<String> groupIds = getList(p, "GroupId");
         List<String> groupNames = getList(p, "GroupName");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<SecurityGroup> sgs = service.describeSecurityGroups(region, groupIds, groupNames, filters);
+        List<SecurityGroup> sgs = service.describeSecurityGroupsWithParticipants(region, groupIds, groupNames, filters);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeSecurityGroupsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -6693,7 +6693,8 @@ public class Ec2QueryHandler {
 
         String nextToken = p.getFirst("NextToken");
 
-        NetworkInterfaceListResult result = service.describeNetworkInterfaces(region, ids, filters, maxResults, nextToken);
+        NetworkInterfaceListResult result = service.describeNetworkInterfacesWithParticipants(region, ids, filters,
+                maxResults, nextToken);
         List<NetworkInterface> nis = result.networkInterfaces();
 
         XmlBuilder xml = new XmlBuilder()
