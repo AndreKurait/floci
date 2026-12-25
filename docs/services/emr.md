@@ -77,6 +77,10 @@ Floci emulates the Amazon EMR (Elastic MapReduce) management API. Clusters (job 
 | `PutBlockPublicAccessConfiguration` | Sets the account's block public access configuration for the Region |
 <!-- floci:actions:end -->
 
+`CreateSecurityConfiguration` without a `Name` or a `SecurityConfiguration` is a `ValidationException`. So is a
+`TerminateJobFlows`, `SetTerminationProtection`, `SetKeepJobFlowAliveWhenNoSteps`, `SetVisibleToAllUsers` or
+`SetUnhealthyNodeReplacement` naming a cluster there is none of; it changes no other cluster of the request.
+
 ## Cluster lifecycle
 
 In the default `immediate` runner mode nothing runs, but a cluster and its steps go through the states

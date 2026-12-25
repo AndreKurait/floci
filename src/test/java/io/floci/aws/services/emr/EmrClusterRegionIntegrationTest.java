@@ -51,9 +51,11 @@ class EmrClusterRegionIntegrationTest {
             .body("Clusters.Id", not(hasItem(clusterId)));
         emr(OTHER, "SetTerminationProtection",
                 "{\"JobFlowIds\":[\"" + clusterId + "\"],\"TerminationProtected\":true}")
-            .then().statusCode(200);
+            .then().statusCode(400)
+            .body("__type", equalTo("ValidationException"));
         emr(OTHER, "TerminateJobFlows", "{\"JobFlowIds\":[\"" + clusterId + "\"]}")
-            .then().statusCode(200);
+            .then().statusCode(400)
+            .body("__type", equalTo("ValidationException"));
         emr(HOME, "DescribeCluster", byId)
             .then().statusCode(200)
             .body("Cluster.Status.State", equalTo("WAITING"))

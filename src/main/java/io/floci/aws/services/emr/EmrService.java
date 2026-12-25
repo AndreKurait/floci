@@ -158,6 +158,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             "A job flow that is shutting down, terminated, or finished may not be modified.";
     // Copies a stored resource for a call to answer from; the Studios' service copies its own with it too.
     static final ObjectMapper SNAPSHOT_MAPPER = JacksonConfig.jsonMapper();
+    private static final String NOT_A_JOB_FLOW = "Specified job flow ID not valid.";
+
     private static final String RUNNER_DOCKER = "docker";
     // The service a step's driver belongs to, which names it and labels it.
     private static final String SERVICE = "emr";
@@ -893,12 +895,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     public void terminateJobFlows(List<String> ids) {
         // A request naming a protected cluster still terminates the others before it fails.
         run(() -> {
+            if (!ids.stream().allMatch(id -> findCluster(id).isPresent())) {
+                throw new AwsException("ValidationException", NOT_A_JOB_FLOW, 400);
+            }
             // AWS terminates the unprotected clusters in the request and then fails it with a
             // ValidationException if any were termination protected.
             boolean anyProtected = false;
             for (String id : ids) {
-                EmrCluster cluster = findCluster(id).orElse(null);
-                if (cluster == null || isShutDown(cluster)) {
+                EmrCluster cluster = requireCluster(id);
+                if (isShutDown(cluster)) {
                     continue;
                 }
                 if (cluster.isTerminationProtected()) {
@@ -917,22 +922,23 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     public void setTerminationProtection(List<String> ids, boolean value) {
-        run(() -> mutateClusters(ids, c -> c.setTerminationProtected(value)));
+        run(() -> mutateClusters(ids, NOT_A_JOB_FLOW, c -> c.setTerminationProtected(value)));
     }
 
     public void setVisibleToAllUsers(List<String> ids, boolean value) {
-        run(() -> mutateClusters(ids, c -> c.setVisibleToAllUsers(value)));
+        run(() -> mutateClusters(ids, "Job flow id '%s' is not valid.", c -> c.setVisibleToAllUsers(value)));
     }
 
     public void setKeepJobFlowAliveWhenNoSteps(List<String> ids, boolean value) {
-        run(() -> mutateClusters(ids, c -> {
+        run(() -> mutateClusters(ids, NOT_A_JOB_FLOW, c -> {
             c.setKeepJobFlowAliveWhenNoSteps(value);
             c.setAutoTerminate(!value);
         }));
     }
 
     public void setUnhealthyNodeReplacement(List<String> ids, boolean value) {
-        run(() -> mutateClusters(ids, c -> c.setUnhealthyNodeReplacement(value)));
+        run(() -> mutateClusters(ids, "Cluster id '%s' is not valid.",
+                c -> c.setUnhealthyNodeReplacement(value)));
     }
 
     public int modifyCluster(String id, Integer stepConcurrencyLevel) {
@@ -3629,11 +3635,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
-     * The Set* setters: an unknown id is passed over, and one cluster shutting down or ended refuses the
-     * request before any of the clusters it names is changed.
+     * The Set* setters: an ID that names no cluster refuses the request with the text {@code unknown}, and so does
+     * one cluster shutting down or ended, before any of the clusters it names is changed.
      */
-    private void mutateClusters(List<String> ids, Consumer<EmrCluster> mutation) {
-        List<EmrCluster> clusters = ids.stream().map(this::findCluster).flatMap(Optional::stream).toList();
+    private void mutateClusters(List<String> ids, String unknown, Consumer<EmrCluster> mutation) {
+        List<EmrCluster> clusters = ids.stream().map(id -> findCluster(id).orElseThrow(
+                () -> new AwsException("ValidationException", unknown.formatted(id), 400))).toList();
         clusters.forEach(c -> rejectShutDownCluster(c, EmrService::jobFlowShutDownValidation));
         for (EmrCluster c : clusters) {
             mutation.accept(c);

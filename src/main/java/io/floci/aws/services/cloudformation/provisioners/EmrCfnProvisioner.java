@@ -1057,9 +1057,8 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Deletes the security configuration, unless the Region lists none of that name, it being gone, or terminates the
-     * cluster, which TerminateJobFlows leaves be when it has terminated or is gone, and refuses when it is termination
-     * protected.
+     * Deletes the security configuration or terminates the cluster, unless it is gone. TerminateJobFlows leaves a
+     * cluster be that has terminated, and refuses one that is termination protected.
      */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
@@ -1070,7 +1069,11 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
                     emrService.deleteSecurityConfiguration(physicalId, region);
                 }
             }
-            case CLUSTER -> emrService.terminateJobFlows(List.of(physicalId));
+            case CLUSTER -> {
+                if (emrService.findDescribedCluster(physicalId).isPresent()) {
+                    emrService.terminateJobFlows(List.of(physicalId));
+                }
+            }
             // The schema's delete handler calls nothing: a step stays in its cluster's history.
             case STEP -> LOG.debugv("EMR step {0} stays in its cluster''s history", physicalId);
             case INSTANCE_GROUP, INSTANCE_FLEET -> {

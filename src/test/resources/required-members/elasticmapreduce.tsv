@@ -1,0 +1,7 @@
+1.1 ElasticMapReduce.CreateSecurityConfiguration	{"Name":"n","SecurityConfiguration":"{}"}	Name	ValidationException	1 validation error detected: Value null at 'name' failed to satisfy constraint: Member must not be null
+1.1 ElasticMapReduce.CreateSecurityConfiguration	{"Name":"n","SecurityConfiguration":"{}"}	SecurityConfiguration	ValidationException	1 validation error detected: Value null at 'securityConfiguration' failed to satisfy constraint: Member must not be null
+1.1 ElasticMapReduce.SetTerminationProtection	{"TerminationProtected":true}	JobFlowIds[]	ValidationException	Specified job flow ID not valid.
+1.1 ElasticMapReduce.SetKeepJobFlowAliveWhenNoSteps	{"KeepJobFlowAliveWhenNoSteps":true}	JobFlowIds[]	ValidationException	Specified job flow ID not valid.
+1.1 ElasticMapReduce.SetVisibleToAllUsers	{"VisibleToAllUsers":true}	JobFlowIds[]	ValidationException	Job flow id '' is not valid.
+1.1 ElasticMapReduce.SetUnhealthyNodeReplacement	{"UnhealthyNodeReplacement":true}	JobFlowIds[]	ValidationException	Cluster id '' is not valid.
+1.1 ElasticMapReduce.TerminateJobFlows	{}	JobFlowIds[]	ValidationException	Specified job flow ID not valid.

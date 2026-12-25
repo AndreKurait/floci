@@ -1392,6 +1392,7 @@ public class EmrHandler {
     // ──────────────────────────── Security configurations ────────────────────────────
 
     private Response handleCreateSecurityConfiguration(JsonNode request, String region) {
+        requireMembers(request, "Name", "SecurityConfiguration");
         SecurityConfiguration sc = service.createSecurityConfiguration(
                 text(request, "Name"), text(request, "SecurityConfiguration"), region);
         ObjectNode response = objectMapper.createObjectNode();

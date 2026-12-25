@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.json;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -393,9 +394,20 @@ class EmrCfnProvisionerTest {
 
     @Test
     void theClusterDeleteTerminatesIt() {
+        when(emr.findDescribedCluster(CLUSTER_ID)).thenReturn(Optional.of(emrCluster(CLUSTER_ID, "WAITING")));
+
         provisioner.delete("AWS::EMR::Cluster", CLUSTER_ID, "us-east-1");
 
         verify(emr).terminateJobFlows(List.of(CLUSTER_ID));
+    }
+
+    @Test
+    void theDeleteOfAClusterThatIsGoneTerminatesNothing() {
+        when(emr.findDescribedCluster(CLUSTER_ID)).thenReturn(Optional.empty());
+
+        provisioner.delete("AWS::EMR::Cluster", CLUSTER_ID, "us-east-1");
+
+        verify(emr, never()).terminateJobFlows(any());
     }
 
     private static StackResource typed(String type, String physicalId) {
