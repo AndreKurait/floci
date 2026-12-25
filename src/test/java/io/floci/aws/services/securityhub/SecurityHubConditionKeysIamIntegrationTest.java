@@ -7,12 +7,14 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -21,7 +23,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 
-/** Security Hub's condition keys hold what a request says of the findings it imports. */
+/** Security Hub's condition keys hold what a request says of the findings it imports or updates. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class SecurityHubConditionKeysIamIntegrationTest {
@@ -61,6 +63,42 @@ class SecurityHubConditionKeysIamIntegrationTest {
         refused(findings(ACCOUNT, "555566668148"));
     }
 
+    /** The user guide's policy: "BatchUpdateFindings can't be used to set Workflow.Status to SUPPRESSED". */
+    @Test
+    void aFindingIsUpdatedWithTheFieldsAndValuesAllowedAlone() {
+        as(ACCOUNT).body(findings(ACCOUNT)).post("/findings/import").then().body("SuccessCount", equalTo(1));
+        String any = "{\"Effect\": \"Allow\", \"Action\": \"securityhub:BatchUpdateFindings\", \"Resource\": \"*\"}";
+        policy(any, deny("""
+                {"StringEquals": {"securityhub:ASFFSyntaxPath/Workflow.Status": "SUPPRESSED"}}"""));
+        update("{\"Status\": \"NOTIFIED\"}").statusCode(200).body("ProcessedFindings.size()", equalTo(1));
+        update("{\"Status\": \"SUPPRESSED\"}").statusCode(403)
+                .body(containsString("securityhub:BatchUpdateFindings"));
+
+        // "To prevent a user from making any update to a specific field"
+        policy(any, deny("""
+                {"Null": {"securityhub:ASFFSyntaxPath/Workflow.Status": "false"}}"""));
+        update("{\"Status\": \"NOTIFIED\"}").statusCode(403);
+        update("null").statusCode(200);
+        // An empty one has no key, and takes nothing away.
+        update("{}").statusCode(200);
+        as(ACCOUNT).body("{\"Filters\": {\"Id\": [{\"Comparison\": \"PREFIX\", \"Value\": \"finding-" + run + "\"}]}}")
+                .post("/findings").then().body("Findings.Workflow.Status", equalTo(List.of("NOTIFIED")));
+    }
+
+    private ValidatableResponse update(String workflow) {
+        return as(caller).body("""
+                {"FindingIdentifiers": [{"Id": "finding-%s-%s",
+                  "ProductArn": "arn:aws:securityhub:%s:%s:product/%s/default"}],
+                 "Confidence": 50, "Workflow": %s}""".formatted(run, ACCOUNT, REGION, ACCOUNT, ACCOUNT, workflow))
+                .patch("/findings/batchupdate").then();
+    }
+
+    private static String deny(String condition) {
+        return """
+                {"Effect": "Deny", "Action": "securityhub:BatchUpdateFindings", "Resource": "*", "Condition": %s}"""
+                .formatted(condition);
+    }
+
     private void refused(String body) {
         as(caller).body(body).post("/findings/import").then().statusCode(403)
                 .body(containsString("securityhub:BatchImportFindings"));
@@ -78,10 +116,13 @@ class SecurityHubConditionKeysIamIntegrationTest {
     }
 
     private void allow(String action, String condition) {
+        policy("""
+                {"Effect": "Allow", "Action": "%s", "Resource": "*", "Condition": %s}""".formatted(action, condition));
+    }
+
+    private void policy(String... statements) {
         EnforcementFixtures.putUserPolicy(endpoint.getPort(), EnforcementFixtures.auth(ACCOUNT, "iam"), user, "keys",
-                EnforcementFixtures.policyOf("""
-                        {"Effect": "Allow", "Action": "%s", "Resource": "*", "Condition": %s}"""
-                        .formatted(action, condition)));
+                EnforcementFixtures.policyOf(String.join(",", statements)));
     }
 
     private static RequestSpecification as(String caller) {

@@ -265,6 +265,27 @@ public class SecurityHubController {
         return Response.ok(response).build();
     }
 
+    @PATCH
+    @Path("/findings/batchupdate")
+    public Response batchUpdateFindings(@Context HttpHeaders headers, String body) {
+        SecurityHubFindingsService.UpdateResult updated = findingsService.batchUpdateFindings(
+                region(headers), readTree(body));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode processed = response.putArray("ProcessedFindings");
+        updated.processed().forEach(finding -> processed.add(identifier(finding)));
+        ArrayNode unprocessed = response.putArray("UnprocessedFindings");
+        for (SecurityHubFindingsService.UpdateFailure failure : updated.failures()) {
+            unprocessed.addObject().put("ErrorCode", failure.errorCode()).put("ErrorMessage", failure.errorMessage())
+                    .set("FindingIdentifier", identifier(failure.identifier()));
+        }
+        return Response.ok(response).build();
+    }
+
+    private ObjectNode identifier(JsonNode finding) {
+        return objectMapper.createObjectNode().set("Id", finding.get("Id"))
+                .set("ProductArn", finding.get("ProductArn"));
+    }
+
     @POST
     @Path("/findings")
     public Response getFindings(@Context HttpHeaders headers, String body) {

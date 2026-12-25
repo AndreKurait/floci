@@ -5,6 +5,7 @@
   },
   "operations": {
     "BatchImportFindings": "BatchImportFindingsRequest",
+    "BatchUpdateFindings": "BatchUpdateFindingsRequest",
     "GetFindings": "GetFindingsRequest"
   },
   "shapes": {
@@ -157,6 +158,21 @@
         "ResourceProvider": "StringFilterList"
       }
     },
+    "AwsSecurityFindingIdentifier": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "ProductArn"
+      ],
+      "members": {
+        "Id": "NonEmptyString",
+        "ProductArn": "NonEmptyString"
+      }
+    },
+    "AwsSecurityFindingIdentifierList": {
+      "type": "list",
+      "member": "AwsSecurityFindingIdentifier"
+    },
     "BatchImportFindingsRequest": {
       "type": "structure",
       "required": [
@@ -171,6 +187,24 @@
       "min": 1,
       "max": 100,
       "member": "AwsSecurityFinding"
+    },
+    "BatchUpdateFindingsRequest": {
+      "type": "structure",
+      "required": [
+        "FindingIdentifiers"
+      ],
+      "members": {
+        "FindingIdentifiers": "AwsSecurityFindingIdentifierList",
+        "Note": "NoteUpdate",
+        "Severity": "SeverityUpdate",
+        "VerificationState": "VerificationState",
+        "Confidence": "RatioScale",
+        "Criticality": "RatioScale",
+        "Types": "TypeList",
+        "UserDefinedFields": "FieldMap",
+        "Workflow": "WorkflowUpdate",
+        "RelatedFindings": "RelatedFindingList"
+      }
     },
     "Boolean": {
       "type": "boolean"
@@ -322,6 +356,17 @@
       "type": "string",
       "pattern": ".*\\S.*"
     },
+    "NoteUpdate": {
+      "type": "structure",
+      "required": [
+        "Text",
+        "UpdatedBy"
+      ],
+      "members": {
+        "Text": "NonEmptyString",
+        "UpdatedBy": "NonEmptyString"
+      }
+    },
     "NumberFilter": {
       "type": "structure",
       "members": {
@@ -394,6 +439,14 @@
         "CRITICAL"
       ]
     },
+    "SeverityUpdate": {
+      "type": "structure",
+      "members": {
+        "Normalized": "RatioScale",
+        "Product": "Double",
+        "Label": "SeverityLabel"
+      }
+    },
     "SortCriteria": {
       "type": "list",
       "member": "SortCriterion"
@@ -447,6 +500,21 @@
         "FALSE_POSITIVE",
         "BENIGN_POSITIVE"
       ]
+    },
+    "WorkflowStatus": {
+      "type": "string",
+      "enum": [
+        "NEW",
+        "NOTIFIED",
+        "RESOLVED",
+        "SUPPRESSED"
+      ]
+    },
+    "WorkflowUpdate": {
+      "type": "structure",
+      "members": {
+        "Status": "WorkflowStatus"
+      }
     }
   }
 }
