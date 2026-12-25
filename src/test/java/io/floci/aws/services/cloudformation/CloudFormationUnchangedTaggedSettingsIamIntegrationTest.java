@@ -707,7 +707,15 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 "${Runtime.AgentRuntimeId}/runtime-endpoints/kept")
                         .tags("bedrock-agentcore:TagResource")
                         .change(rest("bedrock-agentcore", "PUT", "/runtimes/{ref}/", "{'description':'outside'}"))
-                        .read(rest("bedrock-agentcore", "GET", "/runtimes/{ref}/", null), "outside"));
+                        .read(rest("bedrock-agentcore", "GET", "/runtimes/{ref}/", null), "outside"),
+                kept("AWS::GuardDuty::MalwareProtectionPlan", """
+                        'Role':'{role}','ProtectedResource':{'S3Bucket':{'BucketName':'{name}'}},
+                        'Actions':{'Tagging':{'Status':'ENABLED'}}""" + LIST)
+                        .before(rest("s3", "PUT", "/{name}", null))
+                        .tags("guardduty:TagResource")
+                        .change(rest("guardduty", "PATCH", "/malware-protection-plan/{ref}",
+                                "{'actions':{'tagging':{'status':'DISABLED'}}}"))
+                        .read(rest("guardduty", "GET", "/malware-protection-plan/{ref}", null), "DISABLED"));
     }
 
     private static Kept kept(String type, String properties) {
