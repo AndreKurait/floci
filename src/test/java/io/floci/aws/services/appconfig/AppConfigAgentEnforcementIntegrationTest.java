@@ -215,6 +215,44 @@ class AppConfigAgentEnforcementIntegrationTest {
                   "Condition":{"DateLessThan":{"aws:TokenIssueTime":"%s"}}},""".formatted(time));
     }
 
+    @Test
+    void theFunctionsRoleMayAssumeByAManagedPolicyOfItsOwnAccount() {
+        String function = accountOf(1);
+        String reader = readerTrusting(function, "", readsSettings());
+        String role = roleOf(function, readsSettings());
+        iam(function, "AttachRolePolicy", "RoleName", role, "PolicyArn",
+                managedPolicy(function, policy(reader, "sts:AssumeRole")));
+
+        assertReads(sessionOf(function, role, Map.of("AWS_APPCONFIG_EXTENSION_ROLE_ARN", reader)), "settings",
+                "{\"limit\":7}");
+    }
+
+    @Test
+    void aManagedBoundaryOfTheFunctionsRoleThatLeavesOutTheAssumptionIsRefused() {
+        String function = accountOf(1);
+        String reader = readerTrusting(function, "", readsSettings());
+        String role = roleOf(function, policy(reader, "sts:AssumeRole"));
+        iam(function, "PutRolePermissionsBoundary", "RoleName", role, "PermissionsBoundary",
+                managedPolicy(function, readsSettings()));
+
+        assertRefused(sessionOf(function, role, Map.of("AWS_APPCONFIG_EXTENSION_ROLE_ARN", reader)), "settings");
+    }
+
+    private void iam(String owner, String action, String... parameters) {
+        EnforcementFixtures.query(baseUri.getPort(), EnforcementFixtures.auth(owner, "iam"), action, parameters)
+                .statusCode(200);
+    }
+
+    private String managedPolicy(String owner, String document) {
+        String authorization = EnforcementFixtures.auth(owner, "iam");
+        String name = "agent-" + UUID.randomUUID().toString().substring(0, 8);
+        String arn = EnforcementFixtures.query(baseUri.getPort(), authorization, "CreatePolicy", "PolicyName", name,
+                "PolicyDocument", document).statusCode(200).extract()
+                .path("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
+        cleanup.register(() -> EnforcementFixtures.removePolicy(baseUri.getPort(), authorization, arn));
+        return arn;
+    }
+
     /** An account of this test other than the one that holds the configurations. */
     private String accountOf(int number) {
         return Long.toString(Long.parseLong(account) - 10_000_000_000L * number);
@@ -238,11 +276,20 @@ class AppConfigAgentEnforcementIntegrationTest {
 
     /** A function of {@code functionAccount} whose execution role holds {@code policy}, set up by {@code variables}. */
     private AppConfigAgent.Scope functionIn(String functionAccount, String policy, Map<String, String> variables) {
-        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), functionAccount, "/",
-                "agent-" + UUID.randomUUID().toString().substring(0, 8), policy);
-        return new AppConfigAgent.Scope(functionAccount, REGION,
-                "arn:aws:lambda:" + REGION + ":" + functionAccount + ":function:reader",
-                EnforcementFixtures.assumeRole(baseUri.getPort(), functionAccount, role).accessKeyId(), variables);
+        return sessionOf(functionAccount, roleOf(functionAccount, policy), variables);
+    }
+
+    /** The name of a new execution role of {@code owner} that holds {@code policy} inline. */
+    private String roleOf(String owner, String policy) {
+        String name = "agent-" + UUID.randomUUID().toString().substring(0, 8);
+        EnforcementFixtures.createRole(cleanup, baseUri.getPort(), owner, "/", name, policy);
+        return name;
+    }
+
+    private AppConfigAgent.Scope sessionOf(String owner, String roleName, Map<String, String> variables) {
+        return new AppConfigAgent.Scope(owner, REGION, "arn:aws:lambda:" + REGION + ":" + owner + ":function:reader",
+                EnforcementFixtures.assumeRole(baseUri.getPort(), owner, "arn:aws:iam::" + owner + ":role/" + roleName)
+                        .accessKeyId(), variables);
     }
 
     @Test

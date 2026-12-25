@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -86,8 +87,10 @@ public class RoleAssumptionAuthorizer {
             return Optional.of(RoleResourceAccessAuthorizer.denied(callerArn, action, roleArn, null));
         }
         String targetRoleArn = target.get().getArn();
-        CallerContext caller = iamService.resolvePrincipalContext(callerArn);
         AwsArnUtils.Arn callerId = AwsArnUtils.parse(callerArn);
+        // A customer managed policy or boundary is found in its own account alone, and the service may work in another.
+        CallerContext caller = RequestScopes.callInAccount(callerId.accountId(), region,
+                () -> iamService.resolvePrincipalContext(callerArn));
         String roleAccount = AwsArnUtils.parse(targetRoleArn).accountId();
         List<List<String>> scpLevels = access.scpLevels(callerId.accountId());
         Map<String, List<String>> context = new LinkedHashMap<>(IamConditionContextResolver.withResourceTags(
