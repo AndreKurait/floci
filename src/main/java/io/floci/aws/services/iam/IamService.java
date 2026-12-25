@@ -7318,7 +7318,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /** Whether a request carries the token that was issued. A key that has none takes no addition either. */
-    boolean isSessionToken(String issued, String carried) {
+    public boolean isSessionToken(String issued, String carried) {
         return issued != null && carried != null && MessageDigest.isEqual(issued.getBytes(StandardCharsets.UTF_8),
                 (issued.isEmpty() ? carried : withoutAddition(carried)).getBytes(StandardCharsets.UTF_8));
     }

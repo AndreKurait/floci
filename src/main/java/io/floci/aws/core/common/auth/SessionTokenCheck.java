@@ -2,9 +2,6 @@ package io.floci.aws.core.common.auth;
 
 import io.floci.aws.services.iam.IamService;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-
 /**
  * Whether the session token on a SigV4 request fits the access key that signed it. A temporary key
  * needs the token it was issued with, and a long-term key must come without one, as on AWS. The
@@ -31,10 +28,6 @@ public enum SessionTokenCheck {
         }
         String issued = iamService.findSessionToken(accessKeyId).orElse(null);
         // A session stored before Floci recorded tokens has none to compare.
-        if (issued == null || MessageDigest.isEqual(issued.getBytes(StandardCharsets.UTF_8),
-                sessionToken.getBytes(StandardCharsets.UTF_8))) {
-            return VALID;
-        }
-        return INVALID;
+        return issued == null || iamService.isSessionToken(issued, sessionToken) ? VALID : INVALID;
     }
 }

@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testutil.ExecuteApiRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -11,6 +12,7 @@ import software.amazon.awssdk.auth.credentials.AwsCredentials;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sts.StsClient;
@@ -18,6 +20,7 @@ import software.amazon.awssdk.services.sts.model.Credentials;
 import software.amazon.awssdk.services.sts.model.StsException;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -100,6 +103,37 @@ class SessionTokenDelimitersIntegrationTest {
                 }
             } finally {
                 iam.deleteRole(request -> request.roleName(name));
+            }
+        }
+    }
+
+    @Test
+    void anApiMethodThatTakesOnlySignedRequestsComparesTheSamePart() throws Exception {
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "token-delimiters-", "all", ALL);
+             StsClient client = sts(AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()));
+             ApiGatewayClient gateway = ApiGatewayClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1).credentialsProvider(
+                     StaticCredentialsProvider.create(AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))).build()) {
+            String api = gateway.createRestApi(request -> request.name("token-delimiters")).id();
+            try {
+                String root = gateway.getResources(request -> request.restApiId(api)).items().getFirst().id();
+                gateway.putMethod(request -> request.restApiId(api).resourceId(root).httpMethod("GET").authorizationType("AWS_IAM"));
+                gateway.putMethodResponse(request -> request.restApiId(api).resourceId(root).httpMethod("GET").statusCode("200"));
+                gateway.putIntegration(request -> request.restApiId(api).resourceId(root).httpMethod("GET").type("MOCK")
+                        .requestTemplates(Map.of("application/json", "{\"statusCode\": 200}")));
+                gateway.putIntegrationResponse(request -> request.restApiId(api).resourceId(root).httpMethod("GET").statusCode("200"));
+                gateway.createDeployment(request -> request.restApiId(api).stageName("test"));
+                Credentials session = client.getSessionToken().credentials();
+                String path = "/restapis/" + api + "/test/_user_request_/";
+                for (Map.Entry<String, Integer> token : Map.of(session.sessionToken(), 200,
+                        session.sessionToken() + ":extra", 200, session.sessionToken() + "x:extra", 403).entrySet()) {
+                    given().headers(ExecuteApiRequestSigner.signedHeaders("GET", path, Map.of(),
+                                    endpoint.getHost() + ":" + endpoint.getPort(), new byte[0], session.accessKeyId(),
+                                    session.secretAccessKey(), "us-east-1", Instant.now()))
+                            .header("X-Amz-Security-Token", token.getKey())
+                            .get(path).then().statusCode(token.getValue());
+                }
+            } finally {
+                gateway.deleteRestApi(request -> request.restApiId(api));
             }
         }
     }

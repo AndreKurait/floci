@@ -23,6 +23,7 @@ class SessionTokenCheckTest {
     void aTemporaryKeyNeedsTheTokenIssuedWithIt() {
         IamService iam = mock(IamService.class);
         when(iam.findSessionToken("ASIAEXAMPLE")).thenReturn(Optional.of("issued"));
+        when(iam.isSessionToken("issued", "issued")).thenReturn(true);
         assertEquals(SessionTokenCheck.MISSING, SessionTokenCheck.of(iam, "ASIAEXAMPLE", null));
         assertEquals(SessionTokenCheck.MISSING, SessionTokenCheck.of(iam, "ASIAEXAMPLE", ""));
         assertEquals(SessionTokenCheck.VALID, SessionTokenCheck.of(iam, "ASIAEXAMPLE", "issued"));
