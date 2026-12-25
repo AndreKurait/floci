@@ -760,6 +760,20 @@ class ApplicationAutoScalingServiceTest {
     }
 
     @Test
+    void theAlarmsOfAClusterAndAServiceWithLongNamesFitCloudWatch() {
+        String resource = "service/" + "c".repeat(120) + "/" + "s".repeat(120);
+        service.registerScalableTarget(NAMESPACE, resource, DIMENSION, 1, 10, null, null, null, REGION);
+        ScalingPolicy policy = service.putScalingPolicy("cpu", "TargetTrackingScaling",
+                NAMESPACE, resource, DIMENSION,
+                targetTracking(65.0, "ECSServiceAverageCPUUtilization", null), null, REGION);
+
+        String start = "TargetTracking-service/" + "c".repeat(120) + "/s+";
+        assertTrue(policy.getAlarms().get(0).getAlarmName().matches(start + "-AlarmHigh-[0-9a-f-]{36}"));
+        assertTrue(policy.getAlarms().get(1).getAlarmName().matches(start + "-AlarmLow-[0-9a-f-]{36}"));
+        policy.getAlarms().forEach(alarm -> assertEquals(255, alarm.getAlarmName().length()));
+    }
+
+    @Test
     void customizedMetricAlarmsWatchTheMetricIdentityTheCallerGave() {
         register();
         TargetTrackingConfiguration config = new TargetTrackingConfiguration();

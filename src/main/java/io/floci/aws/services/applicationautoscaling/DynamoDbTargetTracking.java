@@ -19,7 +19,6 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.UUID;
 
 /**
  * Native DynamoDB target tracking, called only while the owning scalable-target lock is held.
@@ -143,13 +142,7 @@ final class DynamoDbTargetTracking {
         List<Alarm> result = new ArrayList<>();
         try {
             for (int kind : alarmKinds(policy)) {
-                String resource = policy.getResourceId();
-                String prefix = "TargetTracking-";
-                String identifier = UUID.randomUUID().toString();
-                int longestSuffix = SUFFIXES.stream().mapToInt(String::length).max().orElseThrow();
-                int resourceLimit = 255 - prefix.length() - longestSuffix - identifier.length() - 2;
-                String name = prefix + resource.substring(0, Math.min(resourceLimit, resource.length()))
-                        + "-" + SUFFIXES.get(kind) + "-" + identifier;
+                String name = ApplicationAutoScalingService.alarmName(policy, SUFFIXES.get(kind));
                 MetricAlarm alarm = configuration(policy, kind, current.capacity(), name);
                 // Track a new name before a persistence call whose failure may follow its write.
                 Alarm identity = new Alarm(name, null);
