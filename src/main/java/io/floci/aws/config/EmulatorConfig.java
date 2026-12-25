@@ -5736,6 +5736,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int guestVmStopSeconds();
 
         /**
+         * Whether {@code POST /_floci/ec2/instances/ID/age} moves an instance's launch time back, for tests of programs
+         * that wait until an instance is old enough. AWS has no such call.
+         */
+        @WithDefault("false")
+        boolean instanceAgeForTests();
+
+        /**
          * When true, TCP ports opened by an instance's security-group ingress rules are
          * published on the host via a socat sidecar container, both at launch and on later
          * authorize-security-group-ingress. With security-group enforcement on, only ports a rule
