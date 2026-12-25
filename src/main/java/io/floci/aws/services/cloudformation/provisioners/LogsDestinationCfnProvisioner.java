@@ -68,7 +68,7 @@ public class LogsDestinationCfnProvisioner implements CfnResourceProvisioner {
         wanted.setAccessPolicy(ctx.resolveOptional(props, "DestinationPolicy"));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (update) {
-            update(r, wanted, tags, ctx);
+            update(r, props, wanted, tags, ctx);
         } else {
             create(r, wanted, tags, ctx);
         }
@@ -91,12 +91,17 @@ public class LogsDestinationCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** An update that drops the policy leaves it: Logs has no request that takes one away. */
-    private void update(StackResource r, LogDestination wanted, Map<String, String> tags, ProvisionContext ctx) {
+    private void update(StackResource r, JsonNode props, LogDestination wanted, Map<String, String> tags,
+                        ProvisionContext ctx) {
         String region = ctx.region();
         String arn = arn(ctx, wanted.getDestinationName());
         LogDestination held = destinations.resolveDestination(arn, region);
-        if (wanted.getAccessPolicy() == null) {
+        if (wanted.getAccessPolicy() == null || ctx.leaves(TYPE, props, "DestinationPolicy")) {
             wanted.setAccessPolicy(held.getAccessPolicy());
+        }
+        if (ctx.leaves(TYPE, props, "RoleArn", "TargetArn")) {
+            wanted.setRoleArn(held.getRoleArn());
+            wanted.setTargetArn(held.getTargetArn());
         }
         requirePolicy(wanted.getDestinationName(), held.getAccessPolicy(), wanted.getAccessPolicy(), region);
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
@@ -108,7 +113,9 @@ public class LogsDestinationCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
             settle(arn, wanted, region);
-            retag(arn, region, owned, tags);
+            if (!ctx.leavesTags(r)) {
+                retag(arn, region, owned, tags);
+            }
         });
     }
 

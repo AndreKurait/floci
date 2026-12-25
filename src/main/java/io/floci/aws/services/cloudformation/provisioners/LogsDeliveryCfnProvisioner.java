@@ -253,8 +253,12 @@ public class LogsDeliveryCfnProvisioner implements CfnResourceProvisioner {
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
-            write.run();
-            retag(arn, region, owned, tags);
+            if (!ctx.changesTagsAlone(r)) {
+                write.run();
+            }
+            if (!ctx.leavesTags(r)) {
+                retag(arn, region, owned, tags);
+            }
         });
     }
 

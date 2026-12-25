@@ -86,6 +86,33 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
     static Stream<Kept> watchers() {
         return Stream.of(
+                kept("AWS::Logs::Destination", """
+                        'DestinationName':'{name}','RoleArn':'{role}',
+                        'TargetArn':'arn:aws:kinesis:us-east-1:{account}:stream/first','DestinationPolicy':
+                        '{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[]}'""" + LIST)
+                        .before(stream("first"), stream("second"))
+                        .tags("logs:TagResource")
+                        .change(json("logs", "Logs_20140328.PutDestinationPolicy", """
+                                {'destinationName':'{name}','accessPolicy':'{\\"Version\\":\\"2012-10-17\\",
+                                \\"Statement\\":[{\\"Sid\\":\\"outside\\",\\"Effect\\":\\"Allow\\",\\"Principal\\":
+                                {\\"AWS\\":\\"111122223333\\"},\\"Action\\":\\"logs:PutSubscriptionFilter\\",
+                                \\"Resource\\":\\"*\\"}]}'}""".replace("\n", "")))
+                        .read(json("logs", "Logs_20140328.DescribeDestinations", "{}"), "outside")
+                        .then("stream/first", "stream/second", "logs:PutDestination"),
+                kept("AWS::Logs::Delivery", """
+                        'DeliverySourceName':{'Ref':'Source'},'FieldDelimiter':',',
+                        'DeliveryDestinationArn':{'Fn::GetAtt':['Destination','Arn']}""" + LIST)
+                        .with("""
+                                'Source':{'Type':'AWS::Logs::DeliverySource','Properties':{'Name':'{name}',
+                                'ResourceArn':'arn:aws:events:us-east-1:{account}:event-bus/orders',
+                                'LogType':'ERROR_LOGS'}},
+                                'Destination':{'Type':'AWS::Logs::DeliveryDestination','Properties':{'Name':'{name}',
+                                'OutputFormat':'plain','DestinationResourceArn':
+                                'arn:aws:logs:us-east-1:{account}:log-group:/orders'}}""", "${Resource}")
+                        .tags("logs:TagResource")
+                        .change(json("logs", "Logs_20140328.UpdateDeliveryConfiguration",
+                                "{'id':'{ref}','fieldDelimiter':';'}"))
+                        .read(json("logs", "Logs_20140328.GetDelivery", "{'id':'{ref}'}"), "\"fieldDelimiter\":\";\""),
                 kept("AWS::RDS::EventSubscription", """
                         'SubscriptionName':'{name}','Enabled':true,
                         'SnsTopicArn':'arn:aws:sns:us-east-1:{account}:{name}'""" + LIST)
@@ -177,6 +204,10 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
             form.append('&').append(parameters[i]).append('=').append(parameters[i + 1]);
         }
         return new Call(service, "FORM", "/", null, form.toString());
+    }
+
+    private static Call stream(String name) {
+        return json("kinesis", "Kinesis_20131202.CreateStream", "{'StreamName':'" + name + "','ShardCount':1}");
     }
 
     /** The answer to {@code call} by the account itself. */
