@@ -265,11 +265,18 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             provisioned = cloudFrontService.createConnectionGroup(name, anycastIpListId,
                     enabled, ipv6Enabled, viewerFallbackDistributionId, tags);
         } else {
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            JsonNode written = ctx.written(CONNECTION_GROUP, props);
+            boolean leavesFallback = ctx.leaves(CONNECTION_GROUP, props, "ViewerFallback");
+            anycastIpListId = ctx.resolveOptional(written, "AnycastIpListId");
+            enabled = ctx.resolveOptionalBoolean(written, "Enabled");
+            ipv6Enabled = ctx.resolveOptionalBoolean(written, "Ipv6Enabled");
             provisioned = cloudFrontService.updateConnectionGroup(prior.getId(), prior.getEtag(),
                     anycastIpListId != null ? anycastIpListId : prior.getAnycastIpListId(),
                     enabled != null ? enabled : prior.getEnabled(),
                     ipv6Enabled != null ? ipv6Enabled : prior.getIpv6Enabled(),
-                    viewerFallbackDistributionId, clearViewerFallback, tags);
+                    leavesFallback ? null : viewerFallbackDistributionId,
+                    leavesFallback ? null : clearViewerFallback, ctx.leavesTags(r) ? null : tags);
         }
         r.setPhysicalId(provisioned.getId());
         r.getAttributes().put("Id", provisioned.getId());
@@ -321,7 +328,8 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * behind the certificate the tenant holds, so an unrelated change does not request another one.
      * {@code DomainMappings} and {@code OnDomainTakeover} are accepted and ignored: Floci serves every
      * domain the same way. The prior tenant is read with its managed certificate's current status, so the
-     * {@code ETag} the update sends is the one the service holds.
+     * {@code ETag} the update sends is the one the service holds. A property the update leaves is not sent, so
+     * what was changed outside the stack stays.
      */
     private void provisionDistributionTenant(StackResource r, JsonNode props, ProvisionContext ctx) {
         String distributionId = requireText(DISTRIBUTION_TENANT, "DistributionId", props, ctx);
@@ -342,15 +350,25 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             provisioned = cloudFrontService.createDistributionTenant(distributionId, name, domains, tags,
                     customizations, parameters, connectionGroupId, enabled, managedCertificate);
         } else {
-            String groupId = connectionGroupId == null || connectionGroupId.isBlank()
+            String groupId = ctx.leaves(DISTRIBUTION_TENANT, props, "ConnectionGroupId") ? null
+                    : connectionGroupId == null || connectionGroupId.isBlank()
                     ? cloudFrontService.ensureDefaultConnectionGroup().getId() : connectionGroupId;
-            provisioned = cloudFrontService.updateDistributionTenant(prior.getId(), prior.getEtag(),
-                    distributionId, domains, customizations == null ? new TenantCustomizations() : customizations,
-                    parameters == null ? Map.of() : parameters, groupId,
-                    enabled == null ? Boolean.TRUE : enabled,
-                    Objects.equals(managedCertificate, prior.getManagedCertificateRequest()) ? null
+            Boolean enables = ctx.leaves(DISTRIBUTION_TENANT, props, "Enabled") ? null
+                    : Boolean.valueOf(enabled == null || enabled);
+            provisioned = ctx.changesTagsAlone(r) ? prior
+                    : cloudFrontService.updateDistributionTenant(prior.getId(), prior.getEtag(),
+                    ctx.leaves(DISTRIBUTION_TENANT, props, "DistributionId") ? null : distributionId,
+                    ctx.leaves(DISTRIBUTION_TENANT, props, "Domains") ? null : domains,
+                    ctx.leaves(DISTRIBUTION_TENANT, props, "Customizations") ? null
+                            : customizations == null ? new TenantCustomizations() : customizations,
+                    ctx.leaves(DISTRIBUTION_TENANT, props, "Parameters") ? null
+                            : parameters == null ? Map.of() : parameters, groupId, enables,
+                    ctx.leaves(DISTRIBUTION_TENANT, props, "ManagedCertificateRequest")
+                            || Objects.equals(managedCertificate, prior.getManagedCertificateRequest()) ? null
                             : managedCertificate);
-            reconcileTags(provisioned.getArn(), tags);
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(provisioned.getArn(), tags);
+            }
         }
         r.setPhysicalId(provisioned.getId());
         r.getAttributes().put("Id", provisioned.getId());
@@ -567,18 +585,23 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         if (prior == null) {
             ctx.requireCreate(r, props);
         }
-        if (autoPublish) {
+        // What the update leaves is not written or published again: it may have been changed outside the stack since.
+        boolean leavesFunction = prior != null && ctx.changesTagsAlone(r);
+        boolean leavesCode = prior != null && ctx.leavesAllBut(FUNCTION, props, "AutoPublish", "Tags");
+        if (autoPublish && !leavesFunction) {
             // What viewers run changes with this request alone, so no other action of an update covers it.
             ctx.requireCall(r, "cloudfront:PublishFunction", JsonNodeFactory.instance.objectNode().put("Name", name));
         }
         CloudFrontFunction provisioned = prior == null
                 ? cloudFrontService.createFunction(fn)
-                : cloudFrontService.updateFunction(name, prior.getEtag(), fn);
+                : leavesCode ? prior : cloudFrontService.updateFunction(name, prior.getEtag(), fn);
         try {
-            if (autoPublish) {
+            if (autoPublish && !leavesFunction) {
                 cloudFrontService.publishFunction(name, provisioned.getEtag());
             }
-            reconcileTags(arn, tags);
+            if (prior == null || !ctx.leavesTags(r)) {
+                reconcileTags(arn, tags);
+            }
         } catch (RuntimeException failure) {
             if (prior == null) {
                 // The stack keeps its prior id when this resource fails, so nothing else would
@@ -804,9 +827,12 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             dist = cloudFrontService.createDistribution(dist, tags);
         } else {
             Distribution existing = cloudFrontService.getDistribution(ctx.priorPhysicalId());
-            dist = cloudFrontService.updateDistribution(
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            dist = ctx.changesTagsAlone(r) ? existing : cloudFrontService.updateDistribution(
                     existing.getId(), existing.getEtag(), dist);
-            reconcileTags(dist.getArn(), tags);
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(dist.getArn(), tags);
+            }
         }
 
         r.setPhysicalId(dist.getId());

@@ -6,7 +6,11 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
+import software.amazon.awssdk.services.cloudfront.model.FunctionRuntime;
+import software.amazon.awssdk.services.cloudfront.model.FunctionStage;
 import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
 import software.amazon.awssdk.services.cloudtrail.model.Trail;
 import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
@@ -200,6 +204,29 @@ class CloudFormationUnchangedServiceSettingsIamIntegrationTest extends CloudForm
                 "\"NoPasswordRequired\":true", "\"Passwords\":[\"example-password-9876543210\"]"), "UPDATE_COMPLETE");
         assertEquals("off ~* +@read", cacheUser(caches, name).accessString());
         caches.close();
+    }
+
+    @Test
+    void anEdgeFunctionKeepsTheCodeThatAnUpdateLeaves() {
+        String name = "kept-" + suffix;
+        String template = resource("AWS::CloudFront::Function", """
+                "Name":"%s","AutoPublish":true,"FunctionCode":"function handler(event) { return event.request; }",
+                "FunctionConfig":{"Comment":"first","Runtime":"cloudfront-js-2.0"},
+                "Tags":[{"Key":"team","Value":"red"}]""".formatted(name));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        CloudFrontClient edge = AwsTestClients.create(CloudFrontClient.builder(), account, Region.US_EAST_1, baseUri);
+        String changed = "function handler(event) { return event.response; }";
+        String etag = edge.describeFunction(request -> request.name(name)).eTag();
+        edge.updateFunction(request -> request.name(name).ifMatch(etag).functionCode(SdkBytes.fromUtf8String(changed))
+                .functionConfig(config -> config.comment("outside").runtime(FunctionRuntime.CLOUDFRONT_JS_2_0)));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("cloudfront:TagResource")),
+                template.replace("\"red\"", "\"blue\""), "UPDATE_COMPLETE");
+
+        assertEquals(changed, edge.getFunction(request -> request.name(name)).functionCode().asUtf8String());
+        assertEquals("first", edge.describeFunction(request -> request.name(name).stage(FunctionStage.LIVE))
+                .functionSummary().functionConfig().comment());
+        edge.close();
     }
 
     private static DescribeRuleResponse rule(EventBridgeClient events, String name) {
