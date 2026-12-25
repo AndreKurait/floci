@@ -122,10 +122,8 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         if (updating) {
             String id = ctx.priorPhysicalId();
             snapshotBeforeUpdate(r, application(id));
-            CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
-                service.updateApplication(id, name, description);
-                service.setApplicationTags(id, tags);
-            });
+            update(r, ctx, () -> service.updateApplication(id, name, description),
+                    () -> service.setApplicationTags(id, tags));
             return;
         }
         Map<String, Object> request = new HashMap<>();
@@ -142,6 +140,25 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
+    /** Makes the writes of an update in place, without the settings or the tags where it leaves them as they are. */
+    private void update(StackResource r, ProvisionContext ctx, Runnable settings, Runnable tags) {
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
+            if (!ctx.changesTagsAlone(r)) {
+                settings.run();
+            }
+            if (!ctx.leavesTags(r)) {
+                tags.run();
+            }
+        });
+    }
+
+    private void updateProfile(StackResource r, ProvisionContext ctx, ConfigurationProfile current,
+                               Map<String, Object> request, Map<String, String> tags) {
+        update(r, ctx, () -> service.updateConfigurationProfile(current.getApplicationId(), current.getId(), request),
+                () -> service.setResourceTags(AppConfigResourceType.CONFIGURATION_PROFILE.kind(),
+                        current.getApplicationId(), current.getId(), tags));
+    }
+
     private void provisionEnvironment(StackResource r, JsonNode props, ProvisionContext ctx, boolean updating) {
         String applicationId = requiredText(ENVIRONMENT, props, "ApplicationId", 0, ctx);
         String name = requiredText(ENVIRONMENT, props, "Name", NAME_MAX_LENGTH, ctx);
@@ -155,10 +172,9 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             Environment current = service.findEnvironment(ctx.priorPhysicalId())
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Environment not found", 404));
             snapshotBeforeUpdate(r, current);
-            CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
-                service.updateEnvironment(current.getApplicationId(), current.getId(), name, description, monitors);
-                service.setResourceTags(AppConfigResourceType.ENVIRONMENT.kind(), current.getApplicationId(), current.getId(), tags);
-            });
+            update(r, ctx, () -> service.updateEnvironment(current.getApplicationId(), current.getId(), name,
+                    description, monitors), () -> service.setResourceTags(AppConfigResourceType.ENVIRONMENT.kind(),
+                    current.getApplicationId(), current.getId(), tags));
             return;
         }
         Map<String, Object> request = new HashMap<>();
@@ -197,16 +213,13 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                             "Configuration profile not found", 404));
             snapshotBeforeUpdate(r, current);
-            CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
-                Map<String, Object> update = new HashMap<>();
-                update.put("Name", name);
-                update.put("Description", description);
-                update.put("RetrievalRoleArn", retrievalRoleArn);
-                update.put("KmsKeyIdentifier", kmsKeyIdentifier);
-                update.put("Validators", validators);
-                service.updateConfigurationProfile(current.getApplicationId(), current.getId(), update);
-                service.setResourceTags(AppConfigResourceType.CONFIGURATION_PROFILE.kind(), current.getApplicationId(), current.getId(), tags);
-            });
+            Map<String, Object> update = new HashMap<>();
+            update.put("Name", name);
+            update.put("Description", description);
+            update.put("RetrievalRoleArn", retrievalRoleArn);
+            update.put("KmsKeyIdentifier", kmsKeyIdentifier);
+            update.put("Validators", validators);
+            updateProfile(r, ctx, current, update, tags);
             return;
         }
         Map<String, Object> request = new HashMap<>();
@@ -223,10 +236,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                             "Configuration profile not found", 404));
             snapshotBeforeUpdate(r, current);
-            CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
-                service.updateConfigurationProfile(current.getApplicationId(), current.getId(), request);
-                service.setResourceTags(AppConfigResourceType.CONFIGURATION_PROFILE.kind(), current.getApplicationId(), current.getId(), tags);
-            });
+            updateProfile(r, ctx, current, request, tags);
             return;
         }
         ConfigurationProfile profile = service.createConfigurationProfile(applicationId, request);
@@ -258,11 +268,9 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         if (updating && madeFrom(r, createOnly)) {
             String id = ctx.priorPhysicalId();
             snapshotBeforeUpdate(r, service.getDeploymentStrategy(id));
-            CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
-                service.updateDeploymentStrategy(id, description, duration, finalBakeMinutes, growthFactor,
-                        effectiveGrowthType);
-                service.setResourceTags(AppConfigResourceType.DEPLOYMENT_STRATEGY.kind(), null, id, tags);
-            });
+            update(r, ctx, () -> service.updateDeploymentStrategy(id, description, duration, finalBakeMinutes,
+                    growthFactor, effectiveGrowthType),
+                    () -> service.setResourceTags(AppConfigResourceType.DEPLOYMENT_STRATEGY.kind(), null, id, tags));
             return;
         }
         Map<String, Object> request = new HashMap<>();

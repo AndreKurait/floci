@@ -373,6 +373,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     static Stream<Kept> deployments() {
         String containers = "AmazonEC2ContainerServiceV20141113.";
         String deploy = "CodeDeploy_20141006.";
+        String application = "'App':{'Type':'AWS::AppConfig::Application','Properties':{'Name':'{name}'}}";
         return Stream.of(
                 kept("AWS::StepFunctions::StateMachine", """
                         'StateMachineName':'{name}','RoleArn':'{role}',
@@ -462,7 +463,30 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .tags("lambda:TagResource")
                         .change(rest("lambda", "PUT", "/2020-04-22/code-signing-configs/{ref}",
                                 "{'CodeSigningPolicies':{'UntrustedArtifactOnDeployment':'Enforce'}}"))
-                        .read(rest("lambda", "GET", "/2020-04-22/code-signing-configs/{ref}", null), "Enforce"));
+                        .read(rest("lambda", "GET", "/2020-04-22/code-signing-configs/{ref}", null), "Enforce"),
+                kept("AWS::AppConfig::Application", "'Name':'{name}','Description':'template'" + LIST)
+                        .tags("appconfig:TagResource")
+                        .change(rest("appconfig", "PATCH", "/applications/{ref}", "{'Description':'outside'}"))
+                        .read(rest("appconfig", "GET", "/applications/{ref}", null), "outside"),
+                kept("AWS::AppConfig::Environment",
+                        "'ApplicationId':{'Ref':'App'},'Name':'kept','Description':'template'" + LIST)
+                        .with(application, "${App}/environments/${Resource}")
+                        .tags("appconfig:TagResource")
+                        .change(rest("appconfig", "PATCH", "/applications/{ref}", "{'Description':'outside'}"))
+                        .read(rest("appconfig", "GET", "/applications/{ref}", null), "outside"),
+                kept("AWS::AppConfig::ConfigurationProfile", """
+                        'ApplicationId':{'Ref':'App'},'Name':'kept','LocationUri':'hosted',
+                        'Description':'template'""" + LIST)
+                        .with(application, "${App}/configurationprofiles/${Resource}")
+                        .tags("appconfig:TagResource")
+                        .change(rest("appconfig", "PATCH", "/applications/{ref}", "{'Description':'outside'}"))
+                        .read(rest("appconfig", "GET", "/applications/{ref}", null), "outside"),
+                kept("AWS::AppConfig::DeploymentStrategy", """
+                        'Name':'{name}','Description':'template','DeploymentDurationInMinutes':0,'GrowthFactor':100,
+                        'ReplicateTo':'NONE'""" + LIST)
+                        .tags("appconfig:TagResource")
+                        .change(rest("appconfig", "PATCH", "/deploymentstrategies/{ref}", "{'Description':'outside'}"))
+                        .read(rest("appconfig", "GET", "/deploymentstrategies/{ref}", null), "outside"));
     }
 
     static Stream<Kept> gateways() {
