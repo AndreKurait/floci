@@ -146,7 +146,7 @@ AWS::CodeDeploy::Application	own
 AWS::CodeDeploy::DeploymentConfig	own
 AWS::CodeDeploy::DeploymentGroup	own
 AWS::CodeGuruReviewer::RepositoryAssociation	own
-AWS::CodePipeline::CustomActionType	none:no property is updated in place
+AWS::CodePipeline::CustomActionType	own
 AWS::CodePipeline::Pipeline	replay
 AWS::CodePipeline::Webhook	replay
 AWS::Cognito::IdentityPool	own

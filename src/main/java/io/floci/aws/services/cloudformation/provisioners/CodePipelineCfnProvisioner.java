@@ -6,12 +6,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.codepipeline.CodePipelineResourceType;
 import io.floci.aws.services.codepipeline.CodePipelineService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Arrays;
@@ -245,12 +247,38 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
             }
             throw e;
         }
+        String arn = AwsArnUtils.Arn.of("codepipeline", ctx.region(), ctx.accountId(), name).toString();
+        if (!create) {
+            // UpdatePipeline takes no tags.
+            MovedTags.move(r, props, ctx, arn, this::tagCalls);
+        }
         r.getAttributes().put(DISABLED_STAGES_ATTR, String.join(",", closedStages));
         r.setPhysicalId(name);
-        r.getAttributes().put("Arn",
-                AwsArnUtils.Arn.of("codepipeline", ctx.region(), ctx.accountId(), name).toString());
+        r.getAttributes().put("Arn", arn);
         r.getAttributes().put("Version",
                 String.valueOf(JsonNodes.asInt(response.path("pipeline").path("version"), 1)));
+    }
+
+    /** A custom action type keeps everything but its tags; the other types are put back by their properties. */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return ReplacementCleanup.rollback(resource, this::delete)
+                || "AWS::CodePipeline::CustomActionType".equals(resource.getResourceType())
+                && MovedTags.restore(resource, this::tagCalls);
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        String account = AwsArnUtils.parse(arn).accountId();
+        return new MovedTags.Calls(() -> codePipelineService.storedTags(arn), keys -> {
+            ObjectNode request = mapper.createObjectNode().put("resourceArn", arn);
+            keys.forEach(request.putArray("tagKeys")::add);
+            codePipelineService.handle("UntagResource", request, region, account);
+        }, tags -> {
+            ObjectNode request = mapper.createObjectNode().put("resourceArn", arn);
+            ArrayNode list = request.putArray("tags");
+            tags.forEach((key, value) -> list.addObject().put("key", key).put("value", value));
+            codePipelineService.handle("TagResource", request, region, account);
+        });
     }
 
     private static Set<String> declaredStages(JsonNode declaration) {
@@ -336,7 +364,6 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionCustomActionType(StackResource r, JsonNode props, ProvisionContext ctx) {
         ObjectNode request = (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
-        request.remove("tags");
         String physicalId = JsonNodes.asText(request.path("category")) + "|Custom|"
                 + JsonNodes.asText(request.path("provider")) + "|" + JsonNodes.asText(request.path("version"), "1");
         String previousPhysicalId = r.getPhysicalId();
@@ -347,6 +374,10 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                 || !previousPhysicalId.equals(physicalId)) {
             ctx.requireCreate(r, props);
             codePipelineService.handle("CreateCustomActionType", request, ctx.region(), ctx.accountId());
+        } else {
+            MovedTags.move(r, props, ctx, AwsArnUtils.Arn.of("codepipeline", ctx.region(), ctx.accountId(),
+                    CodePipelineResourceType.ACTION_TYPE.prefix() + "Custom/"
+                            + physicalId.replace("|Custom|", "/").replace('|', '/')).toString(), this::tagCalls);
         }
         r.setPhysicalId(physicalId);
     }
