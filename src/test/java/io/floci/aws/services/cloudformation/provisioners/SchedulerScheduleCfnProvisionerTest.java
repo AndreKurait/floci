@@ -707,6 +707,23 @@ class SchedulerScheduleCfnProvisionerTest {
         assertEquals("same", resource.getPhysicalId());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"a", "b"})
+    void aScheduleItsCallerMayNotPutBackIsLeftToTheStack(String group) throws Exception {
+        StackResource resource = resource();
+        provisioner.provision(resource, properties("same", "a"), context(null));
+        Schedule previous = schedule(request("same", "a", "rate(5 minutes)"));
+        previous.setState("ENABLED");
+        when(scheduler.getSchedule("same", "a", REGION)).thenReturn(previous);
+        AwsException failure = new AwsException("InternalServerException", "down", 500);
+        when(scheduler.updateSchedule(any(), eq(REGION))).thenThrow(failure);
+        when(scheduler.createSchedule(argThat(r -> "b".equals(r.getGroupName())), eq(REGION))).thenThrow(failure);
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, resource, properties("same", group),
+                context("same"), calls -> verify(scheduler, calls).updateScheduleWithoutRoleCheck(
+                        argThat(r -> "ENABLED".equals(r.getState())), eq(REGION)));
+    }
+
     @Test
     void failedGroupRollbackDeleteRestoresOriginalAndKeepsDisabledOrphanForCleanup() throws Exception {
         StackResource resource = resource();

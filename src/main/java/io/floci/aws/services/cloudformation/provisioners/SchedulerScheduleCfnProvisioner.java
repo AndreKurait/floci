@@ -106,7 +106,9 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             try {
                 schedule = schedulerService.updateSchedule(request, ctx.region());
             } catch (RuntimeException failure) {
-                restoreAfterFailure(resource, failure);
+                if (ctx.mayUndo(resource)) {
+                    restoreAfterFailure(resource, failure);
+                }
                 throw failure;
             }
         } else if (groupMove) {
@@ -120,7 +122,9 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                 schedulerService.updateScheduleWithoutRoleCheck(paused, ctx.region());
                 schedule = schedulerService.createSchedule(request, ctx.region());
             } catch (RuntimeException failure) {
-                restoreAfterFailure(resource, failure);
+                if (ctx.mayUndo(resource)) {
+                    restoreAfterFailure(resource, failure);
+                }
                 throw failure;
             }
         } else {

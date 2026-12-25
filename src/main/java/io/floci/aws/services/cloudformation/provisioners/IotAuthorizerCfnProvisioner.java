@@ -123,7 +123,9 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
                     reconcileTags(prior, tags);
                 }
             } catch (RuntimeException failure) {
-                unwind(r, name, failure);
+                if (ctx.mayUndo(r)) {
+                    unwind(r, name, failure);
+                }
                 throw failure;
             }
         } else {

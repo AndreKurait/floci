@@ -1629,6 +1629,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 }
             } catch (RuntimeException failure) {
                 // The stack skips rollbackUpdate for a resource whose own update failed, so undo it here.
+                if (!ctx.mayUndo(r)) {
+                    throw failure;
+                }
                 try {
                     rollbackIntegrationConnection(r);
                 } catch (RuntimeException restoreFailure) {
@@ -2009,6 +2012,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 }
             } catch (RuntimeException failure) {
                 // The stack skips rollbackUpdate for a resource whose own update failed, so undo it here.
+                if (!ctx.mayUndo(r)) {
+                    throw failure;
+                }
                 try {
                     rollbackVpcLinkUpdate(r);
                 } catch (RuntimeException restoreFailure) {

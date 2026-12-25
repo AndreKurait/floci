@@ -1186,6 +1186,18 @@ class EventsCfnProvisionerTest {
         assertNull(previous.getAttributes().get(RULE_TARGETS_SNAPSHOT_ATTR));
     }
 
+    @Test
+    void targetsTheirCallerMayNotPutBackAreLeftToTheStack() {
+        stubPutRule();
+        when(events.listTargetsByRule(anyString(), any(), anyString())).thenReturn(List.of(storedTarget("keep")));
+        doThrow(new AwsException("InternalException", "down", 500))
+                .when(events).putTargets(anyString(), any(), any(), anyString());
+        StackResource r = priorRule(true);
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r, ruleProps("keep"), ctx(r.getPhysicalId()),
+                calls -> verify(events, calls).restoreAcceptedTargets(anyString(), any(), any(), anyString()));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aFailedUpdateWithNoPendingRestoreDiscardsTheCommittedSnapshot(boolean hasAttemptSnapshot) {

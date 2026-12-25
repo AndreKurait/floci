@@ -569,6 +569,20 @@ class CloudWatchDashboardCfnProvisionerTest {
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
     }
 
+    @Test
+    void aBodyItsCallerMayNotPutBackIsLeftToTheStack() {
+        when(dashboards.getDashboard("ops", REGION)).thenReturn(new Dashboard("ops", arn("ops"), OLD_BODY));
+        doThrow(new AwsException("InternalServiceError", "boom", 500))
+                .when(dashboards).tagResource(arn("ops"), Map.of("env", "dev"), REGION);
+        StackResource r = resource();
+        r.setPhysicalId("ops");
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r, props("""
+                {"DashboardName": "ops", "DashboardBody": "{}", "Tags": [{"Key": "env", "Value": "dev"}]}
+                """), namedContext("ops"),
+                calls -> verify(dashboards, calls).putDashboard("ops", OLD_BODY, Map.of(), REGION));
+    }
+
     /**
      * A replacement whose rollback could not delete it stays owed. A later update reaches the
      * dashboard only once ContinueUpdateRollback skipped it, and that update's own unwind restores

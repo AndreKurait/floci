@@ -307,7 +307,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 MovedTags.move(r, props, ctx, rule.getArn(), this::tagCalls);
             }
         } catch (RuntimeException updateFailure) {
-            restoreTargetsAfterFailedUpdate(r, updateFailure);
+            if (ctx.mayUndo(r)) {
+                restoreTargetsAfterFailedUpdate(r, updateFailure);
+            }
             throw updateFailure;
         }
     }

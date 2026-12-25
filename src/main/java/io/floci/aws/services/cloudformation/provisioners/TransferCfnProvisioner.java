@@ -118,6 +118,9 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                     reconcileTags(server.getArn(), managedTagKeys(previousTemplateTagKeys), tags);
                 }
             } catch (RuntimeException failure) {
+                if (!ctx.mayUndo(resource)) {
+                    throw failure;
+                }
                 try {
                     rollbackUpdate(resource);
                     resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
@@ -330,6 +333,9 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             }
             return user;
         } catch (RuntimeException failure) {
+            if (!ctx.mayUndo(resource)) {
+                throw failure;
+            }
             try {
                 restoreUser(resource);
                 resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");

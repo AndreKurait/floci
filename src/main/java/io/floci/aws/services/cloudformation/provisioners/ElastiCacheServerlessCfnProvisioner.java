@@ -147,6 +147,9 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         } catch (RuntimeException failure) {
             // The stack skips rollbackUpdate for the resource whose own update failed, and the tag step
             // runs after the settings were saved, so the settings are put back here.
+            if (!ctx.mayUndo(r)) {
+                throw failure;
+            }
             try {
                 restoreSnapshot(r);
             } catch (RuntimeException restoreFailure) {

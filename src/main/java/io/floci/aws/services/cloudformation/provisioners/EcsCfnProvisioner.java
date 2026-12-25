@@ -291,7 +291,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             try {
                 ecsService.updateClusterSettings(clusterName, dropsSettings ? null : settings, ctx.region());
             } catch (RuntimeException failure) {
-                unwindSettings(r, clusterName, prior, ctx.region(), failure);
+                if (ctx.mayUndo(r)) {
+                    unwindSettings(r, clusterName, prior, ctx.region(), failure);
+                }
                 throw failure;
             }
         }

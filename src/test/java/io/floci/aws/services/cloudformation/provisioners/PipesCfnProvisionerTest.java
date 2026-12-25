@@ -628,6 +628,24 @@ class PipesCfnProvisionerTest {
                 "the rollback hook finds nothing left to put back");
     }
 
+    @Test
+    void aPipeItsCallerMayNotPutBackIsLeftToTheStack() {
+        provision(pipeTemplateWithEveryUpdatableProperty(TARGET_QUEUE_ARN, "the first target", """
+                [{"Key": "Env", "Value": "dev"}]
+                """), null);
+        doThrow(new AwsException("InternalFailure", "tagging is unavailable", 500))
+                .when(pipes).tagResource(anyString(), anyString(), eq(Map.of("Env", "prod")));
+        StackResource r = stackResource("MyPipe");
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r, props(pipeTemplateWithEveryUpdatableProperty(
+                NEW_TARGET_QUEUE_ARN, "the second target", """
+                        [{"Key": "Env", "Value": "prod"}]
+                        """)), new ProvisionContext(engine, REGION, ACCOUNT_ID, "TestStack", "MyPipe"),
+                calls -> verify(pipes, calls).restorePipe("MyPipe", TARGET_QUEUE_ARN, ROLE_ARN, "the first target",
+                        DesiredState.STOPPED, ENRICHMENT_ARN, null, targetParametersFor("the first target"), null,
+                        PipeSettings.NONE, REGION));
+    }
+
     /**
      * A restore that fails itself leaves the pipe in a configuration nobody recorded. The reason
      * goes on the resource, which is what makes the stack report UPDATE_ROLLBACK_FAILED, and the

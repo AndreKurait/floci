@@ -1399,6 +1399,37 @@ class S3CfnProvisionerTest {
         assertEquals("Could not restore bucket b: disk", r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
     }
 
+    @Test
+    void aBucketItsCallerMayNotPutBackIsLeftToTheStack() {
+        doThrow(new AwsException("MalformedXML", "bad", 400)).when(s3).putBucketVersioning("b", "Bogus");
+        when(s3.snapshotBucketConfiguration("b")).thenReturn("snapshot", "changed");
+        StackResource r = resource("Bucket", "AWS::S3::Bucket");
+        r.setPhysicalId("b");
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r, props("""
+                {"BucketName": "b", "VersioningConfiguration": {"Status": "Bogus"}}
+                """), update("{\"BucketName\": \"b\"}"),
+                calls -> verify(s3, calls).restoreBucketConfiguration("b", "snapshot"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"BucketName\": \"b\", \"VersioningConfiguration\": {\"Status\": \"Bogus\"}}",
+            "{\"BucketName\": \"b\", \"AccessControl\": \"Bogus\"}"})
+    void aBucketThatIsAsItWasTakesNoUndo(String properties) {
+        doThrow(new AwsException("MalformedXML", "bad", 400)).when(s3).putBucketVersioning("b", "Bogus");
+        StackResource r = resource("Bucket", "AWS::S3::Bucket");
+        r.setPhysicalId("b");
+
+        ProvisionContexts.assertUndoIsNotAskedFor(provisioner, r, props(properties),
+                update("{\"BucketName\": \"b\"}"));
+    }
+
+    private ProvisionContext update(String before) {
+        return new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", "b", event -> { },
+                props(before));
+    }
+
     /** Each put sends a fresh s3:TestEvent to every queue and topic, so an unchanged one is not put again. */
     @Test
     void anUnchangedNotificationConfigurationIsNotPutAgain() {

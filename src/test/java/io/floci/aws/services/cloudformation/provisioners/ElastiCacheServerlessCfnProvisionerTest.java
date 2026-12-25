@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
@@ -388,6 +389,21 @@ class ElastiCacheServerlessCfnProvisionerTest {
         assertEquals("05:00", restore.dailySnapshotTime());
         assertEquals(4000, restore.cacheUsageLimits().ecpuPerSecond().maximum());
         verify(serverless).replaceTags("sl", Map.of("env", "dev"));
+    }
+
+    @Test
+    void settingsTheirCallerMayNotPutBackAreLeftToTheStack() throws Exception {
+        ServerlessCache existing = existingWithSettings();
+        when(serverless.getServerlessCache("sl")).thenReturn(existing);
+        when(serverless.modifyServerlessCache(any())).thenReturn(existing);
+        when(serverless.replaceTags(eq("sl"), any()))
+                .thenThrow(new AwsException("TagQuotaPerResourceExceeded", "too many", 400)).thenReturn(existing);
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(serverlessProvisioner,
+                resource("AWS::ElastiCache::ServerlessCache", "Sl"), props("""
+                {"ServerlessCacheName":"sl","Engine":"valkey","Description":"new"}
+                """), ctx("sl"), calls -> verify(serverless, calls).modifyServerlessCache(
+                        argThat(request -> "old".equals(request.description()))));
     }
 
     @Test

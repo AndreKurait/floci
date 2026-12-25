@@ -223,6 +223,26 @@ class TransferCfnProvisionerTest {
     }
 
     @Test
+    void aServerItsCallerMayNotPutBackIsLeftToTheStack() throws Exception {
+        Server server = server();
+        server.setDomain("S3");
+        server.setIdentityProviderType("SERVICE_MANAGED");
+        server.setLoggingRole("original-role");
+        when(transfer.getServer(server.getServerId())).thenReturn(server);
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any())).thenReturn(server);
+        doThrow(new AwsException("InvalidRequestException", "tag rejected", 400))
+                .when(transfer).tagResource(server.getArn(), Map.of("new", "value"));
+        StackResource resource = resource();
+        resource.setPhysicalId(server.getArn());
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, resource, mapper.readTree("""
+                {"LoggingRole":"new-role", "Tags":[{"Key":"new", "Value":"value"}]}
+                """), context(server.getArn()), calls -> verify(transfer, calls).replaceServerConfiguration(
+                        eq(server.getServerId()), any(), any(), any(), any(), eq("original-role"), any(), any()));
+    }
+
+    @Test
     void rollbackHookRestoresPriorConfigurationAfterLaterResourceFails() throws Exception {
         Server server = server();
         server.setDomain("S3");
@@ -543,6 +563,22 @@ class TransferCfnProvisionerTest {
         verify(transfer).updateUser(eq(SERVER_ID), eq("alice"), eq("role-1"), eq("/"), eq("PATH"), any(), any(),
                 any());
         assertEquals("true", resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
+    }
+
+    @Test
+    void aUserItsCallerMayNotPutBackIsLeftToTheStack() throws Exception {
+        User user = user("alice");
+        user.setRole("role-1");
+        when(transfer.getUser(SERVER_ID, "alice")).thenReturn(user);
+        when(transfer.updateUser(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(user);
+        doThrow(new AwsException("InvalidRequestException", "tag rejected", 400))
+                .when(transfer).tagResource(user.getArn(), Map.of("new", "v"));
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, userResource(), mapper.readTree("""
+                {"ServerId":"s-12345678901234567","UserName":"alice","Role":"role-2",
+                 "Tags":[{"Key":"new","Value":"v"}]}"""), context(user.getArn()),
+                calls -> verify(transfer, calls).updateUser(eq(SERVER_ID), eq("alice"), eq("role-1"), any(), any(),
+                        any(), any(), any()));
     }
 
     @Test

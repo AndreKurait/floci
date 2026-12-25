@@ -941,12 +941,18 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     /** Restores an in-place bucket update or removes a newly created bucket after a failed provision. */
     private void unwind(StackResource r, String bucketName, Unwind unwind, ProvisionContext ctx,
                         RuntimeException failure) {
+        String before = r.getAttributes().get(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
         try {
+            // A bucket that still is as it was takes nothing to put back.
+            if (before != null && !before.equals(s3Service.snapshotBucketConfiguration(bucketName))
+                    && !ctx.mayUndo(r)) {
+                return;
+            }
             if (unwind.created) {
                 s3Service.deleteBucket(bucketName);
             } else if (unwind.preOwnedSnapshot != null) {
                 s3Service.restoreBucketConfiguration(bucketName, unwind.preOwnedSnapshot);
-            } else if (r.getAttributes().containsKey(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR)) {
+            } else if (before != null) {
                 rollbackUpdate(r);
             } else if (unwind.replacedNotifications != null) {
                 // The bucket's own stored configuration goes back as stored: it is not a new request, so it is

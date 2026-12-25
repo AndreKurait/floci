@@ -56,6 +56,10 @@ class ApiGatewayV2CfnProvisionerTest {
     private ApiGatewayV2Service apiGatewayV2Service;
     private CfnResourceDispatcher provisioner;
 
+    private static final String ALLOW_ALL =
+            "{\"Statement\": {\"Effect\": \"Allow\", \"Action\": \"*\", \"Resource\": \"*\"}}";
+    private String policy;
+
     @BeforeEach
     void setUp() {
         apiGatewayV2Service = mock(ApiGatewayV2Service.class);
@@ -853,6 +857,41 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
+    void aVpcLinkItsCallerMayNotPutBackIsLeftToTheStack() throws Exception {
+        allowUntilItFails();
+        VpcLink prior = vpcLink("vl-1", List.of("subnet-a"));
+        prior.setName("old-name");
+        when(apiGatewayV2Service.getVpcLink(REGION, "vl-1")).thenReturn(prior);
+        when(apiGatewayV2Service.updateVpcLink(REGION, "vl-1", Map.of("name", "new-name")))
+                .thenAnswer(call -> failAndAllowNothing());
+
+        StackResource link = provisionVpcLink("""
+                {"Name":"new-name","SubnetIds":["subnet-a"]}
+                """, "vl-1", Map.of("VpcLinkId", "vl-1"));
+
+        assertEquals("half way", link.getStatusReason());
+        verify(apiGatewayV2Service, never()).updateVpcLink(REGION, "vl-1", Map.of("name", "old-name"));
+        policy = ALLOW_ALL;
+        assertTrue(provisioner.rollbackUpdate(link, REGION, event -> { }));
+        verify(apiGatewayV2Service).updateVpcLink(REGION, "vl-1", Map.of("name", "old-name"));
+    }
+
+    private void allowUntilItFails() {
+        policy = ALLOW_ALL;
+        provisioner = CfnProvisionerFixture.builder()
+                .apiGatewayV2(apiGatewayV2Service)
+                .objectMapper(mapper)
+                .provisioners(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, mock(CfnS3Documents.class), mapper))
+                .access(CfnResourceAccesses.enforcing(() -> policy))
+                .build();
+    }
+
+    private Object failAndAllowNothing() {
+        policy = "{\"Statement\": []}";
+        throw new AwsException("BadRequestException", "half way", 400);
+    }
+
+    @Test
     void integrationUpdateWithoutConnectionResetsItToInternet() throws Exception {
         stubIntegrationUpdate(priorVpcLinkIntegration());
 
@@ -920,6 +959,26 @@ class ApiGatewayV2CfnProvisionerTest {
         order.verify(apiGatewayV2Service).replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-1");
         assertFalse(integration.getAttributes().containsKey("__FlociUpdateRollbackFailure"));
         assertFalse(integration.getAttributes().containsKey("__FlociIntegrationConnectionSnapshot"));
+    }
+
+    @Test
+    void anIntegrationItsCallerMayNotPutBackIsLeftToTheStack() throws Exception {
+        allowUntilItFails();
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        when(apiGatewayV2Service.updateIntegration(eq(REGION), eq(API_ID), eq("int-1"), anyMap()))
+                .thenAnswer(call -> failAndAllowNothing());
+
+        StackResource integration = provisionIntegration("""
+                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-2"}
+                """);
+
+        assertEquals("half way", integration.getStatusReason());
+        verify(apiGatewayV2Service, never())
+                .replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-1");
+        policy = ALLOW_ALL;
+        assertTrue(provisioner.rollbackUpdate(integration, REGION, event -> { }));
+        verify(apiGatewayV2Service).replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-1");
     }
 
     @Test

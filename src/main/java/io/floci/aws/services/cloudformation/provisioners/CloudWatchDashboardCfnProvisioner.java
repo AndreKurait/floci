@@ -104,7 +104,9 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
                 reconcileTags(dashboard.getDashboardArn(), tags, ctx.region());
             }
         } catch (RuntimeException failure) {
-            unwind(r, name, failure);
+            if (ctx.mayUndo(r)) {
+                unwind(r, name, failure);
+            }
             throw failure;
         }
         r.setPhysicalId(name);

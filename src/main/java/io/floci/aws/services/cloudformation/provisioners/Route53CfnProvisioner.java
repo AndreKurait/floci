@@ -924,7 +924,9 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                 route53Service.updateHealthCheck(id, config);
                 reconcileHealthCheckTags(id, tags);
             } catch (RuntimeException failure) {
-                unwindHealthCheckUpdate(resource, id, failure);
+                if (ctx.mayUndo(resource)) {
+                    unwindHealthCheckUpdate(resource, id, failure);
+                }
                 throw failure;
             }
         } else {

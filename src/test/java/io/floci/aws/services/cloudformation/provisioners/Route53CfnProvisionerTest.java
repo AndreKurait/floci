@@ -1639,6 +1639,25 @@ class Route53CfnProvisionerTest {
     }
 
     @Test
+    void aCheckItsCallerMayNotPutBackIsLeftToTheStack() throws Exception {
+        Route53Service service = mock(Route53Service.class);
+        HealthCheckConfig priorConfig = new HealthCheckConfig();
+        priorConfig.setType("HTTP");
+        priorConfig.setIpAddress("10.0.0.5");
+        HealthCheck prior = new HealthCheck("hc-1", "ref", priorConfig, "");
+        when(service.getHealthCheck("hc-1")).thenReturn(prior);
+        when(service.updateHealthCheck(eq("hc-1"), any()))
+                .thenThrow(new AwsException("Throttling", "slow down", 400)).thenReturn(prior);
+        when(service.listTagsForResource("healthcheck", "hc-1")).thenReturn(Map.of());
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner(service), existingCheck(),
+                JacksonConfig.jsonMapper().readTree("""
+                {"HealthCheckConfig": {"Type": "HTTP", "IPAddress": "10.0.0.9"}}"""), healthCheckContext("hc-1"),
+                calls -> verify(service, calls).updateHealthCheck(eq("hc-1"),
+                        argThat(config -> "10.0.0.5".equals(config.getIpAddress()))));
+    }
+
+    @Test
     void aNewHealthCheckWhoseTaggingFailsIsDeleted() throws Exception {
         Route53Service service = mock(Route53Service.class);
         when(service.createHealthCheck(any(), any(), any()))

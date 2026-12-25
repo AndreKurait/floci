@@ -1,19 +1,29 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.testing.InlineMocks;
+import org.mockito.verification.VerificationMode;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.function.Consumer;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -49,6 +59,38 @@ public final class ProvisionContexts {
                                    String priorPhysicalId, String priorProperties) throws Exception {
         return new ProvisionContext(passthroughEngine(), region, accountId, stackName, priorPhysicalId,
                 event -> {}, MAPPER.readTree(priorProperties));
+    }
+
+    /**
+     * An update that fails half way for a caller who may not undo it: the provisioner puts nothing back, and keeps
+     * what the rollback of the stack takes to do so. {@code restore} is the call that puts the old state back.
+     */
+    static void assertUndoIsLeftToTheStack(CfnResourceProvisioner owner, StackResource resource, JsonNode props,
+                                           ProvisionContext ctx, Consumer<VerificationMode> restore) {
+        CfnHandlerWork mayNotUndo = InlineMocks.inlineMock(CfnHandlerWork.class);
+        assertThrows(AwsException.class, () -> owner.provision(resource, props, asking(mayNotUndo, ctx)));
+
+        restore.accept(never());
+        assertFalse(resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
+        assertFalse(resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        assertTrue(owner.rollbackUpdate(resource));
+        restore.accept(times(1));
+    }
+
+    /** An update that is refused at its first step has changed nothing, so nothing is asked for to undo it. */
+    static void assertUndoIsNotAskedFor(CfnResourceProvisioner owner, StackResource resource, JsonNode props,
+                                        ProvisionContext ctx) {
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        assertThrows(AwsException.class, () -> owner.provision(resource, props, asking(work, ctx)));
+
+        verify(work, never()).mayUndo(any(), any());
+    }
+
+    private static ProvisionContext asking(CfnHandlerWork work, ProvisionContext ctx) {
+        return new ProvisionContext(ctx.engine(), ctx.region(), ctx.accountId(), ctx.stackName(),
+                ctx.priorPhysicalId(), ctx.progress(), ctx.priorProperties(), ctx.changes(),
+                ctx.delegatedRoleBoundaryArn(), ctx.priorEngine(), ctx.updatePolicy(), ctx.priorUpdatePolicy(),
+                ctx.passedRoles(), work, ctx.updateReplacePolicy());
     }
 
     /**

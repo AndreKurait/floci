@@ -135,7 +135,9 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
             }
             return pipe;
         } catch (RuntimeException updateFailure) {
-            restorePipeAfterFailedUpdate(r, updateFailure);
+            if (ctx.mayUndo(r)) {
+                restorePipeAfterFailedUpdate(r, updateFailure);
+            }
             throw updateFailure;
         }
     }

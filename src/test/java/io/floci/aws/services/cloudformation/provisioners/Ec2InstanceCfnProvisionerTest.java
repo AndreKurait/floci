@@ -802,6 +802,20 @@ class Ec2InstanceCfnProvisionerTest {
                 r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
     }
 
+    @Test
+    void anInstanceItsCallerMayNotPutBackIsLeftToTheStack() throws Exception {
+        withHostNames();
+        doThrow(new AwsException("InternalError", "protection failed", 500))
+                .when(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r,
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx("i-1"),
+                calls -> verify(ec2, calls).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination",
+                        "false"));
+    }
+
     /** A running instance that takes the host name options it is given. */
     private Instance withHostNames() {
         Instance instance = reusable("i-1");

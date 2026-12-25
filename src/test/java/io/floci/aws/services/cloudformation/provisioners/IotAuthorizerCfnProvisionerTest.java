@@ -35,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
@@ -372,6 +373,18 @@ class IotAuthorizerCfnProvisionerTest {
         assertEquals("true", resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
         assertFalse(resource.getAttributes().containsKey(CfnRollback.AUTHORIZER_UPDATE_SNAPSHOT_ATTR));
         assertFalse(resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void anAuthorizerItsCallerMayNotPutBackIsLeftToTheStack() {
+        StackResource resource = create(props("auth").put("SigningDisabled", true).put("Status", "ACTIVE"));
+        doThrow(new AwsException("InternalFailureException", "tags down", 500))
+                .when(service).tagResource(anyString(), anyMap());
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, resource, props("auth")
+                .put("SigningDisabled", true).put("Status", "INACTIVE").set("Tags", tags("team", "a")),
+                updateContext(resource), calls -> verify(service, calls).updateAuthorizer(eq("auth"),
+                        argThat(request -> "ACTIVE".equals(request.path("status").asString())), eq(REGION)));
     }
 
     /**

@@ -1365,6 +1365,21 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
+    void settingsTheirCallerMayNotPutBackAreLeftToTheStack() {
+        List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
+        EcsCluster prior = cluster("web");
+        prior.setSettings(priorSettings);
+        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.updateClusterSettings(eq("web"), any(), eq(REGION)))
+                .thenThrow(new AwsException("ServerException", "write failed", 500)).thenReturn(prior);
+        StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("web");
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r, clusterWithInsights("enhanced"), ctx("web"),
+                calls -> verify(ecs, calls).updateClusterSettings("web", priorSettings, REGION));
+    }
+
+    @Test
     void aRestoreThatFailedIsRetriedWhenTheRollbackIsContinued() {
         List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
         EcsCluster prior = cluster("web");
