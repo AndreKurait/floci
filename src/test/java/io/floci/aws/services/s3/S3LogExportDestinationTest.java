@@ -151,6 +151,37 @@ class S3LogExportDestinationTest {
         assertArrayEquals(new byte[] {2}, service.getObject("bucket", KEY).getData());
     }
 
+    /** A settings request that was under way when the account was purged can store the bucket again. */
+    @Test
+    void aBucketOfAPurgedAccountTakesNoExportEvenWhenItIsStoredAgain() {
+        S3Service service = service(null);
+        Bucket bucket = seed(REGION, ACCOUNT);
+        LogExportDestination before = admit(service);
+
+        service.purgeAccount(ACCOUNT);
+
+        assertThrows(AwsException.class, () -> service.writeLogExportObject(before, SOURCE, KEY, new byte[] {1}));
+        buckets.putForAccount(ACCOUNT, "bucket", bucket);
+        assertThrows(AwsException.class, () -> service.writeLogExportObject(before, SOURCE, KEY, new byte[] {1}));
+        assertThrows(AwsException.class, () -> service.readLogExportDestination(ACCOUNT, REGION, "bucket"));
+        assertTrue(objects.keysForAccount(ACCOUNT).isEmpty());
+    }
+
+    /** The account is opened again and has a bucket of the same name and creation date. */
+    @Test
+    void anExportAdmittedBeforeThePurgeDoesNotReachALaterBucketOfTheSameName() {
+        S3Service service = service(null);
+        seed(REGION, ACCOUNT);
+        LogExportDestination before = admit(service);
+        service.purgeAccount(ACCOUNT);
+        seed(REGION, ACCOUNT);
+
+        assertThrows(AwsException.class, () -> service.writeLogExportObject(before, SOURCE, KEY, new byte[] {1}));
+
+        service.writeLogExportObject(admit(service), SOURCE, KEY, new byte[] {2});
+        assertArrayEquals(new byte[] {2}, service.getObject("bucket", KEY).getData());
+    }
+
     @Test
     void resetInvalidatesReceiptEvenWhenSameBucketMetadataIsRestored() {
         S3Service service = service(null);

@@ -910,7 +910,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         } else {
             found = ownerId().equals(account) ? bucketStore.get(bucketName) : Optional.empty();
         }
-        Bucket bucket = found.filter(value -> bucketName.equals(value.getName())
+        Bucket bucket = found.filter(value -> !value.isPurged() && bucketName.equals(value.getName())
                 && region.equals(value.getRegion()) && value.getCreationDate() != null)
                 .orElseThrow(() -> logExportDestinationError(
                         "The destination must be a native bucket in the source account and Region."));
@@ -975,9 +975,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
     }
 
-    /** Removes the bytes of the account's objects and annotations, and the multipart uploads to its buckets. */
+    /**
+     * Removes the bytes of the account's objects and annotations, and the multipart uploads to its buckets. The
+     * buckets go first, so that no write puts bytes back.
+     */
     @Override
     public void purgeAccount(String accountId) {
+        deleteBucketsForPurge(accountId);
         for (MultipartUpload upload : multipartUploads.values()) {
             if (accountId.equals(upload.getOwnerAccountId())) {
                 withMultipartOperationLock(upload.getBucket(), upload.getUploadId(), () -> {
@@ -996,6 +1000,28 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             return;
         }
         deleteForPurge(dataRoot.resolve(ACCOUNT_STORAGE_ROOT).resolve(accountId));
+    }
+
+    /**
+     * Deletes the account's buckets under the locks {@link #deleteBucket} takes: a write under way has stored its
+     * bytes by then, and one that comes later finds no bucket. Each is marked too, because a request changing its
+     * settings may still store it again.
+     */
+    private void deleteBucketsForPurge(String accountId) {
+        AccountAwareStorageBackend<Bucket> aware = accountAwareBucketStore();
+        if (aware == null) {
+            return;
+        }
+        for (String bucketName : aware.keysIncludingLegacyForAccount(accountId, key -> true)) {
+            withMultipartBucketWriteLock(bucketName, () ->
+                    AccountAwareStorageBackend.readInAccount(aware, accountId, bucketName).ifPresent(bucket -> {
+                        synchronized (bucket) {
+                            logExportEpochs.put(accountId + "/" + bucketName, logExportEpochSequence.incrementAndGet());
+                            bucket.setPurged(true);
+                            AccountAwareStorageBackend.deleteInRecordAccount(aware, accountId, bucketName);
+                        }
+                    }));
+        }
     }
 
     private static void deleteForPurge(Path directory) {
@@ -1420,7 +1446,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         Bucket destination = target.destination();
         S3Object object;
         synchronized (destination) {
-            if (accessLogBucket(target.account(), target.configuration().destination()) != destination
+            if (destination.isPurged()
+                    || accessLogBucket(target.account(), target.configuration().destination()) != destination
                     || !target.region().equals(destination.getRegion())
                     || destination.isObjectLockEnabled() || destination.getDefaultRetention() != null
                     || "Requester".equals(destination.getRequestPaymentPayer())
@@ -1770,8 +1797,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * Stores the object, and with {@code checkedBucket} given, only in that bucket: an upload checked
      * against a bucket that was deleted while its body arrived fails with NoSuchBucket rather than
      * landing in a bucket created under the same name since, whose policy it was never checked
-     * against. A bucket is created once and keeps its instance until it is deleted, so the instance
-     * tells one bucket of a name from another.
+     * against. Without one, the bucket found here must still be there once its monitor is held.
      *
      * <p>A write that rests on a bucket ACL's grant admitting it in this request on who owns the object
      * under {@code key} ({@link S3OwnershipAdmissions}) is checked again under the bucket monitor, and
@@ -1804,15 +1830,22 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         Bucket bucket = ownedBucket.value();
         List<S3OwnershipAdmissions.Admission> admitted = S3OwnershipAdmissions.admitted(bucketName, key);
         synchronized (bucket) {
-            // Rechecked under the bucket's monitor, which deleting the bucket also holds.
-            if (checkedBucket != null && resolveBucketEntry(bucketName)
-                    .map(current -> current.value() != checkedBucket.value())
-                    .orElse(true)) {
-                throw noSuchBucket();
-            }
+            requireNotDeleted(checkedBucket != null ? checkedBucket.value() : bucket, bucketName);
             requireStillAdmitted(admitted, bucketName, key);
             return storeObjectInternal(ownedBucket.account(), bucket, bucketName, key, body,
                     contentType, metadata, checksum, parts, options, eTag, aclRequestAccount, capturedEncryption);
+        }
+    }
+
+    /**
+     * Fails with NoSuchBucket once {@code bucket} is deleted, for a write that found it before it held the bucket's
+     * monitor, which deleting the bucket also holds. A bucket is created once and keeps its instance until it is
+     * deleted, so the instance tells one bucket of a name from another.
+     */
+    private void requireNotDeleted(Bucket bucket, String bucketName) {
+        if (bucket.isPurged()
+                || resolveBucketEntry(bucketName).map(current -> current.value() != bucket).orElse(true)) {
+            throw noSuchBucket();
         }
     }
 
@@ -5700,6 +5733,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         ObjectAnnotation annotation;
         String sequencer;
         synchronized (bucket) {
+            requireNotDeleted(bucket, bucketName);
             S3Object parent = resolveParentObject(bucketName, key, versionId);
             versionId = normalizeNullVersionId(versionId);
             // Symmetric with deleteObjectAnnotation: an annotation put must not add or replace
@@ -7311,6 +7345,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             ensureBucketExists(bucket);
             Bucket destination = resolveBucket(bucket)
                     .orElseThrow(() -> noSuchBucket());
+            requireNotDeleted(destination, bucket);
             String ownerAccount = getBucketOwnerAccountId(bucket);
             rejectUploadAclWhenOwnershipEnforced(destination, ownerAccount, objectOptions, ownerId());
             rejectObjectLockWithoutLockEnabled(destination, objectOptions);

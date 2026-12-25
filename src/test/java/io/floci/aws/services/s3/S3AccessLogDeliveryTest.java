@@ -160,7 +160,8 @@ class S3AccessLogDeliveryTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"disable", "repoint", "recreate-source", "recreate-target", "region", "lock", "payer", "kms"})
+    @ValueSource(strings = {"disable", "repoint", "recreate-source", "recreate-target", "region", "purged", "lock",
+            "payer", "kms"})
     void queuedRecordsCannotOutliveTheirConfigurationOrBucketIncarnations(String change) {
         S3Service s3 = memory();
         setup(s3);
@@ -180,6 +181,7 @@ class S3AccessLogDeliveryTest {
                 s3.putBucketPolicy("target", policy("source", ACCOUNT, false));
             }
             case "region" -> captured.destination().setRegion("us-west-2");
+            case "purged" -> captured.destination().setPurged(true);
             case "lock" -> captured.destination().setObjectLockEnabled(true);
             case "payer" -> s3.putBucketRequestPayment("target",
                     "<RequestPaymentConfiguration><Payer>Requester</Payer></RequestPaymentConfiguration>");
