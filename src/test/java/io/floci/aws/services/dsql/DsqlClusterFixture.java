@@ -56,6 +56,15 @@ public final class DsqlClusterFixture {
         } catch (Exception e) {
             assumeTrue(false, "Docker is not available: " + e.getMessage());
         }
+        createAndAwait(status);
+    }
+
+    /** Creates the cluster where {@code floci.services.dsql.mock} gives it no database, so that it needs no Docker. */
+    public void createWithoutDatabase() {
+        createAndAwait("ACTIVE");
+    }
+
+    private void createAndAwait(String status) {
         identifier = dsql().body(Map.of("deletionProtectionEnabled", false))
                 .post("/cluster").then().statusCode(200).extract().path("identifier");
         host = identifier + ".dsql." + REGION + ".localhost.floci.io";
