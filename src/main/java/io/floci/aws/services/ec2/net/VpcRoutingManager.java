@@ -1946,7 +1946,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             gateway = gatewayApi(endpoint, topology, reads);
             for (String service : VpcRouteSelection.GATEWAY_SERVICES) {
                 String address = VpcRouteSelection.gatewayAddress(service);
-                if (gateway.stream().noneMatch(route -> route.address().equals(address))) {
+                if (gateway.stream().noneMatch(route -> route.addresses().contains(address))) {
                     denied.add(address);
                 }
             }
@@ -2052,32 +2052,44 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     /**
-     * The private DNS names of the Interface endpoints that serve every client in this VPC now. Read without the
-     * routing monitor, because DNS asks per query; empty when routing is off or the topology cannot be read.
+     * The addresses of the Interface endpoints that serve every client in this VPC now, by private DNS name. Read
+     * without the routing monitor, because DNS asks per query; empty when routing is off or the topology cannot be
+     * read.
      */
-    public Set<String> interfaceEndpointNames(String account, String region, String vpc) {
+    public Map<String, List<String>> interfaceEndpoints(String account, String region, String vpc) {
         if (!enabled() || !awsApi.enabled()) {
-            return Set.of();
+            return Map.of();
         }
         try {
-            return RequestScopes.callAs(account, region, () -> VpcRouteSelection.interfaceEndpointNames(region, vpc,
-                    ec2.describeVpcEndpoints(region, List.of(), Map.of())));
+            Map<String, List<String>> addresses = new LinkedHashMap<>();
+            RequestScopes.callAs(account, region, () -> VpcRouteSelection.interfaceEndpoints(region, vpc,
+                    ec2.describeVpcEndpoints(region, List.of(), Map.of())))
+                    .forEach((name, endpoint) -> addresses.put(name, VpcRouteSelection.addresses(endpoint)));
+            return addresses;
         } catch (RuntimeException failure) {
-            LOG.debugv("Interface endpoint names unavailable for {0}: {1}", vpc, failure.getMessage());
-            return Set.of();
+            LOG.debugv("Interface endpoints unavailable for {0}: {1}", vpc, failure.getMessage());
+            return Map.of();
         }
     }
 
     /**
-     * A Gateway endpoint carries S3 and DynamoDB to the public API backend without an internet route. The
+     * A VPC endpoint carries the calls to its service to the public API backend without an internet route. The
      * caller reaches that backend over its own Docker transport, so the backend must be a member of it.
      */
     private List<VpcRoutingCommands.GatewayApi> gatewayApi(Endpoint endpoint, Topology topology, PassReads reads) {
         SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
         Set<String> services = VpcRouteSelection.gatewayServices(identity.region(), identity.vpcId(),
                 endpoint.subnet, topology.tables, topology.vpcEndpoints);
+        List<List<String>> destinations = new ArrayList<>(services.stream().sorted()
+                .map(service -> List.of(VpcRouteSelection.gatewayAddress(service))).toList());
+        List<String> interfaces = VpcRouteSelection.interfaceEndpoints(identity.region(), identity.vpcId(),
+                topology.vpcEndpoints).values().stream()
+                .flatMap(each -> VpcRouteSelection.addresses(each).stream()).distinct().sorted().toList();
+        if (!interfaces.isEmpty()) {
+            destinations.add(interfaces);
+        }
         String transport = identity.transportAddress();
-        if (services.isEmpty() || transport == null || transport.contains(":")
+        if (destinations.isEmpty() || transport == null || transport.contains(":")
                 || transport.equals(identity.logicalAddress())) {
             return List.of();
         }
@@ -2105,16 +2117,16 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             if (backend == null || backend.equals(transport) || members == null || members.values().stream()
                     .map(Network.ContainerNetworkConfig::getIpv4Address)
                     .noneMatch(value -> value != null && value.startsWith(backend + "/"))) {
-                LOG.warnv("Gateway endpoint serves subnet {0} but the public API backend is not on ENI {1}''s"
-                        + " transport bridge; S3 and DynamoDB stay unrouted", endpoint.subnet, identity.eniId());
+                LOG.warnv("A VPC endpoint serves subnet {0} but the public API backend is not on ENI {1}''s"
+                        + " transport bridge; its services stay unrouted", endpoint.subnet, identity.eniId());
                 return List.of();
             }
         }
         if (endpoint.gatewayDevice == null) {
             endpoint.gatewayDevice = deviceFor(endpoint.helper, transport);
         }
-        return services.stream().map(service -> new VpcRoutingCommands.GatewayApi(
-                VpcRouteSelection.gatewayAddress(service), httpAddress, httpPort, httpsAddress, httpsPort)).toList();
+        return destinations.stream().map(addresses -> new VpcRoutingCommands.GatewayApi(
+                addresses, httpAddress, httpPort, httpsAddress, httpsPort)).toList();
     }
 
     /** The emulator listener the public API bridge forwards to, when it is a literal IPv4 address. */

@@ -8368,11 +8368,49 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 && !accountId.equals(callerAccountId())
                                 ? aware.getForAccount(accountId, key(region, id)) : managedPrefixLists.get(key(region, id)))
                                 .orElseGet(() -> awsLists.get(id));
-                        resolved.put(id, list == null ? List.of() : list.currentEntries().stream()
-                                .map(PrefixListEntry::getCidr).toList());
+                        resolved.put(id, list == null ? List.of() : Stream.concat(
+                                gatewayEndpointRange(region, awsLists.get(id)),
+                                list.currentEntries().stream().map(PrefixListEntry::getCidr)).toList());
                     });
         }
         return resolved;
+    }
+
+    /** Where a VPC reaches the service of {@code awsList} through a Gateway endpoint, as one more range of the list. */
+    private static Stream<String> gatewayEndpointRange(String region, ManagedPrefixList awsList) {
+        return VpcRouteSelection.GATEWAY_SERVICES.stream().filter(service -> awsList != null
+                        && ("com.amazonaws." + region + "." + service).equals(awsList.getPrefixListName()))
+                .map(service -> VpcRouteSelection.gatewayAddress(service) + "/32");
+    }
+
+    /**
+     * The Interface endpoints for AWS services in a VPC, with the security groups of their interfaces, for the policy
+     * of a protected namespace there. A policy pass asks for them outside any request, so they are read by account.
+     */
+    public List<SecurityGroupNftCompiler.ServiceEndpoint> serviceEndpoints(String accountId, String region,
+                                                                           String vpcId) {
+        List<VpcEndpoint> stored = AccountAwareStorageBackend.scanInAccount(vpcEndpoints, accountId,
+                key -> key.startsWith(region + "::"));
+        return VpcRouteSelection.interfaceEndpoints(region, vpcId, stored).values().stream().map(endpoint -> {
+            List<SecurityGroup> groups = interfaceGroups(accountId, endpoint);
+            return new SecurityGroupNftCompiler.ServiceEndpoint(VpcRouteSelection.addresses(endpoint),
+                    groups.stream().map(SecurityGroup::getGroupId).collect(Collectors.toSet()), groups,
+                    policyPrefixLists(accountId, region, groups));
+        }).toList();
+    }
+
+    /** The security groups of an Interface endpoint: those it was given or, as on AWS, its VPC's default group. */
+    private List<SecurityGroup> interfaceGroups(String accountId, VpcEndpoint endpoint) {
+        String region = endpoint.getRegion();
+        List<String> given = List.copyOf(endpoint.getSecurityGroupIds());
+        if (!given.isEmpty()) {
+            return given.stream().flatMap(id -> AccountAwareStorageBackend.getInAccount(securityGroups, accountId,
+                    key(region, id)).stream()).toList();
+        }
+        return AccountAwareStorageBackend.scanInAccount(securityGroups, accountId,
+                key -> key.startsWith(region + "::")).stream()
+                .filter(group -> endpoint.getVpcId().equals(group.getVpcId())
+                        && DEFAULT_SECURITY_GROUP_NAME.equals(group.getGroupName())).toList();
     }
 
     /** An address of the ranges CloudFront reaches origins from, for {@code region}'s security groups; none in China. */
@@ -8413,11 +8451,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * {@link #reconcileFirewallPolicies(String)} once rules of {@code groupIds} changed. A group no protected interface
      * holds, as every group is until something launches into it, changes no policy, and is answered without waiting for
-     * a policy pass, which writes every protected namespace of the emulator.
+     * a policy pass, which writes every protected namespace of the emulator. A group of an Interface endpoint for an
+     * AWS service is in the policies of its VPC.
      */
     private void reconcileFirewallPolicies(String region, Set<String> groupIds) {
         if (securityGroupEnforcementEnabled() && !config.services().ec2().mock()
-                && containerManager.enforcesSecurityGroups(callerAccountId(), region, groupIds)) {
+                && (containerManager.enforcesSecurityGroups(callerAccountId(), region, groupIds)
+                || vpcEndpoints.scan(key -> key.startsWith(region + "::")).stream()
+                        .filter(endpoint -> endpointPrivateDnsName(endpoint) != null)
+                        .flatMap(endpoint -> interfaceGroups(callerAccountId(), endpoint).stream())
+                        .anyMatch(group -> groupIds.contains(group.getGroupId())))) {
             reconcileFirewallPolicies(region);
         }
     }
@@ -13487,14 +13530,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Floci stopped while the network of these endpoints was made. A start makes that of every endpoint again. */
+    /**
+     * Floci stopped while the network of these endpoints was made. A start makes that of every endpoint again. An
+     * endpoint of an earlier version gets the addresses of its interfaces, which that version did not store.
+     */
     void settleInterruptedVpcEndpoints() {
         for (AccountAwareStorageBackend.AccountEntry<VpcEndpoint> entry : entriesOfEveryAccount(vpcEndpoints)) {
             VpcEndpoint endpoint = entry.value();
-            if (endpoint != null && "pending".equals(endpoint.getState())) {
+            boolean interrupted = endpoint != null && "pending".equals(endpoint.getState());
+            if (interrupted) {
                 endpoint.setState("available");
-                AccountAwareStorageBackend.putInAccount(vpcEndpoints, accountOrDefault(entry.accountId()), entry.key(),
-                        endpoint);
+            }
+            if (interrupted || endpoint != null && "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())
+                    && endpoint.getInterfaceAddresses().isEmpty()) {
+                RequestScopes.runAs(accountOrDefault(entry.accountId()), endpoint.getRegion(),
+                        () -> storeWithInterfaceAddresses(endpoint.getRegion(), endpoint));
             }
         }
     }
@@ -13532,6 +13582,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * destination to its whole VPC, so their lifecycle changes native packet routes.
      */
     private void notifyGatewayEndpointChanged(VpcEndpoint endpoint) {
+        if (endpointPrivateDnsName(endpoint) != null) {
+            // Before the routes, which open the way to its interfaces.
+            reconcileFirewallPolicies(endpoint.getRegion());
+        }
         if (routesPackets(endpoint)) {
             notifyPacketTopologyChanged(endpoint.getVpcId());
         }

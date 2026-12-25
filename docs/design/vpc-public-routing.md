@@ -69,9 +69,11 @@ otherwise the destination stays dropped. No NAT or internet gateway is involved,
 the public API stays unreachable from an isolated subnet. Security groups judge the translated
 traffic by its original destination. Creating, modifying or deleting a Gateway endpoint, and route
 table association changes, reconcile the routes; a revoked destination is dropped again, and a
-client that cached the old answer keeps timing out until the 60-second TTL expires. Endpoint policies
-and the `aws:SourceVpce` condition key are not applied, and a security-group rule that names the
-service's managed prefix list does not match these addresses.
+client that cached the old answer keeps timing out until the 60-second TTL expires. A security-group
+rule that names the service's AWS-managed prefix list, `com.amazonaws.<region>.s3` or `.dynamodb`,
+matches these addresses, as on AWS. Without a Gateway endpoint the service is reached at `192.0.2.1`
+like every other one, and such a rule alone does not admit it. Endpoint policies and the
+`aws:SourceVpce` condition key are not applied.
 
 ### Interface endpoints with private DNS
 
@@ -79,14 +81,22 @@ An `available` Interface endpoint to an AWS service in the caller's region, with
 `PrivateDnsEnabled`, serves every client in its VPC, as private DNS does on AWS. For a known VPC
 client, the private DNS name the endpoint lists in `DnsEntries` (for example
 `inspector-scan.<region>.amazonaws.com`, or every name below `*.dkr.ecr.<region>.amazonaws.com`)
-resolves to `192.0.2.5`, one address for every such endpoint: the Host header or TLS SNI selects
-the service, as on `192.0.2.1`. That address is admitted, translated and judged by security groups
-exactly like a Gateway endpoint destination, from any subnet of the VPC. Names of services without
-such an endpoint keep `192.0.2.1`, and a Gateway endpoint keeps its own names. Creating, modifying
-(including `PrivateDnsEnabled`) and deleting the endpoint reconcile the routes; a failed lookup keeps
-`192.0.2.1`. Endpoint-specific `vpce-*` names, endpoint services (`vpce-svc-*`, which have no private
-name and whose traffic is not modelled), the endpoint's subnets and security groups, and its policy
-are not applied: the destination is the public API backend, not the endpoint's interfaces.
+resolves to the addresses of the endpoint's interfaces, one in each of its subnets, from any subnet
+of the VPC. No container stands at these addresses. The caller's namespace translates ports 80 and
+443 of them to the public API backend, as for a Gateway endpoint, and the Host header or TLS SNI
+selects the service there.
+
+Security groups decide as between any two interfaces of a VPC: the caller's outbound rules have to
+admit the interface, by its address, a range, a prefix list or the endpoint's group, and the inbound
+rules of the endpoint's groups the caller. The caller's namespace holds both verdicts. An endpoint
+made without a group has the VPC's default one. A change of the endpoint's groups, or of a rule in
+them, reaches the namespaces of the VPC at once, and connections that are open stay so.
+
+Names of services without such an endpoint keep `192.0.2.1`, and a Gateway endpoint keeps its own
+names. Creating, modifying (including `PrivateDnsEnabled`) and deleting the endpoint reconcile the
+rules and the routes; a failed lookup keeps `192.0.2.1`. Endpoint-specific `vpce-*` names, IPv6 and
+the endpoint's policy are not applied. Endpoint services (`vpce-svc-*`) have no private name; their
+interfaces are those of the load balancer behind them.
 
 ### Owned HTTPS listeners through the public bridge
 

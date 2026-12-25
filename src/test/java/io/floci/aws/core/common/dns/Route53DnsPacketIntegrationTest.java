@@ -457,7 +457,7 @@ class Route53DnsPacketIntegrationTest {
     @CsvSource({
             "s3.us-east-1.amazonaws.com, s3, false, true, false, 192.0.2.3",
             "dynamodb.us-east-1.amazonaws.com, dynamodb, false, true, false, 192.0.2.4",
-            "ssm.us-east-1.amazonaws.com, none, true, true, false, 192.0.2.5",
+            "ssm.us-east-1.amazonaws.com, none, true, true, false, 10.87.1.21",
             "s3.us-east-1.amazonaws.com, none, false, true, false, 192.0.2.1",
             "s3.us-west-2.amazonaws.com, s3, false, true, false, 192.0.2.1",
             "s3.us-east-1.amazonaws.com, s3, false, false, false, 192.0.2.3",
@@ -494,8 +494,9 @@ class Route53DnsPacketIntegrationTest {
             }
 
             @Override
-            public Set<String> interfaceEndpointNames(String address) {
-                return interfaceEndpoint && "127.0.0.1".equals(address) ? Set.of(target) : Set.of();
+            public Map<String, List<String>> interfaceEndpoints(String address) {
+                return interfaceEndpoint && "127.0.0.1".equals(address) ? Map.of(target, List.of("10.87.1.21"))
+                        : Map.of();
             }
         };
         List<DnsRecordSource> records = new ArrayList<>();

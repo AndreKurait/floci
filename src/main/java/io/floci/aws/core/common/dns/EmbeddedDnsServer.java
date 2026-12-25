@@ -52,6 +52,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.SequencedMap;
@@ -818,7 +819,7 @@ public class EmbeddedDnsServer {
             return declaredPeerAddress(name, routed);
         }
         if (routed && isAwsEndpointName(name)) {
-            return Optional.of(routedApiAddress(name, origin, clientAddress));
+            return Optional.of(routedApiAddresses(name, origin, clientAddress).getFirst());
         }
         return routed ? getServerIp() : declaredPeerAddress(name, false).or(this::getServerIp);
     }
@@ -861,19 +862,21 @@ public class EmbeddedDnsServer {
 
     /**
      * A same-region S3 or DynamoDB name answers its Gateway endpoint destination when an endpoint for that
-     * service serves the caller's subnet, and the routed public API address otherwise.
+     * service serves the caller's subnet, a name with an Interface endpoint in the caller's VPC the addresses of
+     * that endpoint's interfaces, and any other the routed public API address.
      */
-    private String routedApiAddress(String name, DnsClientVpcSource.ClientVpc origin, String clientAddress) {
+    private List<String> routedApiAddresses(String name, DnsClientVpcSource.ClientVpc origin, String clientAddress) {
+        List<String> publicApi = List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS);
         if (clientAddress == null) {
-            return EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
+            return publicApi;
         }
         String service = gatewayEndpointService(name, origin.region());
         if (service != null) {
             for (DnsClientVpcSource source : clientVpcSources) {
                 try {
                     if (source.gatewayEndpointServices(clientAddress).contains(service)) {
-                        return "s3".equals(service) ? EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS
-                                : EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS;
+                        return List.of("s3".equals(service) ? EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS
+                                : EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS);
                     }
                 } catch (RuntimeException failure) {
                     LOG.debugv("Gateway endpoint lookup failed for {0}: {1}", name, failure.getMessage());
@@ -884,32 +887,34 @@ public class EmbeddedDnsServer {
         // Private DNS of an Interface endpoint applies VPC-wide, as on AWS.
         for (DnsClientVpcSource source : clientVpcSources) {
             try {
-                if (isInterfaceEndpointName(name, source.interfaceEndpointNames(clientAddress))) {
-                    return EmulatorConfig.VpcRoutingConfig.INTERFACE_ENDPOINT_ADDRESS;
+                List<String> interfaces = interfaceEndpoint(name, source.interfaceEndpoints(clientAddress));
+                if (!interfaces.isEmpty()) {
+                    return interfaces;
                 }
             } catch (RuntimeException failure) {
                 LOG.debugv("Interface endpoint lookup failed for {0}: {1}", name, failure.getMessage());
                 break;
             }
         }
-        return EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
+        return publicApi;
     }
 
-    /** {@code name} is one of {@code privateNames}, or under a {@code *.}-prefixed one by at least one label. */
-    static boolean isInterfaceEndpointName(String name, Set<String> privateNames) {
-        if (name == null || privateNames.isEmpty()) {
-            return false;
+    /** The addresses of the endpoint with {@code name}, or with a {@code *.}-prefixed one above it. */
+    static List<String> interfaceEndpoint(String name, Map<String, List<String>> endpoints) {
+        if (name == null || endpoints.isEmpty()) {
+            return List.of();
         }
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".")) {
             lower = lower.substring(0, lower.length() - 1);
         }
-        for (String privateName : privateNames) {
+        for (Map.Entry<String, List<String>> endpoint : endpoints.entrySet()) {
+            String privateName = endpoint.getKey();
             if (privateName.startsWith("*.") ? lower.endsWith(privateName.substring(1)) : lower.equals(privateName)) {
-                return true;
+                return endpoint.getValue();
             }
         }
-        return false;
+        return List.of();
     }
 
     /**
@@ -1086,9 +1091,9 @@ public class EmbeddedDnsServer {
                 emulatorAddress, clientAddress)
                 .filter(answer -> authoritative || !lacksDeclaredPeer(name, type, answer));
         if (emulatorAddress && stored.filter(answer -> yieldsToEmulator(name, answer)).isPresent()) {
-            String address = routed && isAwsEndpointName(name)
-                    ? routedApiAddress(name, origin, clientAddress) : listenerAddress;
-            return resolveEmulatorName(name, address, type);
+            List<String> addresses = routed && isAwsEndpointName(name)
+                    ? routedApiAddresses(name, origin, clientAddress) : List.of(listenerAddress);
+            return resolveEmulatorName(name, addresses, type);
         }
         if (authoritative) {
             return Optional.of(authoritativeAnswer(stored.or(() -> resolveFromRecordSources(name, type, false,
@@ -1123,7 +1128,7 @@ public class EmbeddedDnsServer {
         if (stored.isPresent()) {
             return stored;
         }
-        Optional<DnsAnswer> emulatorName = resolveEmulatorName(name, myIp, type);
+        Optional<DnsAnswer> emulatorName = resolveEmulatorName(name, List.of(myIp), type);
         return emulatorName.isPresent() ? emulatorName : resolveFromRecordSources(name, type);
     }
 
@@ -1225,7 +1230,7 @@ public class EmbeddedDnsServer {
         Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, myIp, origin, emulatorAddress, clientAddress)
                 .filter(answer -> authoritative || !lacksDeclaredPeer(name, type, answer));
         Optional<DnsAnswer> emulatorName = externalPeer || authoritative ? Optional.empty() : resolveEmulatorName(name,
-                routedApi ? routedApiAddress(name, origin, clientAddress) : myIp, type);
+                routedApi ? routedApiAddresses(name, origin, clientAddress) : List.of(myIp), type);
         if (emulatorName.isPresent() && stored.isEmpty()) {
             // Spoofing stands in for public resolution. A private zone associated with the querying
             // VPC answers ahead of public resolution on AWS, including for an AWS endpoint name (how a
@@ -1347,7 +1352,7 @@ public class EmbeddedDnsServer {
         return host;
     }
 
-    private Optional<DnsAnswer> resolveEmulatorName(String name, String myIp, int type) {
+    private Optional<DnsAnswer> resolveEmulatorName(String name, List<String> addresses, int type) {
         // An instance's public DNS name answers with its own address, ahead of any spoofed AWS suffix.
         Optional<String> publicInstance = resolveEc2PublicDnsName(name);
         if (publicInstance.isPresent()) {
@@ -1355,7 +1360,7 @@ public class EmbeddedDnsServer {
                     DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData());
         }
         if (matchesSuffix(name)) {
-            return Optional.of(type == 1 ? DnsAnswer.records(List.of(myIp), DnsAnswer.DEFAULT_TTL_SECONDS)
+            return Optional.of(type == 1 ? DnsAnswer.records(addresses, DnsAnswer.DEFAULT_TTL_SECONDS)
                     : DnsAnswer.noData());
         }
         return resolveEc2PrivateDnsName(name)
