@@ -219,7 +219,8 @@ class KinesisCfnProvisionerTest {
         onDemand.setStreamMode("ON_DEMAND");
         when(kinesis.describeStream("s", REGION)).thenReturn(onDemand);
 
-        provision("{\"Name\": \"s\", \"MaxRecordSizeInKiB\": 2048}", "s", "{\"Name\": \"s\"}");
+        provision("{\"Name\": \"s\", \"MaxRecordSizeInKiB\": 2048}", "s",
+                "{\"Name\": \"s\", \"StreamModeDetails\": {\"StreamMode\": \"ON_DEMAND\"}}");
 
         InOrder order = inOrder(kinesis);
         order.verify(kinesis).updateStreamMode("s", "PROVISIONED", REGION);

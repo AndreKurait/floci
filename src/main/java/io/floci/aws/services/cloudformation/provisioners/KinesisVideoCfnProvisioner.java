@@ -58,8 +58,11 @@ public class KinesisVideoCfnProvisioner extends InPlaceCfnLifecycle {
                             retention, tags)));
             r.setPhysicalId(name);
         } else {
-            change(r, stream(r.getPhysicalId(), region).streamArn(), tags, ctx,
-                    () -> update(r.getPhysicalId(), device, media, retention, region));
+            // UpdateDataRetention is an action of its own, so each of the two runs only where the update changes it.
+            boolean describes = !ctx.leaves(STREAM, props, "DeviceName", "MediaType");
+            boolean retains = !ctx.leaves(STREAM, props, "DataRetentionInHours");
+            change(r, stream(r.getPhysicalId(), region).streamArn(), tags, ctx, () -> update(r.getPhysicalId(),
+                    describes ? device : null, describes ? media : null, retains ? retention : null, region));
         }
         r.getAttributes().put("Arn", stream(r.getPhysicalId(), region).streamArn());
         settle(r, tags, digest);

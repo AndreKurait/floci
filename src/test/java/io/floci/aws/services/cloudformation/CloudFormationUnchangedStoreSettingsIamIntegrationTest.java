@@ -56,6 +56,32 @@ class CloudFormationUnchangedStoreSettingsIamIntegrationTest extends CloudFormat
         ecr.close();
     }
 
+    @Test
+    void aStreamKeepsTheSettingsThatAnUpdateLeaves() {
+        String name = "kept-" + suffix;
+        String template = resource("AWS::Kinesis::Stream", """
+                "Name":"%s","ShardCount":1,"RetentionPeriodHours":48,"MaxRecordSizeInKiB":2048,
+                "StreamEncryption":{"EncryptionType":"KMS","KeyId":"alias/aws/kinesis"},
+                "DesiredShardLevelMetrics":["IncomingBytes"],"Tags":[{"Key":"team","Value":"red"}]""".formatted(name));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        KinesisClient kinesis = AwsTestClients.create(KinesisClient.builder(), account, Region.US_EAST_1, baseUri);
+        kinesis.increaseStreamRetentionPeriod(request -> request.streamName(name).retentionPeriodHours(72));
+        kinesis.stopStreamEncryption(request -> request.streamName(name).encryptionType("KMS")
+                .keyId("alias/aws/kinesis"));
+        kinesis.disableEnhancedMonitoring(request -> request.streamName(name)
+                .shardLevelMetricsWithStrings("IncomingBytes"));
+        kinesis.addTagsToStream(request -> request.streamName(name).tags(Map.of("team", "blue")));
+        List<String> outside = settings(kinesis, name);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("kinesis:UpdateMaxRecordSize")),
+                template.replace("2048", "4096"), "UPDATE_COMPLETE");
+
+        assertEquals(4096, kinesis.describeStreamSummary(request -> request.streamName(name)).streamDescriptionSummary()
+                .maxRecordSizeInKiB());
+        assertEquals(outside, settings(kinesis, name));
+        kinesis.close();
+    }
+
     /** A policy that lets the account do {@code action}, on {@code resource} where the service has it name one. */
     private String accountPolicy(String action, String resource) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::"

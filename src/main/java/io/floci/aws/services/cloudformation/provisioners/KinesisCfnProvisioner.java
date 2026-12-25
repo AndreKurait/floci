@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /** Provisions {@code AWS::Kinesis::Stream}. */
 @ApplicationScoped
@@ -120,20 +121,26 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         KinesisStream prior = existingStream(priorPhysicalId, ctx.region());
         KinesisStream stream = ctx.reusesPriorEntity(name) ? prior : null;
         if (stream != null) {
-            String desiredMode = streamMode != null ? streamMode : DEFAULT_STREAM_MODE;
+            // Each setting has an action of its own, so one the update does not change stays as it is on the stream.
+            Predicate<String> left = property -> ctx.leaves(RESOURCE_TYPE, props, property);
+            String desiredMode = left.test("StreamModeDetails") ? stream.getStreamMode()
+                    : streamMode != null ? streamMode : DEFAULT_STREAM_MODE;
             KinesisService.validateStreamMode(desiredMode);
             onDemand.requireValidFor(desiredMode);
             Map<String, String> existingTags = kinesisService.listTagsForStream(name, ctx.region());
-            List<String> tagsToRemove = existingTags.keySet().stream()
+            boolean retags = !left.test("Tags");
+            List<String> tagsToRemove = !retags ? List.of() : existingTags.keySet().stream()
                     .filter(key -> !tags.containsKey(key))
                     .toList();
-            Map<String, String> remainingTags = new LinkedHashMap<>(existingTags);
-            tagsToRemove.forEach(remainingTags::remove);
-            KinesisService.validateTagCapacity(remainingTags, tags);
+            if (retags) {
+                Map<String, String> remainingTags = new LinkedHashMap<>(existingTags);
+                tagsToRemove.forEach(remainingTags::remove);
+                KinesisService.validateTagCapacity(remainingTags, tags);
+            }
             if (retention == null && ctx.previouslyDeclared("RetentionPeriodHours")) {
                 retention = DEFAULT_RETENTION_HOURS;
             }
-            if (retention != null) {
+            if (retention != null && !left.test("RetentionPeriodHours")) {
                 if (retention > stream.getRetentionPeriodHours()) {
                     kinesisService.increaseStreamRetentionPeriod(name, retention, ctx.region());
                 } else if (retention < stream.getRetentionPeriodHours()) {
@@ -143,23 +150,25 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             if (!tagsToRemove.isEmpty()) {
                 kinesisService.removeTagsFromStream(name, tagsToRemove, ctx.region());
             }
-            if (!tags.isEmpty() && !existingTags.equals(tags)) {
+            if (retags && !tags.isEmpty() && !existingTags.equals(tags)) {
                 kinesisService.addTagsToStream(name, tags, ctx.region());
             }
             // Removing StreamEncryption from the template turns encryption off, as on AWS.
+            boolean encrypts = !left.test("StreamEncryption");
             if (encryptionType == null) {
-                if (!NO_ENCRYPTION.equals(stream.getEncryptionType())) {
+                if (encrypts && !NO_ENCRYPTION.equals(stream.getEncryptionType())) {
                     kinesisService.stopStreamEncryption(name, ctx.region());
                 }
-            } else if (!encryptionType.equals(stream.getEncryptionType())
-                    || !Objects.equals(encryptionKeyId, stream.getKeyId())) {
+            } else if (encrypts && (!encryptionType.equals(stream.getEncryptionType())
+                    || !Objects.equals(encryptionKeyId, stream.getKeyId()))) {
                 kinesisService.startStreamEncryption(name, encryptionType, encryptionKeyId, ctx.region());
             }
             if (maxRecordSize == null && ctx.previouslyDeclared("MaxRecordSizeInKiB")) {
                 maxRecordSize = DEFAULT_MAX_RECORD_SIZE_KIB;
             }
             // UpdateMaxRecordSize takes a provisioned stream only, so it runs on the side of a mode change that is.
-            boolean resize = maxRecordSize != null && maxRecordSize != stream.getMaxRecordSizeInKiB();
+            boolean resize = maxRecordSize != null && maxRecordSize != stream.getMaxRecordSizeInKiB()
+                    && !left.test("MaxRecordSizeInKiB");
             if (resize && DEFAULT_STREAM_MODE.equals(stream.getStreamMode())) {
                 kinesisService.updateMaxRecordSize(name, maxRecordSize, ctx.region());
                 resize = false;
@@ -170,10 +179,12 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             if (resize) {
                 kinesisService.updateMaxRecordSize(name, maxRecordSize, ctx.region());
             }
-            reconcileOnDemandSettings(name, stream, desiredMode, onDemand, ctx);
-            reconcileShardLevelMetrics(name, stream, metrics, ctx);
+            reconcileOnDemandSettings(name, stream, desiredMode, onDemand, left, ctx);
+            if (!left.test("DesiredShardLevelMetrics")) {
+                reconcileShardLevelMetrics(name, stream, metrics, ctx);
+            }
             // UpdateShardCount's own limits hold: at most twice and at least half the shards the stream has.
-            if (shards != null && DEFAULT_STREAM_MODE.equals(desiredMode)
+            if (shards != null && !left.test("ShardCount") && DEFAULT_STREAM_MODE.equals(desiredMode)
                     && shardCount != stream.getShards().stream().filter(shard -> !shard.isClosed()).count()) {
                 kinesisService.updateShardCount(name, shardCount, "UNIFORM_SCALING", ctx.region());
             }
@@ -231,7 +242,7 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
      * its page says; AWS says nothing of a warm throughput it drops, so that one stays.
      */
     private void reconcileOnDemandSettings(String name, KinesisStream stream, String mode, OnDemandSettings desired,
-                                           ProvisionContext ctx) {
+                                           Predicate<String> left, ProvisionContext ctx) {
         if (DEFAULT_STREAM_MODE.equals(mode)) {
             return;
         }
@@ -239,11 +250,13 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         if (strategy == null && ctx.previouslyDeclared("RecordDistributionStrategy")) {
             strategy = RecordDistributionStrategy.USER_PARTITION_KEY;
         }
-        if (strategy != null && strategy != stream.getRecordDistributionStrategy()) {
+        if (strategy != null && strategy != stream.getRecordDistributionStrategy()
+                && !left.test("RecordDistributionStrategy")) {
             kinesisService.updateStreamRecordDistributionStrategy(name, strategy, ctx.region());
         }
         Integer warmThroughput = desired.warmThroughputMiBps();
-        if (warmThroughput != null && !warmThroughput.equals(stream.getWarmThroughputMiBps())) {
+        if (warmThroughput != null && !warmThroughput.equals(stream.getWarmThroughputMiBps())
+                && !left.test("WarmThroughputMiBps")) {
             kinesisService.updateStreamWarmThroughput(name, warmThroughput, ctx.region());
         }
     }

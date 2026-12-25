@@ -41,7 +41,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     private static final Pattern VERSION = Pattern.compile("\"(?:Version|currentVersion)\":\"([^\"]+)\"");
 
     @ParameterizedTest
-    @MethodSource("watchers")
+    @MethodSource({"watchers", "devices"})
     void aSettingStaysAsTheUpdateFindsIt(Kept kept) {
         String role = EnforcementFixtures.createRole(cleanup, port(), account, "/", "given-" + suffix, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*","Service":[
@@ -106,12 +106,30 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 "<Enabled>false</Enabled>"));
     }
 
+    static Stream<Kept> devices() {
+        return Stream.of(
+                kept("AWS::KinesisVideo::Stream", """
+                        'Name':'{name}','DeviceName':'first','MediaType':'video/h264',
+                        'DataRetentionInHours':5""" + LIST)
+                        .tags("kinesisvideo:TagStream")
+                        .change(rest("kinesisvideo", "POST", "/updateDataRetention", """
+                                {'StreamName':'{name}','CurrentVersion':'{version}','DataRetentionChangeInHours':2,
+                                'Operation':'INCREASE_DATA_RETENTION'}"""))
+                        .read(rest("kinesisvideo", "POST", "/describeStream", "{'StreamName':'{name}'}"),
+                                "\"DataRetentionInHours\":7")
+                        .then("'first'", "'second'", "kinesisvideo:UpdateStream"));
+    }
+
     private static Kept kept(String type, String properties) {
         return new Kept(type, properties);
     }
 
     private static Call json(String service, String target, String body) {
         return new Call(service, "POST", "/", target, body);
+    }
+
+    private static Call rest(String service, String method, String path, String body) {
+        return new Call(service, method, path, null, body);
     }
 
     private static Call query(String service, String action, String... parameters) {
