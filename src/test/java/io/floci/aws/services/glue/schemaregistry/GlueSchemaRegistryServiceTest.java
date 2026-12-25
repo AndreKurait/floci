@@ -266,6 +266,15 @@ class GlueSchemaRegistryServiceTest {
     }
 
     @Test
+    void anEmptyDescriptionClearsTheRegistrysOne() {
+        service.createRegistry("r1", "old", null, REGION);
+
+        service.updateRegistry(new RegistryId("r1", null), "", REGION);
+
+        assertNull(service.getRegistry(new RegistryId("r1", null), REGION).getDescription());
+    }
+
+    @Test
     void deleteRegistryRemovesFromStore() {
         service.createRegistry("r1", null, null, REGION);
         Registry deleted = service.deleteRegistry(new RegistryId("r1", null), REGION);

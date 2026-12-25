@@ -185,9 +185,10 @@ public class GlueSchemaRegistryService {
         return paginate(sortedRegistries(region), maxResults, nextToken);
     }
 
+    /** The request must have a description; an empty one clears it, as in a stack update that drops it. */
     public synchronized Registry updateRegistry(RegistryId registryId, String description, String region) {
         Registry registry = getRegistry(registryId, region);
-        registry.setDescription(description);
+        registry.setDescription(description == null || description.isEmpty() ? null : description);
         registry.setUpdatedTime(clock.instant());
         registryStore.put(registryKey(region, registry.getRegistryName()), registry);
         return registry;
