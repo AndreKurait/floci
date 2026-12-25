@@ -99,6 +99,9 @@
     "autoscaling:CreateLaunchConfiguration": [
       "autoscaling:ImageId",
       "autoscaling:InstanceType",
+      "autoscaling:MetadataHttpEndpoint",
+      "autoscaling:MetadataHttpPutResponseHopLimit",
+      "autoscaling:MetadataHttpTokens",
       "autoscaling:SpotPrice"
     ],
     "autoscaling:DetachLoadBalancerTargetGroups": [
@@ -3841,6 +3844,15 @@
     "autoscaling:MaxSize": [
       "Numeric"
     ],
+    "autoscaling:MetadataHttpEndpoint": [
+      "String"
+    ],
+    "autoscaling:MetadataHttpPutResponseHopLimit": [
+      "Numeric"
+    ],
+    "autoscaling:MetadataHttpTokens": [
+      "String"
+    ],
     "autoscaling:MinSize": [
       "Numeric"
     ],
@@ -6926,6 +6938,15 @@
       ],
       "autoscaling:InstanceType": [
         "InstanceType"
+      ],
+      "autoscaling:MetadataHttpEndpoint": [
+        "MetadataOptions.HttpEndpoint"
+      ],
+      "autoscaling:MetadataHttpPutResponseHopLimit": [
+        "MetadataOptions.HttpPutResponseHopLimit"
+      ],
+      "autoscaling:MetadataHttpTokens": [
+        "MetadataOptions.HttpTokens"
       ],
       "autoscaling:SpotPrice": [
         "SpotPrice"
@@ -12901,6 +12922,9 @@
     "autoscaling:CreateLaunchConfiguration": {
       "ImageId": "XmlStringMaxLen255",
       "InstanceType": "XmlStringMaxLen255",
+      "MetadataOptions.HttpEndpoint": "InstanceMetadataEndpointState",
+      "MetadataOptions.HttpPutResponseHopLimit": "InstanceMetadataHttpPutResponseHopLimit",
+      "MetadataOptions.HttpTokens": "InstanceMetadataHttpTokensState",
       "SpotPrice": "SpotPrice"
     },
     "autoscaling:DetachLoadBalancerTargetGroups": {
@@ -15662,6 +15686,9 @@
     "autoscaling:CreateLaunchConfiguration": {
       "ImageId": "string",
       "InstanceType": "string",
+      "MetadataOptions.HttpEndpoint": "string",
+      "MetadataOptions.HttpPutResponseHopLimit": "integer",
+      "MetadataOptions.HttpTokens": "string",
       "SpotPrice": "string"
     },
     "autoscaling:DetachLoadBalancerTargetGroups": {

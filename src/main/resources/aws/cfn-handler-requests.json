@@ -3676,6 +3676,9 @@
             "conditions": {
               "ImageId": "ImageId",
               "InstanceType": "InstanceType",
+              "MetadataOptions.HttpEndpoint": "MetadataOptions/HttpEndpoint",
+              "MetadataOptions.HttpPutResponseHopLimit": "MetadataOptions/HttpPutResponseHopLimit",
+              "MetadataOptions.HttpTokens": "MetadataOptions/HttpTokens",
               "SpotPrice": "SpotPrice"
             }
           }

@@ -260,6 +260,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import fetch_apigateway_conditions
+import fetch_autoscaling_conditions
 import fetch_bedrock_agentcore_conditions
 import fetch_bedrock_conditions
 import fetch_bedrock_guardrail_conditions
@@ -480,6 +481,9 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
     "secretsmanager": [{"model": "secretsmanager",
                         "source": REPO_ROOT / "tools/aws/sources/secretsmanager-condition-keys.json",
                         "fetcher": fetch_secretsmanager_conditions}],
+    "autoscaling": [{"model": "autoscaling",
+                     "source": REPO_ROOT / "tools/aws/sources/autoscaling-condition-keys.json",
+                     "fetcher": fetch_autoscaling_conditions}],
     "bedrock-agentcore": [{"model": "bedrock-agentcore",
                            "source": REPO_ROOT / "tools/aws/sources/bedrock-agentcore-condition-keys.json",
                            "fetcher": fetch_bedrock_agentcore_conditions}],
@@ -681,7 +685,8 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
             # (`paths`, from the top level), several of them one value, the header lines of a raw message the request
             # carries holding it where they hold none (`headers`), and how the value is read (`form`), one form
             # whichever client's request carries it.
-            if readings["forms"].setdefault(entry["key"], entry["form"]) != entry["form"]:
+            # A key a plain value of the request holds has no form to read it as (`form` absent), an address one does.
+            if "form" in entry and readings["forms"].setdefault(entry["key"], entry["form"]) != entry["form"]:
                 raise ValueError(f"{entry['key']} is read as {readings['forms'][entry['key']]} and as {entry['form']}")
             given = request.setdefault(entry["key"], {})
             for operation, read in entry["request"].items():

@@ -1,0 +1,53 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_autoscaling.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_CreateLaunchConfiguration.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_InstanceMetadataOptions.html"
+    ],
+    "fetcher": "tools/aws/fetch_autoscaling_conditions.py",
+    "retrieved": "2026-12-24",
+    "note": "Each Auto Scaling metadata condition key the Service Authorization Reference gives CreateLaunchConfiguration, with the request member of its InstanceMetadataOptions it stands for, the key's row of the reference's table of condition keys and the sentence of the CreateLaunchConfiguration page that names that object, each copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "autoscaling:MetadataHttpEndpoint",
+      "request": {
+        "CreateLaunchConfiguration": {
+          "paths": [
+            "MetadataOptions.HttpEndpoint"
+          ]
+        }
+      },
+      "row": "Filters access based on whether the HTTP endpoint is enabled for the instance metadata service",
+      "member": "MetadataOptions.HttpEndpoint",
+      "sentence": "MetadataOptions The metadata options for the instances. For more information, see Configure the instance metadata options in the Amazon EC2 Auto Scaling User Guide . Type: InstanceMetadataOptions object"
+    },
+    {
+      "key": "autoscaling:MetadataHttpPutResponseHopLimit",
+      "request": {
+        "CreateLaunchConfiguration": {
+          "paths": [
+            "MetadataOptions.HttpPutResponseHopLimit"
+          ]
+        }
+      },
+      "row": "Filters access based on the allowed number of hops when calling the instance metadata service",
+      "member": "MetadataOptions.HttpPutResponseHopLimit",
+      "sentence": "MetadataOptions The metadata options for the instances. For more information, see Configure the instance metadata options in the Amazon EC2 Auto Scaling User Guide . Type: InstanceMetadataOptions object"
+    },
+    {
+      "key": "autoscaling:MetadataHttpTokens",
+      "request": {
+        "CreateLaunchConfiguration": {
+          "paths": [
+            "MetadataOptions.HttpTokens"
+          ]
+        }
+      },
+      "row": "Filters access based on whether tokens are required when calling the instance metadata service (optional or required)",
+      "member": "MetadataOptions.HttpTokens",
+      "sentence": "MetadataOptions The metadata options for the instances. For more information, see Configure the instance metadata options in the Amazon EC2 Auto Scaling User Guide . Type: InstanceMetadataOptions object"
+    }
+  ]
+}
