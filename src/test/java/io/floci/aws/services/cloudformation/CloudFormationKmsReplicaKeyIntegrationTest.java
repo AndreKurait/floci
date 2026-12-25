@@ -105,6 +105,26 @@ class CloudFormationKmsReplicaKeyIntegrationTest extends CloudFormationEnforceme
         assertEquals(List.of(), tags(output("Id")));
     }
 
+    /** ReplicateKey makes an enabled key, so a request of its own disables it, which the key's own policy decides too. */
+    @Test
+    void aReplicaIsMadeDisabledOnlyByWhoMayDisableIt() {
+        JsonPath primary = primary();
+        String disabled = "\"Enabled\":false";
+
+        assertCreateRefused(caller(STACKS_ONLY, REPLICATE), template(primary, "first", disabled, ""),
+                "kms:DisableKey", "kms:DisableKey");
+        assertEquals("PendingDeletion",
+                key(primary.getString("KeyMetadata.KeyId")).getString("KeyMetadata.KeyState"));
+        deleteStack(root);
+
+        deploy("CreateStack", caller(STACKS_ONLY, REPLICATE, allow("kms:DisableKey")),
+                template(primary(), "first", disabled, ""), "CREATE_COMPLETE");
+        assertEquals("Disabled", key(output("Id")).getString("KeyMetadata.KeyState"));
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, REPLICATE), template(primary(), "first", "\"Enabled\":true", ""),
+                "CREATE_COMPLETE");
+    }
+
     @Test
     void aCallerWhoMayNotPutAKeyPolicyChangesEverythingElse() {
         JsonPath primary = primary();

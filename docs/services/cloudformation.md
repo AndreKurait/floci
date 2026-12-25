@@ -707,7 +707,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   taking `Enabled: false` away needs `kms:EnableKey`. A new key with `EnableKeyRotation` needs
   [`kms:EnableKeyRotation`](https://docs.aws.amazon.com/kms/latest/APIReference/API_EnableKeyRotation.html) and one with
   `Enabled: false` `kms:DisableKey`, which the `KeyPolicy` of the template may allow, as for a direct request. A stack
-  refused either schedules the key for deletion.
+  refused either schedules the key for deletion. A replica key with `Enabled: false` needs `kms:DisableKey` too, as
+  [`ReplicateKey`](https://docs.aws.amazon.com/kms/latest/APIReference/API_ReplicateKey.html) has no such parameter.
 - A part of a property may have an action of its own, as the `ResourcePolicy` in the
   [`StreamSpecification`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-dynamodb-table-streamspecification.html)
   of a DynamoDB table and in each of the `Replicas` of a global table needs `dynamodb:PutResourcePolicy`, and the

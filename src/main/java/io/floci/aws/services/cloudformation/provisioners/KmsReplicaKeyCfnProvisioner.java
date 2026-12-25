@@ -116,6 +116,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("KeyId", id);
         CfnRollback.guarded(r, ctx, true, () -> delete(TYPE, id, region), () -> { }, () -> {
             if (Boolean.FALSE.equals(enabled) && replica.isEnabled()) {
+                KmsCfnProvisioner.requireDisable(r, ctx, id);
                 kms.disableKey(id, region);
             }
         });

@@ -144,8 +144,12 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
             ctx.requireUpdateCall(r, "kms:EnableKeyRotation", request);
         }
         if (disables) {
-            ctx.requireUpdateCall(r, "kms:DisableKey", JsonNodeFactory.instance.objectNode().put("KeyId", keyId));
+            requireDisable(r, ctx, keyId);
         }
+    }
+
+    static void requireDisable(StackResource r, ProvisionContext ctx, String keyId) {
+        ctx.requireUpdateCall(r, "kms:DisableKey", JsonNodeFactory.instance.objectNode().put("KeyId", keyId));
     }
 
     /**
