@@ -969,6 +969,7 @@ public class CodePipelineService implements StoredResourceArns {
         CodePipelinePipeline pipeline = requirePipeline(account, region, pipelineName);
         JsonNode stage = stageByName(pipeline, stageName);
         CodePipelineExecution execution = requireExecution(account, region, pipelineName, executionId);
+        awaitRunFinished(execution, stageName);
         Map<String, String> latestStatuses = startLocks.withLock(lockKey(execution),
                 () -> admitRetry(pipeline, execution, stageName, retryMode));
         try {
@@ -988,6 +989,25 @@ public class CodePipelineService implements StoredResourceArns {
         return new AwsException("ConflictException",
                 "Your request cannot be handled because the pipeline is busy handling ongoing activities. "
                         + "Try again later.", 400);
+    }
+
+    /**
+     * Waits while the run of an execution that has ended is still on its way out: a client reads Failed a moment before
+     * the run leaves activeRuns, and may retry at once. A run that still waits for another action of the stage is not,
+     * and admitRetry refuses the retry. Outside startLocks, which finishExecutionRun needs.
+     */
+    private void awaitRunFinished(CodePipelineExecution execution, String stageName) {
+        long deadline = System.nanoTime() + runFinishWaitNanos;
+        while (isTerminal(execution.getStatus()) && activeRuns.contains(runKey(execution))
+                && !latestActionStatuses(execution, stageName).containsValue("InProgress")
+                && System.nanoTime() - deadline < 0) {
+            try {
+                TimeUnit.MILLISECONDS.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     // Runs under startLocks so two concurrent retries cannot both pass the status checks,

@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowing;
@@ -49,7 +50,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * RollbackStage runs a single-stage ROLLBACK execution seeded from the target execution, and
- * RetryStageExecution rejects a retryMode outside the StageRetryMode enum.
+ * RetryStageExecution rejects a retryMode outside the StageRetryMode enum and takes an execution that has just failed.
  */
 class CodePipelineRetryRollbackTest {
 
@@ -179,6 +180,39 @@ class CodePipelineRetryRollbackTest {
         assertEquals("ValidationException", error.getErrorCode());
         JsonNode failedExecution = executions.getExecution(service, "retry-mode-enum", executionId);
         assertEquals("Failed", failedExecution.path("status").asString());
+    }
+
+    // Catches: a retry sent as soon as GetPipelineExecution reads Failed refused as still in progress, because the run
+    // that failed has not left activeRuns yet.
+    @Test
+    void aRetryOfAnExecutionWhoseRunIsStillOnItsWayOutWaitsForIt() throws Exception {
+        createPipeline("retried-at-once", sourceStage(), lambdaStage("Deploy"));
+        lambdaReturns("Unhandled");
+        String executionId = startExecution("retried-at-once");
+        awaitStatus("retried-at-once", executionId, "Failed");
+        lambdaReturns(null);
+        String runKey = ACCOUNT + ":" + executionId;
+        service.activeRuns.add(runKey);
+
+        CompletableFuture<JsonNode> retry = new CompletableFuture<>();
+        Thread client = Thread.ofPlatform().daemon().start(() -> {
+            try {
+                retry.complete(service.handle("RetryStageExecution", mapper.createObjectNode()
+                                .put("pipelineName", "retried-at-once")
+                                .put("pipelineExecutionId", executionId)
+                                .put("stageName", "Deploy")
+                                .put("retryMode", "FAILED_ACTIONS"),
+                        REGION, ACCOUNT));
+            } catch (RuntimeException e) {
+                retry.completeExceptionally(e);
+            }
+        });
+        await().pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(10))
+                .until(() -> client.getState() == Thread.State.TIMED_WAITING || !client.isAlive());
+        service.activeRuns.remove(runKey);
+
+        assertEquals(executionId, retry.get(10, TimeUnit.SECONDS).path("pipelineExecutionId").asString());
+        awaitStatus("retried-at-once", executionId, "Succeeded");
     }
 
     // Catches: a ROLLBACK execution resumed after a restart re-running every stage, including the
