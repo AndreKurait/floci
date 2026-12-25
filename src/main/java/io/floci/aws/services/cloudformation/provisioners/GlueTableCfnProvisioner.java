@@ -1,19 +1,24 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.glue.GlueJsonHandler;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.glue.GlueTableResolver;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.Table;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Provisions {@code AWS::Glue::Table} and {@code AWS::Glue::Partition}. Both physical IDs are the type's primary
@@ -30,10 +35,23 @@ public class GlueTableCfnProvisioner extends GlueCfnLifecycle {
     private static final int TABLE_PART = 2;
     private static final int VALUES_PART = 3;
     private static final int NAME_MAX = 255;
+    private static final String FORMAT = "OpenTableFormatInput";
+    private static final String FORMAT_UPDATE = "UpdateOpenTableFormatInput";
+
+    private final CfnResourceAccess access;
 
     @Inject
-    public GlueTableCfnProvisioner(GlueService glue, GlueJsonHandler handler) {
+    public GlueTableCfnProvisioner(GlueService glue, GlueJsonHandler handler, CfnResourceAccess access) {
         super(glue, handler);
+        this.access = access;
+    }
+
+    /** Whoever deploys the stack writes and reads the metadata files of its Iceberg tables. */
+    @Override
+    Object send(String action, JsonNode request, String region) throws Exception {
+        return request.has(FORMAT) || request.has(FORMAT_UPDATE)
+                ? handler.handleAs(access.requester(region).orElse(null), action, request, region).getEntity()
+                : super.send(action, request, region);
     }
 
     @Override
@@ -80,7 +98,48 @@ public class GlueTableCfnProvisioner extends GlueCfnLifecycle {
         request.set("TableInput", input.put("Name", name));
         String id = String.join(SEPARATOR, text(values, "CatalogId"), part(text(values, "DatabaseName"), SEPARATOR),
                 part(name, SEPARATOR));
-        put(r, props, id, request, request, stub, ctx);
+        ObjectNode create = request.deepCopy();
+        ObjectNode format = structure(values, "OpenTableFormatInput");
+        if (format.path("IcebergInput") instanceof ObjectNode iceberg) {
+            rename(iceberg, "IcebergTableInput", "CreateIcebergTableInput");
+            create.set(FORMAT, format);
+        }
+        put(r, props, id, create, () -> update(id, props, request, format.path("IcebergInput"), ctx), stub, ctx);
+    }
+
+    /**
+     * UpdateTable replaces all of a table, so that of an Iceberg table keeps what makes it one, and changes its
+     * metadata file only where the template changed what the file is written from.
+     */
+    private ObjectNode update(String id, JsonNode props, ObjectNode request, JsonNode iceberg, ProvisionContext ctx) {
+        PropertyChanges changes = ctx.changes(TABLE, props);
+        boolean written = iceberg.isObject() && changes.kindOf(FORMAT) != PropertyChanges.Kind.UNCHANGED;
+        Table held = (Table) held(TABLE, id, ctx.region());
+        if (!GlueTableResolver.isIcebergTable(held) || GlueTableResolver.icebergMetadataLocation(held) == null) {
+            if (written) {
+                throw new AwsException("ValidationError", "Floci cannot turn the table " + held.getName()
+                        + " into an Iceberg table: give it another name", 400);
+            }
+            return request;
+        }
+        ArrayNode updates = written ? GlueIcebergChanges.updates(iceberg, prior(changes, FORMAT), held)
+                : MAPPER.createArrayNode();
+        if (!updates.isEmpty()) {
+            request.putObject(FORMAT_UPDATE).putObject("UpdateIcebergInput").putObject("UpdateIcebergTableInput")
+                    .set("Updates", updates);
+        } else if (!GlueIcebergChanges.namesMetadata(prior(changes, "TableInput"))
+                && !GlueIcebergChanges.namesMetadata(request.get("TableInput"))) {
+            GlueIcebergChanges.keep(held, (ObjectNode) request.get("TableInput"));
+        } else {
+            return request;
+        }
+        // Whoever changed the table since it was read here is not overwritten.
+        return request.put("VersionId", held.getVersionId());
+    }
+
+    private static JsonNode prior(PropertyChanges changes, String name) {
+        PropertyChanges.PropertyChange change = changes.byName().get(name);
+        return change == null || change.prior() == null ? MAPPER.missingNode() : change.prior();
     }
 
     private void partition(StackResource r, JsonNode props, JsonNode values, boolean stub, ProvisionContext ctx) {
@@ -92,12 +151,12 @@ public class GlueTableCfnProvisioner extends GlueCfnLifecycle {
         update.set("PartitionValueList", partitionValues);
         String id = String.join(SEPARATOR, text(values, "CatalogId"), part(text(values, "DatabaseName"), SEPARATOR),
                 part(text(values, "TableName"), SEPARATOR), partitionValues.toString());
-        put(r, props, id, request, update, stub, ctx);
+        put(r, props, id, request, () -> update, stub, ctx);
         r.getAttributes().put("IdentifierPartitionInputValues", partitionValues.toString());
     }
 
-    private void put(StackResource r, JsonNode props, String id, ObjectNode create, ObjectNode update, boolean stub,
-                     ProvisionContext ctx) {
+    private void put(StackResource r, JsonNode props, String id, ObjectNode create, Supplier<ObjectNode> update,
+                     boolean stub, ProvisionContext ctx) {
         String type = r.getResourceType();
         boolean kept = ctx.isUpdate() && !stub && id.equals(ctx.priorPhysicalId());
         if (kept && ctx.changes(r.getResourceType(), props).requiresReplacement()) {
@@ -108,7 +167,7 @@ public class GlueTableCfnProvisioner extends GlueCfnLifecycle {
             return;
         }
         if (kept) {
-            change(r, null, Map.of(), ctx, () -> call("Update" + entity(type), update, ctx.region()));
+            change(r, null, Map.of(), ctx, () -> call("Update" + entity(type), update.get(), ctx.region()));
         } else {
             ctx.requireCreate(r, props);
             create(type, id, create, Map.of(), ctx.region());

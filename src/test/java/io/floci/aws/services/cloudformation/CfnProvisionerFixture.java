@@ -970,7 +970,7 @@ final class CfnProvisionerFixture {
                     mock(PaymentCryptographyService.class)));
             discovered.add(new ResourceExplorer2CfnProvisioner(mock(ResourceExplorer2Service.class)));
             discovered.add(new CodeGuruReviewerCfnProvisioner(mock(CodeGuruReviewerService.class)));
-            discovered.add(new GlueTableCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
+            discovered.add(new GlueTableCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class), access));
             discovered.add(new GlueTableOptimizerCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueDefinitionCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class),
                     mock(CfnResourceAccess.class)));
