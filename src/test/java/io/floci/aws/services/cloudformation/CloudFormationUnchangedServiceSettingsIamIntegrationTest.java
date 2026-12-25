@@ -64,6 +64,33 @@ class CloudFormationUnchangedServiceSettingsIamIntegrationTest extends CloudForm
         trails.close();
     }
 
+    @Test
+    void aPolicyStoreKeepsTheSettingsThatAnUpdateLeaves() {
+        String template = resource("AWS::VerifiedPermissions::PolicyStore", """
+                "ValidationSettings":{"Mode":"STRICT"},"Description":"first","DeletionProtection":{"Mode":"ENABLED"},
+                "Tags":[{"Key":"team","Value":"red"}]""");
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        VerifiedPermissionsClient stores = AwsTestClients.create(VerifiedPermissionsClient.builder(), account,
+                Region.US_EAST_1, baseUri);
+        String id = stores.listPolicyStores(request -> { }).policyStores().getFirst().policyStoreId();
+        stores.updatePolicyStore(request -> request.policyStoreId(id).validationSettings(validation ->
+                validation.mode("OFF")).deletionProtection("DISABLED"));
+        List<String> outside = settings(stores, id);
+
+        String retagged = template.replace("\"red\"", "\"blue\"");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("verifiedpermissions:TagResource")), retagged,
+                "UPDATE_COMPLETE");
+        assertEquals(outside, settings(stores, id));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("verifiedpermissions:UpdatePolicyStore")),
+                retagged.replace("\"first\"", "\"second\""), "UPDATE_COMPLETE");
+        assertEquals(outside, settings(stores, id));
+        assertEquals("second", stores.getPolicyStore(request -> request.policyStoreId(id)).description());
+        stores.updatePolicyStore(request -> request.policyStoreId(id).validationSettings(validation ->
+                validation.mode("OFF")).deletionProtection("DISABLED"));
+        stores.close();
+    }
+
     private static Trail trail(CloudTrailClient trails, String name) {
         return trails.getTrail(request -> request.name(name)).trail();
     }

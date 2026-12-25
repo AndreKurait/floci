@@ -267,7 +267,8 @@ class VerifiedPermissionsCfnProvisionerTest {
         assertEquals(STORE_ID, request.getValue().path("policyStoreId").asString());
         assertEquals("OFF", request.getValue().path("validationSettings").path("mode").asString());
         assertFalse(request.getValue().has("deletionProtection"));
-        assertEquals("authz", request.getValue().path("description").asString());
+        // Both templates have the same description, so the policy store keeps the one it has.
+        assertFalse(request.getValue().has("description"));
         assertEquals("{}", schema.getValue().path("definition").path("cedarJson").asString());
         verify(service).untagResource(STORE_ARN, List.of("stale"), REGION);
         verify(service).tagResource(STORE_ARN, Map.of("team", "data"), REGION);
@@ -384,12 +385,14 @@ class VerifiedPermissionsCfnProvisionerTest {
         when(service.getPolicyStore(STORE_ID, REGION)).thenReturn(store("STRICT", SCHEMA, null));
         when(service.updatePolicyStore(any(), eq(REGION))).thenReturn(store("STRICT", SCHEMA, null));
         when(service.listTags(STORE_ARN, REGION)).thenReturn(Map.of());
+        ObjectNode before = mapper.createObjectNode();
+        before.putObject("ValidationSettings").put("Mode", "OFF");
         ObjectNode props = mapper.createObjectNode();
         props.putObject("ValidationSettings").put("Mode", "STRICT");
         StackResource r = resource("AWS::VerifiedPermissions::PolicyStore", STORE_ID,
                 Map.of("Arn", STORE_ARN, "PolicyStoreId", STORE_ID));
 
-        provisioner.provision(r, props, ctx(STORE_ID, props.deepCopy()));
+        provisioner.provision(r, props, ctx(STORE_ID, before));
 
         verify(service, never()).putSchema(any(), any());
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
