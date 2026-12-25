@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -29,10 +30,12 @@ import java.util.TreeSet;
  * with those spaces is a different name, so the update replaces that parameter.
  *
  * <p>A create, and the replacement a changed name makes, is one {@code PutParameter} that carries
- * the template's tags and does not overwrite, as AWS's handler sends it: a name that already exists
- * outside the stack fails the resource instead of being overwritten or adopted. An update that keeps
- * the name overwrites the parameter and drives the template's tags, after keeping what it changes on
- * the resource, so a failed stack update can put it back. A replacement leaves the displaced
+ * the template's tags and the three {@code aws:cloudformation:} tags of the stack, and does not
+ * overwrite, as AWS's handler sends it: a name that already exists outside the stack fails the
+ * resource instead of being overwritten or adopted. An update that keeps the name overwrites the
+ * parameter and drives the template's tags, after keeping what it changes on the resource, so a
+ * failed stack update can put it back; the stack's own tags stay, and are written again when the
+ * parameter lacks one. A replacement leaves the displaced
  * parameter to the {@link ReplacementCleanup} record: deleted once the update commits, unless
  * {@code UpdateReplacePolicy} is {@code Retain}, and named again when the update rolls back.
  */
@@ -85,6 +88,7 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         List<JsonNode> policies = SsmService.parsePolicies(ctx.resolveOptional(props, "Policies"));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         SsmService.validateTagKeys(tags);
+        Map<String, String> stackTags = ctx.stackOwnTags(r);
         // A dispatcher stub created nothing, so a parameter that takes over its id is a create.
         if (ctx.isUpdate() && !change.replaces() && !CfnResourceDispatcher.isStub(name, attributesBefore)) {
             snapshotBeforeUpdate(r, name, attributesBefore, tags.keySet(), ctx.region());
@@ -95,8 +99,14 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
             if (!ctx.leavesTags(r)) {
                 reconcileTags(name, templateTagKeys(attributesBefore), tags, ctx.region());
             }
+            // The stack's own tags are written again, so that a parameter which lacks one gets it back.
+            if (!stackTags.isEmpty()) {
+                ssmService.addTagsToResource(name, stackTags, ctx.region());
+            }
         } else {
-            ssmService.putParameter(name, value, type, description, false, tags, null, allowedPattern, tier,
+            Map<String, String> created = new LinkedHashMap<>(tags);
+            created.putAll(stackTags);
+            ssmService.putParameter(name, value, type, description, false, created, null, allowedPattern, tier,
                     policies, dataType, null, ctx.region());
         }
         r.setPhysicalId(name);

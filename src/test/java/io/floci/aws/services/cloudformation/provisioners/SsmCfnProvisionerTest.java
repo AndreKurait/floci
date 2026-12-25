@@ -41,8 +41,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * The SSM parameter CFN provisioner in isolation. A create carries the template's tags in a put
- * that never overwrites; an update in place removes only the keys the previous template had,
+ * The SSM parameter CFN provisioner in isolation. A create carries the template's tags, and those of
+ * its stack, in a put that never overwrites; an update in place removes only the keys the previous template had,
  * keeping tags added outside the template; and a failed stack update puts back what an update in
  * place or a rename changed.
  */
@@ -53,6 +53,10 @@ class SsmCfnProvisionerTest {
     private static final String RENAMED = NAME + "-new";
     private static final String TEMPLATE_TAG_KEYS_ATTR = "FlociSsmTemplateTagKeys";
     private static final String ARN = "arn:aws:ssm:us-east-1:000000000000:parameter/app/param";
+    private static final String STACK_ID = "arn:aws:cloudformation:us-east-1:000000000000:stack/my-stack/1234";
+    private static final String STACK_NAME_TAG = "aws:cloudformation:stack-name";
+    private static final String STACK_ID_TAG = "aws:cloudformation:stack-id";
+    private static final String LOGICAL_ID_TAG = "aws:cloudformation:logical-id";
 
     private final SsmService ssm = mock(SsmService.class);
     private final SsmCfnProvisioner provisioner = new SsmCfnProvisioner(ssm);
@@ -67,6 +71,12 @@ class SsmCfnProvisionerTest {
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack");
+    }
+
+    /** The context of a resource that a stack with the id {@link #STACK_ID} holds. */
+    private static ProvisionContext inAStack(ProvisionContext ctx) {
+        when(ctx.engine().stackId()).thenReturn(STACK_ID);
+        return ctx;
     }
 
     /** An update of the parameter the stack holds as {@link #NAME}, which SSM holds as {@code prior}. */
@@ -126,6 +136,31 @@ class SsmCfnProvisionerTest {
         return r.getAttributes().entrySet().stream()
                 .filter(entry -> !entry.getKey().startsWith("__Floci"))
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    @Test
+    void aCreateInAStackCarriesTheTagsOfTheStackAndRecordsOnlyTheTemplateKeys() {
+        StackResource r = parameter(null, null);
+
+        provisioner.provision(r, props("team", "a"), inAStack(ctx()));
+
+        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of("team", "a", STACK_NAME_TAG, "my-stack",
+                STACK_ID_TAG, STACK_ID, LOGICAL_ID_TAG, "MyParameter"),
+                null, null, null, null, null, null, REGION);
+        assertEquals("team", r.getAttributes().get(TEMPLATE_TAG_KEYS_ATTR));
+    }
+
+    @Test
+    void anUpdateInAStackWritesTheTagsOfTheStackBesideTheTemplateTags() {
+        StackResource r = parameter(NAME, "team");
+
+        provisioner.provision(r, props("team", "b"), inAStack(updateCtx()));
+
+        verify(ssm).addTagsToResource(NAME, Map.of("team", "b"), REGION);
+        verify(ssm).addTagsToResource(NAME, Map.of(STACK_NAME_TAG, "my-stack", STACK_ID_TAG, STACK_ID,
+                LOGICAL_ID_TAG, "MyParameter"), REGION);
+        verify(ssm, never()).removeTagsFromResource(anyString(), any(), anyString());
+        assertEquals("team", r.getAttributes().get(TEMPLATE_TAG_KEYS_ATTR));
     }
 
     @Test

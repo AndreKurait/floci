@@ -1152,6 +1152,14 @@ resource with `ParameterAlreadyExists`; the stack never overwrites, adopts or de
 parameter. An update sends what the template has, so a dropped `AllowedPattern` goes, while dropped
 `Policies`, `Tier` and `DataType` stay as they are, as with an overwriting `PutParameter`.
 
+As on AWS, the `PutParameter` also carries the tags `aws:cloudformation:stack-name`,
+`aws:cloudformation:stack-id` and `aws:cloudformation:logical-id`, so `ListTagsForResource` returns them
+and a policy condition on `aws:ResourceTag/aws:cloudformation:stack-name` (or `ssm:resourceTag/...`) is
+decided on the parameter. An update keeps them and drops only the keys the template dropped; it also writes the
+three again, so a parameter that lacks one gets it back. AWS's handler writes them at the update only when they
+changed. A parameter made outside a stack has none. The tags given to the stack itself with `CreateStack`
+are not put on the parameter.
+
 An update that keeps `Name` overwrites the parameter. When a later resource fails the update, the
 rollback writes the prior value and settings back, as a new SSM version when they changed (the
 version history is not rewound, as on AWS), and returns the tags the previous or the failed
@@ -1659,8 +1667,8 @@ The instances the group launches get them too, whatever `PropagateAtLaunch` the 
 have, so `DescribeAutoScalingGroups` reports them with `PropagateAtLaunch` `true`. A command, an SSM
 association or a filter can therefore select a stack's instances by
 `tag:aws:cloudformation:stack-name`. An update of the group writes the three again, so one that was
-removed comes back. Resources of other types do not get these tags, and only nested stacks get the
-tags of the stack itself.
+removed comes back. An `AWS::SSM::Parameter` gets them as well (see [SSM parameters](#ssm-parameters)).
+Resources of other types do not get these tags, and only nested stacks get the tags of the stack itself.
 
 ## Notification configurations of Auto Scaling groups
 

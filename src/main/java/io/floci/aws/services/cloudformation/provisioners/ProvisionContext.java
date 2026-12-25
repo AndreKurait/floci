@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.core.common.SentRequest;
@@ -610,6 +611,17 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
             tags.put(key, value == null ? "" : value);
         }
         return tags;
+    }
+
+    /**
+     * The tags CloudFormation gives the resource itself: "In addition to any tags you define, CloudFormation
+     * automatically creates the following stack-level tags with the aws: prefix". A resource that Cloud Control
+     * makes is in no stack, so it has none.
+     */
+    public Map<String, String> stackOwnTags(StackResource resource) {
+        String stackId = engine.stackId();
+        return !AwsArnUtils.isArn(stackId) ? Map.of() : Map.of("aws:cloudformation:stack-name", stackName,
+                "aws:cloudformation:stack-id", stackId, "aws:cloudformation:logical-id", resource.getLogicalId());
     }
 
     /** Resolves an optional property through the engine, or null when absent/explicitly null. */

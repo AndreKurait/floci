@@ -79,7 +79,10 @@ class CloudFormationSsmRollbackIntegrationTest {
         CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason());
         assertEquals("before", value(original));
-        assertEquals(Map.of("team", "old", "dropped", "restore", "external", "keep"), tags(original));
+        Map<String, String> expected = new LinkedHashMap<>(
+                Map.of("team", "old", "dropped", "restore", "external", "keep"));
+        expected.putAll(stackTags(stack, "Parameter"));
+        assertEquals(expected, tags(original));
         Map<String, Object> described = describe(original);
         assertEquals("set outside the stack", described.get("Description"));
         assertEquals("^[a-z]+$", described.get("AllowedPattern"));
@@ -543,6 +546,14 @@ class CloudFormationSsmRollbackIntegrationTest {
     private static Map<String, String> outputs(String stack) {
         String body = cfn("DescribeStacks", stack).post("/").then().statusCode(200).extract().asString();
         return XmlParser.extractPairs(body, "Outputs", "OutputKey", "OutputValue");
+    }
+
+    /** The tags CloudFormation gives the resource {@code logicalId} of the stack. */
+    private static Map<String, String> stackTags(String stack, String logicalId) {
+        String body = cfn("DescribeStacks", stack).post("/").then().statusCode(200).extract().asString();
+        return Map.of("aws:cloudformation:stack-name", stack,
+                "aws:cloudformation:stack-id", XmlParser.extractFirst(body, "StackId", ""),
+                "aws:cloudformation:logical-id", logicalId);
     }
 
     private static Map<String, String> physicalIds(String stack) {
