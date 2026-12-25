@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -123,6 +124,34 @@ class CloudFormationDefaultEgressRuleIntegrationTest {
 
         assertEquals(Set.of("0.0.0.0/0", "10.0.0.0/16"), rules(created).stream()
                 .map(SecurityGroupRule::cidrIpv4).collect(Collectors.toSet()));
+    }
+
+    /** A list with no rule left in it declares none, so the update that gives it one is the first to declare any. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theFirstRuleOfAnEmptyInlineEgressListReplacesTheDefaultRules(boolean noValue) {
+        String vpc = inIpv6Vpc();
+        String noRule = noValue ? inlineEgress("\"Ref\": \"AWS::NoValue\"") : inlineEgress();
+        assertEquals(Set.of("0.0.0.0/0", "::/0"), cidrs(stack.create(template(vpc + noRule, "", ""))));
+
+        assertEquals(Set.of("10.0.0.0/16"),
+                cidrs(stack.update(template(vpc + inlineEgress(HTTPS), "", ""), "UPDATE_COMPLETE")));
+    }
+
+    /** The replacement had an egress rule, the group that the rollback puts back in its place has none. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theFirstInlineEgressRuleReplacesTheDefaultAfterAReplacementWasRolledBack(boolean noValue) {
+        String noRule = noValue ? inlineEgress("\"Ref\": \"AWS::NoValue\"") : "";
+        Stack created = stack.create(template(noRule, "", ""));
+        Stack rolledBack = stack.update(template(
+                ", \"GroupName\": \"" + stack.name() + "\"" + inlineEgress(HTTPS),
+                CfnStackWaits.failingResourceAfter("Group"), ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(CfnStackWaits.output(created, "GroupId"), CfnStackWaits.output(rolledBack, "GroupId"));
+        assertEquals(Set.of("0.0.0.0/0"), cidrs(rolledBack));
+
+        assertEquals(Set.of("10.0.0.0/16"),
+                cidrs(stack.update(template(inlineEgress(HTTPS), "", ""), "UPDATE_COMPLETE")));
     }
 
     /** The default does not come back with the rule that replaced it. */
@@ -368,8 +397,18 @@ class CloudFormationDefaultEgressRuleIntegrationTest {
                 filter -> filter.name("group-id").values(groupId))).securityGroupRules();
     }
 
+    private Set<String> cidrs(Stack current) {
+        return rules(current).stream().map(rule -> rule.cidrIpv4() != null ? rule.cidrIpv4() : rule.cidrIpv6())
+                .collect(Collectors.toSet());
+    }
+
     private static Map<String, SecurityGroupRule> byId(List<SecurityGroupRule> rules) {
         return rules.stream().collect(Collectors.toMap(SecurityGroupRule::securityGroupRuleId, Function.identity()));
+    }
+
+    private static String inlineEgress(String... rules) {
+        return Stream.of(rules).map(rule -> "{" + rule + "}")
+                .collect(Collectors.joining(", ", ", \"SecurityGroupEgress\": [", "]"));
     }
 
     private static String egress(String logicalId, String rule) {

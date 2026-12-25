@@ -150,12 +150,12 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
                     && declaredEgress.isArray() && !declaredEgress.isEmpty()
                     ? List.copyOf(sg.getIpPermissionsEgress()) : List.of();
             // A template that declares egress rules replaces the default one, also when an update is the first to.
-            boolean firstEgress = reused && declaredEgress != null && declaredEgress.isArray() && !declaredEgress.isEmpty()
-                    && ctx.priorProperties() != null && !ctx.previouslyDeclared("SecurityGroupEgress");
+            boolean firstEgressRules = reused && declaredEgress != null && declaredEgress.isArray()
+                    && !declaredEgress.isEmpty() && hadNoEgressRules(r, ctx);
             RulePlan egress = planRules(props, "SecurityGroupEgress",
                     implicitEgress.isEmpty() ? sg.getIpPermissionsEgress() : List.of(), ctx, peerGroupId,
                     r.getAttributes().get(EGRESS_RULES_ATTR),
-                    rule -> firstEgress && isDefaultEgress(rule));
+                    rule -> firstEgressRules && isDefaultEgress(rule));
             if (!reused) {
                 // CreateSecurityGroup tags the group it makes, so its rules are asked for with its tags on it.
                 Ec2Tags.reconcileOwned(ec2Service, region, groupId, ownedTags, desiredTags);
@@ -237,6 +237,22 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         CfnDeletes.safeDelete("security group", physicalId,
                 () -> ec2Service.deleteSecurityGroup(region, physicalId),
                 "InvalidGroup.NotFound");
+    }
+
+    /**
+     * Whether the stack gave the group no egress rule before this update: none is recorded, or the previous template
+     * has none. The record does not decide alone, since a replacement that was rolled back leaves its own. A list that
+     * was empty, or whose items came to {@code AWS::NoValue}, gave none.
+     */
+    private static boolean hadNoEgressRules(StackResource r, ProvisionContext ctx) {
+        if (parseRuleKeys(r.getAttributes().get(EGRESS_RULES_ATTR)).isEmpty()) {
+            return true;
+        }
+        if (ctx.priorProperties() == null) {
+            return false;
+        }
+        JsonNode prior = ctx.priorEngine().resolvePropertyShape(ctx.priorProperties().get("SecurityGroupEgress"));
+        return prior == null || prior.isEmpty();
     }
 
     /** The VPC a security group would land in for this template value: the default when omitted. */
