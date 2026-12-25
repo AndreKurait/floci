@@ -104,9 +104,32 @@ probe() {
     return "$status"
 }
 
-docker pull -q "$probe_image" >/dev/null
-docker pull -q "$valkey_image" >/dev/null
-docker pull -q "$pypi_image" >/dev/null
+# Pulls image $1, over about two minutes when the registry answers badly.
+fetch() {
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        if docker pull -q "$1" >/dev/null; then
+            return 0
+        fi
+        (( attempt == 5 )) || sleep $((attempt * 12))
+    done
+    echo "Could not pull $1." >&2
+    return 1
+}
+
+fetch "$probe_image"
+fetch "$valkey_image"
+fetch "$pypi_image"
+# What Floci starts below, as its settings name it, so that a registry's bad minute is not taken for a fault of Floci.
+settings="$(dirname "${BASH_SOURCE[0]}")/../../src/main/resources/application.yml"
+for repository in postgres valkey/valkey pypiserver/pypiserver floci/floci-sidecar-graphql registry \
+        tinkerpop/gremlin-server quay.io/cortexproject/cortex; do
+    references="$(sed -n "s#^.*image: \"\($repository:[^\"]*\)\".*#\1#p" "$settings" | sort -u)"
+    [[ -n "$references" ]] || { echo "No image of $repository in $settings." >&2; exit 1; }
+    while read -r reference; do
+        fetch "$reference"
+    done <<< "$references"
+done
 docker network create "$network" >/dev/null
 docker run --detach --name "$parent" --network "$network" \
     --volume "$docker_socket:/var/run/docker.sock" \

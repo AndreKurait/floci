@@ -40,6 +40,7 @@ jobs:
     needs: build
     runs-on: ${{ matrix.runner }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
