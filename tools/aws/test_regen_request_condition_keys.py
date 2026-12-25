@@ -1026,6 +1026,10 @@ def test_a_hyphenated_key_of_a_namespace_that_spells_its_keys_so_is_read_from_th
     assert named_member("ecs:CreateThing", "ecs:task-definition", {"ecs": model}) == ("ecs", "taskDefinition")
     assert named_member("ecs:CreateThing", "ecs:enable-execute-command", {"ecs": model}) == (
         "ecs", "enableExecuteCommand")
+    scaling = json_model({"ServiceNamespace": {"shape": "String"}, "ScalableDimension": {"shape": "String"}})
+    for key, member in (("service-namespace", "ServiceNamespace"), ("scalable-dimension", "ScalableDimension")):
+        assert named_member("application-autoscaling:CreateThing", f"application-autoscaling:{key}",
+                            {"application-autoscaling": scaling}) == ("application-autoscaling", member)
     # Another namespace's hyphenated key is read from a member of its own spelling alone.
     assert named_member("svc:CreateThing", "svc:task-definition", {"svc": model}) is None
     assert named_member("svc:CreateThing", "svc:taskDefinition", {"svc": model}) == ("svc", "taskDefinition")

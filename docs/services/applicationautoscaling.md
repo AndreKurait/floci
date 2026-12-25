@@ -70,6 +70,9 @@ PolicyARN          arn:aws:autoscaling:<region>:<account>:scalingPolicy:<uuid>:r
 
 Under IAM enforcement, a request naming a target by its triple is checked on that ARN, and a
 `RegisterScalableTarget` registering a new one on `scalable-target/*`, as its id is not assigned yet.
+The service namespace and the scalable dimension it passes are its `application-autoscaling:service-namespace` and
+`application-autoscaling:scalable-dimension` condition keys, so a policy like `AmazonDynamoDBFullAccess_v2`, which allows
+the targets of one service, applies as it does in AWS.
 
 ## DynamoDB capacity at registration
 

@@ -952,9 +952,12 @@ PATH_MEMBER_NAMESPACES = ("bedrock-agentcore", "eks", "iot", "iotjobsdata", "s3t
 # of the task definition that is specified in the request"), `ecs:enable-execute-command`, `ecs:propagate-tags` and
 # `ecs:capacity-provider` among the keys CreateService, UpdateService, CreateTaskSet and the rest take, and the ECS
 # model spells the members they name `taskDefinition`, `enableExecuteCommand`, `propagateTags` and `capacityProvider`.
+# And granted for Application Auto Scaling: the reference gives `application-autoscaling:service-namespace` and
+# `application-autoscaling:scalable-dimension` as "the service namespace that is passed in the request" and "the
+# scalable dimension that is passed in the request", which its model spells `ServiceNamespace` and `ScalableDimension`.
 # Another namespace's hyphenated keys keep to the member of the key's own spelling: S3's `s3:object-lock-mode` is read
 # from the request's headers by the Object Lock rules themselves.
-HYPHEN_SPELLED_NAMESPACES = ("ecs",)
+HYPHEN_SPELLED_NAMESPACES = ("application-autoscaling", "ecs")
 # The namespaces whose keys naming a path of request members (`PATH_KEY_RE`) are read: the members joined by `.`,
 # stepped through from the request's top level, letter case aside, and at most one variable after a `/` or a `:`,
 # which the request fills from each entry of the map the key names, its key, or each element of the list, its member

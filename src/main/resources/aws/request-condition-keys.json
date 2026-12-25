@@ -108,6 +108,30 @@
       "apigateway:Request/AccessLoggingDestination",
       "apigateway:Request/AccessLoggingFormat"
     ],
+    "application-autoscaling:DeleteScalingPolicy": [
+      "application-autoscaling:scalable-dimension",
+      "application-autoscaling:service-namespace"
+    ],
+    "application-autoscaling:DeleteScheduledAction": [
+      "application-autoscaling:scalable-dimension",
+      "application-autoscaling:service-namespace"
+    ],
+    "application-autoscaling:DeregisterScalableTarget": [
+      "application-autoscaling:scalable-dimension",
+      "application-autoscaling:service-namespace"
+    ],
+    "application-autoscaling:PutScalingPolicy": [
+      "application-autoscaling:scalable-dimension",
+      "application-autoscaling:service-namespace"
+    ],
+    "application-autoscaling:PutScheduledAction": [
+      "application-autoscaling:scalable-dimension",
+      "application-autoscaling:service-namespace"
+    ],
+    "application-autoscaling:RegisterScalableTarget": [
+      "application-autoscaling:scalable-dimension",
+      "application-autoscaling:service-namespace"
+    ],
     "appsync:CreateGraphqlApi": [
       "appsync:Visibility"
     ],
@@ -4073,6 +4097,12 @@
     "apigateway:Request/StageName": [
       "String"
     ],
+    "application-autoscaling:scalable-dimension": [
+      "String"
+    ],
+    "application-autoscaling:service-namespace": [
+      "String"
+    ],
     "appsync:Visibility": [
       "String"
     ],
@@ -7339,6 +7369,54 @@
       "apigateway:Request/AccessLoggingFormat": [
         "accessLogSettings.format",
         "patchOperations[path=/accessLogSettings/format].value"
+      ]
+    },
+    "application-autoscaling:DeleteScalingPolicy": {
+      "application-autoscaling:scalable-dimension": [
+        "ScalableDimension"
+      ],
+      "application-autoscaling:service-namespace": [
+        "ServiceNamespace"
+      ]
+    },
+    "application-autoscaling:DeleteScheduledAction": {
+      "application-autoscaling:scalable-dimension": [
+        "ScalableDimension"
+      ],
+      "application-autoscaling:service-namespace": [
+        "ServiceNamespace"
+      ]
+    },
+    "application-autoscaling:DeregisterScalableTarget": {
+      "application-autoscaling:scalable-dimension": [
+        "ScalableDimension"
+      ],
+      "application-autoscaling:service-namespace": [
+        "ServiceNamespace"
+      ]
+    },
+    "application-autoscaling:PutScalingPolicy": {
+      "application-autoscaling:scalable-dimension": [
+        "ScalableDimension"
+      ],
+      "application-autoscaling:service-namespace": [
+        "ServiceNamespace"
+      ]
+    },
+    "application-autoscaling:PutScheduledAction": {
+      "application-autoscaling:scalable-dimension": [
+        "ScalableDimension"
+      ],
+      "application-autoscaling:service-namespace": [
+        "ServiceNamespace"
+      ]
+    },
+    "application-autoscaling:RegisterScalableTarget": {
+      "application-autoscaling:scalable-dimension": [
+        "ScalableDimension"
+      ],
+      "application-autoscaling:service-namespace": [
+        "ServiceNamespace"
       ]
     },
     "appsync:CreateGraphqlApi": {
@@ -14145,6 +14223,30 @@
       "patchOperations[path=/accessLogSettings/destinationArn].value": "String",
       "patchOperations[path=/accessLogSettings/format].value": "String"
     },
+    "application-autoscaling:DeleteScalingPolicy": {
+      "ScalableDimension": "ScalableDimension",
+      "ServiceNamespace": "ServiceNamespace"
+    },
+    "application-autoscaling:DeleteScheduledAction": {
+      "ScalableDimension": "ScalableDimension",
+      "ServiceNamespace": "ServiceNamespace"
+    },
+    "application-autoscaling:DeregisterScalableTarget": {
+      "ScalableDimension": "ScalableDimension",
+      "ServiceNamespace": "ServiceNamespace"
+    },
+    "application-autoscaling:PutScalingPolicy": {
+      "ScalableDimension": "ScalableDimension",
+      "ServiceNamespace": "ServiceNamespace"
+    },
+    "application-autoscaling:PutScheduledAction": {
+      "ScalableDimension": "ScalableDimension",
+      "ServiceNamespace": "ServiceNamespace"
+    },
+    "application-autoscaling:RegisterScalableTarget": {
+      "ScalableDimension": "ScalableDimension",
+      "ServiceNamespace": "ServiceNamespace"
+    },
     "appsync:CreateGraphqlApi": {
       "visibility": "GraphQLApiVisibility"
     },
@@ -17363,6 +17465,30 @@
       "accessLogSettings.format": "string",
       "patchOperations[path=/accessLogSettings/destinationArn].value": "string",
       "patchOperations[path=/accessLogSettings/format].value": "string"
+    },
+    "application-autoscaling:DeleteScalingPolicy": {
+      "ScalableDimension": "string",
+      "ServiceNamespace": "string"
+    },
+    "application-autoscaling:DeleteScheduledAction": {
+      "ScalableDimension": "string",
+      "ServiceNamespace": "string"
+    },
+    "application-autoscaling:DeregisterScalableTarget": {
+      "ScalableDimension": "string",
+      "ServiceNamespace": "string"
+    },
+    "application-autoscaling:PutScalingPolicy": {
+      "ScalableDimension": "string",
+      "ServiceNamespace": "string"
+    },
+    "application-autoscaling:PutScheduledAction": {
+      "ScalableDimension": "string",
+      "ServiceNamespace": "string"
+    },
+    "application-autoscaling:RegisterScalableTarget": {
+      "ScalableDimension": "string",
+      "ServiceNamespace": "string"
     },
     "appsync:CreateGraphqlApi": {
       "visibility": "string"
@@ -21066,6 +21192,12 @@
     "apigateway:UpdateRestApi": "rest-json",
     "apigateway:UpdateRoute": "rest-json",
     "apigateway:UpdateStage": "rest-json",
+    "application-autoscaling:DeleteScalingPolicy": "json",
+    "application-autoscaling:DeleteScheduledAction": "json",
+    "application-autoscaling:DeregisterScalableTarget": "json",
+    "application-autoscaling:PutScalingPolicy": "json",
+    "application-autoscaling:PutScheduledAction": "json",
+    "application-autoscaling:RegisterScalableTarget": "json",
     "appsync:CreateGraphqlApi": "rest-json",
     "autoscaling:AttachLoadBalancerTargetGroups": "query",
     "autoscaling:AttachLoadBalancers": "query",

@@ -4247,6 +4247,32 @@ class IamRequestResourceEnforcementIntegrationTest {
         scaling(user, "DeregisterScalableTarget", other + "}").statusCode(200);
     }
 
+    /**
+     * The service namespace and the scalable dimension a request passes are condition keys, so an allow of one
+     * service's targets, as AmazonDynamoDBFullAccess_v2 gives it, allows no other's, and a deny of a dimension holds.
+     */
+    @Test
+    void aScalableTargetIsCheckedWithItsServiceAndDimensionAsConditionKeys() {
+        String target = scalableTarget("service/res-" + suffix() + "/web");
+        User user = user("res-target-keys");
+        String allow = "{\"Effect\":\"Allow\",\"Action\":\"application-autoscaling:*\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"application-autoscaling:service-namespace\":\"%s\"}}}";
+        user.policy(allow.formatted("dynamodb"));
+        refusedJson(scaling(user, "RegisterScalableTarget", target + ",\"MinCapacity\":1,\"MaxCapacity\":2}"),
+                "application-autoscaling:RegisterScalableTarget");
+        user.policy(allow.formatted("ecs"));
+        cleanup.register(() -> adminJson("application-autoscaling", "AnyScaleFrontendService.DeregisterScalableTarget")
+                .body(target + "}").post("/"));
+        scaling(user, "RegisterScalableTarget", target + ",\"MinCapacity\":1,\"MaxCapacity\":2}").statusCode(200);
+        user.policy(allow.formatted("ecs") + ",{\"Effect\":\"Deny\",\"Action\":\"application-autoscaling:*\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{"
+                + "\"application-autoscaling:scalable-dimension\":\"ecs:service:DesiredCount\"}}}");
+        refusedJson(scaling(user, "DeregisterScalableTarget", target + "}"),
+                "application-autoscaling:DeregisterScalableTarget");
+        user.policy(allow.formatted("ecs"));
+        scaling(user, "DeregisterScalableTarget", target + "}").statusCode(200);
+    }
+
     @Test
     void scheduledActionWritesUseTargetArnAndDescribeRequiresWildcard() {
         User user = user("res-scheduled-actions");
