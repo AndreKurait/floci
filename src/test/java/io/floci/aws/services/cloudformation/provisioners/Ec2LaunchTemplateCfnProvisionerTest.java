@@ -386,8 +386,15 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         doThrow(new AwsException(code, "Deletion failed", 400)).when(ec2)
                 .deleteLaunchTemplateVersion("us-east-1", "lt-test", "2");
         boolean alreadyGone = "launchTemplateVersionDoesNotExist".equals(code);
-        assertEquals(alreadyGone, provisioner.rollbackUpdate(resource));
+        if (alreadyGone) {
+            assertTrue(provisioner.rollbackUpdate(resource));
+        } else {
+            AwsException failed = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
+            assertEquals(code, failed.getErrorCode());
+        }
         assertEquals(alreadyGone ? "1" : "2", resource.getAttributes().get("LatestVersionNumber"));
+        assertEquals(!alreadyGone, resource.getAttributes()
+                .containsKey(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR), "kept for ContinueUpdateRollback");
         verify(ec2).deleteLaunchTemplateVersion("us-east-1", "lt-test", "2");
     }
 
