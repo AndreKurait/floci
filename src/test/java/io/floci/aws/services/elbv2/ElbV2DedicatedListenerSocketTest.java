@@ -1266,6 +1266,42 @@ class ElbV2DedicatedListenerSocketTest {
         assertEquals(Collections.nCopies(20, size), arrived);
     }
 
+    // Catches: no answer for a client that ends its side once it has sent its request, as `nc` does.
+    @ParameterizedTest
+    @ValueSource(ints = {1, 65536, 5_000_000})
+    void aClientThatEndedItsSideGetsItsAnswer(int size) throws Exception {
+        byte[] sent = Arrays.copyOf(LastBytes.sent(), size);
+        Listener selected = listener("halfway", "TCP");
+        try (ServerSocket targets = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            publishRuntime(plane, selected, REGION, null,
+                    List.of(forward(selected, targetGroup("halfway", targets.getLocalPort()))));
+            int port = plane.dedicatedPort(selected.getListenerArn(), candidate -> false);
+            Thread.ofVirtual().start(() -> answerEachRequestAtItsEnd(targets));
+
+            for (int attempt = 0; attempt < 5; attempt++) {
+                try (Socket client = new Socket(InetAddress.getLoopbackAddress(), port)) {
+                    client.setSoTimeout(10_000);
+                    client.getOutputStream().write(sent);
+                    client.shutdownOutput();
+                    assertArrayEquals(sent, client.getInputStream().readAllBytes());
+                }
+            }
+        }
+    }
+
+    /** A target that reads a request to its end, waits a moment and sends it back. */
+    private static void answerEachRequestAtItsEnd(ServerSocket targets) {
+        while (!targets.isClosed()) {
+            try (Socket socket = targets.accept()) {
+                byte[] request = socket.getInputStream().readAllBytes();
+                Thread.sleep(50);
+                socket.getOutputStream().write(request);
+            } catch (IOException | InterruptedException over) {
+                // The next request fails its own assertion.
+            }
+        }
+    }
+
     // Catches: the end of what a target sent lost because it closed while the client was still reading.
     @Test
     void aSlowClientGetsAllThatItsTargetSentBeforeItClosed() throws Exception {

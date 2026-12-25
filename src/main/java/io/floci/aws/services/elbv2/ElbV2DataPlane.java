@@ -14,6 +14,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.CidrCanonicalizer;
+import io.floci.aws.core.common.HalfClose;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RepeatedWarnings;
 import io.floci.aws.core.common.RequestHost;
@@ -1053,6 +1054,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             NetServer server = vertx.createNetServer(options);
             Handler<NetSocket> handler = socket -> {
                 socket.pause();
+                HalfClose.allow(socket);
                 socket.exceptionHandler(err -> socket.close());
                 RoutedListener listener = routedListener(listenerArn, true, secure);
                 if (listener == null || !currentDedicatedSocket(listenerArn, owner)
@@ -1635,6 +1637,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         ownedListeners.put(arn, selected);
         server.connectHandler(socket -> {
             socket.pause();
+            HalfClose.allow(socket);
             socket.exceptionHandler(err -> socket.close());
             // A load balancer has addresses of its own: its TCP listener serves them also while another one's holds
             // the port of Floci's address.
@@ -1901,6 +1904,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         ListenerBinding binding = listenerBindings.get(listener.arn());
         admittedSockets(loadBalancerAdmission(listener.arn(), true), admitted -> {
             admitted.pause();
+            HalfClose.allow(admitted);
             relayTcpConnection(admitted, listener, binding);
         }).handle(socket);
     }
@@ -3756,6 +3760,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         AtomicLong lastActivity = new AtomicLong(System.nanoTime());
         AtomicLong timerId = new AtomicLong(-1);
         AtomicBoolean over = new AtomicBoolean();
+        AtomicBoolean clientEnded = new AtomicBoolean();
         Consumer<Boolean> close = byTarget -> {
             if (over.compareAndSet(false, true)) {
                 vertx.cancelTimer(timerId.get());
@@ -3767,11 +3772,14 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         WebSocketUpgrades.relay(client, target, bytes -> {
             lastActivity.set(System.nanoTime());
             fromClient.accept(bytes);
+        }, () -> {
+            clientEnded.set(true);
+            HalfClose.end(target);
         }, () -> close.accept(false));
         WebSocketUpgrades.relay(target, client, bytes -> {
             lastActivity.set(System.nanoTime());
             toClient.accept(bytes);
-        }, () -> close.accept(true));
+        }, () -> close.accept(!clientEnded.get()));
         scheduleIdleCheck(idleTimeoutMillis, idleTimeoutMillis, lastActivity, timerId, over, () -> close.accept(false));
     }
 

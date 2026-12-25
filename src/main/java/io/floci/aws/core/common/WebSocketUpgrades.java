@@ -88,7 +88,14 @@ public final class WebSocketUpgrades {
      * runs when the source ends, closes or fails, after everything it sent before that.
      */
     public static void relay(NetSocket source, NetSocket destination, IntConsumer onData, Runnable close) {
-        Backlog backlog = new Backlog(source, close);
+        relay(source, destination, onData, close, close);
+    }
+
+    /** {@link #relay} for a source that {@link HalfClose} allows to end its side alone: {@code ended} runs for that. */
+    public static void relay(NetSocket source, NetSocket destination, IntConsumer onData, Runnable ended,
+                             Runnable close) {
+        Backlog backlog = new Backlog(source);
+        backlog.awaitDelivery(Vertx.currentContext());
         source.handler(buffer -> {
             Context context = Vertx.currentContext();
             onData.accept(buffer.length());
@@ -100,8 +107,9 @@ public final class WebSocketUpgrades {
             }
         });
         // Not the close handler: a paused connection closes before it delivers its last bytes, and ends after them.
-        source.endHandler(ignored -> backlog.end());
-        source.exceptionHandler(err -> backlog.end());
+        source.endHandler(ignored -> backlog.end(close));
+        source.exceptionHandler(err -> backlog.end(close));
+        HalfClose.onEnd(source, () -> backlog.end(ended));
     }
 
     /**
@@ -111,14 +119,13 @@ public final class WebSocketUpgrades {
      */
     private static final class Backlog {
         private final NetSocket source;
-        private final Runnable close;
         private boolean paused;
         private boolean undelivered;
-        private boolean ended;
+        /** What to do about the source's end, once it is known. */
+        private Runnable onEnd;
 
-        private Backlog(NetSocket source, Runnable close) {
+        private Backlog(NetSocket source) {
             this.source = source;
-            this.close = close;
         }
 
         private void pause() {
@@ -133,21 +140,29 @@ public final class WebSocketUpgrades {
             }
             paused = false;
             source.resume();
-            // A resumed source delivers on a turn of its own, which comes before this one.
-            context.runOnContext(delivered -> {
-                if (!paused) {
-                    undelivered = false;
-                    if (ended) {
-                        close.run();
-                    }
-                }
-            });
+            context.runOnContext(this::delivered);
         }
 
-        private void end() {
-            ended = true;
+        /** For a source that was paused until now and is resumed in this turn: it can have ended meanwhile. */
+        private void awaitDelivery(Context context) {
+            undelivered = true;
+            context.runOnContext(resumed -> context.runOnContext(this::delivered));
+        }
+
+        /** A resumed source delivers on a turn of its own, which comes before the one that this runs on. */
+        private void delivered(Void ignored) {
+            if (!paused) {
+                undelivered = false;
+                if (onEnd != null) {
+                    onEnd.run();
+                }
+            }
+        }
+
+        private void end(Runnable then) {
+            onEnd = then;
             if (!undelivered) {
-                close.run();
+                then.run();
             }
         }
     }
