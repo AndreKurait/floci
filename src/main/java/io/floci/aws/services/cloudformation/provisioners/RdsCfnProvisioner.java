@@ -1269,9 +1269,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", "ManageMasterUserPassword cannot be set on DB instance " + id
                     + ": Floci does not change it on an instance that gets its data from another.", 400);
         }
-        String source = blankToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine));
-        String sourceResourceId = blankToNull(resolveOptional(props, "SourceDbiResourceId", engine));
-        String sourceBackups = blankToNull(resolveOptional(props, "SourceDBInstanceAutomatedBackupsArn", engine));
+        // A source of spaces is one that was named, and authorized as such: the service refuses it.
+        String source = emptyToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine));
+        String sourceResourceId = emptyToNull(resolveOptional(props, "SourceDbiResourceId", engine));
+        String sourceBackups = emptyToNull(resolveOptional(props, "SourceDBInstanceAutomatedBackupsArn", engine));
         Instant restoreTime = restoreTime("RestoreTime", blankToNull(resolveOptional(props, "RestoreTime", engine)));
         Boolean latestTime = parseOptionalStrictBoolProp(props, "UseLatestRestorableTime", engine);
         String instanceClass = blankToNull(resolveOptional(props, "DBInstanceClass", engine));
@@ -2486,6 +2487,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
+    }
+
+    private static String emptyToNull(String value) {
+        return value == null || value.isEmpty() ? null : value;
     }
 
     private static String associatedRolesRecord(List<DbRoleAssociation> roles) {

@@ -289,6 +289,17 @@ class RdsInstanceSettingsCfnProvisionerTest {
         assertEquals("createDbInstance".equals(method) ? 0 : 1, arguments("modifyDbInstance").size());
     }
 
+    /** The service refuses it beside another source; left out here, the instance would be made from that one. */
+    @Test
+    void aSourceOfSpacesReachesTheService() {
+        create("{\"Engine\":\"postgres\",\"SourceDBInstanceIdentifier\":\" \",\"SourceDbiResourceId\":\"db-1\"}");
+
+        PointInTimeRestoreRequest request =
+                (PointInTimeRestoreRequest) arguments("restoreDbInstanceToPointInTime").getFirst().getFirst();
+        assertEquals(" ", request.sourceDbInstanceIdentifier());
+        assertEquals("db-1", request.sourceDbiResourceId());
+    }
+
     @Test
     void anInstanceWithASourceIsGivenTheSettingsItsRequestHasNoMemberFor() {
         StackResource created = create(SETTINGS.replace("\"Engine\":\"postgres\"", """
