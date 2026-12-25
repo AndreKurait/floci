@@ -250,7 +250,7 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",),
 # properties whose action is needed on another resource than the type's, with the members that name it. `writes`: the
 # actions of an update of which any one writes a property where no request says so, none where a part of it decides.
 # `reads`: the property giving a member of the request that a condition key reads, where the two are named apart, for
-# `Subscription[]/Protocol` in the request of each entry.
+# `Subscription[]/Protocol` in the request of each entry and for `VPCs[0]/VPCId` of the first alone.
 STORED_QUERY = {
     # "QueryName": "The name of the query."
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-config-storedquery.html",
@@ -855,7 +855,10 @@ PAGES = {
     ("AWS::AmazonMQ::Broker", UPDATE): MQ_USERS,
     ("AWS::CodeBuild::Project", CREATE): VISIBILITY | {"unless": {"Visibility": "PRIVATE"}},
     ("AWS::CodeBuild::Project", UPDATE): PROJECT,
-    ("AWS::Route53::HostedZone", CREATE): reference("route53", **ZONE_LOGGING),
+    # "You can specify only one Amazon VPC when you create a private hosted zone [...] To associate additional Amazon VPCs
+    # with the hosted zone, use AssociateVPCWithHostedZone after you create a hosted zone."
+    ("AWS::Route53::HostedZone", CREATE): reference("route53", **ZONE_LOGGING) | {
+        "reads": {f"VPC.{name}": f"VPCs[0]/{name}" for name in ("VPCId", "VPCRegion")}},
     ("AWS::Route53::HostedZone", UPDATE): ZONE,
     ("AWS::ElasticLoadBalancingV2::LoadBalancer", CREATE): BALANCER,
     ("AWS::ElasticLoadBalancingV2::TargetGroup", CREATE): TARGETS,
@@ -1076,9 +1079,11 @@ def conditions(keys: dict[str, list[str]], named: Collection[str], properties: l
 
 
 def members_read(keys: dict[str, list[str]], inputs: dict[str, str] | None) -> set[str]:
-    """The members the condition keys read, as `conditions` writes them, each also as the list it is in."""
+    """The members the condition keys read, as `conditions` writes them, each also as the list it is in, and those
+    that the value of a key is composed of, as `VPCId={VPC.VPCId}`."""
     paths = {each.replace(".*", LISTED) for found in keys.values() for path in found
-             for each in entry_members((inputs or {}).get(path, path))}
+             for named in re.findall(r"\{([^}]*)}", path) or [path]
+             for each in entry_members((inputs or {}).get(named, named))}
     return paths | {path[:path.index(LISTED)] for path in paths if LISTED in path}
 
 

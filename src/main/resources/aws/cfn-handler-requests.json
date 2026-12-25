@@ -30551,7 +30551,11 @@
         "create": [
           {
             "action": "route53:CreateHostedZone",
-            "call": "route53:CreateHostedZone"
+            "call": "route53:CreateHostedZone",
+            "conditions": {
+              "VPC.VPCId": "VPCs[0]/VPCId",
+              "VPC.VPCRegion": "VPCs[0]/VPCRegion"
+            }
           }
         ],
         "update": [

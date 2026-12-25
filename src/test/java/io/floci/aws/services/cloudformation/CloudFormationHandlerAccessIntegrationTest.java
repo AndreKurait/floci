@@ -525,6 +525,47 @@ class CloudFormationHandlerAccessIntegrationTest {
                   "TopicName": "%s", "Subscription": [%s]}}}}""".formatted(stack, subscriptions);
     }
 
+    /** A policy on the networks of a hosted zone holds for each that a stack joins one to. */
+    @Test
+    void aZoneIsJoinedOnlyToTheNetworksItsCallerMayJoin() {
+        String open = Ec2Service.defaultVpcId("us-east-1", ACCOUNT);
+        String closed = network();
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": ["route53:CreateHostedZone", "route53:AssociateVPCWithHostedZone"],
+                  "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"route53:VPCs": "VPCId=%s,*"}}}"""
+                .formatted(closed));
+
+        CfnStackWaits.createStack(deployer, stack, zone(closed), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "route53:CreateHostedZone");
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, zone(open, closed), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "route53:AssociateVPCWithHostedZone");
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, zone(open), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, zone(open, closed), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "route53:AssociateVPCWithHostedZone");
+    }
+
+    private String zone(String... vpcs) {
+        String networks = Stream.of(vpcs).map(vpc -> "{\"VPCId\": \"%s\", \"VPCRegion\": \"us-east-1\"}".formatted(vpc))
+                .collect(Collectors.joining(", "));
+        return """
+                {"Resources": {"Zone": {"Type": "AWS::Route53::HostedZone", "Properties": {
+                  "Name": "%s.example.com", "VPCs": [%s]}}}}""".formatted(stack, networks);
+    }
+
+    private String network() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
+            String id = ec2.createVpc(request -> request.cidrBlock("10.71.0.0/16")).vpc().vpcId();
+            cleanup.register(() -> {
+                try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
+                    client.deleteVpc(request -> request.vpcId(id));
+                }
+            });
+            return id;
+        }
+    }
+
     private String bucket(String accessControl) {
         return """
                 {"Resources": {"Bucket": {"Type": "AWS::S3::Bucket", "Properties": {

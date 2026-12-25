@@ -65,6 +65,9 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     static final String CHANGE_RECORDS = "route53:ChangeResourceRecordSets";
     static final String HEALTH_CHECK = "AWS::Route53::HealthCheck";
 
+    private static final String ASSOCIATE_VPC = "route53:AssociateVPCWithHostedZone";
+    private static final String DISASSOCIATE_VPC = "route53:DisassociateVPCFromHostedZone";
+
     private static final Set<String> ZONE_RECORD_TYPES = Set.of("NS", "SOA");
     /** Where the CNAME that validates a certificate points: {@code _<token>.<label>.acm-validations.aws.}. */
     private static final String ACM_VALIDATION_SUFFIX = ".acm-validations.aws.";
@@ -1168,6 +1171,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         JsonNode prior = createdHere || ctx.priorProperties() == null ? MAPPER.createObjectNode()
                 : ctx.priorEngine().resolveNode(ctx.priorProperties());
         if (!createdHere) {
+            requireNetworks(resource, id, vpcs, prior, ctx);
             updateZone(id, comment, vpcs, prior);
         }
 
@@ -1183,6 +1187,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             }
         }, () -> { }, () -> {
             for (int i = 1; createdHere && i < vpcs.size(); i++) {
+                ctx.requireUpdateCall(resource, ASSOCIATE_VPC, zoneAndVpc(id, vpcs.get(i)));
                 route53Service.associateVpcWithHostedZone(id, vpcs.get(i), comment);
             }
             resource.setPhysicalId(id);
@@ -1218,6 +1223,32 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         route53Service.createQueryLoggingConfig(zoneId, logGroupArn);
     }
 
+    /** Requires what each network an update gives the zone and each it takes away needs, before anything is written. */
+    private void requireNetworks(StackResource resource, String id, List<VpcAssociation> vpcs, JsonNode prior,
+                                 ProvisionContext ctx) {
+        List<VpcAssociation> held = Optional.ofNullable(route53Service.getHostedZone(id).getVpcAssociations())
+                .orElse(List.of());
+        vpcs.stream().filter(vpc -> !holds(held, vpc)).forEach(vpc -> {
+            ctx.requireUpdateCall(resource, ASSOCIATE_VPC, zoneAndVpc(id, vpc));
+            ctx.undoneBy(resource, DISASSOCIATE_VPC, zoneAndVpc(id, vpc));
+        });
+        parseVpcs(prior.path("VPCs")).stream().filter(vpc -> !holds(vpcs, vpc) && holds(held, vpc)).forEach(vpc -> {
+            ctx.requireUpdateCall(resource, DISASSOCIATE_VPC, zoneAndVpc(id, vpc));
+            ctx.undoneBy(resource, ASSOCIATE_VPC, zoneAndVpc(id, vpc));
+        });
+    }
+
+    private static boolean holds(List<VpcAssociation> vpcs, VpcAssociation vpc) {
+        return vpcs.stream().anyMatch(each -> each.getVpcId().equals(vpc.getVpcId())
+                && each.getVpcRegion().equals(vpc.getVpcRegion()));
+    }
+
+    private static ObjectNode zoneAndVpc(String zoneId, VpcAssociation vpc) {
+        ObjectNode request = MAPPER.createObjectNode().put("HostedZoneId", zoneId);
+        request.putObject("VPC").put("VPCId", vpc.getVpcId()).put("VPCRegion", vpc.getVpcRegion());
+        return request;
+    }
+
     /**
      * Gives a zone that stays the template's comment and networks. A comment or a network that no template of the stack
      * declared is left alone. The new networks come first, since a private zone must keep one.
@@ -1230,8 +1261,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             route53Service.associateVpcWithHostedZone(id, vpc, comment);
         }
         for (VpcAssociation vpc : parseVpcs(prior.path("VPCs"))) {
-            if (vpcs.stream().noneMatch(kept -> kept.getVpcId().equals(vpc.getVpcId())
-                    && kept.getVpcRegion().equals(vpc.getVpcRegion()))) {
+            if (!holds(vpcs, vpc)) {
                 CfnDeletes.safeDelete("network of hosted zone " + id, vpc.getVpcId(),
                         () -> route53Service.disassociateVpcFromHostedZone(id, vpc, comment), "VPCAssociationNotFound");
             }

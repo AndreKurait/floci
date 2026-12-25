@@ -29,6 +29,7 @@ public final class CfnPropertyValues {
 
     private static final Set<String> OFF = Set.of("false", "disabled", "suspended", "inactive", "off", "none");
     private static final Set<String> ON = Set.of("true", "enabled", "active", "on");
+    private static final String FIRST_ENTRY = "[0]";
     /** What the members are or end with that an entry of a list is known by, what is its own before what it is of. */
     private static final List<Set<String>> NAMING = List.of(Set.of("name", "id", "key"), Set.of("arn", "region"));
 
@@ -40,7 +41,10 @@ public final class CfnPropertyValues {
         return name.split("[/\\[]", 2)[0];
     }
 
-    /** What {@code properties} give a property, or the part of one ({@code Export/DataQuery/QueryStatement}). */
+    /**
+     * What {@code properties} give a property, or the part of one ({@code Export/DataQuery/QueryStatement}), or of the
+     * first entry of a list ({@code VPCs[0]/VPCId}).
+     */
     public static Function<String, JsonNode> given(JsonNode properties, UnaryOperator<JsonNode> resolve) {
         return name -> {
             String property = property(name);
@@ -48,6 +52,12 @@ public final class CfnPropertyValues {
                 return null;
             }
             JsonNode value = resolve.apply(properties.get(property));
+            if (name.startsWith(FIRST_ENTRY, property.length())) {
+                ArrayNode entries = entries(value);
+                JsonNode first = entries == null ? null : entries.get(0);
+                return first == null ? null : part(property + name.substring(property.length() + FIRST_ENTRY.length()),
+                        first).get("");
+            }
             return name.equals(property) ? value : part(name, value).get("");
         };
     }

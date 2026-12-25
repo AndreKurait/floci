@@ -778,6 +778,10 @@ are all it may need, more than one request takes, so Floci asks for less:
   `ec2:ModifySubnetAttribute` with `MapPublicIpOnLaunch`, `kms:EnableKeyRotation` with the `RotationPeriodInDays`,
   `s3:PutInventoryConfiguration` with the `OptionalFields` of each inventory, and `sns:Subscribe` with the `Protocol`
   and the `Endpoint` of each `Subscription` of a topic. An update is checked with those of each subscription it adds.
+- A hosted zone is created with the first of its `VPCs`, and each other one is asked for as the
+  [`AssociateVPCWithHostedZone`](https://docs.aws.amazon.com/Route53/latest/APIReference/API_AssociateVPCWithHostedZone.html)
+  it takes, so `route53:VPCs` holds for each. So is one that an update adds, and one it takes away as
+  `DisassociateVPCFromHostedZone`.
 - The lock of a backup vault is checked with its days, as `backup:MinRetentionDays`, `backup:MaxRetentionDays` and
   `backup:ChangeableForDays`, on a create and on an update that changes it.
 - An update is checked with the new value of each such property that it changes, before anything is changed: a function

@@ -155,6 +155,7 @@ def test_every_type_that_names_what_a_condition_key_reads_inside_a_structure_has
 
 @pytest.mark.parametrize("resource_type, call, member, given", [
     ("AWS::CertificateManager::Certificate", "acm:RequestCertificate", "Options.Export", "CertificateExport"),
+    ("AWS::Route53::HostedZone", "route53:CreateHostedZone", "VPC.VPCId", "VPCs[0]/VPCId"),
     ("AWS::SecretsManager::Secret", "secretsmanager:CreateSecret", "AddReplicaRegions", "ReplicaRegions")])
 def test_a_page_gives_the_property_that_a_member_a_condition_key_reads_is_not_named_as(resource_type, call, member,
                                                                                        given):

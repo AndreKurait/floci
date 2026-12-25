@@ -1076,6 +1076,20 @@ class CfnHandlerAccessTest {
                 subnet.formatted("true")));
     }
 
+    /** CreateHostedZone takes the first VPC, and each other one a request of its own. */
+    @Test
+    void aZoneIsMadeWithItsFirstNetwork() {
+        String only = """
+                {"Effect":"Allow","Action":"route53:CreateHostedZone","Resource":"*",
+                 "Condition":{"ForAllValues:StringEquals":{"route53:VPCs":"VPCId=vpc-1,VPCRegion=us-east-1"},
+                              "Null":{"route53:VPCs":"false"}}}""";
+        String zone = """
+                {"Name": "example.com", "VPCs": [{"VPCId": "%s", "VPCRegion": "us-east-1"},
+                 {"VPCId": "%s", "VPCRegion": "us-east-1"}]}""";
+        assertDoesNotThrow(() -> create(only, "AWS::Route53::HostedZone", zone.formatted("vpc-1", "vpc-2")));
+        assertRefused(() -> create(only, "AWS::Route53::HostedZone", zone.formatted("vpc-2", "vpc-1")));
+    }
+
     /** A topic's handler subscribes one endpoint after another. */
     @Test
     void eachSubscriptionOfATopicIsARequestOfItsOwn() {
