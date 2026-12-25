@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -66,6 +67,7 @@ public class ExportJob {
 
     public ExportJob() {}
 
+    @JsonIgnore
     public boolean isTerminal() {
         return STATUS_COMPLETED.equals(jobStatus)
                 || STATUS_FAILED.equals(jobStatus)
