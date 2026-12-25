@@ -4351,7 +4351,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             } else if ("/ownershipVerificationCertificateArn".equals(path)) {
                 newOwnershipCertificateArn = removal ? null : value;
             } else if ("/mutualTlsAuthentication/truststoreUri".equals(path)) {
-                newTruststoreUri = removal ? null : value;
+                newTruststoreUri = removal || value.isEmpty() ? null : value;
+                newTruststoreVersion = newTruststoreUri == null ? null : newTruststoreVersion;
             } else if ("/mutualTlsAuthentication/truststoreVersion".equals(path)) {
                 newTruststoreVersion = removal ? null : value;
             } else if (removal && "/mutualTlsAuthentication".equals(path)) {

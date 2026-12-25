@@ -506,6 +506,21 @@ class ApiGatewayDomainNameIntegrationTest {
     }
 
     @Test
+    void anEmptyTruststoreUriTurnsMutualTlsOff() {
+        String domain = "emptied-truststore.apigw-domain-it.example.com";
+        createDomain(settingsBody(domain));
+
+        patchDomain(domain, "{\"op\":\"replace\",\"path\":\"/mutualTlsAuthentication/truststoreUri\",\"value\":\"\"}")
+            .statusCode(200)
+            .body("$", not(hasKey("mutualTlsAuthentication")));
+        given().when().get("/domainnames/" + domain).then()
+            .statusCode(200)
+            .body("$", not(hasKey("mutualTlsAuthentication")));
+
+        deleteDomain(domain);
+    }
+
+    @Test
     void aTruststoreNeedsItsUri() {
         String domain = "truststore-uri.apigw-domain-it.example.com";
         given().contentType(ContentType.JSON)

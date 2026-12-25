@@ -576,6 +576,7 @@ domains are not emulated. `CreateDomainName` and `UpdateDomainName` store and re
 `routingMode`, the `endpointAccessMode`, the `endpointConfiguration.ipAddressType` (`ipv4` or
 `dualstack`, patched at `/endpointConfiguration/ipAddressType`), the `ownershipVerificationCertificateArn` and the
 `mutualTlsAuthentication` (`truststoreUri` and `truststoreVersion`), and change nothing else for them.
+An empty `truststoreUri` turns mutual TLS off, as the developer guide does it.
 A domain is reached over whichever address family the caller uses, so the IP address type changes no
 address. A domain created without one reports none from the REST API, and `ipv4` from the HTTP API's
 `GetDomainName`.
