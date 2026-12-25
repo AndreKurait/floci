@@ -740,9 +740,10 @@ public class RedshiftInterceptingBridge {
         }
         try {
             backend.setSoTimeout(EXCHANGE_READ_TIMEOUT_MS);
+            SpectrumSession executionSession = spectrumSession();
             SpectrumInterceptor.Plan executionPlan = plan instanceof SpectrumInterceptor.Plan.ExternalDdl ddl
-                    ? new SpectrumInterceptor.Plan.ExternalDdl(ddl.sql(), spectrumSession()) : plan;
-            ExtendedSpectrumExchange.execute(client, backend, executionPlan, spectrumInterceptor, clusterAccountId, databaseName,
+                    ? new SpectrumInterceptor.Plan.ExternalDdl(ddl.sql(), executionSession) : plan;
+            ExtendedSpectrumExchange.execute(client, backend, executionPlan, spectrumInterceptor, executionSession,
                     coordinator, ticket, portalName, maxRows, spectrumCursors);
         } finally {
             try {
@@ -838,7 +839,9 @@ public class RedshiftInterceptingBridge {
 
     private void runExtendedWithBackendOwned(PostgresWireDecoder.FrontendMessage executeFrame,
             CopyStatementParser.S3Statement statement, BackendResponseCoordinator.Ticket ticket) throws IOException {
-        write(backend.getOutputStream(), new byte[]{'H', 0, 0, 0, 4});
+        if (!coordinator.canOwnExtendedExecute(ticket)) {
+            write(backend.getOutputStream(), backendFrame('H', EMPTY_BODY));
+        }
         BackendResponseCoordinator.GateResult gate;
         try {
             gate = coordinator.awaitExtendedExecuteTurn(ticket);

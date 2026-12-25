@@ -68,12 +68,7 @@ public final class SpectrumInterceptor {
             }
             preparation.prepare(sql, session, backendSql);
         }
-        return execute(plan, session.accountId(), session.databaseName(), backend);
-    }
-
-    public Decision intercept(String sql, String accountId, String databaseName, Socket backend) {
-        Plan plan = plan(sql, accountId, databaseName);
-        return execute(plan, accountId, databaseName, backend);
+        return execute(plan, session, backend);
     }
 
     public Plan plan(String sql, String accountId, String databaseName) {
@@ -97,13 +92,15 @@ public final class SpectrumInterceptor {
         return new Plan.Query(externalQuery, table.get(), schema, materializer.nextIdentifier());
     }
 
-    public Decision execute(Plan plan, String accountId, String databaseName, Socket backend) {
+    public Decision execute(Plan plan, SpectrumSession session, Socket backend) {
+        String accountId = session.accountId();
+        String databaseName = session.databaseName();
         switch (plan) {
-            case Plan.ExternalDdl(String sql, SpectrumSession session) -> {
-                if (preparation.prepare(sql, session, new PostgresBackendSession(backend))) {
+            case Plan.ExternalDdl(String sql, SpectrumSession planned) -> {
+                if (preparation.prepare(sql, planned, new PostgresBackendSession(backend))) {
                     return new Decision.Handled(preparation.commandTag(sql));
                 }
-                return execute(plan(sql, accountId, databaseName), accountId, databaseName, backend);
+                return execute(plan(sql, accountId, databaseName), session, backend);
             }
             case Plan.Ddl(SpectrumStatement parsed) -> {
                 switch (parsed) {
@@ -119,7 +116,8 @@ public final class SpectrumInterceptor {
             }
             case Plan.Query(SpectrumQuery query, SpectrumExternalTable table, SpectrumExternalSchema schema, String identifier) -> {
                 requireLakeFormationFreeSchema(table);
-                SpectrumMaterializer.Materialization materialized = materializer.materialize(backend, table, schema, reader, identifier);
+                SpectrumMaterializer.Materialization materialized =
+                        materializer.materialize(backend, session, schema, table, reader, identifier);
                 return new Decision.Rewritten(queryRewriter.rewrite(query, materialized.identifier()), materialized);
             }
             case Plan.Forward ignored -> {

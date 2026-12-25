@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshiftdata;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -8,6 +9,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditSql;
@@ -56,7 +58,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class RedshiftDataService implements Resettable, StoredResourceArns {
+public class RedshiftDataService implements Resettable, AccountPurgeable, StoredResourceArns {
 
     private static final int PAGE_SIZE = 1000;
     static final Pattern AUTO_COMMIT_SQL = Pattern.compile(
@@ -161,24 +163,39 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         });
     }
 
+    /**
+     * Cancels the account's running and queued statements, so none of them writes a result afterwards, and closes
+     * its open sessions with their connections. The statements and receipts themselves are stored records and go
+     * with the account's storage.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        executor.purgeAccount(accountId, () -> sessions.purgeAccount(accountId));
+    }
+
     // ── ExecuteStatement ────────────────────────────────────────────────────
 
-    public ObjectNode executeStatement(JsonNode request, String region) {
-        return executeStatement(request, region, null);
+    /**
+     * As {@code caller}, whose secret the request names. Where the database user comes from an IAM identity it is
+     * {@code caller}'s, and so is the session the request opens or uses.
+     */
+    public ObjectNode executeStatement(JsonNode request, String region, Caller caller) {
+        return execute(request, region, role(caller), caller, false);
     }
 
+    /** As the role {@code principal}, which a target's delivery runs as. */
     public ObjectNode executeStatement(JsonNode request, String region, String principal) {
-        return execute(request, region, principal, false);
+        return execute(request, region, principal, Caller.role(principal), false);
     }
 
-    private ObjectNode execute(JsonNode request, String region, String principal, boolean batch) {
+    private ObjectNode execute(JsonNode request, String region, String principal, Caller caller, boolean batch) {
         String token = RedshiftDataIdempotencyStore.clientToken(request);
         int waitSeconds = waitSeconds(request);
         RedshiftDataSessions.validate(request);
-        boolean retained = request.has("SessionId") || JsonNodes.asInt(request.path("SessionKeepAliveSeconds"), 0) > 0;
+        boolean retained = request.hasNonNull("SessionId") || JsonNodes.asInt(request.path("SessionKeepAliveSeconds"), 0) > 0;
         RedshiftDataSessions.Scope owner = retained ? sessionScope(region, principal)
                 : new RedshiftDataSessions.Scope(store.accountId(), region, null);
-        if (token != null && request.has("SessionId")) {
+        if (token != null && request.hasNonNull("SessionId")) {
             RedshiftDataIdempotencyStore.Scope retryScope = new RedshiftDataIdempotencyStore.Scope(
                     owner.accountId(), region, batch ? "BatchExecuteStatement" : "ExecuteStatement", token);
             Admission replay = executor.admitting(() -> {
@@ -189,8 +206,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 return awaitAdmission(replay, waitSeconds);
             }
         }
-        PendingStatement pending = batch ? prepareBatch(request, region, owner, principal)
-                : prepareStatement(request, region, owner, principal);
+        PendingStatement pending = batch ? prepareBatch(request, region, owner, principal, caller)
+                : prepareStatement(request, region, owner, principal, caller);
         RedshiftDataStatementStore.StoredStatement stored = pending.statement();
         RedshiftDataIdempotencyStore.Scope scope = token == null ? null : new RedshiftDataIdempotencyStore.Scope(
                 stored.accountId, region, batch ? "BatchExecuteStatement" : "ExecuteStatement", token);
@@ -210,6 +227,11 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         return admission.response();
     }
 
+    /** The role a service makes a request as; null for a request its caller signed, which runs as its signer. */
+    private static String role(Caller caller) {
+        return caller instanceof Caller.Role role ? role.roleArn() : null;
+    }
+
     private RedshiftDataSessions.Scope sessionScope(String region, String principal) {
         String caller = principal;
         if (caller == null && requestContext != null && requestContext.getAccessKeyId() != null) {
@@ -223,8 +245,9 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         return new RedshiftDataSessions.Scope(store.accountId(), region, identity, role);
     }
 
-    public ObjectNode listSessions(JsonNode request, String region) {
-        return new RedshiftDataSessionListing(objectMapper, sessions).list(request, sessionScope(region, null));
+    /** The sessions of {@code caller}. */
+    public ObjectNode listSessions(JsonNode request, String region, Caller caller) {
+        return new RedshiftDataSessionListing(objectMapper, sessions).list(request, sessionScope(region, role(caller)));
     }
 
     @Override
@@ -237,11 +260,16 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         return resolver.find(type, names, region);
     }
 
-    /** The cluster or workgroup the caller's open session runs on, named by its {@code SessionId}, as it reads it. */
+    /** The cluster or workgroup the signer's open session runs on, named by its {@code SessionId}, as it reads it. */
     @Override
     public List<String> through(String member, String value, String region) {
-        return "SessionId".equals(member) ? sessions.targetArn(sessionScope(region, null), value).stream().toList()
-                : List.of();
+        return through(member, value, region, null);
+    }
+
+    /** As {@link #through(String, String, String)}, for an open session of {@code caller}. */
+    public List<String> through(String member, String value, String region, Caller caller) {
+        return "SessionId".equals(member)
+                ? sessions.targetArn(sessionScope(region, role(caller)), value).stream().toList() : List.of();
     }
 
     private Admission replay(RedshiftDataIdempotencyStore.Receipt receipt, RedshiftDataIdempotencyStore.Scope scope,
@@ -420,12 +448,12 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     }
 
     private PendingStatement prepareStatement(JsonNode request, String region, RedshiftDataSessions.Scope owner,
-                                              String principal) {
+                                              String principal, Caller caller) {
         String sql = requiredText(request, "Sql");
         rejectMultiStatement(sql);
         Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, "Parameters");
 
-        ResolvedTarget resolved = resolveTarget(request, region, owner, principal);
+        ResolvedTarget resolved = resolveTarget(request, region, owner, principal, caller);
         RedshiftDataResourceResolver.DatabaseTarget target = resolved.target();
 
         RedshiftDataStatementStore.StoredStatement stored = newStatement(request);
@@ -451,12 +479,12 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     private record ResolvedTarget(RedshiftDataResourceResolver.DatabaseTarget target, JsonNode parameters) { }
 
     private ResolvedTarget resolveTarget(JsonNode request, String region, RedshiftDataSessions.Scope owner,
-                                         String principal) {
-        if (request.has("SessionId")) {
+                                         String principal, Caller caller) {
+        if (request.hasNonNull("SessionId")) {
             RedshiftDataSessions.Session session = sessions.find(owner, JsonNodes.asText(request.get("SessionId")));
             return new ResolvedTarget(session.target(request), session.parameters());
         }
-        return new ResolvedTarget(resolver.resolve(request, region, principal), request);
+        return new ResolvedTarget(resolver.resolve(request, region, principal, caller), request);
     }
 
     private ConnectionUse connection(RedshiftDataResourceResolver.DatabaseTarget target,
@@ -976,16 +1004,18 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
 
     // ── BatchExecuteStatement ──────────────────────────────────────────────
 
-    public ObjectNode batchExecuteStatement(JsonNode request, String region) {
-        return batchExecuteStatement(request, region, null);
+    /** As {@link #executeStatement(JsonNode, String, Caller)}. */
+    public ObjectNode batchExecuteStatement(JsonNode request, String region, Caller caller) {
+        return execute(request, region, role(caller), caller, true);
     }
 
+    /** As the role {@code principal}, which a target's delivery runs as. */
     public ObjectNode batchExecuteStatement(JsonNode request, String region, String principal) {
-        return execute(request, region, principal, true);
+        return execute(request, region, principal, Caller.role(principal), true);
     }
 
     private PendingStatement prepareBatch(JsonNode request, String region, RedshiftDataSessions.Scope owner,
-                                          String principal) {
+                                          String principal, Caller caller) {
         JsonNode sqlsNode = request.get("Sqls");
         if (sqlsNode == null || !sqlsNode.isArray() || sqlsNode.isEmpty()) {
             throw new AwsException("ValidationException", "Sqls must be a non-empty array of SQL statements.", 400);
@@ -996,7 +1026,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
         Map<String, String> parameters = RedshiftDataSqlParameters.parseBatchParameters(request, sqls);
 
-        ResolvedTarget resolved = resolveTarget(request, region, owner, principal);
+        ResolvedTarget resolved = resolveTarget(request, region, owner, principal, caller);
         RedshiftDataResourceResolver.DatabaseTarget target = resolved.target();
 
         RedshiftDataStatementStore.StoredStatement parent = newStatement(request);
@@ -1224,8 +1254,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
 
     // ── Schema introspection ───────────────────────────────────────────────
 
-    public ObjectNode listDatabases(JsonNode request, String region) {
-        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region);
+    public ObjectNode listDatabases(JsonNode request, String region, Caller caller) {
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, role(caller), caller);
         List<String> names = new ArrayList<>();
         try (Connection c = connectionFactory.open(target);
              PreparedStatement ps = c.prepareStatement(
@@ -1240,8 +1270,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         return pageStrings(request, "Databases", names);
     }
 
-    public ObjectNode listSchemas(JsonNode request, String region) {
-        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region);
+    public ObjectNode listSchemas(JsonNode request, String region, Caller caller) {
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, role(caller), caller);
         String pattern = orLike(textOrNull(request, "SchemaPattern"));
         List<String> names = new ArrayList<>();
         try (Connection c = connectionFactory.open(target);
@@ -1260,8 +1290,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         return pageStrings(request, "Schemas", names);
     }
 
-    public ObjectNode listTables(JsonNode request, String region) {
-        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region);
+    public ObjectNode listTables(JsonNode request, String region, Caller caller) {
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, role(caller), caller);
         String schemaPattern = orLike(textOrNull(request, "SchemaPattern"));
         String tablePattern = orLike(textOrNull(request, "TablePattern"));
         List<ObjectNode> tables = new ArrayList<>();
@@ -1287,8 +1317,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         return pageObjects(request, "Tables", tables);
     }
 
-    public ObjectNode describeTable(JsonNode request, String region) {
-        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region);
+    public ObjectNode describeTable(JsonNode request, String region, Caller caller) {
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, role(caller), caller);
         String schema = textOrNull(request, "Schema");
         String table = requiredText(request, "Table");
         boolean withSchema = schema != null && !schema.isBlank();

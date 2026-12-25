@@ -3,6 +3,16 @@
 **Protocol:** JSON 1.0 (`X-Amz-Target: DynamoDB_20120810.*`)
 **Endpoint:** `POST http://localhost:4566/`
 
+## Compressed requests
+
+DynamoDB JSON 1.0 requests accept `Content-Encoding: gzip` for modern operations and the supported
+legacy operations. Signature verification uses the compressed bytes. Floci then decompresses the
+body before IAM evaluates table resources and item keys.
+
+The decompressed body is limited to 16,000,000 bytes, matching the largest request accepted in a live
+AWS probe. Floci returns HTTP 413 for larger bodies and HTTP 400 for invalid gzip; that probe received
+HTTP 500 for these cases. DynamoDB Streams and other request formats retain their existing handling.
+
 ## ListTables authorization
 
 With IAM enforcement enabled, `ListTables` evaluates the regional table collection
@@ -24,6 +34,10 @@ tables like other services' requests. A request is checked on the table, index, 
 import or global table it names, by name or ARN. A table ARN is checked as given and as the caller's own
 table of that name, the one DynamoDB acts on.
 
+- A `Query`, `Scan`, `SearchVectors`, `DescribeContributorInsights` or `UpdateContributorInsights` naming an `IndexName`
+  is checked on that index, `table/<name>/index/<index>`, and not on its table, as the developer guide's
+  [policy for queries on a secondary index](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html#FGAC_DDB.Examples.QueryProjectedAttributes)
+  grants it. A grant on the table alone does not allow it, and one on the index alone does not allow reading the table.
 - `BatchGetItem` and `BatchWriteItem` are checked on every table their `RequestItems` keys.
 - Each item of a `TransactWriteItems` or `TransactGetItems` is checked on its own table as the action the
   developer guide's [transactions page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)
@@ -42,7 +56,31 @@ table of that name, the one DynamoDB acts on.
   [global tables security page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html)
   says a replica to be added needs there: `dynamodb:CreateTableReplica`, which botocore says the request invokes in
   that Region, `CreateTable`, `Query`, `Scan`, `UpdateItem`, `PutItem`, `GetItem`, `DeleteItem` and
-  `BatchWriteItem`. One updating a replica is checked as `dynamodb:UpdateTable` on the table in the replica's Region.
+  `BatchWriteItem`. One updating a replica is checked as `dynamodb:UpdateTable` on the table in the replica's Region, and
+  one removing a replica as `dynamodb:DeleteTableReplica`, which its request invokes there, and `dynamodb:DeleteTable`.
+  One that adds or removes a witness is also checked as `dynamodb:CreateGlobalTableWitness` or
+  `dynamodb:DeleteGlobalTableWitness`, on the table where it is sent and in the Region of each replica it adds or removes
+  with the witness. The page's text names the witness's Region too, but its policies do not, so it is not checked there.
+  `aws:RequestedRegion` is the replica's Region in these checks, as in the policies that page gives, and the Region the
+  request is sent to in the one of `UpdateTable` on the table there.
+- An `UpdateTimeToLive` of a global table is also checked on the table in the Region of each of its replicas, as that page
+  says it needs its action "in all Regions containing replicas". The request does not name them, so they are read from
+  the table.
+- An `UpdateTableReplicaAutoScaling` also needs what DynamoDB asks of
+  [Application Auto Scaling](applicationautoscaling.md) for it, checked before anything is written and as the caller's
+  own request there would be: `application-autoscaling:DescribeScalableTargets` and `DescribeScalingPolicies` in the
+  Region of each replica, `RegisterScalableTarget` and `PutScalingPolicy` for each target it sets, and
+  `DeleteScalingPolicy` and `DeregisterScalableTarget` for the policies and targets it removes. `aws:RequestedRegion` is
+  the replica's Region and `aws:CalledVia` names DynamoDB. That page has the caller hold these "on the table resource",
+  but none of the actions is on a table: they are on a `scalable-target`, or on `*` for the reads, so a policy naming
+  only the table's ARN does not allow them. The page's actions on scheduled actions and scaling activities are not
+  checked, as the request makes no such call.
+- An `UpdateGlobalTableSettings` that changes or turns off auto scaling where there is a scaling policy needs
+  `application-autoscaling:DeleteScalingPolicy` and `DeregisterScalableTarget` on the target, in the Region of each
+  replica it changes: the
+  [page for these global tables](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gt_IAM.html) says
+  they are required "when updating an existing scaling policy". It names no other of Application Auto Scaling's
+  actions, so setting auto scaling where there is none needs none.
 - A `StartBulkPutItems` is checked as each action the
   [bulk put items page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
   lists for it, on its scope: `dynamodb:StartBulkOperation` on `bulk-operation/*` and `dynamodb:BulkPutItems` on
@@ -62,6 +100,50 @@ table of that name, the one DynamoDB acts on.
   `ReturnValuesOnConditionCheckFailure` gives neither, and neither does a 2011-12-05 request. The items of a
   transaction and the statements of a PartiQL request keep the keys described above; the transaction's
   `ReturnConsumedCapacity` is not given to its items.
+
+### Tables encrypted with a KMS key {#kms-keys}
+
+`CreateTable`, `UpdateTable`, `ImportTable` and the restores store the ARN of the key their `KMSMasterKeyId` names, which
+`DescribeTable` returns; a key ID or an alias is read in the table's account and Region. A key that does not exist there,
+is disabled or pending deletion, or is not a symmetric encryption key is a `ValidationException`. While a table's key is
+disabled or pending deletion, no item of the table can be read or written and its key cannot be changed: each is an
+`AccessDeniedException` with KMS's message. Both hold with IAM enforcement on or off.
+
+With IAM enforcement enabled, the caller needs permissions on the key as the
+[developer guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.usagenotes.html) says:
+
+| Operation | The caller needs on the key |
+|---|---|
+| `CreateTable`, `UpdateTable`, `ImportTable`, `RestoreTableFromBackup`, `RestoreTableToPointInTime` choosing a customer managed key | `kms:Encrypt`, `kms:Decrypt`, `kms:ReEncryptFrom`, `kms:ReEncryptTo`, `kms:GenerateDataKey`, `kms:GenerateDataKeyWithoutPlaintext`, `kms:DescribeKey` and `kms:CreateGrant` |
+| The same choosing the AWS managed key | `kms:CreateGrant` |
+| Every read or write of items, by the item operations, batches, transactions or PartiQL, and `SearchVectors`, `StartBulkPutItems` and `ExportTableToPointInTime` | `kms:Decrypt` |
+
+- Each request has `kms:ViaService` `dynamodb.<Region>.amazonaws.com`, `aws:CalledVia` `dynamodb.amazonaws.com` and, but
+  for `kms:DescribeKey`, the encryption context keys `kms:EncryptionContext:aws:dynamodb:tableName` and
+  `kms:EncryptionContext:aws:dynamodb:subscriberId`, the table's name and its account. The `kms:CreateGrant` one has
+  `kms:GrantIsForAWSResource` `true`.
+- The AWS managed key's policy lets every principal of the account use it through DynamoDB, so a caller needs no policy
+  of its own for it, but a policy that denies the action still refuses it.
+- A restore without `SSESpecificationOverride` chooses its source's key for the new table. The source's key must be usable
+  with one too.
+- A Step Functions task, an API Gateway integration and an AppSync data source are checked as their role.
+- A table encrypted with a key DynamoDB owns, the default, needs no KMS permission.
+
+AWS asks KMS for a table's key "once every 5 minutes per caller with active traffic"
+([how it works](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.howitworks.html)). With the
+[`aws` profile](../configuration/fidelity.md) Floci does the same: a caller who was allowed is checked again after
+`FLOCI_SERVICES_DYNAMODB_TABLE_KEY_REFRESH_SECONDS`, 300 there, so a permission that is taken away stops the caller only
+then. By default it is 0, which checks every request. A refusal is never kept, each access key has an answer of its own,
+a role that a service calls as is checked each time, and a key that is disabled or pending deletion stops every request
+at once.
+
+AWS documents no error for a refused or unusable key except `StartBulkPutItems`' `AccessDeniedException`, which Floci
+answers for the others too.
+
+Not checked: `GetRecords` on a table's stream, and the writes of an IoT rule, whose role is not checked for the table
+either; CloudFormation stacks, which are not checked for the tables they create; and whether the caller may use the key
+a table is moved off, or a backup's when the restore gives another. With the [DynamoDB Local
+backend](#dynamodb-local-backend) only choosing a key is checked, as DynamoDB Local does not keep a table's encryption.
 
 ## Supported Actions
 
@@ -202,6 +284,9 @@ For legacy `Expected` conditions it also accepts `ComparisonOperator` with a sin
 number of operands returns `ValidationException` without changing the item.
 `NULL` and `NOT_NULL` take no operands.
 
+A member of a request that is null is read as one the request does not have, so a null `TableName` names no
+table, not one called `null`.
+
 These behaviors were verified against AWS in `us-east-1` on October 12, 2026:
 40 pairs of equivalent conditional writes, matching and nonmatching queries,
 and 30 operand cases for each of `PutItem`, `UpdateItem` and `DeleteItem`.
@@ -271,6 +356,18 @@ records behind, for example one that starts at `LATEST` before a large seed, rai
 the shard that replaced it has closed too, so a stream that rolls over lists at most two generations
 of shards while idle, and otherwise only the shards that still hold records.
 
+### Stream labels
+
+A stream's ARN ends with its label, the time it was enabled, so it differs from the one in production. For a template
+that names a stream by its literal ARN, such as a Lambda event source mapping, give the table's stream this label:
+
+```bash
+FLOCI_SERVICES_DYNAMODB_STREAM_LABELS=111111111111/eu-west-1/orders=2024-01-04T12:39:11.252
+```
+
+The first stream of the table gets it each time the table is created. A stream that is enabled again gets a new label,
+as on AWS. The setting applies to the native backend.
+
 ## Transaction conflicts
 
 By default, transactions that touch the same items wait for each other and then all go through,
@@ -319,7 +416,8 @@ the keys IAM conditions such as `dynamodb:LeadingKeys` are checked against.
 ## Time to Live
 
 With TTL enabled, a sweep runs every 60 seconds and deletes the items whose TTL attribute holds an
-epoch time in the past. Each deletion writes a `REMOVE` record to the table's stream and is
+epoch time in the past, no more than five UTC calendar years old. Older timestamps, including zero,
+are ignored by the sweeper. Each deletion writes a `REMOVE` record to the table's stream and is
 forwarded to an active Kinesis streaming destination. Between sweeps, expired items remain visible
 to reads until they are physically deleted, as on AWS. Use a filter expression on the TTL attribute
 to exclude expired items from a Query or Scan result.
@@ -343,6 +441,105 @@ record:
 A Lambda event source mapping or an EventBridge pipe that should see only TTL deletions filters on
 it with the pattern
 `{"userIdentity": {"type": ["Service"], "principalId": ["dynamodb.amazonaws.com"]}}`.
+
+## Warm throughput
+
+The built-in backend reports warm throughput for tables and global secondary indexes
+with at least their current provisioned read/write capacity. A capacity increase
+raises that resource's persisted warm peak; a later decrease retains the peak.
+New on-demand resources start with 12,000 read units and 4,000 write units. Billing
+mode changes retain a higher recorded peak.
+
+`CreateTable`, `UpdateTable`, index creation and updates, and
+[Application Auto Scaling registration](applicationautoscaling.md#dynamodb-capacity-at-registration)
+share this behavior. Explicit prewarming requests are not implemented. A legacy
+stored table or index without peak fields uses its current capacity as a floor;
+peak history that was never stored cannot be recovered.
+
+Registration serializes capacity changes with table create, update and delete.
+If a storage operation reports failure before target replacement, it restores the
+selected capacity and decoded stored warm value and attempts to persist that
+restoration. The table and target stores do not share a transaction. Persistence
+errors hidden by a backend, compensation failures, intermediate reads and process
+loss retain their backend-specific limits.
+
+## Local secondary index reads
+
+A Query filter can use only attributes projected into the local secondary index,
+even with `ALL_ATTRIBUTES`. A Scan that selects `ALL_ATTRIBUTES` or requests an
+unprojected attribute evaluates its filter against the fetched full items.
+A projected-only Scan or `COUNT` evaluates its filter against the index projection.
+
+When a read fetches base items through a local secondary index, consumed capacity
+includes every evaluated base item before filtering. Filtering out one or all
+returned items does not remove that fetch cost. The original `INDEXES` response
+and the table's consumed-capacity metric use the same captured charge.
+
+## CloudWatch capacity metrics
+
+With the native backend and CloudWatch Metrics enabled, `PutItem`, `GetItem`,
+`DeleteItem`, `UpdateItem`, `Query`, `Scan`, `BatchWriteItem` and `BatchGetItem`
+publish their actual consumed capacity in `AWS/DynamoDB`, even when
+`ReturnConsumedCapacity` is omitted or `NONE`. Table and local secondary index
+usage share `TableName`; global secondary index usage has both `TableName` and
+`GlobalSecondaryIndexName`. Conditional write refusals publish their consumed
+write cost while preserving the ordinary error response.
+
+Read `ConsumedReadCapacityUnits` and `ConsumedWriteCapacityUnits` with `Sum` and
+a 60-second period. A fully observed idle minute has an actual zero sample.
+Provisioned tables and global secondary indexes publish
+`ProvisionedReadCapacityUnits` and `ProvisionedWriteCapacityUnits` at five-minute
+boundaries and when a changed capacity is observed. Fresh on-demand resources
+have no provisioned samples; switching to on-demand retains historical samples.
+
+Publication follows completed item operations and retains their captured account,
+Region, table identity and numeric cost. A later `BatchWriteItem` failure publishes
+only operations that returned before the failure. A failed `BatchGetItem` does
+not retain read usage accumulated before its failure. Metric-storage exceptions
+do not change an accepted item operation. Synchronous storage latency can still delay its
+response. The item and metric stores share no transaction.
+
+Retries are held in memory for up to one hour, with a maximum of 4,096 pending
+samples. Idle discovery tracks up to 10,000 resources and 100,000 resource/metric
+minutes; overload suppresses uncertain idle claims. Reset and shutdown discard
+publisher state, and process loss can lose pending metrics. Publication checks
+the current table identity and GSI membership, but does not serialize CloudWatch
+storage with a concurrent table or index deletion. Metric history older than
+15 days is removed, and an account keeps at most
+`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` [entries](cloudwatch.md#metric-storage) in the namespace.
+Five-minute gauges sample observed changes rather than reconstructing an exact time-weighted history.
+
+This covers the eight native item APIs. Transactions, PartiQL, TTL, imports,
+DynamoDB Local and vector-specific metrics are separate paths. It supplies metrics
+for local workloads. Matching predefined policies use those real metrics through
+[Application Auto Scaling target tracking](applicationautoscaling.md#native-dynamodb-target-tracking).
+
+## CloudWatch request metrics
+
+Once a minute Floci publishes what the requests of the ended minute did, in `AWS/DynamoDB`, with the names and
+dimensions of the
+[DynamoDB developer guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/metrics-dimensions.html):
+
+| Metric | Dimensions | Counts |
+|---|---|---|
+| `SuccessfulRequestLatency` | `TableName`, `Operation` | How long each successful request took inside Floci, in milliseconds |
+| `ReturnedItemCount` | `TableName`, `Operation` | The items that each `Query`, `Scan` and reading `ExecuteStatement` returned |
+| `SystemErrors` | `TableName`, `Operation` | Requests that ended with an HTTP 500 |
+| `ConditionalCheckFailedRequests` | `TableName` | Writes whose condition was false |
+| `UserErrors` | none | All other requests that DynamoDB refused with an HTTP 400 |
+| `AccountMaxReads`, `AccountMaxWrites`, `AccountMaxTableLevelReads`, `AccountMaxTableLevelWrites` | none | The quotas of `DescribeLimits`, every five minutes in each account and Region with a table (native backend) |
+
+- The operations are the item operations, the batches, the transactions and those of PartiQL, whether the request comes
+  from a client, from API Gateway, AppSync or Step Functions, and with either backend.
+- A batch that names several tables has no `TableName`, as on AWS. AWS does not say what a transaction on several tables
+  has; Floci counts it for each of them. `BatchExecuteStatement` and `ExecuteTransaction` have `OperationType` (`Read` or
+  `Write`), too.
+- Nothing is published for what did not happen, so an alarm on `SystemErrors` has missing data until there is one. Floci
+  throttles no item request, so `ThrottledRequests` and the throttle events never have data.
+- `UserErrors` leaves out what Floci refuses before DynamoDB sees it: requests that IAM denies and bodies with a value of
+  the wrong type.
+- Not published are the metrics of `GetRecords`, `TransactionConflict`, `TimeToLiveDeletedItemCount`, the utilization
+  metrics and the dimension `Verb`.
 
 ## DynamoDB Local backend
 
@@ -412,8 +609,8 @@ region is rejected.
 
 - **No emulator reset.** `POST /_floci/state/reset` is refused with HTTP 409. Reset the DynamoDB
   Local instance instead.
-- **No replicas.** Replicas and global table replica updates (`UpdateTable` with `ReplicaUpdates`)
-  are refused with a `ValidationException`. A CloudFormation global table with no extra replica
+- **No replicas.** Replicas and global table replica updates (`UpdateTable` with `ReplicaUpdates` or
+  `GlobalTableWitnessUpdates`) are refused with a `ValidationException`. A CloudFormation global table with no extra replica
   regions deploys as a single table.
 - **No `TableId`.** DynamoDB Local returns none, so `DescribeTable` has no `TableId` and
   CloudFormation `Fn::GetAtt` on `TableId` is empty.
@@ -449,11 +646,14 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS` | `0` | Milliseconds a global secondary index added by `UpdateTable` stays backfilling, after allocation |
 | `FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS` | `0` | Milliseconds after an `UpdateTimeToLive` change before the table takes another. AWS waits one hour. Native backend only |
 | `FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS` | `300` | Seconds `LatestRestorableDateTime` of point-in-time recovery trails the current time. Set `0` to restore the latest writes with `UseLatestRestorableTime` |
+| `FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES` | `100000` | Item changes kept for each table with point-in-time recovery. The oldest go first, and `EarliestRestorableDateTime` moves along. `0` keeps all of the recovery period. See [Point-in-time recovery](#point-in-time-recovery) |
+| `FLOCI_SERVICES_DYNAMODB_TABLE_KEY_REFRESH_SECONDS` | `0`, `300` with [`FLOCI_FIDELITY=aws`](../configuration/fidelity.md) | Seconds until a caller who was allowed to use a table's KMS key is checked for it again. `0` checks every request. See [Tables encrypted with a KMS key](#kms-keys) |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT` | `1` | Open shards in each stream. See [Shards, iterators and retention](#shards-iterators-and-retention) |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS` | `0` | Seconds a stream shard stays open before a child shard takes its keys. `0` keeps shards open |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_ITERATOR_EXPIRY_ENABLED` | `false` | Expire stream shard iterators 15 minutes after they are returned, as AWS does |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` | `false` | Keep stream records, and shards once closed, for 24 hours, as AWS does |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS` | `1000` | Most records each stream keeps across its shards; the oldest goes first. Must be at least `1` |
+| `FLOCI_SERVICES_DYNAMODB_STREAM_LABELS` | *(none)* | Labels for the first stream of single tables, as comma-separated `ACCOUNT/REGION/TABLE=LABEL` entries. Native backend only. See [Stream labels](#stream-labels) |
 | `FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED` | `false` | Reject requests that reach the items of a `TransactWriteItems` in flight, as AWS does, instead of making them wait. Native backend only. See [Transaction conflicts](#transaction-conflicts) |
 | `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER` | `true` | Return attributes and map keys in a random order where AWS does. Native backend only. See [Attribute order](#attribute-order) |
 | `FLOCI_SERVICES_DYNAMODB_BACKEND` | `native` | Engine behind the DynamoDB API: `native` or `local`, case-insensitive. Any other value fails startup. See [DynamoDB Local backend](#dynamodb-local-backend) |
@@ -483,7 +683,7 @@ With the default `single-file` layout and a durable storage mode, every table's 
 | `hybrid` | Marks that file dirty; dirty files are rewritten on the flush interval |
 | `wal` | Appends one record for the item to `dynamodb-items/journal.wal`; dirty files are rewritten and the journal emptied on `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` |
 
-On first start with `per-table`, in any storage mode, an existing `dynamodb-items.json` or a `wal`-mode `dynamodb-items-snapshot.json` and `dynamodb-items.wal` is migrated into the directory, and those files are renamed with a `.migrated` suffix. When both kinds exist, the one written last is migrated. The migration is written to a staging directory and moved in place in one step, so a crash leaves either no directory or a complete one. If it cannot be written, Floci fails to start and the old files stay untouched. Once the directory holds data, old files are ignored. Switching back to `single-file` does not read the directory. A write that cannot be saved where its mode promises fails with an error, instead of only being logged: in `persistent` mode the shard file must be written, and in `wal` mode a change the journal cannot take is written to its shard file at once. The change stays in memory and is written by the next flush. Changing the shard count rewrites the files on the next start. Starting `per-table` in `persistent` or `hybrid` mode after a `wal` run that ended without compacting writes the changes left in `journal.wal` into the shard files and removes it. If `journal.wal` cannot be read, Floci fails to start and leaves it untouched. The other DynamoDB stores (tables, backups, point-in-time recovery history, exports, imports) keep their single files.
+On first start with `per-table`, in any storage mode, an existing `dynamodb-items.json` or a `wal`-mode `dynamodb-items-snapshot.json` and `dynamodb-items.wal` is migrated into the directory, and those files are renamed with a `.migrated` suffix. When both kinds exist, the one written last is migrated. The migration is written to a staging directory and moved in place in one step, so a crash leaves either no directory or a complete one. If it cannot be written, Floci fails to start and the old files stay untouched. Once the directory holds data, old files are ignored. Switching back to `single-file` does not read the directory. A write that cannot be saved where its mode promises fails with an error, instead of only being logged: in `persistent` mode the shard file must be written, and in `wal` mode a change the journal cannot take is written to its shard file at once. The change stays in memory and is written by the next flush. Changing the shard count rewrites the files on the next start. Starting `per-table` in `persistent` or `hybrid` mode after a `wal` run that ended without compacting writes the changes left in `journal.wal` into the shard files and removes it. If `journal.wal` cannot be read, the items are not loaded and it stays untouched, see [the storage page](../configuration/storage.md#a-store-file-or-journal-that-cannot-be-read). The other DynamoDB stores (tables, backups, point-in-time recovery history, exports, imports) keep their single files. Under `persistent` mode the recovery history is [journaled](../configuration/storage.md#journaled-stores-under-persistent-mode), so a write to a table that has it enabled adds a record and does not rewrite the history.
 
 ## Examples
 
@@ -671,7 +871,17 @@ aws dynamodb list-exports \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 
-The export writes `_started`, `manifest-summary.json`, `manifest-files.json` and an `.md5` file for each manifest to `s3://<bucket>/<prefix>/AWSDynamoDB/<exportId>/`, and the items to a `.json.gz` or `.ion.gz` file in its `data/` folder, the layout AWS uses. AWS writes one data file per partition. Floci writes one. An Ion line is `$ion_1_0 {Item:{...}}`, with sets annotated as `$dynamodb_SS`, `$dynamodb_NS` and `$dynamodb_BS`, and numbers as Ion decimals. As on AWS, every file is a multipart upload of one part, so its ETag ends in `-1`. As on AWS, an `S3Prefix` shorter than 3 characters or longer than 948 UTF-8 bytes is refused, and no slash is added after a prefix that ends with one.
+The export writes `_started`, `manifest-summary.json`, `manifest-files.json` and an `.md5` file for each manifest to `s3://<bucket>/<prefix>/AWSDynamoDB/<exportId>/`, and the items to a `.json.gz` or `.ion.gz` file in its `data/` folder, the layout AWS uses. AWS writes one data file per partition. Floci writes one. An Ion line is `$ion_1_0 {Item:{...}}`, with sets annotated as `$dynamodb_SS`, `$dynamodb_NS` and `$dynamodb_BS`, and numbers as Ion decimals. As on AWS, every file is a multipart upload of one part, so its ETag ends in `-1`. As on AWS, an `S3Prefix` shorter than 3 characters or longer than 948 UTF-8 bytes is refused, and no slash is added after a prefix that ends with one. `S3SseAlgorithm` and `S3SseKmsKeyId` encrypt every file as they say, and without them the bucket's default encryption does.
+
+With IAM enforcement on, the caller needs `dynamodb:ExportTableToPointInTime` and the actions
+[the developer guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html) names
+on each object the export writes: `s3:PutObject`, `s3:AbortMultipartUpload` and `s3:PutObjectAcl`. A customer managed KMS
+key, the export's or the bucket's, also takes `kms:GenerateDataKey` and `kms:Decrypt` on it. The caller's policies and the
+bucket's decide together, and another account's bucket needs a grant in both and `S3BucketOwner` naming that account. A
+refusal ends the export as `FAILED` with the code `S3AccessDenied`. A Step Functions task or an API Gateway integration
+exports with its role's permissions, though not with a customer managed key. A policy can ask for the export's encryption
+with `s3:x-amz-server-side-encryption` and `s3:x-amz-server-side-encryption-aws-kms-key-id`; as in a request to S3,
+neither is there when the export names no encryption, even if the bucket has a default.
 
 The export holds the items as they were at `ExportTime`, or at the request time when `ExportTime` is not set. As on AWS, `ExportTime` must not be before `EarliestRestorableDateTime` or the table creation, and must not be in the future. A time after `LatestRestorableDateTime` is accepted. As on AWS, a repeated request with the same `ClientToken` returns the export it started instead of starting another, and a reused `ClientToken` with different parameters returns `ExportConflictException`. Unlike AWS, a token does not expire after 8 hours.
 
@@ -716,7 +926,17 @@ aws dynamodb describe-import \
 aws dynamodb list-imports --endpoint-url $AWS_ENDPOINT_URL
 ```
 
-The import reads every object under the key prefix. Point it at the `data/` prefix of an export with `--input-compression-type GZIP` to load an export back. Floci does not evaluate bucket policies, so a bucket another account owns, or an `S3BucketOwner` that is not the bucket's owner, fails the import with `S3AccessDenied`, as AWS does without a policy grant. The table stays in `CREATING` until the import finishes, then becomes `ACTIVE`. `DeleteTable` and `UpdateTable` return `ResourceInUseException` while the table is `CREATING`. Item calls such as `GetItem`, `PutItem`, `Query` and `Scan` return `ResourceNotFoundException` until the table is `ACTIVE`, as on AWS. A line that is not valid DynamoDB JSON, is not valid UTF-8, or does not match the key schema is skipped and counted in `ErrorCount`. An object that cannot be read, for example a plain file under a `GZIP` import, an archived or SSE-C object, or one with a line longer than 2,097,152 bytes, is skipped and counted as one error. Keys ending in `/` are skipped. A missing bucket or an empty prefix ends the import as `FAILED` with a `FailureCode`. A reused `ClientToken` with different parameters returns `ImportConflictException`.
+The import reads every object under the key prefix. Point it at the `data/` prefix of an export with `--input-compression-type GZIP` to load an export back. An `S3BucketOwner` that is not the bucket's owner fails the import with `S3AccessDenied`; it [defaults to the caller's account](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html), so an import from another account's bucket names that account. The table stays in `CREATING` until the import finishes, then becomes `ACTIVE`. `DeleteTable` and `UpdateTable` return `ResourceInUseException` while the table is `CREATING`. Item calls such as `GetItem`, `PutItem`, `Query` and `Scan` return `ResourceNotFoundException` until the table is `ACTIVE`, as on AWS. A line that is not valid DynamoDB JSON, is not valid UTF-8, or does not match the key schema is skipped and counted in `ErrorCount`. An object that cannot be read, for example a plain file under a `GZIP` import, an archived or SSE-C object, or one with a line longer than 2,097,152 bytes, is skipped and counted as one error. Keys ending in `/` are skipped. A missing bucket or an empty prefix ends the import as `FAILED` with a `FailureCode`. A reused `ClientToken` with different parameters returns `ImportConflictException`.
+
+With IAM enforcement on, the caller needs `dynamodb:ImportTable` and, as AWS lets you import
+["from any Amazon S3 bucket you have permission to read from"](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html),
+`s3:ListBucket` on the bucket, `s3:GetObject` on each object under the prefix, and `kms:Decrypt` on the KMS key an object
+is encrypted with. The caller's policies and the bucket's decide together, so another account's bucket needs a grant in
+both. AWS checks these
+["after accepting the request"](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Validation.html),
+so a refusal ends the import as `FAILED` with the code `S3AccessDenied`. A Step Functions task or an API Gateway
+integration imports with its role's permissions. With IAM enforcement off no policy is evaluated, and another account's
+bucket fails the import.
 
 Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted. `CSV`, `ION` and `ZSTD` are rejected with a `ValidationException`.
 
@@ -761,24 +981,53 @@ input object (`inputSourceArn`, `fileProcessingStatus`, `processedRanges` of rec
 gzipped JSON Lines under `<account>:<operation id>-0/output/errors/` and `.../condition-check-failures/`, written only
 when they hold a record.
 
+With IAM enforcement on, the caller needs `dynamodb:StartBulkOperation` and `dynamodb:BulkPutItems`
+([IAM enforcement](#iam-enforcement)). The table's resource-based policy can grant the second. The caller is checked at
+the start; AWS checks `dynamodb:BulkPutItems` again while the operation runs, and Floci does not.
+
+The operation uses S3
+["with the credentials of the IAM principal"](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Output.html)
+that started it, which needs [`s3:ListBucket` and `s3:GetObject`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
+on the input, `s3:PutObject` and `s3:AbortMultipartUpload` on the output, and the use of the KMS keys the objects are
+encrypted with. Its policies and the buckets' decide together, and another account's bucket needs a grant in both and
+`S3BucketOwner` naming that account. A policy can ask for the output's encryption, `S3SseAlgorithm` and `S3SseKmsKeyId`, as
+it can for an export's. A refusal ends the operation as `FAILED` with the code `S3AccessDenied`, and what was written to
+the table before it stays.
+
 A table takes one operation at a time (`ResourceInUseException`), and an account runs at most five per performance
 tier in a Region (`LimitExceededException`). A `ClientToken` reused within 8 hours returns the same operation, or
 `IdempotentParameterMismatchException` with other parameters. `CancelBulkOperation` answers `CANCELLING`; the
 operation stops before its next record and ends `CANCELLED` with `FailureCode` `RequestCancelled`. Cancelling an
 operation that already ended returns the status it ended in. A missing input bucket fails the operation with
 `S3NoSuchBucket`, an empty prefix with `ValidationException`, and a table deleted (or deleted and created again under
-the same name) with `DynamoDBResourceNotFoundException`. An input or output bucket another account owns, or an
-`S3BucketOwner` other than the bucket's owner, fails it with `S3AccessDenied`: AWS reads and writes another account's
-bucket only when its bucket policy grants it, and Floci keeps no bucket policies. An emulator reset stops running
-operations before it clears them.
+the same name) with `DynamoDBResourceNotFoundException`. An `S3BucketOwner` other than the bucket's owner fails it with
+`S3AccessDenied`, and so does every bucket of another account while IAM enforcement is off, since AWS uses one only when
+its bucket policy grants it. An emulator reset stops running operations before it clears them.
 
 Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted;
 `ION` and `ZSTD` are rejected with a `ValidationException`. `MaxWriteRequestUnits` and `PerformanceTier` are stored
 and reported but do not change how fast Floci writes. `BulkOperationUsage` is not reported. The object count, object
-size and total size quotas are not enforced, and global tables are not refused. With IAM enforcement on, the caller's
-own `s3:GetObject`, `s3:ListBucket` and `s3:PutObject` permissions are not checked, as `ImportTable` does not check
-them. Reports are written once, when the
+size and total size quotas are not enforced, and global tables are not refused. Reports are written once, when the
 operation ends, instead of while it runs.
+
+## Multi-Region strong consistency
+
+`UpdateTable` with `MultiRegionConsistency: STRONG` makes a table a global table with
+[multi-Region strong consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/global-tables-mrsc.html),
+and `GlobalTableWitnessUpdates` gives it a witness. `DescribeTable` returns both. Floci serves every
+replica from one table, so what the mode changes here is which requests are refused, each with a
+`ValidationException` in Floci's own words:
+
+- **Three Regions.** The request adds two replicas, or one replica and a witness, all in the Regions
+  AWS supports for this mode.
+- **Fixed once made.** A replica or witness cannot be added later, and the others are removed
+  together in one request, which makes the table a single-Region table again. A global table with
+  eventual consistency cannot be changed to strong consistency.
+- **Not supported with it.** A table with Time to Live or a local secondary index is refused, and
+  so are `UpdateTimeToLive`, `TransactWriteItems`, `TransactGetItems` and `ExecuteTransaction` on a
+  table that has it.
+
+`ReplicatedWriteConflictException` is never returned.
 
 ## Replica auto scaling
 
@@ -788,19 +1037,20 @@ settings of its own. Each replica's settings are the scalable targets and target
 `table/<name>` and `table/<name>/index/<index>` in that replica's region, so the
 Application Auto Scaling APIs show what these operations set, and the reverse.
 
-- **Replicas.** A global table lists its home region and every replica, in region name order. A table
-  with no replicas is its own single replica, in the region it is in.
+- **Replicas.** A global table lists its home region and every replica, in region name order. Both
+  operations answer a table with no replicas with `ResourceNotFoundException`, as they do a missing one.
 - **Write capacity** is kept the same on every replica, so `ProvisionedWriteCapacityAutoScalingUpdate`
   and `GlobalSecondaryIndexUpdates` apply in every replica's region. **Read capacity** is set per
   replica, so `ReplicaUpdates` apply to the region they name, which must be a replica of the table.
-- **Scalable targets.** An update registers the target. Application Auto Scaling uses the DynamoDB
-  service linked role for it, as it does for every namespace that has one, whatever `AutoScalingRoleArn`
-  says. A target that does not exist yet needs both `MinimumUnits` and `MaximumUnits`.
-  `AutoScalingDisabled` suspends or resumes the target's dynamic scaling in and out.
+- **Scalable targets.** An update registers the target and needs `MinimumUnits`, `MaximumUnits` and
+  `ScalingPolicyUpdate`, unless `AutoScalingDisabled` is `true`. That removes the target with its scaling
+  policies, and `DescribeTableReplicaAutoScaling` gives a dimension without a target as disabled.
+  Application Auto Scaling uses the DynamoDB service linked role for every target. A request with an
+  `AutoScalingRoleArn` is refused.
 - **Policies.** `ScalingPolicyUpdate` puts a target tracking policy on the predefined metric
   `DynamoDBReadCapacityUtilization` or `DynamoDBWriteCapacityUtilization`, named
-  `<metric>:<resource id>` when no `PolicyName` is given. The description lists the target tracking
-  policies of each target.
+  `<metric>:<resource id>` when no `PolicyName` is given. It takes the place of the target's other target
+  tracking policies. The description lists the target tracking policies of each target.
 - **All or nothing.** Every change is checked before any is applied, so a refused request leaves
   every replica's settings as they were.
 
@@ -822,7 +1072,7 @@ Deviations from AWS: a restore is done before the response is sent. The response
 
 ## Point-in-time recovery
 
-While point-in-time recovery is enabled, Floci keeps every item change of the table. `RestoreTableToPointInTime` creates a new table with the items as they were at `RestoreDateTime`, or at `LatestRestorableDateTime` with `UseLatestRestorableTime`. As on AWS, the new table takes the current settings of the source table, not the settings at that time. The overrides are the same as for `RestoreTableFromBackup`, and a source in another region needs `SSESpecificationOverride`.
+While point-in-time recovery is enabled, Floci keeps the item changes of the table. `RestoreTableToPointInTime` creates a new table with the items as they were at `RestoreDateTime`, or at `LatestRestorableDateTime` with `UseLatestRestorableTime`. As on AWS, the new table takes the current settings of the source table, not the settings at that time. The overrides are the same as for `RestoreTableFromBackup`, and a source in another region needs `SSESpecificationOverride`.
 
 ```bash
 aws dynamodb update-continuous-backups --table-name Users \
@@ -833,6 +1083,8 @@ aws dynamodb restore-table-to-point-in-time --source-table-name Users \
 ```
 
 `EarliestRestorableDateTime` is the time point-in-time recovery was enabled, or the start of the recovery period once that has passed. `LatestRestorableDateTime` trails the current time by `FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS`, 5 minutes by default like AWS. As on AWS, a `RestoreDateTime` after it is still accepted up to the current time. Disabling point-in-time recovery drops the change history. The history survives a restart in the persistent storage modes.
+
+The history is held in memory, with a copy of the item for each change. Floci therefore keeps the last 100,000 changes of each table (`FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES`), which is about 200 MB for items with five short attributes. When a table has more, its oldest changes go, and `EarliestRestorableDateTime` moves to the first full second that can still be restored. If that is less than the 5 minutes back, `LatestRestorableDateTime` is the current time. A restore or an export to an earlier time is refused, as on AWS for a time outside the window. Set it to `0` to keep every change of the recovery period, or lower for busy tables with large items.
 
 Deleting a table with point-in-time recovery enabled leaves a `SYSTEM` backup named `<table>$DeletedTableBackup`. It holds the table as it was at deletion, cannot be deleted, and expires after 35 days. `ListBackups` shows it with `BackupType` `SYSTEM` or `ALL`, and `RestoreTableFromBackup` restores it.
 

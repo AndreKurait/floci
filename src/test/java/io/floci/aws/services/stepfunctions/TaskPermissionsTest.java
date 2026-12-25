@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -37,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -50,6 +52,7 @@ class TaskPermissionsTest {
     private static final String REDSHIFT_CLUSTER = "arn:aws:redshift:eu-west-1:111122223333:cluster:orders";
     private static final String ENDPOINT = "arn:aws:sns:eu-west-1:111122223333:endpoint/GCM/app/id";
     private static final String TASK_DEFINITION = "arn:aws:ecs:eu-west-1:111122223333:task-definition/orders:7";
+    private static final String TASKS = "arn:aws:ecs:eu-west-1:111122223333:task/default/*";
     private static final String SERVICE = "arn:aws:ecs:eu-west-1:111122223333:service/c/s";
     private static final String ANY_REVISION = "arn:aws:ecs:eu-west-1:111122223333:task-definition/*:*";
     private static final String EMR_CLUSTER = "arn:aws:elasticmapreduce:eu-west-1:111122223333:cluster/j-1";
@@ -85,10 +88,18 @@ class TaskPermissionsTest {
 
     /** SQS answers these with its own validation error once the role has passed. */
     @ParameterizedTest
-    @ValueSource(strings = {"{}", "{\"QueueUrl\":\"  \"}", "{\"QueueUrl\":7}"})
+    @ValueSource(strings = {"{}", "{\"QueueUrl\":\"  \"}", "{\"QueueUrl\":{\"Name\":\"orders\"}}"})
     void aRequestNamingNoQueueNeedsNoPermission(String request) throws Exception {
         assertEquals(new TaskPermissions("SQS.AccessDeniedException", List.of()),
                 TaskPermissions.of(integration("sqs:sendMessage"), MAPPER.readTree(request), machine("aws")).orElseThrow());
+    }
+
+    /** A queue may be named {@code 7}, and a number is read as the name it is written as, as the call reads it. */
+    @Test
+    void aNumberNamesTheQueueOfThatName() throws Exception {
+        assertEquals(List.of(new Permission("sqs:SendMessage", "arn:aws:sqs:eu-west-1:" + ACCOUNT + ":7")),
+                TaskPermissions.of(integration("sqs:sendMessage"), MAPPER.readTree("{\"QueueUrl\":7}"), machine("aws"))
+                        .orElseThrow().permissions());
     }
 
     @ParameterizedTest
@@ -140,23 +151,38 @@ class TaskPermissionsTest {
 
     @Test
     void anEntryNamingNoBusNeedsThePermissionOnTheDefaultBus() throws Exception {
-        assertEquals(new TaskPermissions("EventBridge.AccessDeniedException", List.of(new Permission("events:PutEvents", bus("default")))),
+        assertEquals(new TaskPermissions("EventBridge.AccessDeniedException", List.of(new Permission("events:PutEvents",
+                        bus("default"), Map.of("events:source", List.of("a"))))),
                 TaskPermissions.of(integration("events:putEvents"), json("{\"Entries\":[{\"Source\":\"a\"}]}"),
                         machine("aws")).orElseThrow());
     }
 
-    /** Each form reaches the bus of that name where the call runs, whichever account and Region an ARN names. */
+    /** EventBridge authorizes each entry on its own: each carries its own source and detail type, never another's. */
+    @Test
+    void eachEntryNeedsThePermissionWithItsOwnSourceAndDetailType() throws Exception {
+        assertEquals(List.of(
+                        new Permission("events:PutEvents", bus("default"),
+                                Map.of("events:source", List.of("a"), "events:detail-type", List.of("created"))),
+                        new Permission("events:PutEvents", bus("default"), Map.of("events:source", List.of("b"))),
+                        new Permission("events:PutEvents", bus("orders"), Map.of("events:source", List.of("a"))),
+                        new Permission("events:PutEvents", bus("default"))),
+                eventsPermissions("{\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"created\"},{\"Source\":\"b\"},"
+                        + "{\"Source\":\"a\",\"EventBusName\":\"orders\"},{\"Source\":\"b\"},{}]}"));
+    }
+
+    /** A name is the bus of that name where the call runs, and an ARN the bus of its own account and Region. */
     @ParameterizedTest
     @CsvSource({
-            "orders,                                                orders",
-            "arn:aws:events:eu-west-1:111122223333:event-bus/orders, orders",
-            "arn:aws-cn:events:cn-north-1:444455556666:event-bus/orders, orders",
-            "arn:aws:events:eu-west-1:111122223333:event-bus/default, default",
-            "'',                                                    default",
-            "'  ',                                                  default",
-            "arn:aws:s3:::orders,                                   arn:aws:s3:::orders"})
+            "orders, arn:aws:events:eu-west-1:111122223333:event-bus/orders",
+            "arn:aws:events:eu-west-1:444455556666:event-bus/orders, arn:aws:events:eu-west-1:444455556666:event-bus/orders",
+            "arn:aws-cn:events:cn-north-1:444455556666:event-bus/orders, arn:aws-cn:events:cn-north-1:444455556666:event-bus/orders",
+            "arn:aws:events:us-east-1:444455556666:event-bus/default, arn:aws:events:us-east-1:444455556666:event-bus/default",
+            "arn:aws:events:::event-bus/orders, arn:aws:events:eu-west-1:111122223333:event-bus/orders",
+            "'', arn:aws:events:eu-west-1:111122223333:event-bus/default",
+            "'  ', arn:aws:events:eu-west-1:111122223333:event-bus/default",
+            "arn:aws:s3:::orders, arn:aws:events:eu-west-1:111122223333:event-bus/arn:aws:s3:::orders"})
     void aBusNameOrArnNamesTheBusItsLookupReaches(String busName, String reached) throws Exception {
-        assertEquals(List.of(new Permission("events:PutEvents", bus(reached))),
+        assertEquals(List.of(new Permission("events:PutEvents", reached)),
                 eventsPermissions(MAPPER.writeValueAsString(Map.of("Entries", List.of(Map.of("EventBusName", busName))))));
     }
 
@@ -211,7 +237,7 @@ class TaskPermissionsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{}", "{\"TableName\":\" \"}", "{\"TableName\":{}}"})
+    @ValueSource(strings = {"{}", "{\"TableName\":\" \"}", "{\"TableName\":{}}", "{\"TableName\":null}"})
     void anOptimizedDynamoDbTaskNamingNoTableNeedsNoPermission(String request) throws Exception {
         assertEquals(TaskPermissions.accessDenied("DynamoDB.", List.of()),
                 TaskPermissions.of(integration("dynamodb:putItem"), json(request), machine("aws")).orElseThrow());
@@ -327,7 +353,8 @@ class TaskPermissionsTest {
         orders.setKeySchema(List.of(new KeySchemaElement("pk", "HASH")));
         return TaskPermissions.of(integration(tail), json(request), machine("aws"), null, null, false,
                 new TaskPermissions.ControlServices(null, null, null, null, null),
-                new TaskPermissions.RequestLookups(null, name -> "orders".equals(name) ? orders : null))
+                new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()),
+                name -> "orders".equals(name) ? orders : null))
                 .orElseThrow().permissions();
     }
 
@@ -442,9 +469,11 @@ class TaskPermissionsTest {
     @ValueSource(strings = {"s3:putObject", "aws-sdk:s3:putObject"})
     void anS3PutNeedsThePermissionOnTheObjectInTheMachinesPartition(String tail) throws Exception {
         String request = "{\"Bucket\":\"orders\",\"Key\":\"a/b:c+d.txt\"}";
-        assertEquals(TaskPermissions.accessDenied("S3.", List.of(new Permission("s3:PutObject", "arn:aws:s3:::orders/a/b:c+d.txt"))),
+        Map<String, List<String>> creates = Map.of("s3:ObjectCreationOperation", List.of("true"));
+        assertEquals(TaskPermissions.accessDenied("S3.",
+                        List.of(new Permission("s3:PutObject", "arn:aws:s3:::orders/a/b:c+d.txt", creates))),
                 TaskPermissions.of(integration(tail), json(request), machine("aws")).orElseThrow());
-        assertEquals(List.of(new Permission("s3:PutObject", "arn:aws-cn:s3:::orders/a/b:c+d.txt")),
+        assertEquals(List.of(new Permission("s3:PutObject", "arn:aws-cn:s3:::orders/a/b:c+d.txt", creates)),
                 TaskPermissions.of(integration(tail), json(request), machine("aws-cn")).orElseThrow().permissions());
     }
 
@@ -454,6 +483,77 @@ class TaskPermissionsTest {
     void anS3PutNamingNoObjectNeedsNoPermission(String request) throws Exception {
         assertEquals(TaskPermissions.accessDenied("S3.", List.of()),
                 TaskPermissions.of(integration("s3:putObject"), json(request), machine("aws")).orElseThrow());
+    }
+
+    /**
+     * A put setting what the same {@code PutObject} request made directly sets with a header needs the action that
+     * setting needs too, on the same object: {@code ACL} and the grant members {@code s3:PutObjectAcl}, an Object Lock
+     * retention {@code s3:PutObjectRetention}, a legal hold {@code s3:PutObjectLegalHold}, {@code Tagging}
+     * {@code s3:PutObjectTagging}, and an {@code IfMatch} the {@code s3:GetObject} it compares against.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"ACL\":\"public-read\"}                          | s3:PutObjectAcl",
+            "{\"GrantFullControl\":\"id=owner\"}                | s3:PutObjectAcl",
+            "{\"ObjectLockMode\":\"GOVERNANCE\"}                | s3:PutObjectRetention",
+            "{\"ObjectLockRetainUntilDate\":\"2030-01-01T00:00:00Z\"} | s3:PutObjectRetention",
+            "{\"ObjectLockLegalHoldStatus\":\"ON\"}             | s3:PutObjectLegalHold",
+            "{\"Tagging\":\"team=data\"}                        | s3:PutObjectTagging",
+            "{\"IfMatch\":\"\\\"abc\\\"\"}                      | s3:GetObject"})
+    void anS3PutNeedsWhatItsMembersSetBesideTheObject(String members, String needed) throws Exception {
+        String request = "{\"Bucket\":\"orders\",\"Key\":\"a.txt\"," + members.substring(1);
+        List<Permission> permissions = TaskPermissions.of(integration("s3:putObject"), json(request),
+                machine("aws")).orElseThrow().permissions();
+        assertEquals(List.of("s3:PutObject", needed), permissions.stream().map(Permission::action).distinct().toList());
+        assertEquals(Set.of("arn:aws:s3:::orders/a.txt"),
+                Set.copyOf(permissions.stream().map(Permission::resourceArn).toList()));
+    }
+
+    /**
+     * A put setting none of those, or only a precondition S3 asks nothing more for, or an explicit {@code private} ACL
+     * (which sets none, as the filter reads a direct request's {@code x-amz-acl: private}), needs the object alone.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"IfNoneMatch\":\"*\"}", "{\"StorageClass\":\"STANDARD\"}",
+            "{\"ACL\":\"private\"}"})
+    void anS3PutSettingNothingNeedsTheObjectAlone(String members) throws Exception {
+        String request = "{\"Bucket\":\"orders\",\"Key\":\"a.txt\"" + (members.length() > 2 ? "," + members.substring(1)
+                : "}");
+        List<Permission> permissions = TaskPermissions.of(integration("s3:putObject"), json(request),
+                machine("aws")).orElseThrow().permissions();
+        assertEquals(List.of("s3:PutObject"), permissions.stream().map(Permission::action).toList());
+        assertEquals(List.of("arn:aws:s3:::orders/a.txt"),
+                permissions.stream().map(Permission::resourceArn).toList());
+    }
+
+    /**
+     * Each check of an S3 put is made with the keys the same request made directly gives it
+     * ({@link TaskPermissions.CheckKeys}), as every other integration's is: the request's own, with the checks the
+     * request needs beside the object.
+     */
+    @Test
+    void eachCheckOfAnS3PutTakesTheKeysTheSameRequestGivesIt() throws Exception {
+        List<String> asked = new ArrayList<>();
+        TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
+            asked.add(operation + " " + check.action() + " " + request.body().path("Bucket").asText() + " " + region + " "
+                    + accountId);
+            return List.of(Map.of("s3:x-amz-acl", List.of("public-read")));
+        };
+
+        List<Permission> permissions = TaskPermissions.of(integration("s3:putObject"),
+                json("{\"Bucket\":\"orders\",\"Key\":\"a.txt\",\"ACL\":\"public-read\"}"), machine("aws"), null, null,
+                false, new TaskPermissions.ControlServices(null, null, null, null, null),
+                new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()), null,
+                keys)).orElseThrow().permissions();
+
+        assertEquals(List.of(
+                        new Permission("s3:PutObject", "arn:aws:s3:::orders/a.txt",
+                                Map.of("s3:x-amz-acl", List.of("public-read"))),
+                        new Permission("s3:PutObjectAcl", "arn:aws:s3:::orders/a.txt",
+                                Map.of("s3:x-amz-acl", List.of("public-read")))),
+                permissions);
+        assertEquals(List.of("s3:PutObject s3:PutObject orders eu-west-1 " + ACCOUNT,
+                "s3:PutObject s3:PutObjectAcl orders eu-west-1 " + ACCOUNT), asked);
     }
 
     @Test
@@ -512,14 +612,13 @@ class TaskPermissionsTest {
                 redshiftPermissions(api, "{\"ClusterIdentifier\":\"orders\",\"SecretArn\":\"" + secret + "\"}", null));
     }
 
-    @Test
-    void aRedshiftDataCallAsADatabaseUserNeedsItsClusterCredentials() throws Exception {
-        String prefix = "arn:aws:redshift:eu-west-1:" + ACCOUNT;
-        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", REDSHIFT_CLUSTER),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbuser:orders/admin"),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbname:orders/dev")),
+    /** What signs in to the database without a secret is the service's to check, as for any caller. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", ",\"DbUser\":\"admin\"", ",\"DbUser\":\"admin\",\"WorkgroupName\":\" \"", ",\"SecretArn\":\"db\""})
+    void aRedshiftDataCallWithoutASecretNeedsItsActionHere(String members) throws Exception {
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", REDSHIFT_CLUSTER)),
                 redshiftPermissions("executeStatement",
-                        "{\"ClusterIdentifier\":\"orders\",\"DbUser\":\"admin\",\"Database\":\"dev\"}", null));
+                        "{\"ClusterIdentifier\":\"orders\",\"Database\":\"dev\"" + members + "}", null));
     }
 
     @Test
@@ -527,10 +626,10 @@ class TaskPermissionsTest {
         String workgroup = "arn:aws:redshift-serverless:eu-west-1:" + ACCOUNT + ":workgroup/1234";
         StoredResourceArns stored = mock(StoredResourceArns.class);
         // The reader asks with the members' paths too, which a service finding by the values alone leaves to them.
+        when(stored.findByMembers(any(), any(), any(), any(), any(), anyBoolean())).thenCallRealMethod();
         when(stored.findByMembers(any(), any(), any(), any())).thenCallRealMethod();
         when(stored.findByMembers(eq("workgroup"), eq(List.of("analytics")), eq("eu-west-1"))).thenReturn(Optional.of(workgroup));
-        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", workgroup),
-                new Permission("redshift-serverless:GetCredentials", workgroup)),
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", workgroup)),
                 redshiftPermissions("executeStatement", "{\"WorkgroupName\":\"analytics\"}", stored));
     }
 
@@ -691,7 +790,7 @@ class TaskPermissionsTest {
     void anAddStepIsReadAsTheRequestTheIntegrationSends() throws Exception {
         List<JsonNode> read = new ArrayList<>();
         TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
-            read.add(request);
+            read.add(request.body());
             return List.of(check.context());
         };
         String role = "\"ExecutionRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/runtime\"";
@@ -699,7 +798,7 @@ class TaskPermissionsTest {
         TaskPermissions.of(integration("elasticmapreduce:addStep"),
                 json("{\"ClusterId\":\"j-1\",\"Step\":{\"Name\":\"s\"}," + role + "}"), machine("aws"), null, null,
                 false, new TaskPermissions.ControlServices(null, null, null, null, null),
-                new TaskPermissions.RequestLookups(null, null, keys)).orElseThrow();
+                new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()), null, keys)).orElseThrow();
 
         assertEquals(List.of(json("{\"JobFlowId\":\"j-1\",\"Steps\":[{\"Name\":\"s\"}]," + role + "}")),
                 read.stream().distinct().toList());
@@ -774,7 +873,7 @@ class TaskPermissionsTest {
         Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("data"), "aws:TagKeys", List.of("team"));
         assertEquals(List.of(new Permission("emr-serverless:CreateApplication", "*", tagged),
                         new Permission("emr-serverless:TagResource",
-                                "arn:aws:emr-serverless:eu-west-1:111122223333:/applications/*", tagged)),
+                                "arn:aws:emr-serverless:eu-west-1:111122223333:/applications/*", asItsOwn(tagged))),
                 TaskPermissions.of(integration("emr-serverless:createApplication"),
                         json("{\"Tags\":{\"team\":\"data\"}}"), machine("aws")).orElseThrow().permissions());
         assertEquals(List.of(new Permission("emr-serverless:StartJobRun", APPLICATION, tagged),
@@ -884,9 +983,23 @@ class TaskPermissionsTest {
         return context;
     }
 
+    /** {@code tagged} with the tag also as that of the resource the call makes with it. */
+    private static Map<String, List<String>> asItsOwn(Map<String, List<String>> tagged) {
+        Map<String, List<String>> context = new LinkedHashMap<>(tagged);
+        context.put("aws:ResourceTag/team", List.of("data"));
+        return context;
+    }
+
+    /** As {@link #asItsOwn(Map)}, under {@code service}'s own key too, which AWS isn't known to read at a create. */
+    private static Map<String, List<String>> asItsOwn(Map<String, List<String>> tagged, String service) {
+        Map<String, List<String>> context = asItsOwn(tagged);
+        context.put(service + ":ResourceTag/team", List.of("data"));
+        return context;
+    }
+
     /**
      * The tags a RunTask sends need {@code ecs:TagResource}, with the call that tags as {@code ecs:CreateAction}, on
-     * what the request-resources table gives the call, and RunTask itself is checked with them, as a direct RunTask is.
+     * the tasks it starts, in the default cluster here, and RunTask itself is checked with them, as a direct RunTask is.
      */
     @ParameterizedTest
     @ValueSource(strings = {"ecs:runTask", "ecs:runTask.sync"})
@@ -894,7 +1007,8 @@ class TaskPermissionsTest {
         assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION, TAGGED),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
                         new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
-                        new Permission("ecs:TagResource", TASK_DEFINITION, tagged("ecs", "RunTask"))),
+                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask"))),
+                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask"), "ecs"))),
                 TaskPermissions.of(integration(tail),
                         json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws"), null, ecs(), false, new TaskPermissions.ControlServices(null, null, null, null, null),
@@ -910,7 +1024,7 @@ class TaskPermissionsTest {
     void eachCheckTakesEverySetOfKeysTheSameRequestGivesIt() throws Exception {
         List<String> asked = new ArrayList<>();
         TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
-            asked.add(operation + " " + request.path("taskDefinition").asText() + " " + region + " " + accountId);
+            asked.add(operation + " " + request.body().path("taskDefinition").asText() + " " + region + " " + accountId);
             if (!"ecs:RunTask".equals(check.action())) {
                 return List.of(check.context());
             }
@@ -921,7 +1035,8 @@ class TaskPermissionsTest {
                         new Permission("ecs:RunTask", TASK_DEFINITION, inCluster(TAGGED, "b")),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
                         new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
-                        new Permission("ecs:TagResource", TASK_DEFINITION, tagged("ecs", "RunTask"))),
+                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask"))),
+                        new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask"), "ecs"))),
                 TaskPermissions.of(integration("ecs:runTask"),
                         json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws"), null, ecs(), false,
@@ -959,14 +1074,19 @@ class TaskPermissionsTest {
     }
 
     /**
-     * The tags a cluster is created with need {@code elasticmapreduce:AddTags}, which takes no create action, on any
-     * resource as {@code RunJobFlow} acts on none, and {@code RunJobFlow} itself is checked with them.
+     * The tags a cluster is created with need {@code elasticmapreduce:AddTags}, which takes no create action, on the
+     * cluster it makes, whose own tags they are, and {@code RunJobFlow}, which acts on no resource, is checked with
+     * them.
      */
     @ParameterizedTest
     @ValueSource(strings = {"elasticmapreduce:createCluster", "elasticmapreduce:createCluster.sync"})
     void tagsAClusterIsCreatedWithNeedAddTags(String tail) throws Exception {
         assertEquals(List.of(new Permission("elasticmapreduce:RunJobFlow", "*", TAGGED),
-                        new Permission("elasticmapreduce:AddTags", "*", TAGGED)),
+                        new Permission("elasticmapreduce:AddTags",
+                                "arn:aws:elasticmapreduce:eu-west-1:" + ACCOUNT + ":cluster/*", asItsOwn(TAGGED)),
+                        new Permission("elasticmapreduce:AddTags",
+                                "arn:aws:elasticmapreduce:eu-west-1:" + ACCOUNT + ":cluster/*",
+                                asItsOwn(TAGGED, "elasticmapreduce"))),
                 TaskPermissions.of(integration(tail),
                         json("{\"Name\":\"c\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws")).orElseThrow().permissions());
@@ -994,9 +1114,14 @@ class TaskPermissionsTest {
         List<Permission> permissions = control("aws-sdk:cloudformation:" + api, tagged.toString(), stacks(), null, null,
                 false).permissions();
 
-        assertEquals(new Permission("cloudformation:" + operation, arn, TAGGED), permissions.getFirst());
-        assertEquals(new Permission("cloudformation:TagResource", taggedArn, tagged("cloudformation", operation)),
-                permissions.getLast());
+        Map<String, List<String>> primary = new LinkedHashMap<>(TAGGED);
+        if ("CreateChangeSet".equals(operation)) {
+            primary.put("cloudformation:ChangeSetName", List.of("c"));
+        }
+        assertEquals(new Permission("cloudformation:" + operation, arn, primary), permissions.getFirst());
+        Map<String, List<String>> tagging = tagged("cloudformation", operation);
+        assertEquals(new Permission("cloudformation:TagResource", taggedArn,
+                operation.startsWith("Create") ? asItsOwn(tagging) : tagging), permissions.getLast());
         assertTrue(permissions.stream().noneMatch(permission -> permission.conditionKeys().isEmpty()
                 && permission.action().equals("cloudformation:" + operation)), permissions.toString());
     }
@@ -1011,7 +1136,7 @@ class TaskPermissionsTest {
         assertEquals(List.of(new Permission("cloudformation:CreateStackSet", "*", TAGGED),
                 new Permission("cloudformation:TagResource",
                         "arn:aws:cloudformation:eu-west-1:" + ACCOUNT + ":stackset/n:*",
-                        tagged("cloudformation", "CreateStackSet"))), permissions);
+                        asItsOwn(tagged("cloudformation", "CreateStackSet")))), permissions);
     }
 
     /** A stack operation sending no tags needs no tagging action. */
@@ -1026,6 +1151,8 @@ class TaskPermissionsTest {
     /**
      * The tags a CreateTable sends need {@code dynamodb:TagResource} on the table, as a direct CreateTable's do, and
      * CreateTable itself is checked with them beside its DynamoDB condition keys; without tags it needs nothing more.
+     * The tables aren't looked up here, so one of that name may be there already: each action is checked with the tags
+     * as the table's own and without.
      */
     @Test
     void tagsACreateTableSendsNeedTagResource() throws Exception {
@@ -1034,16 +1161,62 @@ class TaskPermissionsTest {
                 json("{\"TableName\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                 machine("aws")).orElseThrow().permissions();
 
-        assertEquals(2, permissions.size(), permissions.toString());
-        assertEquals("dynamodb:CreateTable", permissions.getFirst().action());
-        assertEquals(table, permissions.getFirst().resourceArn());
-        assertTrue(permissions.getFirst().conditionKeys().entrySet().containsAll(TAGGED.entrySet()),
-                permissions.toString());
-        assertEquals(new Permission("dynamodb:TagResource", table, TAGGED), permissions.getLast());
+        assertEquals(4, permissions.size(), permissions.toString());
+        for (int create = 0; create < 2; create++) {
+            Permission permission = permissions.get(create);
+            assertEquals("dynamodb:CreateTable", permission.action());
+            assertEquals(table, permission.resourceArn());
+            assertTrue(permission.conditionKeys().entrySet().containsAll(TAGGED.entrySet()), permissions.toString());
+            assertEquals(create == 0 ? null : List.of("data"), permission.conditionKeys().get("aws:ResourceTag/team"));
+        }
+        assertEquals(List.of(new Permission("dynamodb:TagResource", table, TAGGED),
+                new Permission("dynamodb:TagResource", table, asItsOwn(TAGGED))), permissions.subList(2, 4));
 
         assertEquals(List.of("dynamodb:CreateTable"), TaskPermissions.of(integration("aws-sdk:dynamodb:createTable"),
                         json("{\"TableName\":\"orders\"}"), machine("aws")).orElseThrow().permissions().stream()
                 .map(Permission::action).toList());
+    }
+
+    /**
+     * An UpdateTable changing a replica needs {@code dynamodb:UpdateTable} on the table in the replica's Region too,
+     * called there, as the same request made directly does, and the table's own check is called in its own Region.
+     */
+    @Test
+    void aReplicasUpdateIsCheckedInTheReplicasRegion() throws Exception {
+        assertEquals(List.of(new Permission("dynamodb:UpdateTable", table("orders"), Map.of()),
+                        new Permission("dynamodb:UpdateTable",
+                                "arn:aws:dynamodb:us-west-2:" + ACCOUNT + ":table/orders",
+                                IamConditionContextResolver.invokedIn(Map.of(), "us-west-2"))),
+                sdkPermissions("updateTable", """
+                        {"TableName":"orders","ReplicaUpdates":[{"Update":{"RegionName":"us-west-2",
+                         "TableClassOverride":"STANDARD_INFREQUENT_ACCESS"}}]}"""));
+    }
+
+    /** An UpdateTimeToLive needs its own action on the table in the Region of each replica the table has. */
+    @Test
+    void timeToLiveIsCheckedInTheRegionOfEachReplica() throws Exception {
+        TableDefinition orders = new TableDefinition();
+        orders.setTableName("orders");
+        orders.setTableArn(table("orders"));
+        String request = """
+                {"TableName":"orders","TimeToLiveSpecification":{"AttributeName":"until","Enabled":true}}""";
+        List<Permission> home = List.of(new Permission("dynamodb:UpdateTimeToLive", table("orders"), Map.of()));
+        assertEquals(home, timeToLive(request, orders));
+        assertEquals(home, timeToLive(request, null));
+
+        orders.setReplicaRegions(List.of("us-west-2"));
+        orders.setGlobalTableHomeRegion("eu-west-1");
+        assertEquals(List.of(home.getFirst(), new Permission("dynamodb:UpdateTimeToLive",
+                        "arn:aws:dynamodb:us-west-2:" + ACCOUNT + ":table/orders",
+                        IamConditionContextResolver.invokedIn(Map.of(), "us-west-2"))),
+                timeToLive(request, orders));
+    }
+
+    private static List<Permission> timeToLive(String request, TableDefinition orders) throws Exception {
+        return TaskPermissions.of(integration("aws-sdk:dynamodb:updateTimeToLive"), json(request), machine("aws"), null,
+                null, false, new TaskPermissions.ControlServices(null, null, null, null, null),
+                new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()),
+                name -> "orders".equals(name) ? orders : null)).orElseThrow().permissions();
     }
 
     /** IAM's role {@code service}, under a path, and the profile holding {@code cluster}; ECS's roles of {@code orders}. */
@@ -1196,7 +1369,7 @@ class TaskPermissionsTest {
                     null, false, new TaskPermissions.ControlServices(null, null, null, null, null)).isPresent(),
                 action.group(1));
         }
-        assertEquals(36, actions);
+        assertEquals(39, actions);
     }
 
     /** An API the handler does not serve is checked as the direct request is, and the handler answers it. */
@@ -1207,8 +1380,8 @@ class TaskPermissionsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"validateTemplate", "listStacks", "listExports", "describeOrganizationsAccess",
-            "activateOrganizationsAccess", "createStackSet", "listStackSets"})
+    @ValueSource(strings = {"validateTemplate", "listExports", "describeOrganizationsAccess",
+            "activateOrganizationsAccess", "createStackSet"})
     void aCloudFormationActionWithNoResourceTypeIsOnAnyResource(String api) throws Exception {
         assertEquals(new Permission("cloudformation:" + AslExecutor.capitalizeFirst(api), "*"),
                 control("aws-sdk:cloudformation:" + api, "{}").permissions().getFirst());
@@ -1216,12 +1389,18 @@ class TaskPermissionsTest {
                 "{\"PermissionModel\":\"SERVICE_MANAGED\"}")));
     }
 
-    /** A task whose input is no object still needs its action, on any resource, as a direct request naming none. */
+    /** A task naming no stack, one whose input is no object among them, is checked as a direct request naming none. */
     @ParameterizedTest
-    @CsvSource(delimiter = '|', value = {"listStacks|null", "listStacks|[]", "describeStacks|\"s\"",
-            "executeChangeSet|7"})
-    void aCloudFormationTaskWhoseInputIsNoObjectIsOnAnyResource(String api, String input) throws Exception {
-        assertEquals(List.of(new Permission("cloudformation:" + AslExecutor.capitalizeFirst(api), "*")),
+    @CsvSource(delimiter = '|', value = {
+            "listStacks|{}|arn:aws:cloudformation:eu-west-1:111122223333:stack/*/*",
+            "listStacks|null|arn:aws:cloudformation:eu-west-1:111122223333:stack/*/*",
+            "listStacks|[]|arn:aws:cloudformation:eu-west-1:111122223333:stack/*/*",
+            "listStackSets|{}|arn:aws:cloudformation:eu-west-1:111122223333:stackset/*",
+            "listStackSets|\"s\"|arn:aws:cloudformation:eu-west-1:111122223333:stackset/*",
+            "describeStacks|\"s\"|*", "executeChangeSet|7|*", "validateTemplate|[\"s\"]|*"})
+    void aCloudFormationTaskNamingNothingIsCheckedAsADirectRequest(String api, String input, String resource)
+            throws Exception {
+        assertEquals(List.of(new Permission("cloudformation:" + AslExecutor.capitalizeFirst(api), resource)),
                 control("aws-sdk:cloudformation:" + api, input).permissions());
     }
 
@@ -1266,15 +1445,19 @@ class TaskPermissionsTest {
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "describeStacks|{}",
-            "getTemplateSummary|{}",
-            "describeChangeSet|{\"ChangeSetName\":\"arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1\"}",
-            "executeChangeSet|{\"ChangeSetName\":\"arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1\"}",
-            "deleteChangeSet|{\"ChangeSetName\":\"c\"}",
-            "describeStackResources|{\"PhysicalResourceId\":\"r-1\"}",
-            "listStackResources|{\"PhysicalResourceId\":\"r-1\"}"})
-    void aRequestNamingNoStackIsOnAnyResource(String api, String request) throws Exception {
-        assertEquals(List.of(new Permission("cloudformation:" + AslExecutor.capitalizeFirst(api), "*")),
+            "describeStacks|{}|",
+            "getTemplateSummary|{}|",
+            "describeChangeSet|{\"ChangeSetName\":\"arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1\"}"
+                    + "|arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1",
+            "executeChangeSet|{\"ChangeSetName\":\"arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1\"}"
+                    + "|arn:aws:cloudformation:eu-west-1:000000000000:changeSet/c/1",
+            "deleteChangeSet|{\"ChangeSetName\":\"c\"}|c",
+            "describeStackResources|{\"PhysicalResourceId\":\"r-1\"}|",
+            "listStackResources|{\"PhysicalResourceId\":\"r-1\"}|"})
+    void aRequestNamingNoStackIsOnAnyResource(String api, String request, String changeSet) throws Exception {
+        Map<String, List<String>> context = changeSet == null ? Map.of()
+                : Map.of("cloudformation:ChangeSetName", List.of(changeSet));
+        assertEquals(List.of(new Permission("cloudformation:" + AslExecutor.capitalizeFirst(api), "*", context)),
                 control("aws-sdk:cloudformation:" + api, request, stacks(), null, null, false).permissions());
     }
 
@@ -1362,7 +1545,7 @@ class TaskPermissionsTest {
     /**
      * The check a direct {@code DescribeSecret} gets: the secret Secrets Manager stores a name under, random suffix
      * included; a name it stores nothing under, with the suffix open; and another account's ARN as given and as the
-     * caller's own of that name.
+     * caller's own of that name, each with the ARN the request names as {@code secretsmanager:SecretId}.
      */
     @Test
     void aSecretIsCheckedAsADirectRequestChecksIt() throws Exception {
@@ -1384,9 +1567,10 @@ class TaskPermissionsTest {
                 null, false);
         assertEquals("SecretsManager.AccessDeniedException", named.deniedError());
         assertEquals(List.of(new Permission("secretsmanager:DescribeSecret", stored)), named.permissions());
-        assertEquals(List.of(new Permission("secretsmanager:DescribeSecret", foreign),
+        Map<String, List<String>> givesForeign = Map.of("secretsmanager:SecretId", List.of(foreign));
+        assertEquals(List.of(new Permission("secretsmanager:DescribeSecret", foreign, givesForeign),
                         new Permission("secretsmanager:DescribeSecret",
-                                "arn:aws:secretsmanager:eu-west-1:" + ACCOUNT + ":secret:o-AbCdEf")),
+                                "arn:aws:secretsmanager:eu-west-1:" + ACCOUNT + ":secret:o-AbCdEf", givesForeign)),
                 control("aws-sdk:secretsmanager:describeSecret", "{\"SecretId\":\"" + foreign + "\"}", null, secrets,
                         null, false).permissions());
         assertEquals(List.of(new Permission("secretsmanager:DescribeSecret",
@@ -1422,10 +1606,32 @@ class TaskPermissionsTest {
     @Test
     void aStartNamingAVersionIsCheckedOnTheStateMachineAndOneNamingNothingNeedsNoPermission() throws Exception {
         String child = "arn:aws:states:eu-west-1:" + ACCOUNT + ":stateMachine:c";
-        assertEquals(List.of(new Permission("states:StartExecution", child)),
+        assertEquals(List.of(new Permission("states:StartExecution", child,
+                        Map.of("states:StateMachineQualifier", List.of("3")))),
                 control("states:startExecution", "{\"StateMachineArn\":\"" + child + ":3\"}").permissions());
         assertEquals(List.of(), control("states:startExecution", "{}").permissions());
         assertEquals(List.of(), control("aws-sdk:sfn:startExecution", "{\"StateMachineArn\":\"not-an-arn\"}").permissions());
+    }
+
+    /**
+     * A {@code Credentials} role starting a nested execution is checked as a direct request is: on the state machine,
+     * with the version named, and on any resource for an ARN of anything else, which Step Functions then refuses.
+     */
+    @Test
+    void aCredentialsRolesStartIsCheckedAsADirectRequestIs() throws Exception {
+        String states = "arn:aws:states:eu-west-1:" + ACCOUNT + ":";
+        assertEquals(List.of(new Permission("states:StartSyncExecution", states + "stateMachine:c",
+                        Map.of("states:StateMachineQualifier", List.of("PROD")))),
+                startingNested("aws-sdk:sfn:startSyncExecution", states + "stateMachine:c:PROD"));
+        assertEquals(List.of(new Permission("states:StartExecution", states + "stateMachine:c")),
+                startingNested("states:startExecution.sync:2", states + "stateMachine:c"));
+        assertEquals(List.of(new Permission("states:StartExecution", "*")),
+                startingNested("states:startExecution", states + "activity:a"));
+    }
+
+    private static List<Permission> startingNested(String tail, String target) throws Exception {
+        return TaskPermissions.startingNested(integration(tail), json("{\"StateMachineArn\":\"" + target + "\"}"),
+                machine("aws"), TaskPermissions.RequestLookups.NONE);
     }
 
     @ParameterizedTest

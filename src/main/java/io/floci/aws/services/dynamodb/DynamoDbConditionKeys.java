@@ -205,8 +205,9 @@ public final class DynamoDbConditionKeys {
             String statement = textOrNull(body.get(JsonNodes.asText(rule.path("statement"))));
             return statement == null ? null : DynamoDbPartiQLParser.extractTable(statement);
         }
-        String tableName = textOrNull(body.get("TableName"));
-        return tableName == null || tableName.isBlank() ? null : tableName.trim();
+        // A name written as a number is the name it spells, as a Step Functions task's request is sent.
+        String tableName = body.has("TableName") ? JsonNodes.asText(body.get("TableName")).trim() : "";
+        return tableName.isEmpty() ? null : tableName;
     }
 
     /** The statement text of one PartiQL request, or {@code null} when it has none. */

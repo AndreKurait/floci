@@ -7,6 +7,7 @@ import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.redshift.spectrum.SpectrumGlueAccess.GlueRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /** Mirrors Glue metadata into the tables exposed by the SVV external catalog views. */
 @ApplicationScoped
@@ -37,14 +39,32 @@ public class ExternalMetadataWriter {
         this.objectMapper = objectMapper;
     }
 
-    public void refresh(BackendSql backend, String accountId, ExternalSchemaBinding binding) {
-        List<Table> tables = RequestScopes.callAs(accountId, () -> glueService.getTables(binding.glueDatabase()));
+    /**
+     * Mirrors what the schema's role may read of its Glue database. A role {@code glueAccess} does not let list the
+     * tables leaves none in the views, and one it does not let list a table's partitions leaves those out: Redshift
+     * needs these permissions for the views alone, so the statement that refreshes them does not fail for them.
+     */
+    public void refresh(BackendSql backend, SpectrumSession session, ExternalSchemaBinding binding,
+                        SpectrumGlueAccess glueAccess) {
+        String database = binding.glueDatabase();
+        List<Table> tables = mayRead(session, binding, glueAccess, GlueRequest.getTables(database))
+                ? RequestScopes.callAs(session.accountId(), () -> glueService.getTables(database)) : List.of();
         Map<String, List<Partition>> partitions = new LinkedHashMap<>();
         for (Table table : tables) {
-            partitions.put(table.getName(), RequestScopes.callAs(accountId,
-                    () -> glueService.getPartitions(binding.glueDatabase(), table.getName())));
+            if (mayRead(session, binding, glueAccess, GlueRequest.getPartitions(database, table.getName()))) {
+                partitions.put(table.getName(), RequestScopes.callAs(session.accountId(),
+                        () -> glueService.getPartitions(database, table.getName())));
+            }
         }
         run(backend, refreshSql(binding, tables, partitions), false);
+    }
+
+    private static boolean mayRead(SpectrumSession session, ExternalSchemaBinding binding,
+                                   SpectrumGlueAccess glueAccess, GlueRequest request) {
+        Optional<String> refusal = glueAccess.refusal(session, binding.iamRoleArn(), request);
+        refusal.ifPresent(reason -> LOG.debugv("External schema {0} is not mirrored in full: {1}",
+                binding.schemaName(), reason));
+        return refusal.isEmpty();
     }
 
     public void refreshKinesis(BackendSql backend, KinesisSchemaBinding binding) {

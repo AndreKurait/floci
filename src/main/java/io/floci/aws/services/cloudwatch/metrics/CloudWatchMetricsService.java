@@ -1,31 +1,42 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.StorageOperations;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
+import io.floci.aws.services.cloudwatch.metrics.MetricKeyIndex.Hour;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmEvaluationCriteria;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmHistoryItem;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmPromQlCriteria;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
+import io.floci.aws.services.servicequotas.ServiceQuotasService;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -41,13 +52,14 @@ import tools.jackson.databind.node.StringNode;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
-import java.math.MathContext;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -64,6 +76,10 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -72,7 +88,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class CloudWatchMetricsService implements Resettable {
+public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(CloudWatchMetricsService.class);
 
@@ -104,12 +120,25 @@ public class CloudWatchMetricsService implements Resettable {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
+    /** How old a datapoint is before it joins others in one entry, and how often that is done. */
+    private static final int SETTLED_SECONDS = 300;
+    /** Entries that are joined in one batch. Most stores copy all of their entries for each batch. */
+    private static final int JOINED_AT_ONCE = 50_000;
+
     private final StorageBackend<String, MetricDatum> metricStore;
     private final MetricKeyIndex metricKeys = new MetricKeyIndex();
+    /** Held for reading while datapoints are looked up, so that none is missed or found twice while it joins others. */
+    private final ReadWriteLock joining = new ReentrantReadWriteLock();
+    /** When settled datapoints are next joined, in epoch seconds, or 0 before the first datapoint. */
+    private final AtomicLong nextJoin = new AtomicLong();
+    Executor joins = task -> Thread.ofVirtual().name("cloudwatch-metrics-join").start(task);
     private final StorageBackend<String, Alarm> alarmStore;
     private final StorageBackend<String, AlarmHistoryItem> historyStore;
     private final RegionResolver regionResolver;
     private final AlarmSnsNotifier alarmSnsNotifier;
+    private final ServiceQuotasService serviceQuotas;
+    private final Clock clock;
+    private final boolean packWeightedValues;
     /** Told when SetAlarmState changes an alarm's state; {@link AlarmEvaluator} registers itself to dispatch actions. */
     private final List<Consumer<ForcedState>> forcedStateListeners = new CopyOnWriteArrayList<>();
     /** Republishes vended datapoints while OTel enrichment runs; null where nothing republishes them. */
@@ -125,12 +154,37 @@ public class CloudWatchMetricsService implements Resettable {
 
     public CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                     AlarmSnsNotifier alarmSnsNotifier) {
-        this(storageFactory, regionResolver, alarmSnsNotifier, null);
+        this(storageFactory, regionResolver, alarmSnsNotifier, (ServiceQuotasService) null);
+    }
+
+    public CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                    AlarmSnsNotifier alarmSnsNotifier, ServiceQuotasService serviceQuotas) {
+        this(storageFactory, regionResolver, alarmSnsNotifier, serviceQuotas, false, null);
+    }
+
+    public CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                    AlarmSnsNotifier alarmSnsNotifier, ServiceQuotasService serviceQuotas,
+                                    EmulatorConfig config) {
+        this(storageFactory, regionResolver, alarmSnsNotifier, serviceQuotas,
+                config.services().cloudwatchmetrics().packWeightedValues(), null);
+    }
+
+    public CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                    AlarmSnsNotifier alarmSnsNotifier, VendedMetricsEnrichment vendedEnrichment) {
+        this(storageFactory, regionResolver, alarmSnsNotifier, null, false, vendedEnrichment);
     }
 
     @Inject
     public CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
-                                    AlarmSnsNotifier alarmSnsNotifier, VendedMetricsEnrichment vendedEnrichment) {
+                                    AlarmSnsNotifier alarmSnsNotifier, ServiceQuotasService serviceQuotas,
+                                    EmulatorConfig config, VendedMetricsEnrichment vendedEnrichment) {
+        this(storageFactory, regionResolver, alarmSnsNotifier, serviceQuotas,
+                config.services().cloudwatchmetrics().packWeightedValues(), vendedEnrichment);
+    }
+
+    private CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                     AlarmSnsNotifier alarmSnsNotifier, ServiceQuotasService serviceQuotas,
+                                     boolean packWeightedValues, VendedMetricsEnrichment vendedEnrichment) {
         // Services publish into this store every minute, SQS for every active queue, so under
         // persistent mode it is journaled rather than rewritten in full on every datum.
         this.metricStore = storageFactory.create("cloudwatchmetrics", "cwmetrics.json",
@@ -141,13 +195,24 @@ public class CloudWatchMetricsService implements Resettable {
                 new TypeReference<Map<String, AlarmHistoryItem>>() {}, WriteProfile.APPEND_HEAVY);
         this.regionResolver = regionResolver;
         this.alarmSnsNotifier = alarmSnsNotifier;
+        this.serviceQuotas = serviceQuotas;
+        this.clock = Clock.systemUTC();
+        this.packWeightedValues = packWeightedValues;
         this.vendedEnrichment = vendedEnrichment;
+        registerLegacyOwners();
     }
 
     CloudWatchMetricsService(StorageBackend<String, MetricDatum> metricStore,
                              StorageBackend<String, Alarm> alarmStore,
                              RegionResolver regionResolver) {
         this(metricStore, alarmStore, regionResolver, null);
+    }
+
+    CloudWatchMetricsService(StorageBackend<String, MetricDatum> metricStore,
+                             StorageBackend<String, Alarm> alarmStore,
+                             RegionResolver regionResolver, boolean packWeightedValues) {
+        this(metricStore, alarmStore, new InMemoryStorage<>(), regionResolver, null, Clock.systemUTC(),
+                packWeightedValues);
     }
 
     CloudWatchMetricsService(StorageBackend<String, MetricDatum> metricStore,
@@ -160,14 +225,44 @@ public class CloudWatchMetricsService implements Resettable {
                              StorageBackend<String, Alarm> alarmStore,
                              StorageBackend<String, AlarmHistoryItem> historyStore,
                              RegionResolver regionResolver, AlarmSnsNotifier alarmSnsNotifier) {
+        this(metricStore, alarmStore, historyStore, regionResolver, alarmSnsNotifier, Clock.systemUTC());
+    }
+
+    /** As above, with the clock that dates datums, alarms and alarm history and measures its retention. */
+    CloudWatchMetricsService(StorageBackend<String, MetricDatum> metricStore,
+                             StorageBackend<String, Alarm> alarmStore,
+                             StorageBackend<String, AlarmHistoryItem> historyStore,
+                             RegionResolver regionResolver, AlarmSnsNotifier alarmSnsNotifier, Clock clock) {
+        this(metricStore, alarmStore, historyStore, regionResolver, alarmSnsNotifier, clock, false);
+    }
+
+    private CloudWatchMetricsService(StorageBackend<String, MetricDatum> metricStore,
+                                     StorageBackend<String, Alarm> alarmStore,
+                                     StorageBackend<String, AlarmHistoryItem> historyStore,
+                                     RegionResolver regionResolver, AlarmSnsNotifier alarmSnsNotifier, Clock clock,
+                                     boolean packWeightedValues) {
+        this.clock = clock;
         this.metricStore = metricStore;
         this.alarmStore = alarmStore;
         this.historyStore = historyStore;
         this.regionResolver = regionResolver;
         this.alarmSnsNotifier = alarmSnsNotifier;
+        this.serviceQuotas = null;
+        this.packWeightedValues = packWeightedValues;
         this.vendedEnrichment = null;
+        registerLegacyOwners();
         // A store handed in directly has nothing left to load.
         buildMetricKeyIndex();
+    }
+
+    /**
+     * An alarm saved before accounts kept their own, under a key with no account prefix, belongs to the account its
+     * ARN names, and the default account's when that ARN names none. The alarm store is the only one of this
+     * service that predates the account prefix.
+     */
+    private void registerLegacyOwners() {
+        AccountAwareStorageBackend.registerLegacyOwner(alarmStore,
+                alarm -> AwsArnUtils.accountOrDefault(alarm.getAlarmArn(), null));
     }
 
     /**
@@ -187,7 +282,17 @@ public class CloudWatchMetricsService implements Resettable {
     /** Empties the metric key index before storage is wiped, so a datum written after the wipe keeps its key. */
     @Override
     public void beforeReset() {
-        metricKeys.clear();
+        betweenJoins(metricKeys::clear);
+    }
+
+    /** Runs {@code change} while no datapoints are joined, which could bring back what it takes away. */
+    private void betweenJoins(Runnable change) {
+        joining.writeLock().lock();
+        try {
+            change.run();
+        } finally {
+            joining.writeLock().unlock();
+        }
     }
 
     @Override
@@ -198,6 +303,20 @@ public class CloudWatchMetricsService implements Resettable {
     @Override
     public void afterReset() {
         buildMetricKeyIndex();
+    }
+
+    /**
+     * Forgets the account's metric keys and its alarms' contributor history counts, which the service keeps
+     * outside its storage. The datums, alarms and history items themselves are the storage purge's.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        String keyAccount = metricKeyAccount(accountId);
+        betweenJoins(() -> metricKeys.removeAccount(keyAccount));
+        synchronized (this) {
+            contributorHistoryCounts.keySet()
+                    .removeIf(arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null)));
+        }
     }
 
     /** The account whose index partition holds {@code accountId}'s keys; the request's when null. */
@@ -218,7 +337,14 @@ public class CloudWatchMetricsService implements Resettable {
      * streamed on another account's behalf. A null account is the caller's own.
      */
     public void putMetricDataForAccount(String accountId, String namespace, List<MetricDatum> datums, String region) {
-        long nowSeconds = Instant.now().getEpochSecond();
+        if (!packWeightedValues && datums.stream().anyMatch(MetricDatum::hasPackedSamples)) {
+            datums = datums.stream().flatMap(MetricValues::expand).toList();
+        }
+        storeDatums(accountId, namespace, datums, region);
+    }
+
+    private void storeDatums(String accountId, String namespace, List<MetricDatum> datums, String region) {
+        long nowSeconds = clock.instant().getEpochSecond();
         for (MetricDatum datum : datums) {
             datum.setNamespace(namespace);
             if (datum.getTimestamp() == 0) {
@@ -235,15 +361,91 @@ public class CloudWatchMetricsService implements Resettable {
             storeDatum(accountId, namespace, datum, region, UUID.randomUUID().toString());
         }
         LOG.debugv("PutMetricData: {0} datums for namespace {1}", datums.size(), namespace);
+        joinWhenDue(nowSeconds);
+    }
+
+    private void joinWhenDue(long nowSeconds) {
+        long due = nextJoin.get();
+        if (nowSeconds >= due && nextJoin.compareAndSet(due, nowSeconds + SETTLED_SECONDS) && due > 0) {
+            joins.execute(this::joinSettledDatapoints);
+        }
+    }
+
+    /**
+     * Joins the datapoints of a metric that are older than {@link #SETTLED_SECONDS}, so that those of one hour and unit
+     * share an entry. An entry takes more than a kilobyte, nearly all of it for names, and a sample in it some twenty
+     * bytes. Each keeps its second and its statistics, so no answer changes. Until then a datapoint has an entry of its
+     * own, which a repeated publication replaces.
+     */
+    void joinSettledDatapoints() {
+        if (!metricKeys.isBuilt()) {
+            return;
+        }
+        try {
+            metricKeys.eachHourWithSeveral(clock.instant().getEpochSecond() - SETTLED_SECONDS, JOINED_AT_ONCE,
+                    hours -> betweenJoins(() -> join(hours)));
+        } catch (RuntimeException e) {
+            LOG.warn("The datapoints that are left keep an entry each until they are joined the next time", e);
+        }
+    }
+
+    private void join(List<Hour> hours) {
+        Map<String, Map<String, MetricDatum>> joined = new HashMap<>();
+        Map<String, Set<String>> replaced = new HashMap<>();
+        for (Hour hour : hours) {
+            String series = MetricKeyIndex.seriesOf(hour.keys().getFirst());
+            for (Map<String, MetricDatum> datums : datumsByUnit(hour).values()) {
+                if (datums.size() == 1) {
+                    continue;
+                }
+                try {
+                    MetricDatum entry = MetricValues.joined(datums.values());
+                    joined.computeIfAbsent(hour.account(), account -> new HashMap<>()).put(series
+                            + MetricKeyIndex.timestampSegment(entry.getTimestamp()) + "::" + UUID.randomUUID(), entry);
+                    replaced.computeIfAbsent(hour.account(), account -> new HashSet<>()).addAll(datums.keySet());
+                } catch (RuntimeException e) {
+                    // Such as a record that was changed by hand. The other metrics' datapoints are joined all the same.
+                    LOG.warnv(e, "{0} datapoints keep an entry each: {1}", datums.size(), series);
+                }
+            }
+        }
+        if (joined.isEmpty()) {
+            return;
+        }
+        if (metricStore instanceof AccountAwareStorageBackend<MetricDatum> aware) {
+            Map<String, StorageBatch<String, MetricDatum>> batches = new HashMap<>();
+            joined.forEach((account, entries) ->
+                    batches.put(account, StorageBatch.of(entries, replaced.get(account))));
+            aware.applyBetweenReadsForAccounts(batches);
+        } else {
+            joined.forEach((account, entries) ->
+                    StorageOperations.applyAtomically(metricStore, entries, replaced.get(account)));
+        }
+        joined.forEach((account, entries) -> entries.keySet().forEach(key -> metricKeys.add(account, key)));
+        replaced.forEach((account, keys) -> keys.forEach(key -> metricKeys.remove(account, key)));
+    }
+
+    private Map<String, Map<String, MetricDatum>> datumsByUnit(Hour hour) {
+        Map<String, Map<String, MetricDatum>> byUnit = new HashMap<>();
+        for (String key : hour.keys()) {
+            // One that a ceiling, a purge or a reset has taken since the keys were listed stays gone.
+            if (metricKeys.contains(hour.account(), key)) {
+                AccountAwareStorageBackend.readInAccount(metricStore, hour.account(), key).ifPresent(datum -> byUnit
+                        .computeIfAbsent(String.valueOf(datum.getUnit()), unit -> new LinkedHashMap<>())
+                        .put(key, datum));
+            }
+        }
+        return byUnit;
     }
 
     /**
      * Stores the datums a service vends in {@code accountId}'s partition, as {@link #putMetricDataForAccount} does,
-     * for the resource they measure, and has OTel enrichment republish them while it runs there.
+     * for the resource they measure, and has OTel enrichment republish them while it runs there. A datum of several
+     * values is always one record: Floci publishes such ones every minute.
      */
     public void putVendedMetricData(String accountId, String namespace, List<MetricDatum> datums, String region,
                                     VendedResource resource) {
-        putMetricDataForAccount(accountId, namespace, datums, region);
+        storeDatums(accountId, namespace, datums, region);
         if (vendedEnrichment != null && resource != null) {
             vendedEnrichment.enrich(accountId, region, namespace, datums, resource);
         }
@@ -258,15 +460,27 @@ public class CloudWatchMetricsService implements Resettable {
      */
     public void publishMetricForAccount(String accountId, String namespace, MetricDatum datum,
                                         String region, String publicationId) {
-        publishMetricForAccount(accountId, namespace, datum, region, publicationId, null);
+        publishRepeatedMetricForAccount(accountId, namespace, datum, region, publicationId, 1, null);
     }
 
-    /**
-     * As {@link #publishMetricForAccount(String, String, MetricDatum, String, String)}, for a datum a service vends
-     * for {@code resource}, which OTel enrichment republishes while it runs in the account's Region.
-     */
+    /** Replace one internal publication with repeated identical samples, retaining recoverable percentiles. */
+    public void publishRepeatedMetricForAccount(String accountId, String namespace, MetricDatum datum,
+                                                String region, String publicationId, double sampleCount) {
+        publishRepeatedMetricForAccount(accountId, namespace, datum, region, publicationId, sampleCount, null);
+    }
+
     public void publishMetricForAccount(String accountId, String namespace, MetricDatum datum,
                                         String region, String publicationId, VendedResource resource) {
+        publishRepeatedMetricForAccount(accountId, namespace, datum, region, publicationId, 1, resource);
+    }
+
+    private void publishRepeatedMetricForAccount(String accountId, String namespace, MetricDatum datum,
+                                                 String region, String publicationId, double sampleCount,
+                                                 VendedResource resource) {
+        if (!(sampleCount > 0) || !Double.isFinite(sampleCount)
+                || !Double.isFinite(datum.getValue() * sampleCount)) {
+            throw new IllegalArgumentException("Repeated publication requires a positive finite count and finite sum");
+        }
         if (accountId == null || accountId.isBlank() || publicationId == null || publicationId.isBlank()) {
             throw new IllegalArgumentException("Internal publication requires an explicit account and publication ID");
         }
@@ -277,11 +491,12 @@ public class CloudWatchMetricsService implements Resettable {
         sample.setDimensions(List.copyOf(datum.getDimensions()));
         sample.setTimestamp(datum.getTimestamp());
         sample.setValue(datum.getValue());
-        sample.setSampleCount(1);
-        sample.setSum(datum.getValue());
+        sample.setSampleCount(sampleCount);
+        sample.setSum(datum.getValue() * sampleCount);
         sample.setMinimum(datum.getValue());
         sample.setMaximum(datum.getValue());
         storeDatum(accountId, namespace, sample, region, "publication-" + publicationId);
+        joinWhenDue(clock.instant().getEpochSecond());
         if (vendedEnrichment != null && resource != null) {
             vendedEnrichment.enrich(accountId, region, namespace, List.of(sample), resource);
         }
@@ -304,16 +519,15 @@ public class CloudWatchMetricsService implements Resettable {
     /**
      * Drops the {@code namespace} datapoints stamped before {@code cutoff}, in every account. A service
      * that writes its own metrics each minute, such as SQS, calls it so that history stays bounded.
+     * Joined datapoints go together, once the first of them is that old. The key index finds them, so those that
+     * storage has yet to load go with a later call.
      */
     public void deleteMetricDataBefore(String namespace, Instant cutoff) {
-        long cutoffSeconds = cutoff.getEpochSecond();
-        // Index first: a read skips a key whose datum is gone, but cannot find a datum without a key.
-        metricKeys.removeBefore(namespace, cutoffSeconds);
-        deleteInEveryAccount(metricStore, d -> namespace.equals(d.getNamespace()) && d.getTimestamp() < cutoffSeconds);
+        deleteUnindexed(metricKeys.removeBefore(namespace, cutoff.getEpochSecond()));
     }
 
     /**
-     * Drops the oldest {@code namespace} datapoints of every account holding more than {@code ceiling} of
+     * Drops the oldest {@code namespace} datapoints of every account holding more than {@code ceiling} entries of
      * them, down to nine tenths of it so that the next calls find nothing to sort. A service that writes
      * its own metrics each minute calls it: that history grows without a request, and would outgrow the
      * heap well inside the 15 days it is kept for. Counting reads the key index, so nothing is dropped
@@ -323,16 +537,8 @@ public class CloudWatchMetricsService implements Resettable {
         if (!metricKeys.isBuilt()) {
             return;
         }
-        // Index first, as in deleteMetricDataBefore.
         Map<String, Set<String>> oldestByAccount = metricKeys.removeOldest(namespace, ceiling, ceiling - ceiling / 10);
-        if (oldestByAccount.isEmpty()) {
-            return;
-        }
-        if (metricStore instanceof AccountAwareStorageBackend<MetricDatum> aware) {
-            aware.deleteAllAtomicallyForAccounts(oldestByAccount);
-        } else {
-            oldestByAccount.values().forEach(metricStore::deleteAllAtomically);
-        }
+        deleteUnindexed(oldestByAccount);
         oldestByAccount.forEach((account, oldest) -> LOG.debugv(
                 "Dropped the {0} oldest {1} datapoint(s) of account {2} to stay within the ceiling of {3}",
                 oldest.size(), namespace, account, ceiling));
@@ -346,6 +552,16 @@ public class CloudWatchMetricsService implements Resettable {
         for (String key : List.copyOf(store.keys())) {
             store.get(key).filter(expired).ifPresent(ignored -> store.delete(key));
         }
+    }
+
+    /**
+     * Deletes the datapoints of keys that the index no longer has. It comes after the index: a read skips a key whose
+     * datum is gone, but cannot find a datum without a key. They go one by one: a batch copies the whole store, and
+     * every datapoint that is published waits for it.
+     */
+    private void deleteUnindexed(Map<String, Set<String>> keysByAccount) {
+        keysByAccount.forEach((account, keys) ->
+                keys.forEach(key -> AccountAwareStorageBackend.deleteInAccount(metricStore, account, key)));
     }
 
     public record MetricIdentity(String namespace, String metricName, List<Dimension> dimensions) {}
@@ -405,7 +621,30 @@ public class CloudWatchMetricsService implements Resettable {
     }
 
     public record Datapoint(Instant timestamp, double sampleCount, double sum,
-                             double average, double minimum, double maximum, String unit) {}
+                             double average, double minimum, double maximum, String unit,
+                             Map<String, Double> extendedStatistics) {
+        public Datapoint {
+            Map<String, Double> orderedStatistics = new LinkedHashMap<>();
+            extendedStatistics.forEach((statistic, value) -> orderedStatistics.put(
+                    Objects.requireNonNull(statistic), Objects.requireNonNull(value)));
+            extendedStatistics = Collections.unmodifiableMap(orderedStatistics);
+        }
+
+        public Datapoint(Instant timestamp, double sampleCount, double sum,
+                         double average, double minimum, double maximum, String unit) {
+            this(timestamp, sampleCount, sum, average, minimum, maximum, unit, Map.of());
+        }
+
+        /** The values of the statistics that a request named in {@code ExtendedStatistics}, in its order. */
+        Map<String, Double> extended(List<String> requested) {
+            Map<String, Double> known = new HashMap<>(extendedStatistics);
+            known.putAll(Map.of("SampleCount", sampleCount, "Average", average, "Sum", sum, "Minimum", minimum,
+                    "Maximum", maximum));
+            Map<String, Double> values = new LinkedHashMap<>();
+            requested.stream().filter(known::containsKey).forEach(name -> values.put(name, known.get(name)));
+            return values;
+        }
+    }
 
     public record MetricStat(
             String namespace,
@@ -421,8 +660,14 @@ public class CloudWatchMetricsService implements Resettable {
             MetricStat metricStat,
             String expression,
             String label,
-            boolean returnData
-    ) {}
+            boolean returnData,
+            Integer period,
+            String accountId
+    ) {
+        public MetricDataQuery(String id, MetricStat metricStat, String expression, String label, boolean returnData) {
+            this(id, metricStat, expression, label, returnData, null, null);
+        }
+    }
 
     public record MetricDataResult(
             String id,
@@ -430,7 +675,11 @@ public class CloudWatchMetricsService implements Resettable {
             List<Instant> timestamps,
             List<Double> values,
             String statusCode
-    ) {}
+    ) {
+        private MetricDataResult reversed() {
+            return new MetricDataResult(id, label, timestamps.reversed(), values.reversed(), statusCode);
+        }
+    }
 
     public List<Datapoint> getMetricStatistics(String namespace, String metricName,
                                                 List<Dimension> dimensions,
@@ -438,12 +687,19 @@ public class CloudWatchMetricsService implements Resettable {
                                                 int periodSeconds,
                                                 List<String> statistics,
                                                 String unit, String region) {
+        List<String> percentiles = statistics == null ? List.of()
+                : statistics.stream().filter(stat -> stat != null && stat.startsWith("p")).toList();
+        percentiles.forEach(MetricPercentiles::percentile);
         Map<Long, List<MetricDatum>> buckets = periodBuckets(namespace, metricName, dimensions,
                 startTime, endTime, periodSeconds, unit, region);
 
         List<Datapoint> result = new ArrayList<>();
         for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
             List<MetricDatum> group = entry.getValue();
+            Map<String, Double> extended = MetricPercentiles.calculate(group, percentiles);
+            if (!percentiles.isEmpty() && percentiles.size() == statistics.size() && extended.isEmpty()) {
+                continue;
+            }
             double sc = group.stream().mapToDouble(MetricDatum::getSampleCount).sum();
             double sum = group.stream().mapToDouble(MetricDatum::getSum).sum();
             double min = group.stream().mapToDouble(MetricDatum::getMinimum).min().orElse(0);
@@ -455,7 +711,7 @@ public class CloudWatchMetricsService implements Resettable {
                     .findFirst().orElse("None");
             result.add(new Datapoint(
                     Instant.ofEpochSecond(entry.getKey()),
-                    sc, sum, avg, min, max, resolvedUnit
+                    sc, sum, avg, min, max, resolvedUnit, extended
             ));
         }
         result.sort(Comparator.comparing(Datapoint::timestamp));
@@ -483,23 +739,13 @@ public class CloudWatchMetricsService implements Resettable {
                                                                          int periodSeconds,
                                                                          List<String> extendedStatistics,
                                                                          String unit, String region) {
-        Map<String, BigDecimal> percentiles = new LinkedHashMap<>();
-        for (String statistic : extendedStatistics) {
-            BigDecimal percentile = percentileOf(statistic);
-            if (percentile != null) {
-                percentiles.put(statistic, percentile);
-            }
-        }
+        List<String> selected = MetricPercentiles.selection(List.of(), extendedStatistics);
         Map<Instant, Map<String, Double>> result = new TreeMap<>();
-        if (percentiles.isEmpty()) {
-            return result;
-        }
-        // The samples are read and sorted once, however many percentiles are asked for.
-        for (PeriodSamples period : percentileSamples(periodBuckets(namespace, metricName, dimensions,
-                startTime, endTime, periodSeconds, unit, region))) {
-            Map<String, Double> values = new LinkedHashMap<>();
-            percentiles.forEach((statistic, percentile) -> values.put(statistic, period.nearestRank(percentile)));
-            result.put(Instant.ofEpochSecond(period.bucket()), values);
+        for (Datapoint point : getMetricStatistics(namespace, metricName, dimensions,
+                startTime, endTime, periodSeconds, selected, unit, region)) {
+            if (!point.extendedStatistics().isEmpty()) {
+                result.put(point.timestamp(), point.extendedStatistics());
+            }
         }
         return result;
     }
@@ -507,73 +753,29 @@ public class CloudWatchMetricsService implements Resettable {
     /** One period's percentile and the number of samples it was taken over. */
     public record PercentileDatapoint(Instant timestamp, double value, double sampleCount) {}
 
-    /**
-     * The given percentile (0 to 100) of each period's samples. A period has none when one of its
-     * values is negative, or when it holds a statistic set whose samples cannot be recovered: AWS
-     * computes percentiles only from raw values, or from a set whose Minimum equals its Maximum and
-     * whose Sum is Minimum times SampleCount.
-     */
+    /** Percentiles share the same recoverable-sample calculation as GetMetricStatistics. */
     public List<PercentileDatapoint> getMetricPercentiles(String namespace, String metricName,
                                                           List<Dimension> dimensions,
                                                           Instant startTime, Instant endTime,
                                                           int periodSeconds, BigDecimal percentile,
                                                           String unit, String region) {
-        List<PercentileDatapoint> result = new ArrayList<>();
-        for (PeriodSamples period : percentileSamples(periodBuckets(namespace, metricName, dimensions,
-                startTime, endTime, periodSeconds, unit, region))) {
-            result.add(new PercentileDatapoint(Instant.ofEpochSecond(period.bucket()),
-                    period.nearestRank(percentile), period.count().doubleValue()));
-        }
-        result.sort(Comparator.comparing(PercentileDatapoint::timestamp));
-        return result;
+        String statistic = "p" + percentile.toPlainString();
+        return getMetricStatistics(namespace, metricName, dimensions, startTime, endTime,
+                periodSeconds, List.of(statistic), unit, region).stream()
+                .filter(point -> point.extendedStatistics().containsKey(statistic))
+                .map(point -> new PercentileDatapoint(point.timestamp(),
+                        point.extendedStatistics().get(statistic), point.sampleCount()))
+                .toList();
     }
 
-    /** One period's samples in ascending order of value, and their total weight. */
-    private record PeriodSamples(long bucket, List<MetricDatum> sorted, BigDecimal count) {
-
-        /**
-         * Nearest rank: the smallest value whose cumulative weight reaches the percentile's share of the total,
-         * computed in decimal so p99.9 of 10,000 samples is exactly 9,990.
-         */
-        double nearestRank(BigDecimal percentile) {
-            BigDecimal target = percentile.multiply(count).divide(BigDecimal.valueOf(100), MathContext.DECIMAL128);
-            BigDecimal seen = BigDecimal.ZERO;
-            for (MetricDatum sample : sorted) {
-                seen = seen.add(BigDecimal.valueOf(sample.getSampleCount()));
-                if (seen.compareTo(target) >= 0) {
-                    return sample.getMinimum();
-                }
-            }
-            return sorted.getLast().getMinimum();
-        }
-    }
-
-    /** The periods that have a percentile, each with its samples sorted once for every percentile asked of it. */
-    private static List<PeriodSamples> percentileSamples(Map<Long, List<MetricDatum>> buckets) {
-        List<PeriodSamples> periods = new ArrayList<>();
-        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
-            // A value published with a zero count was never observed.
-            List<MetricDatum> samples = new ArrayList<>(entry.getValue().stream()
-                    .filter(sample -> sample.getSampleCount() != 0)
-                    .toList());
-            if (samples.isEmpty() || !samples.stream().allMatch(CloudWatchMetricsService::hasRecoverableSamples)) {
-                continue;
-            }
-            samples.sort(Comparator.comparingDouble(MetricDatum::getMinimum));
-            // Summed in decimal, as the ranks are: a double sum drops a weight too small to move it.
-            BigDecimal count = samples.stream().map(sample -> BigDecimal.valueOf(sample.getSampleCount()))
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
-            periods.add(new PeriodSamples(entry.getKey(), samples, count));
-        }
-        return periods;
-    }
-
-    private static boolean hasRecoverableSamples(MetricDatum datum) {
-        double count = datum.getSampleCount();
-        double value = datum.getMinimum();
-        double expected = value * count;
-        return count > 0 && value >= 0 && value == datum.getMaximum()
-                && Math.abs(datum.getSum() - expected) <= 1e-9 * Math.max(Math.abs(datum.getSum()), Math.abs(expected));
+    /**
+     * The second at which the first period of a request begins, and each other one follows from there: a one-hour period
+     * from 23:18 on gives datapoints of 23:18, 00:18 and so on, as in the CLI reference's example. "CloudWatch rounds the
+     * specified time stamp" down "to the nearest whole minute", and for a shorter period to a multiple of that.
+     */
+    static long firstPeriod(Instant startTime, int periodSeconds) {
+        int step = Math.min(periodSeconds, 60);
+        return Math.floorDiv(startTime.getEpochSecond(), step) * step;
     }
 
     private Map<Long, List<MetricDatum>> periodBuckets(String namespace, String metricName,
@@ -583,14 +785,22 @@ public class CloudWatchMetricsService implements Resettable {
         String dimKey = dimensions != null ? buildDimKey(dimensions) : "";
         String prefix = region + "::" + namespace + "::" + metricName + "::" + dimKey + "::";
 
-        long startEpoch = startTime != null ? startTime.getEpochSecond() : 0;
+        long startEpoch = startTime != null ? firstPeriod(startTime, periodSeconds) : 0;
         // An end time with a fractional second includes datapoints stamped in that second.
         long endExclusive = endTime == null ? Long.MAX_VALUE
                 : endTime.getEpochSecond() + (endTime.getNano() > 0 ? 1 : 0);
 
-        List<MetricDatum> matching = metricKeys.isBuilt()
-                ? indexedDatapoints(prefix, startEpoch, endExclusive)
-                : scannedDatapoints(prefix, startEpoch, endExclusive);
+        // An entry that starts up to an hour before can hold datapoints of the period.
+        long firstEntry = Math.max(0, startEpoch - MetricKeyIndex.HOUR_SECONDS);
+        List<MetricDatum> matching;
+        joining.readLock().lock();
+        try {
+            matching = metricKeys.isBuilt()
+                    ? indexedDatapoints(prefix, firstEntry, endExclusive)
+                    : scannedDatapoints(prefix, firstEntry, endExclusive);
+        } finally {
+            joining.readLock().unlock();
+        }
 
         if (unit != null && !unit.isBlank() && !"None".equals(unit)) {
             matching = matching.stream()
@@ -598,12 +808,16 @@ public class CloudWatchMetricsService implements Resettable {
                     .collect(Collectors.toList());
         }
 
+        matching = matching.stream().flatMap(datum -> MetricValues.expand(datum, startEpoch, endExclusive))
+                .sorted(Comparator.comparingLong(MetricDatum::getTimestamp)).toList();
+
         // Group by period bucket
         Map<Long, List<MetricDatum>> buckets = new LinkedHashMap<>();
         for (MetricDatum d : matching) {
-            long bucket = (d.getTimestamp() / periodSeconds) * periodSeconds;
+            long bucket = startEpoch + (d.getTimestamp() - startEpoch) / periodSeconds * periodSeconds;
             buckets.computeIfAbsent(bucket, k -> new ArrayList<>()).add(d);
         }
+
         return buckets;
     }
 
@@ -645,63 +859,139 @@ public class CloudWatchMetricsService implements Resettable {
             Instant endTime,
             String scanBy,
             String region) {
-
         if (scanBy != null && !SCAN_BY.contains(scanBy)) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(scanBy, "scanBy", SCAN_BY));
         }
-        List<MetricDataResult> oldestFirst = getMetricData(queries, startTime, endTime, region);
-        if ("TimestampAscending".equals(scanBy)) {
-            return oldestFirst;
-        }
-        return oldestFirst.stream()
-                .map(result -> new MetricDataResult(result.id(), result.label(), result.timestamps().reversed(),
-                        result.values().reversed(), result.statusCode()))
-                .toList();
+        List<MetricDataResult> oldestFirst = metricMathData(metricMath(queries), startTime, endTime, region);
+        return "TimestampAscending".equals(scanBy) ? oldestFirst
+                : oldestFirst.stream().map(MetricDataResult::reversed).toList();
     }
 
-    /** Each query's result, its datapoints oldest first. */
-    List<MetricDataResult> getMetricData(
-            List<MetricDataQuery> queries,
-            Instant startTime,
-            Instant endTime,
-            String region) {
-
-        List<MetricDataResult> results = new ArrayList<>();
-
+    private MetricMath metricMath(List<MetricDataQuery> queries) {
         for (MetricDataQuery query : queries) {
-            if (!query.returnData()) {
-                continue;
+            if (query != null && query.accountId() != null
+                    && !query.accountId().equals(regionResolver.getAccountId())) {
+                throw CloudWatchMetricsException.invalidParameterValue(
+                        "Cross-account metric math is not currently supported.");
             }
-            if (query.metricStat() != null) {
-                MetricStat stat = query.metricStat();
-                int period = stat.period() > 0 ? stat.period() : 60;
-
-                List<Instant> timestamps = new ArrayList<>();
-                List<Double> values = new ArrayList<>();
-                BigDecimal percentile = percentileOf(stat.stat());
-                if (percentile != null) {
-                    for (PercentileDatapoint dp : getMetricPercentiles(
-                            stat.namespace(), stat.metricName(), stat.dimensions(),
-                            startTime, endTime, period, percentile, stat.unit(), region)) {
-                        timestamps.add(dp.timestamp());
-                        values.add(dp.value());
-                    }
-                } else {
-                    for (Datapoint dp : getMetricStatistics(
-                            stat.namespace(), stat.metricName(), stat.dimensions(),
-                            startTime, endTime, period,
-                            List.of(stat.stat()), stat.unit(), region)) {
-                        timestamps.add(dp.timestamp());
-                        values.add(resolveStatValue(dp, stat.stat()));
-                    }
-                }
-
-                String label = query.label() != null ? query.label() : stat.metricName();
-                results.add(new MetricDataResult(query.id(), label, timestamps, values, "Complete"));
-            }
-            // Expression-based queries are out of scope for this implementation
         }
-        return results;
+        MetricMath plan = new MetricMath(queries);
+        plan.quotaMetrics().forEach(CloudWatchMetricsService::quotaFor);
+        return plan;
+    }
+
+    /** The operators that the PutMetricAlarm reference keeps for alarms based on anomaly detection models. */
+    private static final List<String> BAND_OPERATORS = List.of("LessThanLowerOrGreaterThanUpperThreshold",
+            "LessThanLowerThreshold", "GreaterThanUpperThreshold");
+
+    /** Metrics Insights SQL is stored for contributor metadata; it is not an arithmetic metric expression. */
+    static boolean hasMetricsInsightsQuery(MetricAlarm alarm) {
+        return alarm.getMetrics().stream().filter(Objects::nonNull)
+                .anyMatch(query -> query.expression() != null
+                        && query.expression().stripLeading().matches("(?is)SELECT\\b.*"));
+    }
+
+    MetricMath alarmMath(MetricAlarm alarm) {
+        MetricMath plan = metricMath(queries(alarm.getMetrics()));
+        plan.alarmPeriod(bandOf(alarm, plan));
+        return plan;
+    }
+
+    /** Refuses the queries of a metric math anomaly detector unless one of them returns its data, a time series. */
+    void requireOneSeries(List<AlarmMetricDataQuery> metrics) {
+        List<MetricDataQuery> queries = queries(metrics);
+        metricMath(queries);
+        if (queries.stream().filter(MetricDataQuery::returnData).count() != 1) {
+            throw CloudWatchMetricsException.invalidParameterValue(
+                    "A metric math anomaly detector must have exactly one ReturnData query.");
+        }
+    }
+
+    private static List<MetricDataQuery> queries(List<AlarmMetricDataQuery> metrics) {
+        List<MetricDataQuery> queries = new ArrayList<>();
+        for (AlarmMetricDataQuery query : metrics) {
+            if (query == null) {
+                throw CloudWatchMetricsException.invalidParameterValue("Metric queries cannot be null.");
+            }
+            MetricStat stat = null;
+            if (query.metricStat() != null) {
+                AlarmMetricDataQuery.MetricStat supplied = query.metricStat();
+                AlarmMetricDataQuery.Metric metric = supplied.metric();
+                if (metric == null) {
+                    throw CloudWatchMetricsException.invalidParameterValue("MetricStat requires a Metric.");
+                }
+                List<Dimension> dimensions = metric.dimensions() == null ? List.of()
+                        : metric.dimensions().stream().map(dimension ->
+                                new Dimension(dimension.name(), dimension.value())).toList();
+                stat = new MetricStat(metric.namespace(), metric.metricName(), dimensions,
+                        supplied.period() == null ? 0 : supplied.period(), supplied.stat(), supplied.unit());
+            }
+            queries.add(new MetricDataQuery(query.id(), stat, query.expression(), query.label(),
+                    !Boolean.FALSE.equals(query.returnData()), query.period(), query.accountId()));
+        }
+        return queries;
+    }
+
+    /** The band of an alarm on an anomaly detection model, or null. */
+    static String bandOf(MetricAlarm alarm, MetricMath plan) {
+        String band = alarm.getThresholdMetricId();
+        String operator = alarm.getComparisonOperator();
+        boolean comparesWithBand = operator != null && BAND_OPERATORS.contains(operator);
+        if (band == null || !plan.isBand(band)) {
+            if (comparesWithBand) {
+                throw CloudWatchMetricsException.invalidParameterValue("ComparisonOperator " + operator
+                        + " is used only for alarms based on anomaly detection models.");
+            }
+            return null;
+        }
+        if (!comparesWithBand) {
+            throw CloudWatchMetricsException.invalidParameterValue("The ComparisonOperator of an alarm based on an "
+                    + "anomaly detection model must be one of " + String.join(", ", BAND_OPERATORS) + ".");
+        }
+        return band;
+    }
+
+    List<MetricDataResult> metricMathData(MetricMath plan, Instant startTime, Instant endTime, String region) {
+        if (startTime == null || endTime == null || !startTime.isBefore(endTime)) {
+            throw CloudWatchMetricsException.invalidParameterValue("StartTime must be before EndTime.");
+        }
+        return plan.evaluate(startTime, endTime, stat -> {
+            Map<Instant, Double> values = new LinkedHashMap<>();
+            for (Datapoint point : getMetricStatistics(stat.namespace(), stat.metricName(), stat.dimensions(),
+                    startTime, endTime, stat.period(), List.of(stat.stat()), stat.unit(), region)) {
+                values.put(point.timestamp(), resolveStatValue(point, stat.stat()));
+            }
+            return values;
+        }, stat -> quotaValue(stat, region));
+    }
+
+    /**
+     * The quota {@code SERVICE_QUOTA(metric)} reads: the one whose Service Quotas
+     * {@code UsageMetric} is this metric, namespace, name and dimensions alike. The function takes
+     * "TS that is a usage metric" and "Returns the service quota for the given usage metric"
+     * (CloudWatch User Guide, "Using metric math"). A metric no quota in Floci's catalog uses is
+     * refused, since there is no quota to return.
+     */
+    private static ServiceQuotasService.QuotaReference quotaFor(MetricStat metric) {
+        Map<String, String> dimensions = new LinkedHashMap<>();
+        if (metric.dimensions() != null) {
+            metric.dimensions().forEach(dimension -> dimensions.put(dimension.name(), dimension.value()));
+        }
+        return ServiceQuotasService.quotaForUsageMetric(metric.namespace(), metric.metricName(), dimensions)
+                .orElseThrow(() -> CloudWatchMetricsException.invalidParameterValue(
+                        "SERVICE_QUOTA requires a usage metric that a service quota tracks; no quota in "
+                                + "Floci's Service Quotas catalog has the usage metric " + metric.namespace()
+                                + " " + metric.metricName() + " " + dimensions + "."));
+    }
+
+    private double quotaValue(MetricStat metric, String region) {
+        ServiceQuotasService.QuotaReference quota = quotaFor(metric);
+        if (serviceQuotas == null) {
+            throw CloudWatchMetricsException.invalidParameterValue("The Service Quotas reader is unavailable.");
+        }
+        return JsonNodes.asDouble(serviceQuotas.getServiceQuota(quota.serviceCode(), quota.quotaCode(), region,
+                        regionResolver.getAccountId())
+                .path("Quota").path("Value"), Double.NaN);
     }
 
     /** Shared with {@link AlarmEvaluator}, which resolves the same statistic against
@@ -713,7 +1003,17 @@ public class CloudWatchMetricsService implements Resettable {
             case "Minimum" -> dp.minimum();
             case "Maximum" -> dp.maximum();
             case "SampleCount" -> dp.sampleCount();
-            default -> dp.average();
+            default -> {
+                if (stat.startsWith("p")) {
+                    Double value = dp.extendedStatistics().get(stat);
+                    if (value == null) {
+                        throw CloudWatchMetricsException.invalidParameterValue(
+                                "Percentile requires recoverable nonnegative samples.");
+                    }
+                    yield value;
+                }
+                yield dp.average();
+            }
         };
     }
 
@@ -793,6 +1093,18 @@ public class CloudWatchMetricsService implements Resettable {
             throw new AwsException("ValidationError",
                     "PutMetricAlarm request can not be made with both Statistic and ExtendedStatistic parameters. "
                             + "Only one of them should be present", 400);
+        }
+        if (!alarm.getMetrics().isEmpty() && !hasMetricsInsightsQuery(alarm)) {
+            alarmMath(alarm);
+        }
+        if (alarm.getExtendedStatistic() != null && alarm.getExtendedStatistic().startsWith("p")) {
+            MetricPercentiles.percentile(alarm.getExtendedStatistic());
+        }
+        String lowSampleCount = alarm.getEvaluateLowSampleCountPercentile();
+        if (lowSampleCount != null && !MetricPercentiles.EVALUATE.equals(lowSampleCount)
+                && !MetricPercentiles.IGNORE.equals(lowSampleCount)) {
+            throw CloudWatchMetricsException.invalidParameterValue(
+                    "EvaluateLowSampleCountPercentile must be evaluate or ignore.");
         }
         Alarm previous = alarmStore.get(region + "::" + alarm.getAlarmName()).orElse(null);
         if (alarm.promQlCriteria() != null) {
@@ -919,7 +1231,7 @@ public class CloudWatchMetricsService implements Resettable {
     private Set<String> alarmReferences(CompositeAlarm alarm, String region) {
         return CompositeAlarmRule.parse(alarm.getAlarmRule()).references().stream()
                 .map(reference -> AwsArnUtils.isArn(reference) ? reference
-                        : regionResolver.buildArn("cloudwatch", region, "alarm:" + reference))
+                        : regionResolver.buildArn("cloudwatch", region, CloudWatchResourceType.ALARM.prefix() + reference))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
@@ -941,6 +1253,7 @@ public class CloudWatchMetricsService implements Resettable {
         }
         Alarm previous = alarmStore.get(region + "::" + name).orElse(null);
         ObjectNode before = previous == null ? null : snapshot(previous);
+        long now = clock.instant().getEpochSecond();
         if (previous != null) {
             if (!previous.getClass().equals(alarm.getClass())) {
                 throw new AwsException("ValidationError", "An alarm of another type already has this name", 400);
@@ -952,13 +1265,14 @@ public class CloudWatchMetricsService implements Resettable {
             alarm.setStateTransitionedTimestamp(previous.getStateTransitionedTimestamp());
             alarm.setTags(new HashMap<>(previous.getTags()));
         } else {
-            alarm.setStateTransitionedTimestamp(alarm.getStateUpdatedTimestamp());
+            alarm.setStateUpdatedTimestamp(now);
+            alarm.setStateTransitionedTimestamp(now);
         }
         if (alarm.getAlarmArn() == null) {
-            alarm.setAlarmArn(regionResolver.buildArn("cloudwatch", region, "alarm:" + name));
+            alarm.setAlarmArn(regionResolver.buildArn("cloudwatch", region, CloudWatchResourceType.ALARM.prefix() + name));
         }
         alarm.setRegion(region);
-        alarm.setAlarmConfigurationUpdatedTimestamp(Instant.now().getEpochSecond());
+        alarm.setAlarmConfigurationUpdatedTimestamp(now);
         alarmStore.put(region + "::" + name, alarm);
         ObjectNode after = snapshot(alarm);
         ObjectNode data = MAPPER.createObjectNode().put("version", "1.0");
@@ -1026,6 +1340,19 @@ public class CloudWatchMetricsService implements Resettable {
         return Optional.empty();
     }
 
+    public record OwnedAlarm(String accountId, MetricAlarm alarm) {}
+
+    /** Background evaluation must retain the stored owner instead of using the default account. */
+    public List<OwnedAlarm> allOwnedAlarms() {
+        if (alarmStore instanceof AccountAwareStorageBackend<Alarm> aware) {
+            return aware.scanAllAccountEntries(ignored -> true).stream()
+                    .filter(entry -> entry.value() instanceof MetricAlarm)
+                    .map(entry -> new OwnedAlarm(entry.accountId(), (MetricAlarm) entry.value())).toList();
+        }
+        return allAlarms().stream()
+                .map(alarm -> new OwnedAlarm(regionResolver.getAccountId(), alarm)).toList();
+    }
+
     public List<MetricAlarm> describeAlarms(List<String> names, String prefix, String region) {
         return matchingAlarms(names, prefix, region).stream().filter(MetricAlarm.class::isInstance)
                 .map(MetricAlarm.class::cast).toList();
@@ -1080,6 +1407,14 @@ public class CloudWatchMetricsService implements Resettable {
      * most {@code maxRecords} of them, 50 when it is null. AWS never refuses a DescribeAlarms {@code NextToken}: one it
      * did not issue lists the first page, as does a token Floci issued for a request with other filters here.
      */
+    public DescribedAlarms describeAlarms(AlarmFilter filter, String region) {
+        validate(filter, null);
+        List<Alarm> alarms = describedAlarms(filter, region);
+        return new DescribedAlarms(
+                alarms.stream().filter(MetricAlarm.class::isInstance).map(MetricAlarm.class::cast).toList(),
+                alarms.stream().filter(CompositeAlarm.class::isInstance).map(CompositeAlarm.class::cast).toList(), null);
+    }
+
     public DescribedAlarms describeAlarms(AlarmFilter filter, Integer maxRecords, String nextToken, String region) {
         validate(filter, maxRecords);
         String namespace = "describe-alarms-" + Digests.sha256Hex(alarmFilterScope(filter, region));
@@ -1171,7 +1506,7 @@ public class CloudWatchMetricsService implements Resettable {
 
     /** The composite alarms whose rules name the alarm, by name or ARN, whether or not it still exists. */
     private List<Alarm> parentsOf(String name, String region) {
-        String arn = regionResolver.buildArn("cloudwatch", region, "alarm:" + name);
+        String arn = regionResolver.buildArn("cloudwatch", region, CloudWatchResourceType.ALARM.prefix() + name);
         return alarmStore.scan(k -> k.startsWith(region + "::")).stream()
                 .filter(alarm -> alarm instanceof CompositeAlarm composite && !composite.getAlarmName().equals(name)
                         && alarmReferences(composite, region).contains(arn))
@@ -1215,7 +1550,7 @@ public class CloudWatchMetricsService implements Resettable {
         Map<String, Alarm> alarms = alarmIndex(region);
         Set<String> changed = new HashSet<>(changedAlarmNames);
         for (String name : changedAlarmNames) {
-            changed.add(regionResolver.buildArn("cloudwatch", region, "alarm:" + name));
+            changed.add(regionResolver.buildArn("cloudwatch", region, CloudWatchResourceType.ALARM.prefix() + name));
         }
         Map<String, CompositeAlarmRule.Rule> candidates = new HashMap<>();
         for (Alarm alarm : new HashSet<>(alarms.values())) {
@@ -1499,7 +1834,7 @@ public class CloudWatchMetricsService implements Resettable {
             Alarm alarm = alarmStore.get(key)
                     .orElseThrow(() -> new AwsException("ResourceNotFound", null, 404));
 
-            long nowSeconds = Instant.now().getEpochSecond();
+            long nowSeconds = clock.instant().getEpochSecond();
             if (!forced && alarm instanceof MetricAlarm held && held.stateHeld(nowSeconds)) {
                 return; // a SetAlarmState landed after the evaluator read this alarm
             }
@@ -1657,7 +1992,7 @@ public class CloudWatchMetricsService implements Resettable {
         ObjectNode data = MAPPER.createObjectNode().put("version", "1.0");
         data.set("oldState", stateNode(oldState, alarm.getStateReason(), alarm.getStateReasonData()));
         data.set("newState", stateNode(state, reason, reasonData));
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         alarm.setStateValue(state);
         alarm.setStateReason(reason);
         alarm.setStateReasonData(reasonData);
@@ -1692,7 +2027,7 @@ public class CloudWatchMetricsService implements Resettable {
 
     /** Called only under this service's monitor, which also guards the sequence and the prune deadline. */
     private void recordHistory(Alarm alarm, String region, String type, String summary, ObjectNode data) {
-        recordHistory(alarm, region, type, summary, data, Instant.now());
+        recordHistory(alarm, region, type, summary, data, clock.instant());
     }
 
     /** As above, stamped with {@code now}: a state change passes the instant it gave the alarm. */
@@ -1796,7 +2131,7 @@ public class CloudWatchMetricsService implements Resettable {
             return new PaginatedResult<>(List.of(), null);
         }
         List<String> types = alarmTypes == null || alarmTypes.isEmpty() ? List.of("MetricAlarm") : alarmTypes;
-        long retained = Instant.now().minus(HISTORY_RETENTION).toEpochMilli();
+        long retained = clock.instant().minus(HISTORY_RETENTION).toEpochMilli();
         long start = startDate == null ? retained : Math.max(retained, startDate.toEpochMilli());
         long end = endDate == null ? Long.MAX_VALUE : endDate.toEpochMilli();
         List<AlarmHistoryItem> matching = historyStore.scan(k -> k.startsWith(region + "::")).stream()
@@ -1820,10 +2155,8 @@ public class CloudWatchMetricsService implements Resettable {
      * and {@code GetDashboard} declare; the SDK maps the two codes to two exception classes,
      * so the tag path uses the longer one rather than the code used elsewhere in this service.
      *
-     * <p>The refusal carries no message, as AWS sends it, so it is the same whichever kind of
-     * resource the ARN named. Both tag handlers route every ARN that is not a dashboard and not a
-     * metric stream here, including kinds AWS considers taggable and Floci does not serve, a
-     * Contributor Insights {@code insight-rule/} ARN being the one AWS documents.
+     * <p>The refusal carries no message. It applies both to a missing alarm and to a resource
+     * kind that the calling tag handler does not route to another implementation.
      */
     private Alarm requireAlarm(String resourceArn, String region) {
         return alarmStore.scan(k -> k.startsWith(region + "::"))
@@ -1837,33 +2170,75 @@ public class CloudWatchMetricsService implements Resettable {
         return new HashMap<>(requireAlarm(resourceArn, region).getTags());
     }
 
+    /**
+     * The tags of the alarm whose ARN is {@code resourceArn} in {@code region}, held in {@code accountId}, read in
+     * place, as a copy taken under the monitor its tag changes hold; none for an ARN naming no alarm that account
+     * holds. IAM reads them for an {@code aws:ResourceTag} condition in the account the ARN names, whichever account
+     * the request is made in.
+     */
+    public synchronized Map<String, String> tagsInAccount(String accountId, String resourceArn, String region) {
+        return AccountAwareStorageBackend.readAllInAccount(alarmStore, accountId, k -> k.startsWith(region + "::"))
+                .stream()
+                .filter(a -> a.getAlarmArn() != null && a.getAlarmArn().equals(resourceArn))
+                .findFirst()
+                .map(Alarm::getTags)
+                .<Map<String, String>>map(HashMap::new)
+                .orElse(Map.of());
+    }
+
+    /**
+     * Whether {@code accountId} holds the alarm {@code resourceArn} names by {@code name} in {@code region}, tagged or
+     * not, read in place ({@link StoredResourceArns#holds}).
+     */
+    Optional<Boolean> holdsInAccount(String accountId, String resourceArn, String name, String region) {
+        return StoredResourceArns.held(AccountAwareStorageBackend.readInAccount(alarmStore, accountId,
+                region + "::" + name), alarm -> resourceArn.equals(alarm.getAlarmArn()));
+    }
+
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         Alarm alarm = requireAlarm(resourceArn, region);
-        alarm.getTags().putAll(tags);
-        alarmStore.put(region + "::" + alarm.getAlarmName(), alarm);
+        Map<String, String> previous = alarm.getTags();
+        alarm.setTags(TagCommits.with(previous, tags));
+        TagCommits.put(alarmStore, region + "::" + alarm.getAlarmName(), alarm, previous, alarm::setTags);
     }
 
     public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
         Alarm alarm = requireAlarm(resourceArn, region);
-        tagKeys.forEach(alarm.getTags()::remove);
-        alarmStore.put(region + "::" + alarm.getAlarmName(), alarm);
+        Map<String, String> previous = alarm.getTags();
+        alarm.setTags(TagCommits.without(previous, tagKeys));
+        TagCommits.put(alarmStore, region + "::" + alarm.getAlarmName(), alarm, previous, alarm::setTags);
     }
 
     // ──────────────────────────── Helpers ────────────────────────────
 
+    /** The dimensions of a metric in any order. One that is named twice with the same value counts once, as in AWS. */
     static String buildDimKey(List<Dimension> dimensions) {
         if (dimensions == null || dimensions.isEmpty()) {
             return "";
         }
         return dimensions.stream()
+                .distinct()
                 .sorted(Comparator.comparing(Dimension::name))
                 .map(d -> d.name() + "=" + d.value())
                 .collect(Collectors.joining(","));
     }
 
     private boolean matchesDimensions(List<Dimension> actual, List<Dimension> required) {
-        String requiredKey = buildDimKey(required);
-        String actualKey = buildDimKey(actual);
-        return actualKey.contains(requiredKey);
+        for (Dimension wanted : required) {
+            boolean present = false;
+            if (actual != null) {
+                for (Dimension candidate : actual) {
+                    if (candidate.name().equals(wanted.name())
+                            && (wanted.value() == null || wanted.value().equals(candidate.value()))) {
+                        present = true;
+                        break;
+                    }
+                }
+            }
+            if (!present) {
+                return false;
+            }
+        }
+        return true;
     }
 }

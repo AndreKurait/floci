@@ -114,7 +114,7 @@ class Ec2SecurityGroupInlineEgressCfnProvisionerTest {
         create(vpcId, HTTPS);
         ec2.authorizeSecurityGroupEgress(REGION, group.getPhysicalId(), List.of(
                 Ec2SecurityGroupRuleCfnProvisioner.toIpPermission(ProvisionContexts.json(ALL_IPV4),
-                        ProvisionContexts.passthroughEngine())));
+                        ctx(group.getPhysicalId()))));
 
         update(vpcId, DNS);
 
@@ -139,7 +139,7 @@ class Ec2SecurityGroupInlineEgressCfnProvisionerTest {
         String held = ec2.describeSecurityGroupRules(REGION, List.of(group.getPhysicalId()), List.of()).stream()
                 .filter(rule -> rule.getCidrIpv4() != null).findFirst().orElseThrow().getSecurityGroupRuleId();
         ProvisionContext ctx = ctx(group.getPhysicalId());
-        when(ctx.engine().hasPhysicalId(held)).thenReturn(true);
+        when(ctx.engine().attributesOfOtherResources("Group")).thenReturn(List.of(Map.of("Id", held)));
 
         provisioner.provision(group, ProvisionContexts.json(properties(vpcId, HTTPS)), ctx);
 
@@ -240,13 +240,17 @@ class Ec2SecurityGroupInlineEgressCfnProvisionerTest {
         return ec2.createVpc(REGION, "10.61.0.0/16", false, ipv6).getVpcId();
     }
 
-    /** The group's egress rules as protocol, port and CIDR, which its permissions must match. */
+    /**
+     * The group's egress rules as protocol, port and CIDR, which its permissions must match. For all traffic a rule
+     * says port -1 and a permission none.
+     */
     private Set<String> egress() {
         List<SecurityGroupRule> rules = ec2.describeSecurityGroupRules(REGION, List.of(group.getPhysicalId()), List.of());
         Set<String> spelled = new HashSet<>();
         for (SecurityGroupRule rule : rules) {
             assertTrue(rule.isEgress());
-            assertTrue(spelled.add(rule.getIpProtocol() + " " + rule.getFromPort() + " "
+            Integer port = "-1".equals(rule.getIpProtocol()) ? null : rule.getFromPort();
+            assertTrue(spelled.add(rule.getIpProtocol() + " " + port + " "
                     + (rule.getCidrIpv4() != null ? rule.getCidrIpv4() : rule.getCidrIpv6())));
         }
         Set<String> permitted = new HashSet<>();

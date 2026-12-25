@@ -23,13 +23,8 @@ public final class SpectrumMaterializer {
     private static final String SQLSTATE_DATA = "22000";
     private static final int DEFAULT_VARCHAR_MAX_BYTES = 256;
 
-    public Materialization materialize(Socket backend, SpectrumExternalTable table,
-                                       SpectrumExternalSchema schema, SpectrumS3Reader reader) {
-        return materialize(backend, table, schema, reader, nextIdentifier());
-    }
-
-    public Materialization materialize(Socket backend, SpectrumExternalTable table,
-                                       SpectrumExternalSchema schema, SpectrumS3Reader reader, String identifier) {
+    public Materialization materialize(Socket backend, SpectrumSession session, SpectrumExternalSchema schema,
+                                       SpectrumExternalTable table, SpectrumS3Reader reader, String identifier) {
         Materialization materialization = new Materialization(identifier, table.columns());
         OutputStream output = null;
         boolean tableCreated = false;
@@ -42,7 +37,7 @@ public final class SpectrumMaterializer {
             sendQuery(output, copySql(identifier, table));
             awaitCopyIn(backend);
             copyInProgress = true;
-            try (Stream<SpectrumRow> rows = reader.read(schema, table)) {
+            try (Stream<SpectrumRow> rows = reader.read(session, schema, table)) {
                 Iterator<SpectrumRow> iterator = rows.iterator();
                 while (iterator.hasNext()) {
                     writeCopyData(output, encodeRow(iterator.next(), table.columns()));

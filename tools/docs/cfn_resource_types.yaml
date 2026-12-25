@@ -10,21 +10,32 @@
 # Row order. Namespaces omitted here are appended alphabetically after these, so a forgotten
 # entry degrades to a sensible position rather than disappearing.
 order:
+  - AWS::AppConfig
   - AWS::S3
   - AWS::S3Tables
   - AWS::S3Vectors
   - AWS::SQS
+  - AWS::AmazonMQ
+  - AWS::APS
+  - AWS::MSK
+  - AWS::MemoryDB
   - AWS::SNS
   - AWS::SES
   - AWS::DynamoDB
   - AWS::Lambda
   - AWS::Signer
   - AWS::IAM
+  - AWS::RolesAnywhere
+  - AWS::AccessAnalyzer
   - AWS::Organizations
+  - AWS::RAM
   - AWS::SSO
+  - AWS::IdentityStore
   - AWS::SSM
   - AWS::KMS
+  - AWS::PaymentCryptography
   - AWS::SecretsManager
+  - AWS::SecurityHub
   - AWS::ECR
   - AWS::ECS
   - AWS::EFS
@@ -33,48 +44,80 @@ order:
   - AWS::EMRContainers
   - AWS::EMRServerless
   - AWS::RDS
+  - AWS::DocDB
+  - AWS::Neptune
+  - AWS::SageMaker
+  - AWS::NetworkFirewall
   - AWS::DSQL
   - AWS::ElastiCache
+  - AWS::ElasticBeanstalk
   - AWS::Redshift
   - AWS::RedshiftServerless
+  - AWS::OpenSearchService
   - AWS::EC2
+  - AWS::ElasticLoadBalancing
   - AWS::ElasticLoadBalancingV2
+  - AWS::Athena
   - AWS::AutoScaling
+  - AWS::Lightsail
   - AWS::ApplicationAutoScaling
   - AWS::Route53
+  - AWS::Route53Resolver
   - AWS::ServiceDiscovery
   - AWS::ApiGateway
   - AWS::ApiGatewayV2
   - AWS::AppSync
-  - AWS::AppConfig
   - AWS::StepFunctions
   - AWS::CodePipeline
   - AWS::CodeBuild
+  - AWS::CodeGuruReviewer
+  - AWS::CodeArtifact
   - AWS::CodeDeploy
   - AWS::Batch
   - AWS::Cognito
   - AWS::VerifiedPermissions
   - AWS::CertificateManager
+  - AWS::ACMPCA
   - AWS::Events
+  - AWS::FIS
+  - AWS::KinesisVideo
+  - AWS::Oam
   - AWS::EventsV2
+  - AWS::AppIntegrations
   - AWS::Scheduler
   - AWS::MWAA
   - AWS::Transfer
   - AWS::Backup
+  - AWS::DLM
+  - AWS::DMS
+  - AWS::DataSync
+  - AWS::Glue
   - AWS::GuardDuty
   - AWS::Pipes
   - AWS::Kinesis
+  - AWS::LakeFormation
   - AWS::KinesisFirehose
   - AWS::IoT
   - AWS::CloudFront
+  - AWS::GlobalAccelerator
   - AWS::CloudWatch
+  - AWS::RUM
   - AWS::Logs
+  - AWS::XRay
   - AWS::ObservabilityAdmin
   - AWS::WAFv2
   - AWS::Config
+  - AWS::Budgets
+  - AWS::ResourceExplorer2
+  - AWS::Rekognition
+  - AWS::CUR
+  - AWS::BCMDataExports
+  - AWS::CE
   - AWS::Bedrock
   - AWS::BedrockAgentCore
   - AWS::CloudFormation
+  - AWS::ResourceGroups
+  - AWS::ServiceCatalog
   - AWS::CloudTrail
   - Custom
   - AWS::CDK
@@ -87,7 +130,6 @@ merge_namespaces:
 # Overrides the name shown for a type. Only needed where the bare leaf would be ambiguous.
 display_names:
   AWS::CDK::Metadata: CDK::Metadata
-
 # Order of type names within a row. Listed names come first in this order; anything else is
 # appended alphabetically, so a newly provisioned type appears without needing an entry here.
 # Curated where the reading order carries meaning (primary resources before their accessories).
@@ -95,18 +137,18 @@ type_order:
   AWS::S3: [Bucket, BucketPolicy]
   AWS::S3Tables: [TableBucket, Namespace]
   AWS::S3Vectors: [VectorBucket, Index]
-  AWS::SQS: [Queue, QueuePolicy]
-  AWS::SNS: [Topic, Subscription]
+  AWS::SQS: [Queue, QueuePolicy, QueueInlinePolicy]
+  AWS::SNS: [Topic, Subscription, TopicPolicy, TopicInlinePolicy]
   AWS::DynamoDB: [Table, GlobalTable]
   AWS::Lambda: [Function, LayerVersion, EventSourceMapping, Version, Alias, Permission]
-  AWS::IAM: [Role, User, AccessKey, Policy, ManagedPolicy, InstanceProfile]
+  AWS::IAM: [Role, User, Group, UserToGroupAddition, AccessKey, Policy, RolePolicy, UserPolicy, GroupPolicy, ManagedPolicy, InstanceProfile, OIDCProvider, SAMLProvider, ServerCertificate]
   AWS::Organizations: [Organization, OrganizationalUnit, Account, Policy, ResourcePolicy]
   AWS::KMS: [Key, Alias]
-  AWS::VerifiedPermissions: [PolicyStore, PolicyTemplate, Policy]
-  AWS::SecretsManager: [Secret, SecretTargetAttachment]
+  AWS::VerifiedPermissions: [PolicyStore, PolicyTemplate, Policy, IdentitySource]
+  AWS::SecretsManager: [Secret, ResourcePolicy, RotationSchedule, SecretTargetAttachment]
   AWS::ECS: [Cluster, TaskDefinition, Service]
   AWS::EFS: [FileSystem, MountTarget, AccessPoint]
-  AWS::EKS: [Cluster, Nodegroup]
+  AWS::EKS: [AccessEntry, Addon, Cluster, FargateProfile, IdentityProviderConfig, Nodegroup, PodIdentityAssociation]
   AWS::EMR: [Cluster, InstanceGroupConfig, InstanceFleetConfig, Step, SecurityConfiguration, Studio, StudioSessionMapping]
   AWS::RDS:
     [DBInstance, DBCluster, DBSubnetGroup, DBParameterGroup, DBClusterParameterGroup]
@@ -127,15 +169,15 @@ type_order:
   AWS::Route53: [HostedZone, RecordSet, RecordSetGroup, HealthCheck]
   AWS::ApiGateway: [RestApi, Resource, Authorizer, Method, Model, RequestValidator, Deployment, Stage, Account, DomainName, BasePathMapping, GatewayResponse]
   AWS::ApiGatewayV2: [Api, Authorizer, Route, Integration, Stage, Deployment, DomainName, ApiMapping]
-  AWS::AppSync: [GraphQLApi, GraphQLSchema, DataSource, FunctionConfiguration, Resolver, ApiKey]
+  AWS::AppSync: [GraphQLApi, GraphQLSchema, DataSource, FunctionConfiguration, Resolver, ApiKey, DomainName, DomainNameApiAssociation]
   AWS::AppConfig: [Application, Environment, ConfigurationProfile, DeploymentStrategy]
   AWS::CodePipeline: [Pipeline, CustomActionType, Webhook]
   AWS::Batch: [ComputeEnvironment, JobQueue, JobDefinition]
   AWS::Cognito: [UserPool, UserPoolClient]
   AWS::Events: [Rule, EventBus, EventBusPolicy]
   AWS::EventsV2: [EventBus, ResourcePolicy, Subscriber]
-  AWS::CloudFormation: [CustomResource]
-  AWS::BedrockAgentCore: [Runtime, RuntimeEndpoint, Memory]
+  AWS::CloudFormation: [CustomResource, WaitCondition, WaitConditionHandle]
+  AWS::BedrockAgentCore: [Runtime, RuntimeEndpoint, Memory, BrowserCustom, BrowserProfile, CodeInterpreterCustom, Gateway, GatewayTarget, GatewayRule, ApiKeyCredentialProvider, OAuth2CredentialProvider, Harness, ResourcePolicy]
 
 # Namespace -> the service name shown in the Service column.
 service_labels:
@@ -144,6 +186,7 @@ service_labels:
   AWS::AppConfig: AppConfig
   AWS::AppSync: AppSync
   AWS::ApplicationAutoScaling: Application Auto Scaling
+  AWS::Athena: Athena
   AWS::AutoScaling: Auto Scaling
   AWS::Batch: Batch
   AWS::Backup: Backup
@@ -151,6 +194,7 @@ service_labels:
   AWS::BedrockAgentCore: Bedrock AgentCore
   AWS::CDK: CDK
   AWS::CertificateManager: ACM
+  AWS::ACMPCA: AWS Private CA
   AWS::CloudFormation: CloudFormation
   AWS::CloudFront: CloudFront
   AWS::CloudTrail: CloudTrail
@@ -170,9 +214,11 @@ service_labels:
   AWS::EMR: EMR
   AWS::EMRContainers: EMR on EKS
   AWS::EMRServerless: EMR Serverless
+  AWS::ElasticLoadBalancing: Elastic Load Balancing Classic
   AWS::ElasticLoadBalancingV2: Elastic Load Balancing v2
   AWS::Events: EventBridge
   AWS::EventsV2: EventBridge V2
+  AWS::Glue: Glue
   AWS::GuardDuty: GuardDuty
   AWS::IAM: IAM
   AWS::IoT: IoT Core
@@ -183,8 +229,47 @@ service_labels:
   AWS::Logs: CloudWatch Logs
   AWS::ObservabilityAdmin: CloudWatch Observability Admin
   AWS::ElastiCache: ElastiCache
+  AWS::OpenSearchService: OpenSearch Service
   AWS::Organizations: Organizations
   AWS::Pipes: Pipes
+  AWS::DocDB: DocumentDB
+  AWS::Neptune: Neptune
+  AWS::Budgets: Budgets
+  AWS::Route53Resolver: Route 53 Resolver
+  AWS::CodeArtifact: CodeArtifact
+  AWS::AmazonMQ: Amazon MQ
+  AWS::MSK: Amazon MSK
+  AWS::DLM: Data Lifecycle Manager
+  AWS::XRay: X-Ray
+  AWS::AccessAnalyzer: IAM Access Analyzer
+  AWS::RAM: Resource Access Manager
+  AWS::CE: Cost Explorer
+  AWS::SecurityHub: Security Hub
+  AWS::IdentityStore: Identity Store
+  AWS::GlobalAccelerator: Global Accelerator
+  AWS::NetworkFirewall: Network Firewall
+  AWS::SageMaker: SageMaker
+  AWS::DMS: Database Migration Service
+  AWS::APS: Managed Service for Prometheus
+  AWS::ElasticBeanstalk: Elastic Beanstalk
+  AWS::MemoryDB: MemoryDB
+  AWS::LakeFormation: Lake Formation
+  AWS::FIS: Fault Injection Service
+  AWS::DataSync: DataSync
+  AWS::KinesisVideo: Kinesis Video Streams
+  AWS::Oam: CloudWatch Observability Access Manager
+  AWS::AppIntegrations: AppIntegrations
+  AWS::BCMDataExports: BCM Data Exports
+  AWS::CUR: Cost and Usage Report
+  AWS::Rekognition: Rekognition
+  AWS::RUM: CloudWatch RUM
+  AWS::CodeGuruReviewer: CodeGuru Reviewer
+  AWS::PaymentCryptography: Payment Cryptography
+  AWS::ResourceExplorer2: Resource Explorer
+  AWS::Lightsail: Lightsail
+  AWS::ServiceCatalog: Service Catalog
+  AWS::ResourceGroups: Resource Groups
+  AWS::RolesAnywhere: IAM Roles Anywhere
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -210,15 +295,93 @@ service_labels:
 
 # Parenthetical shown after a type name. Keyed by the full type.
 notes:
+  AWS::SSM::PatchBaseline: 'backed by SSM configuration, tags and patch-group bindings; OperatingSystem changes replace the baseline; DefaultBaseline only registers a default; does not execute patches on managed nodes'
+  AWS::SSM::ResourceDataSync: 'owns SSM inventory delivery configuration with legacy or nested S3 destinations; destination changes require replacement; checks SSM admission status; does not collect guest inventory'
   AWS::S3::BucketPolicy: document stored on the bucket; S3 does not evaluate it
-  AWS::SQS::QueuePolicy: accepted; policy not enforced
-  AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters back
+  AWS::SNS::Subscription: '`Region` is the Region of the topic, and the stack''s own when it is left out'
+  AWS::SQS::QueuePolicy: applies policies to queues; reconciles targets on update, restores policies on rollback, and detaches on delete
+  AWS::CodeArtifact::Domain: '`Ref` returns the ARN; a dropped policy is removed'
+  AWS::CodeArtifact::PackageGroup: '`Ref` returns the ARN; the pattern `/*` takes over the domain''s root group, which still needs `codeartifact:CreatePackageGroup`, the action AWS lists for the type''s create, and stays when the stack is deleted; a `DomainOwner` other than the stack''s account fails'
+  AWS::CodeArtifact::Repository: '`Ref` returns the ARN; an update takes away the upstreams, external connection and policy that the template drops and leaves a dropped `Description`; a `DomainOwner` other than the stack''s account fails'
+  AWS::ACMPCA::Certificate: 'issued as by `IssueCertificate`; it stays once the resource is deleted'
+  AWS::ACMPCA::CertificateAuthorityActivation: '`Ref` returns the ARN of the authority, which is disabled when the resource is deleted; an authority that stays disabled takes no other certificate'
+  AWS::APS::AnomalyDetector: '`Ref` returns the ARN; the stack waits until the first evaluation, which runs in containers, succeeds'
+  AWS::APS::ResourcePolicy: '`Ref` returns the ARN of the workspace; it fails when the workspace has a policy already'
+  AWS::APS::RuleGroupsNamespace: '`Ref` returns the ARN; `Workspace` takes the ARN of a workspace in the stack''s account and Region'
+  AWS::APS::Scraper: '`Ref` returns the ARN; starts a real collector, and the stack waits until it runs'
+  AWS::APS::Workspace: '`Ref` returns the ARN; an update removes the alias, the alert manager definition and the logging configurations that the template drops, and keeps a dropped `WorkspaceConfiguration`'
+  AWS::AmazonMQ::Broker: '`Ref` returns the ID; the stack waits until the broker is `RUNNING`; only RabbitMQ in one instance; an update leaves the administrator in `Users` and what the template drops'
+  AWS::AmazonMQ::Configuration: '`Ref` returns the ID; other `Data` is another revision, and `Description` is kept with it; an update leaves the data that the template drops'
+  AWS::MSK::BatchScramSecret: '`Ref` returns the cluster''s ARN; an update leaves the cluster exactly the secrets in `SecretArnList`, and a delete none'
+  AWS::MemoryDB::ACL: '`Ref` returns the name; a user that an update takes off loses its open connections'
+  AWS::MemoryDB::Cluster: '`Ref` returns the name; starts a real Valkey container unless MemoryDB is in mock mode; settings that the template drops stay'
+  AWS::MemoryDB::ParameterGroup: '`Ref` returns the name; a parameter that the template drops keeps its value'
+  AWS::MemoryDB::SubnetGroup: '`Ref` returns the name; `SupportedNetworkTypes` is not returned'
+  AWS::MemoryDB::User: '`Ref` returns the name; an update applies a changed access string to open connections, and a dropped `AccessString` or `AuthenticationMode` stays'
+  AWS::MSK::Cluster: 'the stack waits until the cluster is `ACTIVE`; a change of a setting restarts its broker, which keeps its topics; an update leaves what the template drops'
+  AWS::MSK::ClusterPolicy: '`Ref` returns the cluster''s ARN; fails for a cluster that has a policy'
+  AWS::MSK::Configuration: 'other `ServerProperties` or another `Description` is another revision'
+  AWS::MSK::ServerlessCluster: 'the stack waits until the cluster is `ACTIVE`'
+  AWS::AccessAnalyzer::Analyzer: '`Ref` returns the ARN; a Region has one analyzer of an `ACCOUNT` type, so a second one fails; an update leaves a configuration that the template drops'
+  AWS::DLM::LifecyclePolicy: '`Ref` returns the ID; an update leaves a setting that the template drops, and another `DefaultPolicy` changes nothing; no snapshots or AMIs are made'
+  AWS::XRay::SamplingRule: '`Ref` returns the ARN; `Version` is 1 when the template leaves it out; another `RuleName` replaces the rule; `SamplingRateBoost` is ignored'
+  AWS::CE::AnomalyMonitor: '`Ref` returns the ARN; an account has one monitor for its services; no anomalies are found'
+  AWS::CE::AnomalySubscription: '`Ref` returns the ARN; `Threshold` or `ThresholdExpression` is needed; no alerts are sent'
+  AWS::CE::CostCategory: '`Ref` returns the ARN; an update is in effect from the start of the month, and deleting it keeps the months before'
+  AWS::RAM::PrincipalAssociation: '`Ref` returns `<share ARN>|<principal>`; a principal that the share has already fails, and one outside the organization has to accept the invitation, or fails when the share allows no external principals'
+  AWS::RAM::ResourceAssociation: '`Ref` returns `<share ARN>|<resource ARN>`; a resource that the share has already fails'
+  AWS::RAM::ResourceShare: '`Ref` returns the ARN; `AllowExternalPrincipals` is true when the template leaves it out; an update takes away the principals and resources that the template no longer lists; a permission of an account fails the share, and managed permissions are not looked at'
+  AWS::ApiGateway::VpcLink: '`Ref` returns the ID; an update leaves a description that the template drops'
+  AWS::CodeBuild::ReportGroup: '`Ref` returns the ARN; `DeleteReports` is ignored, as builds make no reports'
+  AWS::CodeBuild::SourceCredential: '`Ref` returns the ARN; it fails when the account has a credential for the provider and the kind of sign-in; the token is not kept, as builds sign in to no provider, and `Username` is ignored'
+  AWS::SES::ContactList: '`Ref` returns the name; an account has one list in a Region, so a second one fails; an update removes a description or topics that the template drops'
+  AWS::SecurityHub::ActionTarget: '`Ref` returns the ARN'
+  AWS::SecurityHub::AutomationRule: '`Ref` returns the ARN; a status or `IsTerminal` that the template drops stays'
+  AWS::SecurityHub::Insight: '`Ref` returns the ARN'
+  AWS::SecurityHub::ConfigurationPolicy: '`Ref` returns the ARN; an update leaves a description that the template drops'
+  AWS::SecurityHub::DelegatedAdmin: '`Ref` returns `<account>/<Region>`; only the management account of an organization can make it'
+  AWS::SecurityHub::FindingAggregator: '`Ref` returns the ARN; it fails when the account has one'
+  AWS::SecurityHub::Hub: '`Ref` returns the ARN; it fails when Security Hub is on already; another `EnableDefaultStandards` changes nothing later'
+  AWS::SecurityHub::OrganizationConfiguration: '`Ref` returns `<account>/<Region>/securityhub-organization-configuration`; a deleted one leaves local configuration that enables nothing in new accounts'
+  AWS::SecurityHub::PolicyAssociation: '`Ref` returns `<TargetType>/<TargetId>`; it fails when the target has a policy of its own already'
+  AWS::SecurityHub::Standard: '`Ref` returns the ARN of the subscription; it fails when the standard is enabled already, as those of `EnableDefaultStandards` are; `DisabledStandardsControls` is ignored'
+  AWS::ApiGateway::DocumentationPart: '`Ref` returns the ID; it fails when the API has a part for the location already'
+  AWS::ApiGateway::DocumentationVersion: '`Ref` returns `<version>|<API ID>`; an update leaves a description that the template drops, and a delete fails while a stage has the version'
+  AWS::ApiGatewayV2::IntegrationResponse: '`Ref` returns the ID; an update leaves a setting that the template drops'
+  AWS::ApiGatewayV2::RouteResponse: '`Ref` returns the ID; an update leaves a setting that the template drops'
+  AWS::Cognito::ManagedLoginBranding: '`Ref` returns the ID; it fails when the app client has a branding already; an update leaves assets that the template drops; `ReturnMergedResources` is ignored'
+  AWS::CloudFront::CloudFrontOriginAccessIdentity: '`Ref` returns the ID'
+  AWS::CloudFront::ContinuousDeploymentPolicy: '`Ref` returns the ID; Floci sends no request to the staging distribution'
+  AWS::CloudFront::FieldLevelEncryptionConfig: '`Ref` returns the ARN; Floci encrypts no fields'
+  AWS::CloudFront::FieldLevelEncryptionProfile: '`Ref` returns the ARN'
+  AWS::CloudFront::KeyValueStore: '`Ref` returns the name; `ImportSource` is read once, on the create, and needs `s3:GetObject` and `s3:GetBucketLocation`; a change of it fails'
+  AWS::CloudFront::MonitoringSubscription: '`Ref` returns the distribution''s ID; it fails when the distribution has one already; Floci publishes no additional metrics'
+  AWS::CloudFront::RealtimeLogConfig: '`Ref` returns the ARN; Floci sends no real-time logs'
+  AWS::CloudFront::VpcOrigin: '`Ref` returns the ID; one that a distribution has cannot be updated or deleted'
+  AWS::IdentityStore::Group: '`Ref` returns `<group ID>|<identity store ID>`; an update leaves an attribute that the template drops'
+  AWS::IdentityStore::GroupMembership: '`Ref` returns `<membership ID>|<identity store ID>`'
+  AWS::IdentityStore::User: '`Ref` returns the ARN; an update leaves an attribute that the template drops'
+  AWS::FIS::ExperimentTemplate: '`Ref` returns the ID; another `AccountTargeting` replaces it; a dropped `LogConfiguration` or `ExperimentReportConfiguration` stays'
+  AWS::FIS::TargetAccountConfiguration: '`Ref` returns `<ExperimentTemplateId>|<AccountId>`; its template needs `AccountTargeting: multi-account`'
+  AWS::GlobalAccelerator::Accelerator: '`Ref` returns the ARN; it is disabled and then deleted; Floci routes no traffic through it and writes no flow logs'
+  AWS::GlobalAccelerator::EndpointGroup: '`Ref` returns the ARN; a setting that the template drops takes its documented default; an endpoint''s `AttachmentArn` is ignored, as Floci has no cross-account attachments'
+  AWS::GlobalAccelerator::Listener: '`Ref` returns the ARN'
+  AWS::CloudWatch::AnomalyDetector: '`Ref` returns the id; the metric or the metric math replaces it, the rest changes in place; no model is trained, so it stays `PENDING_TRAINING`'
+  AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region
+  AWS::KinesisVideo::Stream: '`Ref` returns the name; an update keeps a setting that the template drops and leaves the key: the API that updates a stream takes no `KmsKeyId`'
+  AWS::Oam::Link: '`Ref` returns the ARN; made only when the sink''s policy lets the account link to it'
+  AWS::Oam::Sink: '`Ref` returns the ARN; a Region has one sink, so a sink of another name fails while the first is there; an update keeps a `Policy` that the template drops, as no request takes it away'
+  AWS::LakeFormation::DataLakeSettings: '`Ref` returns `<CatalogId>|<UniqueId>`; without `MutationType` it is `APPEND`; an update or a delete takes off the principals that the stack had added, and leaves the default permissions'
+  AWS::LakeFormation::Permissions: '`Ref` returns the generated `Id`; an update or a delete revokes what the stack granted'
+  AWS::LakeFormation::PrincipalPermissions: '`Ref` returns `<PrincipalIdentifier>|<ResourceIdentifier>`; a delete revokes all that the principal may do with the resource, as on AWS; a changed permission keeps the grant in place'
+  AWS::LakeFormation::Resource: '`Ref` returns the ARN of the location; it fails when the location is registered already'
+  AWS::LakeFormation::Tag: '`Ref` returns the tag key; it fails when the LF-Tag exists already'
+  AWS::LakeFormation::TagAssociation: '`Ref` returns `<ResourceIdentifier>|<TagsIdentifier>`; the LF-Tag does not have to exist'
   AWS::Lambda::Function: Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket
-  AWS::Lambda::EventSourceMapping: 'SQS, Kinesis, DynamoDB Streams; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored'
+  AWS::Lambda::EventSourceMapping: 'SQS, Kinesis, DynamoDB Streams; mappings to Kafka, Amazon MQ and Amazon DocumentDB are kept but not polled'
   AWS::Lambda::Alias: also what SAM's `AutoPublishAlias` expands into
-  AWS::Signer::SigningProfile: identifiers only; Floci has no Signer API
   AWS::Lambda::EventInvokeConfig: also what a SAM function's `EventInvokeConfig` expands into
   AWS::Lambda::ResourcePolicy: 'full function, version and alias ARNs only, as Lambda takes them; overwrites the target''s existing policy, and a rollback puts it back (see [Lambda resource policies](#lambda-resource-policies))'
   AWS::Lambda::WebFunction: control plane only; the endpoint domain does not serve requests yet
@@ -227,37 +390,246 @@ notes:
   AWS::EFS::MountTarget: '`SecurityGroups` update in place, every other property replaces'
   AWS::EFS::AccessPoint: '`AccessPointTags` update in place, every other property replaces'
   AWS::ElasticLoadBalancingV2::ListenerCertificate: '`Certificates` update in place, a `ListenerArn` change replaces it'
-  AWS::EC2::VPC: '`Tags` update in place, keeping tags added outside the stack; deleted on stack teardown; a VPC with dependents outside the stack, including anything still holding a network interface in its subnets (an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone interface, an interface endpoint), fails the delete with `DependencyViolation`, as on AWS'
-  AWS::EC2::SecurityGroup: 'inline `SecurityGroupIngress`/`SecurityGroupEgress` supported; the first inline egress rules replace the default egress, IPv4 and IPv6, which does not come back when they are removed or rolled back; an empty `SecurityGroupEgress` keeps it; `Tags` update in place, keeping tags added outside the stack; a failed stack update puts the rules and tags of a group it changed in place back'
+  AWS::ElasticLoadBalancingV2::TrustStore: '`Ref` returns the ARN; the bundle is read from S3 when the stack makes the trust store and when one of the three bundle properties changes, not when the object alone does'
+  AWS::ElasticLoadBalancingV2::TrustStoreRevocation: '`Ref` returns the ARN of the trust store; `RevocationId` is the ID of the first of its lists; any change replaces it, and the new lists are in force before the old ones go'
+  AWS::DMS::Certificate: '`Ref` returns the ARN; any change replaces it'
+  AWS::DMS::Endpoint: '`Ref` returns the ARN; an update merges a settings structure into the endpoint''s own and keeps a setting that the template drops, but for `SslMode`, which becomes `none` again'
+  AWS::DMS::ReplicationConfig: '`Ref` returns the ARN; the stack makes the config without starting its replication; an update merges `ComputeConfig` into the config''s own; DMS refuses to change or delete one that runs, and so does the stack'
+  AWS::DMS::ReplicationInstance: '`Ref` returns the ARN; Floci runs no instance, so both IP address attributes are empty, and an update leaves its `AvailabilityZone`, which `ModifyReplicationInstance` does not take'
+  AWS::DMS::ReplicationSubnetGroup: '`Ref` returns the identifier, which DMS keeps in lower case'
+  AWS::DMS::ReplicationTask: '`Ref` returns the ARN; the stack makes the task without starting it; DMS refuses to change or delete one that runs, and so does the stack'
+  AWS::EC2::VPCCidrBlock: 'the block may come out of an IPAM pool (`Ipv4IpamPoolId`, `Ipv6IpamPoolId`); `Ipv6Pool` and `Ipv6CidrBlockNetworkBorderGroup` are refused, and so is an `Ipv6CidrBlock` without `Ipv6IpamPoolId`'
+  AWS::EC2::VPC: '`Tags` update in place, keeping tags added outside the stack; its block may come out of an IPAM pool, and another pool or `Ipv4NetmaskLength` replaces the VPC; deleted on stack teardown; a VPC with dependents outside the stack, including anything still holding a network interface in its subnets (an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone interface, an interface endpoint), fails the delete with `DependencyViolation`, as on AWS'
+  AWS::EC2::SecurityGroup: 'inline `SecurityGroupIngress`/`SecurityGroupEgress` supported; the first inline egress rules replace the default egress, IPv4 and IPv6, which does not come back when they are removed or rolled back; an empty `SecurityGroupEgress` keeps it; `MaxRules` sets the group''s rule limit at creation and an update sets it in place, a failed update putting the prior limit back; `Tags` update in place, keeping tags added outside the stack; a failed stack update puts the rules and tags of a group it changed in place back'
   AWS::EC2::SecurityGroupEgress: 'creating a rule revokes the default egress of a group in the same stack, IPv4 and IPv6, except a default that the stack declares; a rule equal to a default takes it over, as CDK writes with `disableInlineRules`; a group outside the stack keeps its defaults'
+  AWS::EC2::IPAM: '`Ref` returns the IPAM''s ID; one that still has pools is not deleted; `DefaultResourceDiscoveryOrganizationalUnitExclusions` is ignored'
+  AWS::EC2::IPAMAllocation: '`Ref` returns `<pool ID>|<allocation ID>|<CIDR>`'
+  AWS::EC2::IPAMPool: '`Ref` returns the pool''s ID; a change of `ProvisionedCidrs` leaves the CIDRs of `AWS::EC2::IPAMPoolCidr`; a pool with allocations or pools of its own is not deleted; `SourceResource` names a VPC of the same account, whose address space the pool plans'
+  AWS::EC2::IPAMPoolCidr: '`Ref` returns `<pool ID>|<CIDR ID>`; it stays while the pool has allocations'
+  AWS::EC2::GatewayRouteTableAssociation: '`Ref` and `AssociationId` return the association''s ID, which is another one once `RouteTableId` has changed; the gateway has to be attached to the route table''s VPC first, so give the resource a `DependsOn` on the `AWS::EC2::VPCGatewayAttachment`; Floci keeps the association but doesn''t route the gateway''s incoming traffic by it'
+  AWS::EC2::SubnetCidrReservation: '`Tags` update in place, every other change replaces it, and the new reservation may have the range of the old one; `Ref` returns the reservation''s ID, which the reference leaves open'
   AWS::EC2::Instance: '`Tags` update in place, keeping tags added outside the stack'
   AWS::EC2::FlowLog: '`Tags` are applied and updated in place, keeping tags added outside the stack; any other change fails, since it needs a replacement'
   AWS::EC2::KeyPair: 'a created key''s private key is stored in the `SecureString` parameter `/ec2/keypair/<KeyPairId>`, as on AWS, and deleted with the key'
+  AWS::EC2::EIPAssociation: '`AllocationId`, or the public address in `EIP`, with an instance or a network interface; every change replaces it, which moves the address at once, and a failed update puts the address back under a new association id'
+  AWS::EC2::Volume: 'an empty volume or one from a snapshot; `Size`, `VolumeType`, `Iops`, `Throughput` and `Tags` update in place, a failed update putting back all but a larger `Size`, as on AWS; a change to `AvailabilityZone`, `AvailabilityZoneId`, `Encrypted`, `KmsKeyId` or `SnapshotId` fails; `SourceVolumeId` fails, as Floci copies no volumes; a key that cannot be used fails the resource; `DeletionPolicy: Snapshot` deletes the volume without a snapshot'
+  AWS::EC2::VolumeAttachment: '`Ref` returns `VolumeId|InstanceId`; `Device` is required, as by `AttachVolume`; every change replaces it, and one that keeps the volume fails while the volume is attached'
   AWS::EC2::NatGateway: 'zonal; `AvailabilityMode` regional fails; a change to the `Secondary*` address properties updates the gateway in place'
+  AWS::EC2::NetworkInterface: '`Description`, `GroupSet`, `SourceDestCheck`, the secondary private addresses, the IPv6 addresses, the prefixes, `EnablePrimaryIpv6` and `Tags` update in place, a dropped `SourceDestCheck` becoming `true` and any other dropped one but `Tags` staying as it is, and a failed update puts them back; another primary address in `PrivateIpAddresses` fails; `ConnectionTrackingSpecification` and `InterfaceType` are accepted and ignored'
+  AWS::EC2::NetworkInterfaceAttachment: '`Ref` and `AttachmentId` return the attachment''s ID; `DeleteOnTermination`, `true` without it, updates in place; every other change replaces it, and one that keeps the interface fails while the interface is attached; `EnaQueueCount` and `EnaSrdSpecification` are accepted and ignored'
   AWS::EC2::PrefixList: 'updated in place; an update that changes `AddressFamily`, or `MaxEntries` together with `Entries`, fails'
-  AWS::EC2::Route: "`InstanceId`, `NetworkInterfaceId` and `TransitGatewayId` are targets, checked as `CreateRoute` checks them: a transit gateway needs an available attachment in the route table's VPC, and is made through the EC2 API, since a stack can't create transit gateways yet"
+  AWS::Logs::Transformer: '`Ref` returns the `LogGroupIdentifier`; one `ParseJSON` processor is supported, as by `PutTransformer`, and any other configuration fails'
+  AWS::SSM::ServiceSetting: '`Ref` returns the ARN; takes over the value the setting has, and a delete resets it to the default'
+  AWS::Logs::LogAnomalyDetector: '`Ref` returns the ARN; every change is in place, but `KmsKeyId` cannot change; no model is trained, so it stays `TRAINING`'
+  AWS::Logs::AccountPolicy: 'another `PolicyName` or `PolicyType` replaces it, the earlier policy going first, as an account can have a single one of most types; a `RETENTION_POLICY` fails'
+  AWS::Logs::Delivery: 'another source or destination replaces it; an update that drops a delivery setting leaves it, as `UpdateDeliveryConfiguration` does'
+  AWS::Logs::DeliveryDestination: '`Tags` update in place, every other change replaces it; `DeliveryDestinationPolicy` is accepted and ignored'
+  AWS::Logs::DeliverySource: '`Name` replaces it, everything else updates in place'
+  AWS::Logs::Destination: 'a changed `DestinationPolicy` needs `logs:PutDestinationPolicy`; an update that drops it leaves the policy in place, as Logs has no request to remove one: give a policy that lets nobody in to close the destination'
+  AWS::EC2::TransitGatewayPeeringAttachment: '`Tags` update in place, every other change replaces it; it is complete once it waits for the peer to accept it with `AcceptTransitGatewayPeeringAttachment`; `Options` are accepted and ignored'
+  AWS::Athena::DataCatalog: 'an update replaces the definition, so what the template drops is cleared; Athena sets `ConnectionType`, `Error` and `Status` itself'
+  AWS::Athena::NamedQuery: '`Ref` returns the ID of the query; each change replaces it'
+  AWS::Athena::PreparedStatement: '`Ref` returns the name; a dropped `Description` stays, as `UpdatePreparedStatement` leaves it'
+  AWS::Athena::WorkGroup: 'an update sets what the template drops back to its default, but for `ManagedQueryResultsConfiguration`, which stays; the encryption, owner and ACL of the query results and the settings of Spark sessions are accepted and ignored'
+  AWS::AutoScaling::WarmPool: '`Ref` returns the group''s name; an update puts the whole pool, so a dropped setting goes back to its default; configuration only, as no instances are warmed'
+  AWS::DataSync::Agent: '`Ref` returns the ARN; needs an `ActivationKey`, of which Floci takes any; `AgentName` and `Tags` update in place'
+  AWS::DataSync::LocationAzureBlob: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationEFS: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationFSxLustre: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationFSxONTAP: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationFSxOpenZFS: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationFSxWindows: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationHDFS: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationNFS: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationObjectStorage: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationS3: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationSMB: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::Task: '`Ref` returns the ARN; the stack makes the task and starts no execution; an update keeps a setting that the template drops'
+  AWS::DocDB::DBCluster: 'starts a real container; an update leaves a setting that the template drops, and leaves the master password'
+  AWS::DocDB::DBClusterParameterGroup: '`Parameters` and `Tags` update in place, and a parameter that the template drops is reset'
+  AWS::DocDB::DBInstance: 'an update leaves a setting that the template drops'
+  AWS::DocDB::DBSubnetGroup: '`Ref` returns the name in lower case; `DBSubnetGroupDescription`, `SubnetIds` and `Tags` update in place'
+  AWS::NetworkFirewall::Firewall: '`Ref` returns the ARN; Floci inspects no traffic with it; the proxy mode properties are ignored'
+  AWS::NetworkFirewall::FirewallPolicy: '`Ref` returns the ARN; a description that the template drops stays'
+  AWS::NetworkFirewall::LoggingConfiguration: '`Ref` returns the ARN of the firewall; Floci writes no firewall logs'
+  AWS::NetworkFirewall::RuleGroup: '`Ref` returns the ARN; a description or summary configuration that the template drops stays'
+  AWS::SageMaker::Domain: '`Ref` returns the domain''s ID; a setting that the template drops stays; a domain with user profiles is not deleted; Floci starts no apps in it'
+  AWS::SageMaker::UserProfile: '`Ref` returns `<profile name>|<domain ID>`; a setting that the template drops stays'
+  AWS::SageMaker::Endpoint: '`Ref` returns the ARN; starts a real container, and the stack waits until the endpoint is `InService`; another `EndpointConfigName` starts the container again'
+  AWS::SageMaker::EndpointConfig: '`Ref` returns the ARN; only its tags change in place; Floci keeps the settings, and only the first variant''s `ModelName` counts for the endpoint'
+  AWS::SageMaker::Model: '`Ref` returns the ARN; only its tags change in place'
+  AWS::SageMaker::CodeRepository: '`Ref` returns the ARN; a secret that the template drops stays'
+  AWS::SageMaker::ModelPackageGroup: '`Ref` returns the ARN; a policy that the template drops is deleted'
+  AWS::SageMaker::NotebookInstance: '`Ref` returns the ARN; an update stops an instance that runs and starts it again; a setting that the template drops stays; no Jupyter server runs in it'
+  AWS::SageMaker::NotebookInstanceLifecycleConfig: '`Ref` returns the ARN; a script that the template drops stays'
+  AWS::Neptune::DBCluster: 'starts a real container; an update leaves a setting that the template drops, but for `EnableCloudwatchLogsExports` and `AssociatedRoles`, which follow the template; `DBPort` counts for a create alone'
+  AWS::Neptune::DBClusterParameterGroup: '`Parameters` and `Tags` update in place, and a parameter that the template drops is reset'
+  AWS::Neptune::DBInstance: 'needs a `DBClusterIdentifier`; an update leaves a setting that the template drops'
+  AWS::Neptune::DBParameterGroup: '`Parameters` and `Tags` update in place, and a parameter that the template drops is reset'
+  AWS::Neptune::DBSubnetGroup: '`Ref` returns the name in lower case; `DBSubnetGroupDescription`, `SubnetIds` and `Tags` update in place'
+  AWS::Config::AggregationAuthorization: '`Ref` returns the ARN; `Tags` update in place'
+  AWS::Config::ConfigurationAggregator: 'an update replaces the sources'
+  AWS::Config::ConfigurationRecorder: 'named `default` unless it has a `Name`; it fails when the Region has a recorder already, and starts as soon as there is a delivery channel, unless `StartedOnCreate` is `false`; an update leaves a setting that the template drops'
+  AWS::Config::ConformancePack: 'kept as the API keeps it, without making its rules; an update replaces the template, the parameters and the delivery bucket'
+  AWS::Config::DeliveryChannel: 'made after the template''s recorder and deleted after it; it fails when the Region has a channel already; an update leaves a setting that the template drops'
+  AWS::Budgets::Budget: '`Ref` returns the name; an update replaces the budget''s definition, so what the template drops is cleared; other `NotificationsWithSubscribers` replace the budget'
+  AWS::Budgets::BudgetsAction: '`Ref` returns `ActionId|BudgetName`; without an `ApprovalModel` a new action needs approval (`MANUAL`), and an update leaves the one it has'
+  AWS::Backup::BackupPlan: 'an update replaces the rules and settings and gives the plan a new `VersionId`'
+  AWS::Backup::BackupSelection: '`Ref` returns the selection''s ID; any change replaces it'
+  AWS::Backup::Framework: '`Ref` returns the ARN; `FrameworkStatus` is `ACTIVE` and `DeploymentStatus` `COMPLETED` at once; an update leaves a description that the template drops'
+  AWS::Backup::ReportPlan: '`Ref` returns the ARN; an update cannot change the report template, and leaves a description that the template drops'
+  AWS::GuardDuty::Detector: 'one in a Region; `DataSources` turn on the features that replaced them, and a template with both fails; an update leaves the features and the frequency that the template drops'
+  AWS::GuardDuty::Member: '`Ref` returns the account ID; no invitation is sent, so with the status `Invited` a member stays invited'
+  AWS::GuardDuty::PublishingDestination: '`Ref` returns the destination''s ID; no findings are published'
+  AWS::Route53Resolver::FirewallConfig: '`Ref` returns the ARN; the delete puts `FirewallFailOpen` back to `DISABLED`'
+  AWS::Route53Resolver::FirewallDomainList: '`Ref` returns the ID; `DomainFileUrl` takes an `s3://` URI, is read again by every update and needs `s3:GetObject`; an empty or dropped `Domains` leaves the domains'
+  AWS::Route53Resolver::FirewallRuleGroup: '`Ref` returns the ID; an update gives the group exactly the template''s rules; no `PartnerThreatProtection` or `AutoAllowlist` rules'
+  AWS::Route53Resolver::FirewallRuleGroupAssociation: '`Ref` returns the ID; one with `MutationProtection` has to have it turned off before the stack can change or delete it'
+  AWS::Route53Resolver::ResolverConfig: '`Ref` returns the ID; it fails for a VPC whose reverse DNS rules are off already, and the delete turns them on again'
+  AWS::Route53Resolver::ResolverQueryLoggingConfig: '`Ref` returns the ID; any change replaces it; no query is logged'
+  AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation: '`Ref` returns the ID; any change replaces it'
+  AWS::Route53Resolver::ResolverDNSSECConfig: 'turns DNSSEC validation on for the VPC and off again when it is deleted; it fails for a VPC that has it on already'
+  AWS::Route53Resolver::ResolverEndpoint: '`Ref` returns the ID; other `IpAddresses` get new network interfaces and those of the rest stay; an update leaves a setting that the template drops'
+  AWS::Route53Resolver::ResolverRule: '`Ref` returns the ID; another `DomainName` replaces the rule'
+  AWS::Route53Resolver::ResolverRuleAssociation: '`Ref` returns the ID; any change replaces it'
+  AWS::RDS::DBClusterEndpoint: '`Ref` returns the endpoint''s ARN; `CustomEndpointType`, `StaticMembers`, `ExcludedMembers` and `Tags` update in place, and an update without either member list leaves the endpoint''s members as they are, as `ModifyDBClusterEndpoint` does'
+  AWS::CloudWatch::MetricStream: 'named by `Name`, else by a generated name; another `Name` replaces it, everything else updates in place and a dropped property goes back to its default; no metrics are sent'
+  AWS::Cognito::IdentityPoolPrincipalTag: '`Ref` returns `IdentityPoolId|IdentityProviderName`; deploying, changing and deleting it needs `cognito-identity:SetPrincipalTagAttributeMap`; a pool with one gives no credentials, as Floci does not support them with principal tags'
+  AWS::KMS::ReplicaKey: 'replicates the key at `PrimaryKeyArn` into the stack''s Region; deploying it needs `kms:ReplicateKey` on the primary key and `kms:CreateKey`, and another `KeyPolicy` needs `kms:PutKeyPolicy`; every property but `PrimaryKeyArn` updates in place, a dropped `Description` becoming empty and a dropped `Enabled` true; a replica that leaves its stack is scheduled for deletion after `PendingWindowInDays`, 30 days without one'
+  AWS::Backup::RestoreTestingPlan: '`Ref` returns the name; stored, never run; an update leaves a property that the template drops'
+  AWS::Backup::RestoreTestingSelection: '`Ref` returns the names of the plan and the selection as `plan|selection`; stored, never run; an update leaves a property that the template drops'
+  AWS::Backup::LogicallyAirGappedBackupVault: '`Ref` returns the ARN; an update deletes a dropped `AccessPolicy` or `Notifications`; `MpaApprovalTeamArn` is ignored'
+  AWS::Cognito::UserPoolRiskConfigurationAttachment: 'needs a user pool with threat protection; it fails when what it names has a risk configuration already; an update sets what the template then has, and drops the rest; of the settings only `BlockedIPRangeList` acts'
+  AWS::Cognito::UserPoolUICustomizationAttachment: 'needs a user pool with a domain; it fails when what it names has a branding already; the CSS is stored and returned, and Floci''s sign-in page is not styled with it'
+  AWS::Cognito::LogDeliveryConfiguration: '`Ref` and `Id` return the user pool''s ID; it replaces the configuration the pool has, and deleting it leaves the pool none'
+  AWS::ECR::PullTimeUpdateExclusion: '`Ref` returns the principal''s ARN; one that is excluded already fails'
+  AWS::ECS::PrimaryTaskSet: '`Ref` returns `<cluster name>|<service name>`; deleting it leaves the service its primary task set'
+  AWS::ECS::TaskSet: 'for a service with the `EXTERNAL` deployment controller; `Ref` returns `<cluster name>|<service name>|<Id>`; a dropped `Scale` stays; deleting it does not wait for a scale of zero'
+  AWS::VerifiedPermissions::PolicyStoreAlias: '`Ref` returns the name; deleting it frees the name at once'
+  AWS::AppIntegrations::EventIntegration: 'the description and tags update in place; a dropped description stays'
+  AWS::BCMDataExports::Export: '`Ref` returns the ARN; an update sends the whole definition'
+  AWS::CUR::ReportDefinition: 'an update sends the whole definition'
+  AWS::EMRContainers::JobTemplate: '`Ref` returns the ARN; every change makes another template'
+  AWS::RUM::AppMonitor: 'a dropped setting stays; `ResourcePolicy` and the `MetricDestinations` of `AppMonitorConfiguration` are ignored'
+  AWS::Rekognition::Collection: 'only its tags update in place'
+  AWS::Batch::ConsumableResource: '`Ref` returns the ARN; an update of the tags alone leaves the quantity that jobs have used up'
+  AWS::Batch::SchedulingPolicy: '`Ref` returns the ARN; a dropped policy stays'
+  AWS::CodeGuruReviewer::RepositoryAssociation: '`Ref` returns the ARN; every change makes another association'
+  AWS::EC2::Host: '`Ref` returns the ID; a dropped setting stays; one that carries instances isn''t released'
+  AWS::PaymentCryptography::Alias: 'without a `KeyArn` an update detaches it from its key'
+  AWS::PaymentCryptography::Key: '`Ref` returns the ARN; `Enabled`, `Policy`, `ReplicationRegions` and `Tags` update in place, and a change of what is fixed at creation fails; a deleted key is `DELETE_PENDING` for seven days'
+  AWS::RedshiftServerless::Snapshot: 'only `RetentionPeriod` updates in place; a dropped one stays'
+  AWS::ResourceExplorer2::DefaultViewAssociation: '`Ref` returns the account; takes over the default view the Region has'
+  AWS::ResourceExplorer2::Index: 'takes the place of the index Floci has in the default Region by itself; any other index there fails the create'
+  AWS::ResourceExplorer2::View: '`Ref` returns the ARN; dropped `Filters` or `IncludedProperties` are cleared'
+  AWS::Route53::CidrCollection: '`Ref` returns the ID; `Locations` are all the locations the collection has'
+  AWS::Route53::DNSSEC: '`Ref` returns the hosted zone''s ID; the zone needs an active key-signing key, so the resource has to depend on it; it fails for a zone that is signed already; no DNS answer is signed'
+  AWS::Route53::KeySigningKey: '`Ref` returns the hosted zone''s ID and the key''s name, joined by `|`; the KMS key has to be in `us-east-1`; the delete deactivates the key first, which fails while the zone''s signing needs it'
+  AWS::Route53::DelegationSet: '`Ref` returns the ARN; one a hosted zone uses isn''t deleted'
+  AWS::Route53::QueryLoggingConfig: '`Ref` returns the ARN; a change deletes the zone''s configuration before it makes the new one'
+  AWS::Lightsail::Disk: '`Ref` returns the name; only tags update in place; `AddOns` is ignored'
+  AWS::Lightsail::Instance: '`Ref` returns the name; ports, disks and tags update in place; `AddOns` and a changed `KeyPairName` or `UserData` are ignored'
+  AWS::Lightsail::KeyPair: '`Ref` returns the name; the stack does not give out the private key'
+  AWS::Lightsail::StaticIp: '`Ref` returns the name; without `AttachedTo` an update detaches it'
+  AWS::ServiceCatalog::CloudFormationProduct: '`Ref` returns the product''s ID; a version keeps its ID while its template URL and name stay, unless `ReplaceProvisioningArtifacts` is on; the templates are not read'
+  AWS::ServiceCatalog::LaunchNotificationConstraint: '`Ref` returns the ID; its topics get no events'
+  AWS::ServiceCatalog::LaunchRoleConstraint: '`Ref` returns the ID; takes `RoleArn` or `LocalRoleName`, and needs `iam:PassRole` for it'
+  AWS::ServiceCatalog::LaunchTemplateConstraint: '`Ref` returns the ID; the rules are kept, not applied'
+  AWS::ServiceCatalog::Portfolio: '`Ref` returns the ID; everything updates in place, and a dropped `Description` stays'
+  AWS::ServiceCatalog::PortfolioPrincipalAssociation: '`Ref` returns `<PortfolioId>|<PrincipalARN>`'
+  AWS::ServiceCatalog::PortfolioProductAssociation: '`Ref` returns `<PortfolioId>|<ProductId>`'
+  AWS::ServiceCatalog::PortfolioShare: '`Ref` returns `<PortfolioId>|<AccountId>`; the other account does not see the portfolio'
+  AWS::ServiceCatalog::ResourceUpdateConstraint: '`Ref` returns the ID; kept, not applied'
+  AWS::ServiceCatalog::ServiceAction: '`Ref` returns the ID; everything updates in place'
+  AWS::ServiceCatalog::ServiceActionAssociation: '`Ref` returns `<ProductId>|<ProvisioningArtifactId>|<ServiceActionId>`'
+  AWS::ServiceCatalog::StackSetConstraint: '`Ref` returns the ID; kept, not applied; `StackInstanceControl` is ignored'
+  AWS::ServiceCatalog::TagOption: '`Ref` returns the ID; only `Active` updates in place'
+  AWS::ServiceCatalog::TagOptionAssociation: '`Ref` returns `<TagOptionId>|<ResourceId>`'
+  AWS::ResourceGroups::Group: '`Ref` returns the name; without `ResourceQuery` and `Configuration` the group is the stack''s own resources; `Configuration` can be a capacity reservation pool only'
+  AWS::EC2::VPNConnection: 'virtual private gateways only, and no tunnel is built; the gateways, tunnel options and tags update in place, and what a template drops of them stays'
+  AWS::EC2::VPNConnectionRoute: '`Ref` returns `<DestinationCidrBlock>|<VpnConnectionId>`'
+  AWS::EC2::VPNGateway: '`Tags` update in place, every other change replaces it'
+  AWS::EC2::VPNGatewayRoutePropagation: '`Ref` returns the gateway''s ID; no route is propagated, because no tunnel of a VPN connection comes up'
+  AWS::Config::RemediationConfiguration: 'kept as the API keeps it, without running the document; `Ref` returns the rule''s name, and an update replaces every setting'
+  AWS::Config::StoredQuery: '`Ref` returns the name; a dropped `QueryDescription` stays, as `PutStoredQuery` leaves it'
+  AWS::ECR::PullThroughCacheRule: 'every change replaces it, and one that keeps `EcrRepositoryPrefix` fails; `UpstreamRoleArn` is accepted and ignored'
+  AWS::ECR::RegistryScanningConfiguration: 'the one scanning configuration of the registry in the stack''s Region, whatever it held before; deleting it leaves basic scanning without rules'
+  AWS::ECR::ReplicationConfiguration: 'the one replication configuration of the registry in the stack''s Region, whatever it held before; deleting it removes every rule'
+  AWS::ECR::RepositoryCreationTemplate: 'another `Prefix` replaces it, everything else updates in place and a dropped property goes back to its default'
+  AWS::EC2::CapacityReservation: 'a delete cancels it; `UnusedReservationBillingOwnerId` is ignored'
+  AWS::EC2::Snapshot: '`Ref` returns the ARN; the stack waits until the volume''s data is copied; `Tags` update in place'
+  AWS::EC2::SnapshotBlockPublicAccess: 'one setting per Region; a create writes over the one that is there, a delete turns it off'
+  AWS::EC2::ClientVpnAuthorizationRule: '`Ref` returns `<endpoint ID>|<CIDR>`, with `|<group ID>` for a rule of one group'
+  AWS::EC2::ClientVpnEndpoint: '`Ref` returns the endpoint''s ID; `AuthorizationPolicy`, `DevicePostureOptions`, `TransitGatewayConfiguration` and the IP address types are ignored'
+  AWS::EC2::ClientVpnRoute: '`Ref` returns `<endpoint ID>|<subnet ID>|<CIDR>`'
+  AWS::EC2::ClientVpnTargetNetworkAssociation: '`Ref` returns the association''s ID; `AvailabilityZone` and `AvailabilityZoneId`, which are for an endpoint of a transit gateway, are ignored'
+  AWS::EC2::CustomerGateway: '`Tags` update in place, every other change replaces it; one with the same address, ASN, certificate and device name as an existing gateway is that gateway, as `CreateCustomerGateway` answers'
+  AWS::EC2::EC2Fleet: '`Ref` returns the fleet''s ID; the capacity and its termination policy change in place on a `maintain` fleet, and a delete ends the fleet''s instances and waits for them; `ReservedCapacityOptions` is ignored'
+  AWS::EC2::InstanceConnectEndpoint: '`Tags` update in place, every other change replaces it; `StateMessage` has no value'
+  AWS::EC2::PlacementGroup: 'named by `GroupName`, else by a generated name; every change replaces it, `Tags` included, and one that keeps a `GroupName` fails; without `Strategy` it is a `cluster` group, and a `spread` group without `SpreadLevel` spreads over racks; `ParentGroupId` is accepted and ignored'
+  AWS::EC2::TransitGateway: 'every property but `AmazonSideAsn` and `MulticastSupport`, which replace the gateway, updates in place, and a failed update puts it back; a dropped `AutoAcceptSharedAttachments`, `DnsSupport`, `SecurityGroupReferencingSupport` or `VpnEcmpSupport` goes back to its default, any other dropped one but `Tags` stays as it is; `EncryptionSupport` is accepted and ignored, so `EncryptionSupportState` is always `disabled`'
+  AWS::EC2::TransitGatewayAttachment: '`SubnetIds`, `Options` and `Tags` update in place, dropped options staying as they are, and a failed update puts them back; a VPC of a gateway shared by another account waits for its owner as `pendingAcceptance`, and the stack does not wait'
+  AWS::EC2::TransitGatewayVpcAttachment: '`AddSubnetIds`, `RemoveSubnetIds`, `Options` and `Tags` update in place, as for `TransitGatewayAttachment`; another `SubnetIds` replaces the attachment, which fails while the VPC is attached to the same gateway'
+  AWS::EC2::TransitGatewayRouteTable: '`Tags` update in place'
+  AWS::EC2::TransitGatewayRoute: '`Ref` returns `TransitGatewayRouteTableId|DestinationCidrBlock`; another `TransitGatewayAttachmentId` or `Blackhole` points the route elsewhere without a gap, and a failed update points it back'
+  AWS::EC2::TransitGatewayRouteTableAssociation: '`Ref` returns `TransitGatewayRouteTableId|TransitGatewayAttachmentId`; another table for the same attachment ends the earlier association first, and a failed update restores it; an attachment that the gateway associated with its default route table is already associated, so set `DefaultRouteTableAssociation` to `disable`'
+  AWS::EC2::TransitGatewayRouteTablePropagation: '`Ref` returns `TransitGatewayRouteTableId|TransitGatewayAttachmentId`; every change replaces it'
+  AWS::EC2::VPCPeeringConnection: 'the connection is accepted in the same step, for a VPC of another account as `PeerRoleArn` ([permissions](#permissions-for-a-stacks-resources)); `VpcPeeringConnectionOptions`, `PeerVpcPeeringConnectionOptions` and `Tags` update in place, dropped options staying as they are, and a failed update puts them back; every other change but one of `PeerRoleArn` or `AssumeRoleRegion` replaces it; multipath resilience is ignored, so `MultipathResilienceStatus` is always `disabled`'
+  AWS::EC2::SubnetCidrBlock: '`Ref` returns the association''s ID; a changed property associates the new block before the old one is taken away, so another `Ipv6CidrBlock` or `Ipv6IpamPoolId` fails for a subnet that keeps its one; the delete fails while an interface has an address in the block'
+  AWS::EC2::SecurityGroupVpcAssociation: '`Ref` returns `sg-id|vpc-id`; whatever uses the group in the other VPC needs a `DependsOn` on the association'
+  AWS::EC2::Subnet: 'another `Ipv6CidrBlock` takes the place of the old one in place, a dropped one is taken away, and both fail while an interface has an address in the old one; `EnableDns64`, `EnableLniAtDeviceIndex` and `PrivateDnsNameOptionsOnLaunch` are applied on create and on update in place, a dropped one staying as it is, and a failed update puts them back; `Ipv6Native` and `OutpostArn` are stored with the subnet and a change replaces it, an Outpost being recorded and not looked up; its blocks may come out of IPAM pools that plan the space of its VPC, and another pool or netmask length replaces the subnet'
+  AWS::EC2::Route: "`InstanceId`, `NetworkInterfaceId` and `TransitGatewayId` are targets, checked as `CreateRoute` checks them: a transit gateway needs an available attachment in the route table's VPC, so the route names the attachment in `DependsOn`; `VpcEndpointId` must name an endpoint that exists, is described as the route's gateway and turns the route to `blackhole` when the endpoint is deleted; `CarrierGatewayId`, `LocalGatewayId`, `CoreNetworkArn` and `OdbNetworkArn` are stored and described as given, not looked up, and no traffic is routed through them"
   AWS::ApplicationAutoScaling::ScalableTarget: '`ScheduledActions` are accepted and not run; Floci has no scheduled scaling'
   AWS::RDS::DBInstance: starts a real container
   AWS::RDS::DBCluster: starts a real container
+  AWS::RDS::DBSubnetGroup: '`Tags` applied on create and update'
+  AWS::RDS::DBParameterGroup: '`Parameters` applied on create and update; an update resets the ones it drops'
+  AWS::RDS::DBClusterParameterGroup: '`Parameters` applied on create and update; an update resets the ones it drops'
+  AWS::RDS::DBProxy: 'another name, engine family, subnet list or network type makes a new proxy, which needs another `DBProxyName`; everything else updates in place'
+  AWS::RDS::DBProxyEndpoint: '`VpcSecurityGroupIds` and `Tags` update in place; another proxy, subnet list or network type makes a new endpoint, which needs another `DBProxyEndpointName`; a changed `TargetRole` is refused'
+  AWS::RDS::DBProxyTargetGroup: 'configures the proxy''s `default` group; updates in place, and moves to the new proxy''s group when `DBProxyName` changes'
+  AWS::RDS::EventSubscription: 'another name or topic replaces the subscription; everything else updates in place, keeping source ids and tags added outside the stack'
+  AWS::RDS::GlobalCluster: '`DeletionProtection`, `EngineVersion` and `Tags` update in place; `GlobalEndpoint` has no value'
+  AWS::RDS::Integration: '`IntegrationName`, `DataFilter`, `Description` and `Tags` update in place; another source, target, key or encryption context makes a new integration; `Statistics` has no value'
+  AWS::RDS::OptionGroup: '`OptionConfigurations` and `Tags` update in place, keeping options and tags added outside the stack; any other change replaces the group'
+  AWS::ElasticBeanstalk::Application: '`Ref` returns the name; `ResourceLifecycleConfig` is kept and returned, and deletes no version'
+  AWS::ElasticBeanstalk::ApplicationVersion: '`Ref` returns the version label, which is generated'
+  AWS::ElasticBeanstalk::ConfigurationTemplate: '`Ref` returns the name, which is generated; an option that the template drops keeps its value'
+  AWS::ElasticBeanstalk::Environment: '`Ref` returns the name; an option that the template drops keeps its value, as on AWS; the environment is `Ready` at once and runs nothing'
   AWS::ElastiCache::CacheCluster: 'starts a real container; modifying an existing cluster in place is not supported'
   AWS::ElastiCache::ReplicationGroup: 'starts a real container; modifying an existing group in place is not supported'
+  AWS::ElastiCache::ParameterGroup: 'has a generated name; `Description`, `Properties` and `Tags` update in place, a dropped parameter goes back to the family''s default and one set outside the stack stays; another `CacheParameterGroupFamily` replaces it'
   AWS::ElastiCache::User: Tags are ignored
   AWS::ElastiCache::UserGroup: Tags are ignored
-  AWS::ElastiCache::ServerlessCache: 'GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form'
+  AWS::ElastiCache::ServerlessCache: 'GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form; `FinalSnapshotName` takes a [serverless snapshot](elasticache.md#serverless-snapshots) when the stack deletes or replaces the cache, and a snapshot that cannot be taken keeps the cache and fails the delete'
   AWS::Redshift::ClusterSecurityGroup: accepted; no EC2-Classic security group model
-  AWS::Redshift::Cluster: single-node container; Port and non-dev DBName ignored; ManageMasterPassword unsupported
-  AWS::RedshiftServerless::Namespace: 'Managed admin credentials use Secrets Manager; GetAtt uses the dotted Namespace.* form'
-  AWS::RedshiftServerless::Workgroup: 'starts a real container; one workgroup per namespace; capacity, VPC and price-performance settings are stored only; snapshot restore properties are ignored; GetAtt uses the dotted Workgroup.* form'
+  AWS::ElastiCache::Snapshot: 'of a replication group with cluster mode disabled and a running container; `Ref` returns the ARN; only the tags change in place'
+  AWS::RDS::ClusterSnapshot: 'holds the cluster''s data, of PostgreSQL engines; `Ref` returns the ARN; only the tags change in place'
+  AWS::RDS::DBSnapshot: 'holds the instance''s data; `Ref` returns the ARN; only the tags change in place'
+  AWS::Redshift::ScheduledAction: 'pauses or resumes a cluster; `ResizeCluster` is refused; a dropped setting stays'
+  AWS::Redshift::Snapshot: 'dumps the cluster; `Ref` returns the ARN; a dropped `ManualSnapshotRetentionPeriod` stays'
+  AWS::Redshift::SnapshotCopyGrant: '`Ref` returns the ARN; only the tags change in place'
+  AWS::Redshift::SnapshotSchedule: '`Ref` returns the ARN; the definitions and tags change in place'
+  AWS::Redshift::Cluster: 'single-node container, with the node count stored and reported; Port and non-dev DBName ignored; encryption, maintenance window and track, version upgrade, enhanced VPC routing, cluster version and Availability Zone settings are stored and reported only; an update that changes ResourceAction pauses the cluster, or resumes one the previous template paused; a failover changes nothing'
+  AWS::RedshiftServerless::Namespace: 'Managed admin credentials use Secrets Manager; FinalSnapshotName takes a snapshot without database contents when the namespace is deleted; RedshiftIdcApplicationArn is ignored; GetAtt uses the dotted Namespace.* form'
+  AWS::RedshiftServerless::Workgroup: 'starts a real container; one workgroup per namespace; capacity, VPC and price-performance settings are stored only; SnapshotName or SnapshotArn restores the namespace when the workgroup is created or the value changes, and a rolled-back update does not undo it; RecoveryPointId is ignored; GetAtt uses the dotted Workgroup.* form'
   AWS::CDK::Metadata: accepted; no-op
   AWS::CloudFormation::WaitConditionHandle: 'Ref returns the URL Floci serves for signals, which a container Floci launches can reach'
   AWS::CloudFormation::WaitCondition: 'waits for its `Handle`''s signals, `Count` and `Timeout`; `Data` is available through GetAtt; without a `Handle` it completes at once, as Floci has no `SignalResource`'
   AWS::MWAA::Environment: 'created and updated through the Amazon MWAA API, each step waiting for the environment to be `AVAILABLE`, or `PENDING` with customer-managed endpoints, and deleted once it is gone; a new `Name` replaces it'
+  AWS::OpenSearchService::Domain: 'created and updated through the OpenSearch Service API, each step waiting until the domain has stopped processing; a new `DomainName` replaces it, and so does a new `EngineVersion` unless the update policy has `EnableVersionUpgrade`; other settings and `Tags` update in place, keeping tags added outside the stack; `Ref` returns the name, and `DomainEndpoint` what `DescribeDomain` reports as `Endpoint`'
   AWS::Transfer::Server: 'management plane only; Ref returns the server ARN; Arn, ServerId and State attributes supported; AS2 managed egress IPs are not modeled; Domain replacement and IdentityProviderType changes are not supported'
-  AWS::Transfer::User: 'management plane only; Ref returns the user ARN; Arn attribute supported; Policy and PosixProfile are not supported; a ServerId or UserName change replaces the user'
+  AWS::Transfer::User: 'management plane only; Ref returns the user ARN; Arn attribute supported; a ServerId or UserName change replaces the user'
   AWS::StepFunctions::Activity: '`Ref` and `Arn` return the activity ARN; workers poll it with GetActivityTask as one made by CreateActivity; a change to `Name` or `EncryptionConfiguration` replaces the activity and deletes the old one once the update commits; `Tags` update in place, keeping tags added outside the stack'
-  AWS::EKS::Cluster: 'created with `Name`, `Version`, `RoleArn`, `Tags`, `EncryptionConfig`, `ResourcesVpcConfig`, `Logging`, `AccessConfig`, `UpgradePolicy`, `ComputeConfig`, `StorageConfig` and `KubernetesNetworkConfig.IpFamily`, `ServiceIpv4Cidr` and `ElasticLoadBalancing`, a replacement included; a change to `EncryptionConfig`, `IpFamily` or `ServiceIpv4Cidr` replaces the cluster with the new value applied; `ServiceIpv6Cidr` and `ResourcesVpcConfig.ControlPlaneEgressMode` are accepted and ignored; updated in place for `Tags`, keeping tags added outside the stack, for `Logging`, for `AccessConfig.AuthenticationMode` (a mode cannot be moved back, so a stack update that does so fails, and a stack rollback restores it), for `UpgradePolicy` (a dropped one returns the cluster to `EXTENDED`), for the EKS Auto Mode properties `ComputeConfig`, `StorageConfig` and `KubernetesNetworkConfig.ElasticLoadBalancing` through `UpdateClusterConfig` (a dropped one is read as disabled, a stack update that leaves the three neither all enabled nor all disabled fails as `UpdateClusterConfig` refuses it, and a stack rollback restores the configuration before) and for `ResourcesVpcConfig` endpoint access and `PublicAccessCidrs`; a change to `Name`, `RoleArn`, `EncryptionConfig`, `BootstrapSelfManagedAddons`, `OutpostConfig`, `AccessConfig.BootstrapClusterCreatorAdminPermissions`, `KubernetesNetworkConfig.IpFamily` or `KubernetesNetworkConfig.ServiceIpv4Cidr` replaces the cluster, as the registry marks them create-only, and deletes the old one once the update commits; a change to `Version` is accepted with a warning and not applied, as the emulator has no `UpdateClusterVersion`; a change to the subnets or security groups of `ResourcesVpcConfig` fails the resource, as the emulator''s `UpdateClusterConfig` does not change them'
-  AWS::EKS::Nodegroup: 'created with `ClusterName`, `NodegroupName`, `NodeRole`, `Subnets` and `Tags`; updated in place for `Tags`, keeping tags added outside the stack; a change to `ClusterName`, `NodegroupName`, `NodeRole`, `Subnets`, `AmiType`, `CapacityType`, `DiskSize`, `InstanceTypes` or `RemoteAccess` replaces the nodegroup, as the registry marks them create-only, and deletes the old one once the update commits; `ScalingConfig`, `Labels`, `Taints`, `UpdateConfig`, `Version`, `ReleaseVersion`, `ForceUpdateEnabled`, `LaunchTemplate`, `NodeRepairConfig` and `WarmPoolConfig` are accepted and not applied, whether changed or dropped, with a warning, as the emulator cannot update a nodegroup in place'
-  AWS::EMR::Cluster: 'created through `RunJobFlow`, once it is waiting or running, its master, core and task groups or fleets as `RunJobFlow`''s `InstanceGroups` or `InstanceFleets`; `AdditionalInfo` and `Instances`'' `HadoopVersion` are accepted with a warning and not stored; task groups and fleets need unique names; a template that sets the read-only `Id` or `MasterPublicDNS` is refused; updated in place for `AutoTerminationPolicy`, `ManagedScalingPolicy`, `StepConcurrencyLevel`, `VisibleToAllUsers`, `Tags` (keeping tags added outside the stack), `TerminationProtected`, `UnhealthyNodeReplacement`, a core or task group''s `InstanceCount` and `AutoScalingPolicy` and a core or task fleet''s target capacities, a dropped one taking its default; any other change, within `Instances` included, replaces the cluster and terminates the old one once the update commits; a termination-protected cluster refuses the delete'
+  AWS::StepFunctions::StateMachineAlias: '`DeploymentPreference` points the alias at its version with all traffic at once, the end state of a deployment: exact for `ALL_AT_ONCE` without `Alarms`; `LINEAR` and `CANARY` take no increments and `Alarms` are not evaluated, which a stack event says'
+  AWS::EKS::AccessEntry: '`Ref` and `AccessEntryArn` return the entry''s ARN; `Type` is `STANDARD`, `EC2_LINUX` or `EC2`; the entry waits for a cluster that still starts; `Username`, `KubernetesGroups`, `AccessPolicies` and `Tags` update in place, a dropped username or group list going back to EKS''s default and a dropped access policy being disassociated, while policies and tags added outside the stack stay; a stack rollback restores the settings before; a change to `ClusterName` or `PrincipalArn` replaces the entry, one to `Type` alone fails, as a principal has one entry on a cluster; whoever runs the stack needs the `eks` permission of each request'
+  AWS::EKS::Addon: '`Ref` returns `cluster|addon` and `Arn` the add-on''s ARN; the resource completes once the add-on is `ACTIVE`; `AddonVersion`, `ServiceAccountRoleArn`, `ConfigurationValues`, `PodIdentityAssociations` and `Tags` update in place with the template''s `ResolveConflicts`, a dropped one staying as it is while an empty `PodIdentityAssociations` removes the add-on''s associations; a stack rollback restores the settings before; a change to `ClusterName` or `AddonName` replaces the add-on, one to `NamespaceConfig` alone fails, as a cluster has one add-on of a name; with `PreserveOnDelete` the stack deletes the add-on as `DeleteAddon` does with `preserve`'
+  AWS::EKS::Cluster: 'complete once the cluster is `ACTIVE`, and failed with its `health.issues` when it ends `FAILED`; created with `Name`, `Version`, `RoleArn`, `Tags`, `EncryptionConfig`, `ResourcesVpcConfig`, `Logging`, `AccessConfig`, `UpgradePolicy`, `DeletionProtection`, `ZonalShiftConfig`, `RemoteNetworkConfig`, `ControlPlaneScalingConfig`, `KubeApiServerConfig`, `KubeSchedulerConfig`, `KubeControllerManagerConfig`, `ComputeConfig`, `StorageConfig` and `KubernetesNetworkConfig.IpFamily`, `ServiceIpv4Cidr` and `ElasticLoadBalancing`, a replacement included; a change to `EncryptionConfig`, `IpFamily` or `ServiceIpv4Cidr` replaces the cluster with the new value applied; `ServiceIpv6Cidr` and `ResourcesVpcConfig.ControlPlaneEgressMode` are accepted and ignored; updated in place for `Tags`, keeping tags added outside the stack, for `Logging`, for `AccessConfig.AuthenticationMode` (a mode cannot be moved back, so a stack update that does so fails, and a stack rollback restores it), for `UpgradePolicy` (a dropped one returns the cluster to `EXTENDED`), for `DeletionProtection` (a dropped one stays as it is, and a protected cluster refuses its delete, a stack''s too), for `ZonalShiftConfig`, `ControlPlaneScalingConfig`, `KubeApiServerConfig`, `KubeSchedulerConfig` and `KubeControllerManagerConfig` (a dropped one stays as it is, and a change to one of the last three replaces the cluster''s k3s node on its data volume), for `Version` through `UpdateClusterVersion` with the template''s `Force` and `RollbackConfig` (up or back by one minor version; the k3s the cluster runs keeps its version, a dropped one stays as it is, and a stack rollback leaves the new version, as on AWS), for `RemoteNetworkConfig` (a dropped one is removed), for the EKS Auto Mode properties `ComputeConfig`, `StorageConfig` and `KubernetesNetworkConfig.ElasticLoadBalancing` through `UpdateClusterConfig` (a dropped one is read as disabled, a stack update that leaves the three neither all enabled nor all disabled fails as `UpdateClusterConfig` refuses it, and a stack rollback restores the configuration before) and for `ResourcesVpcConfig` endpoint access, `PublicAccessCidrs`, subnets and security groups (one that the same update replaces included); a change to `Name`, `RoleArn`, `EncryptionConfig`, `BootstrapSelfManagedAddons`, `OutpostConfig`, `AccessConfig.BootstrapClusterCreatorAdminPermissions`, `KubernetesNetworkConfig.IpFamily` or `KubernetesNetworkConfig.ServiceIpv4Cidr` replaces the cluster, as the registry marks them create-only, and deletes the old one once the update commits'
+  AWS::EKS::FargateProfile: '`Ref` returns `cluster/profile` and `Arn` the profile''s ARN; `Tags` update in place, keeping tags added outside the stack; a change to any other property replaces the profile, and fails for one that keeps its `FargateProfileName`; the profile is metadata, as `CreateFargateProfile` makes it'
+  AWS::EKS::IdentityProviderConfig: '`Ref` returns `cluster/oidc/name` and `IdentityProviderConfigArn` the provider''s ARN; `Tags` update in place, keeping tags added outside the stack; a change to any other property replaces the provider, taking the old one off the cluster first, as a cluster before Kubernetes 1.32 has one; a stack rollback gives it back; the cluster does not accept the provider''s tokens'
+  AWS::EKS::Nodegroup: 'created with every property its template declares, and complete once the nodegroup is `ACTIVE`; `ForceUpdateEnabled` has nothing to force, as Floci drains no node; updated in place for `Tags`, keeping tags added outside the stack, for `ScalingConfig` (the nodegroup''s Auto Scaling group takes the new sizes), `Labels`, `Taints`, `UpdateConfig`, `NodeRepairConfig` and `WarmPoolConfig`, for `Version` (up to the cluster''s version, or back by one minor version), for `ReleaseVersion` and for `LaunchTemplate` (another version of the same launch template); a dropped one of these stays as it is, a value the nodegroup cannot take fails the update, and a stack rollback restores the settings before; the cluster''s one running node is not replaced or relabelled by an update; a change to `ClusterName`, `NodegroupName`, `NodeRole`, `Subnets`, `AmiType`, `CapacityType`, `DiskSize`, `InstanceTypes` or `RemoteAccess` replaces the nodegroup, as the registry marks them create-only, and deletes the old one once the update commits'
+  AWS::EKS::PodIdentityAssociation: '`Ref` returns the association''s ID, and `AssociationArn`, `AssociationId` and `ExternalId` are its attributes; `RoleArn`, `TargetRoleArn`, `DisableSessionTags`, `Policy`, `WorkloadIdentityConfig` and `Tags` update in place, a dropped one staying as it is, except `TargetRoleArn` once `WorkloadIdentityConfig` is enabled; a stack rollback restores the settings before; a change to `ClusterName`, `Namespace` or `ServiceAccount` replaces the association'
+  AWS::EMR::Cluster: 'created through `RunJobFlow`, once it is waiting or running, its master, core and task groups or fleets as `RunJobFlow`''s `InstanceGroups` or `InstanceFleets`; `AdditionalInfo` goes to `RunJobFlow` as text, an object as its JSON, and is kept with the cluster, though no EMR API returns it; `Instances`'' `HadoopVersion` is accepted with a warning and not stored; task groups and fleets need unique names; a template that sets the read-only `Id` or `MasterPublicDNS` is refused; updated in place for `AutoTerminationPolicy`, `ManagedScalingPolicy`, `StepConcurrencyLevel`, `VisibleToAllUsers`, `Tags` (keeping tags added outside the stack), `TerminationProtected`, `UnhealthyNodeReplacement`, a core or task group''s `InstanceCount` and `AutoScalingPolicy` and a core or task fleet''s target capacities, a dropped one taking its default; any other change, within `Instances` included, replaces the cluster and terminates the old one once the update commits; a termination-protected cluster refuses the delete'
   AWS::EMR::InstanceFleetConfig: 'a `TASK` fleet, the one type the reference allows, added through `AddInstanceFleet`; `TargetOnDemandCapacity`, `TargetSpotCapacity`, `InstanceTypeConfigs` and `ResizeSpecifications` update in place through `ModifyInstanceFleet`, and a create-only change adds a new fleet; a rollback puts them back, but not an instance type the update added, which every later `ModifyInstanceFleet` must include, nor resize specifications where the fleet had none, which no request can clear, and dropped configs or resize specifications are kept for the same reason; the delete shrinks the fleet to nothing, as a fleet cannot be removed from its cluster'
   AWS::EMR::InstanceGroupConfig: 'a `TASK` group, the one role the reference allows, added through `AddInstanceGroups`; `InstanceCount` and `AutoScalingPolicy` update in place, and a create-only change adds a new group; the delete removes its policy and shrinks it to nothing, as a group cannot be removed from its cluster'
   AWS::EMR::SecurityConfiguration: 'created with `Name`, generated when the template gives none, and the `SecurityConfiguration` JSON, as an object or its text; both are create-only, so any change replaces it and deletes the old one once the update commits, and a change that keeps a template''s own `Name` is refused, as for every custom-named resource'
@@ -266,36 +638,106 @@ notes:
   AWS::EMR::StudioSessionMapping: '`Ref` is `StudioId|IdentityType|IdentityName`, the schema''s primary identifier; `SessionPolicyArn` updates in place, and a change to any of the three others replaces the mapping'
   AWS::EMRContainers::VirtualCluster: 'created with `Name`, `ContainerProvider`, `SecurityConfigurationId`, `SessionEnabled` and `Tags`; a template that sets the read-only `Arn` or `Id` is refused; updated in place for `Tags` alone, which end as the template lists them, any other but an `aws:` one removed; a change to any other property replaces the virtual cluster, as the registry marks them create-only, and terminates the old one once the update commits; an update of a virtual cluster that is terminated or gone fails'
   AWS::EMRServerless::Application: 'created with every property, `Name` and `Type` included; updated in place through `UpdateApplication` for the settings a template changes, a dropped setting kept as it is but for `InitialCapacity`, which is cleared, and for `Tags`, which end as the template lists them, any other removed; a change to `Name` or `Type` replaces the application and deletes the old one once the update commits; neither an update nor a delete stops a `STARTED` application, so one it refuses fails the resource, as on AWS'
-  AWS::IAM::User: 'template `LoginProfile` is ignored; an API-created login profile is removed on delete'
-  AWS::ApiGateway::RestApi: '`Policy` takes the place of a resource policy in the OpenAPI document; a template that drops it clears it, and rollback restores it'
-  AWS::ApiGateway::Authorizer: 'created with `Name`, `Type`, `AuthorizerUri`, `IdentitySource`, `AuthorizerResultTtlInSeconds` and `ProviderARNs`; updated in place for those, keeping the id; a template that drops `AuthorizerResultTtlInSeconds`, `IdentitySource` or `ProviderARNs` restores the TTL of 300 and clears the identity source and the pools, a dropped `AuthorizerUri` keeps the current one, and dropping `IdentitySource` from a `TOKEN` or `COGNITO_USER_POOLS` authorizer fails the resource, as AWS requires it there; a change to `RestApiId` replaces the authorizer, as the registry marks it create-only, and deletes the old one once the update commits; `AuthorizerCredentials`, `AuthType` and `IdentityValidationExpression` are not stored'
-  AWS::ApiGateway::Stage: 'created with `RestApiId`, `StageName`, `DeploymentId`, `Description`, `AccessLogSetting` and `MethodSettings`; updated in place for those settings, keeping stage variables and other methods; a method field dropped from a retained entry keeps its value, as AWS keeps it, and rollback restores the method fields changed by the stack; a template that drops `Description` clears it, and a dropped `DeploymentId` keeps the current one; dropping a previously declared access log member clears it, even if an older deployment ignored it, while members never declared in either template are kept; rollback restores changed log members by API and stage name, including a stage recreated at the same address; stack log writes and undo treat an empty access log object as absent, without changing direct patches or scalar-only updates; settings are stored but do not deliver logs; a change to `RestApiId` or `StageName` replaces the stage, as the registry marks them create-only, and deletes the old one once the update commits unless `UpdateReplacePolicy: Retain` keeps it, a name already taken on the API fails the update; `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion`, `Tags`, `TracingEnabled` and `Variables` are accepted and not stored'
-  AWS::KMS::Key: 'created with `Description`, `KeyPolicy`, `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion`, `Enabled`, `EnableKeyRotation` and `Tags`; updated in place for `Description`, `KeyPolicy`, `Enabled`, `EnableKeyRotation` and `Tags`, keeping tags added outside the stack; a template that drops `Description`, `Enabled` or `EnableKeyRotation` clears the description, enables the key and turns rotation off, a dropped `KeyPolicy` keeps the current policy, and one the stack never declared keeps the value set outside it; a rotation change on a key that stays disabled fails, as AWS raises `DisabledException`; a change to `KeySpec`, `KeyUsage`, `Origin` or `MultiRegion` fails the update, as on AWS, and the stack rolls back'
+  AWS::IAM::User: 'a template `LoginProfile` is created, changed and, when a later template drops it, deleted; a login profile created through the API is removed on delete'
+  AWS::ApiGateway::RestApi: 'created and updated with `ApiKeySourceType`, `BinaryMediaTypes`, `DisableExecuteApiEndpoint`, `EndpointAccessMode`, `FailOnWarnings`, `MinimumCompressionSize`, `Mode`, `SecurityPolicy`, `Tags` and `Version`; `Policy` takes the place of a resource policy in the OpenAPI document, and a template that drops it clears it, unless its document has one; one that drops `MinimumCompressionSize` turns compression off, and one that drops another of these settings keeps the value, as no AWS page says what a drop does; `BinaryMediaTypes` are reconciled one type at a time; once the stack has used `Tags`, an update leaves the API with exactly the tags the template lists; rollback restores what the update changed; `SecurityPolicy` and `EndpointAccessMode` (`BASIC` or `STRICT`) are stored and returned but change nothing Floci does, as the strict host and SNI checks are not made; `Parameters` say [how the `Body` is imported](api-gateway.md#v1), and an update that changes or drops them imports it again; `CloneFrom` is accepted and not stored'
+  AWS::ApiGateway::Authorizer: 'created with `Name`, `Type`, `AuthorizerUri`, `AuthorizerCredentials`, `IdentitySource`, `IdentityValidationExpression`, `AuthType`, `AuthorizerResultTtlInSeconds` and `ProviderARNs`; updated in place for those, keeping the id; a template that drops `AuthorizerResultTtlInSeconds`, `IdentitySource` or `ProviderARNs` restores the TTL of 300 and clears the identity source and the pools, dropped `AuthorizerCredentials`, `IdentityValidationExpression` and `AuthType` go, a dropped `AuthorizerUri` keeps the current one, and dropping `IdentitySource` from a `TOKEN` or `COGNITO_USER_POOLS` authorizer fails the resource, as AWS requires it there; a change to `RestApiId` replaces the authorizer, as the registry marks it create-only, and deletes the old one once the update commits; `IdentityValidationExpression` is [checked before the authorizer decides](api-gateway.md#rest-lambda-authorizers) and `AuthType` is stored and returned; `JwtConfiguration` is not stored, as the service refuses type `JWT`'
+  AWS::ApiGateway::Deployment: '`DeploymentCanarySettings` with a `StageName` makes the new deployment a canary release on that existing stage, which keeps its own deployment; the percentage, stage variable overrides and cache setting are stored and returned but no traffic is split; a stage that does not exist fails the resource, as for `CreateDeployment`; without `StageName` the settings have no effect'
+  AWS::ApiGateway::Stage: 'created with `RestApiId`, `StageName`, `DeploymentId`, `Description`, `AccessLogSetting`, `MethodSettings`, `Variables`, `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion`, `TracingEnabled` and `Tags`; updated in place for those settings, keeping other methods and the variables no template declared; a method field dropped from a retained entry keeps its value, as AWS keeps it, and rollback restores the method fields changed by the stack; a template that drops `Description` clears it, and a dropped `DeploymentId` keeps the current one; dropping a previously declared access log member clears it, even if an older deployment ignored it, while members never declared in either template are kept; rollback restores changed log members by API and stage name, including a stage recreated at the same address; stack log writes and undo treat an empty access log object as absent, without changing direct patches or scalar-only updates; settings are stored but do not deliver logs; a change to `RestApiId` or `StageName` replaces the stage, as the registry marks them create-only, and deletes the old one once the update commits unless `UpdateReplacePolicy: Retain` keeps it, a name already taken on the API fails the update; an update sets the variables a template declares and removes the ones the previous template declared and this one drops; once the stack has used `Tags`, it leaves the stage with exactly the tags the template lists; a dropped `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId` or `DocumentationVersion` keeps its value, as no AWS page says what a drop does; a `DocumentationVersion` has to exist, as for `CreateStage`; `ClientCertificateId` is stored as given, since Floci has no client certificates; a `CanarySetting` is stored and returned but no traffic is split; rollback restores the variables, cache cluster, certificate id, canary and tags the update changed; a dropped `TracingEnabled` turns tracing off'
+  AWS::ApiGateway::ApiKey: 'created and updated with `CustomerId`, `Description`, `Enabled`, `StageKeys` and `Tags`; `StageKeys` are the stages the key is associated with, returned by `GetApiKey` as `restApiId/stageName`, and an update makes them the template list with the add and remove patches of `UpdateApiKey`; a template that drops `StageKeys` keeps them, as no AWS page says what a drop does; the stages are not checked for existence and take no part in authenticating a request, which usage plans decide; rollback restores the stages, customer id, description, enabled flag and tags the update changed'
+  AWS::ApiGateway::DomainName: 'created and updated with `RoutingMode`, `EndpointAccessMode`, `OwnershipVerificationCertificateArn` and `MutualTlsAuthentication`, beside the certificates, `SecurityPolicy`, `EndpointConfiguration` and `Tags`; an update patches the ones the template gives, and a template that drops one keeps its stored value, as no AWS page says what a drop does; the four are stored and returned but change nothing Floci does: `RoutingMode` takes only `BASE_PATH_MAPPING_ONLY` and one of the routing rule modes fails the resource, as routing rules are not emulated; a client certificate is not checked against the `TruststoreUri`, which is never read, so `MutualTlsAuthentication` needs a `TruststoreUri` and nothing more; `EndpointAccessMode` takes `BASIC` or `STRICT`, and the strict host and SNI checks are not made; the ownership verification certificate is not looked up in ACM; `EndpointConfiguration.IpAddressType` takes `ipv4` or `dualstack`, is stored, returned and patched in place, and changes nothing either, as a domain is reached over whichever address family the caller uses'
+  AWS::KMS::Key: 'created with `Description`, `KeyPolicy`, `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`; updated in place for `Description`, `KeyPolicy`, `Enabled`, `EnableKeyRotation`, `RotationPeriodInDays`, `PendingWindowInDays` and `Tags`, keeping tags added outside the stack; a template that drops `Description`, `Enabled` or `EnableKeyRotation` clears the description, enables the key and turns rotation off, a dropped `RotationPeriodInDays` goes back to 365 days, a dropped `KeyPolicy` restores the account default, and one the stack never declared keeps the value set outside it; a rotation change on a key that stays disabled fails, as AWS raises `DisabledException`; a change to `KeySpec`, `KeyUsage`, `Origin` or `MultiRegion` fails the update, as on AWS, and the stack rolls back; a key that leaves its stack is scheduled for deletion after `PendingWindowInDays`, 30 days without one'
   AWS::IoT::DomainConfiguration: '`ServerCertificates` resolves to a JSON string'
+  AWS::IoT::Certificate: '`Ref` returns the certificate ID; made from a `CertificateSigningRequest`, or registered with the `CACertificatePem` that signed it or as `SNI_ONLY`; an active one is made inactive before it is deleted'
+  AWS::IoT::Command: '`Ref` returns the ID; `Payload` content is base64; an update changes `DisplayName`, `Description`, `Deprecated` and `Tags`, the only ones the API changes; a deleted command keeps its ID for 12 hours, unless it was deprecated that long'
+  AWS::IoT::JobTemplate: '`Ref` returns the ID; every change makes another job template'
+  AWS::IoT::Logging: '`Ref` returns the account ID; refused while the Region has logging options that are not disabled, as on AWS; a delete disables all logs'
+  AWS::IoT::PolicyPrincipalAttachment: '`Ref` returns `<policy name>|<principal>`'
+  AWS::IoT::SoftwarePackage: '`Ref` returns the name; a package that has versions is not deleted'
+  AWS::IoT::SoftwarePackageVersion: '`Ref` returns `<package name>|<version name>`; a new version is a `DRAFT`, and only a draft gets another `Attributes`, `Artifact` or `Recipe`; `Sbom` is ignored'
+  AWS::IoT::ThingGroup: '`Ref` returns the name; a dynamic group with a `QueryString`, which needs thing indexing to be on, and AWS turns neither kind into the other; an update of a dynamic group keeps a description that the template drops'
+  AWS::IoT::ThingPrincipalAttachment: '`Ref` returns `<thing name>|<principal>`'
+  AWS::IoT::ThingType: '`Ref` returns the name; an update changes `DeprecateThingType` and `Tags`, as AWS takes no other description or searchable attributes for a thing type that is there; `Mqtt5Configuration` is ignored'
   AWS::IoT::Policy: 'deleted after detaching it from its principals; on AWS the delete fails with `DeleteConflictException` while the policy is attached'
   AWS::Route53::RecordSetGroup: 'written in one change batch, so a record set that cannot be written leaves the zone unchanged; every record set must be in the group''s hosted zone'
   Custom::DynamoDBReplica: applied natively against DynamoDB, not via a provider Lambda
-  AWS::DynamoDB::Table: '`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one. `TimeToLiveSpecification` applied on create and update; to rename an enabled TTL attribute, disable TTL in one update and enable the new attribute in a later one. `KinesisStreamSpecification` applied on create and update; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded. `SSESpecification` applied on create, not on update; the DynamoDB Local backend keeps no encryption setting'
-  AWS::DynamoDB::GlobalTable: '`SSESpecification` applied on create, not on update, with the AWS managed key; a replica''s own `SSESpecification` is not read'
-  AWS::Cognito::UserPool: '`ProviderURL` is the local issuer of the tokens Floci mints, `<base-url>/<pool id>`; `EnabledMfas` is applied with `SetUserPoolMfaConfig`, as on AWS, and once `SMS_MFA` is on only `MfaConfiguration: OFF` turns it off'
+  AWS::DynamoDB::Table: '`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one; `TimeToLiveSpecification`, `PointInTimeRecoverySpecification` (recovery on or off with its `RecoveryPeriodInDays`, turned off when an update removes the block), `DeletionProtectionEnabled` and `KinesisStreamSpecification` applied on create and update; failed updates restore prior settings; deletion fails while protection is enabled; rename an enabled TTL attribute by disabling it in one update and enabling the new attribute in a later one; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded; `GlobalSecondaryIndexes` (an update creates or deletes one index, as on AWS), `BillingMode`, `SSESpecification`, `TableClass`, `OnDemandThroughput` and `ContributorInsightsSpecification` applied on create and update; changed keys, local secondary indexes or attribute types replace the table; the DynamoDB Local backend keeps no encryption setting; a `StreamSpecification` `ResourcePolicy` applied to the table''s stream on create and update, and detached when an update removes it; a stream switched off keeps its policy, as on AWS; `ImportSourceSpecification` creates the table with the items of the S3 objects it names (see [A DynamoDB table imported from S3](#a-dynamodb-table-imported-from-s3)); `VectorIndexes` applied on create and update (see [Vector indexes of a DynamoDB table](#vector-indexes-of-a-dynamodb-table))'
+  AWS::DynamoDB::GlobalTable: '`GlobalSecondaryIndexes`, `BillingMode` and `SSESpecification` applied on create and update, the last with the AWS managed key; the throughput settings and the settings of the replica in the stack''s Region applied on create and update (see [Settings of a DynamoDB global table](#settings-of-a-dynamodb-global-table)); `MultiRegionConsistency` and `GlobalTableWitnesses` applied on create and update; `VectorIndexes` applied on create and update (see [Vector indexes of a DynamoDB table](#vector-indexes-of-a-dynamodb-table)); an update with changed keys, local secondary indexes or attribute types fails; a replica''s own `SSESpecification` is not read; the `ResourcePolicy` of the replica in the stack''s Region applied on create and update, and detached when an update removes it, and that replica''s `ReplicaStreamSpecification` `ResourcePolicy` applied to the table''s stream the same way; another Region''s replica policies are not attached, which a stack event says'
+  AWS::Cognito::UserPool: '`ProviderURL` is the local issuer of the tokens Floci mints, `<base-url>/<pool id>`; `EnabledMfas` is applied with `SetUserPoolMfaConfig`, as on AWS, and once `SMS_MFA` is on only `MfaConfiguration: OFF` turns it off; an update that drops `AdminCreateUserConfig`, `AutoVerifiedAttributes`, `LambdaConfig`, `Policies` or `UserPoolTags` sets it back to its default, as [UpdateUserPool](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_UpdateUserPool.html) does'
+  AWS::Cognito::UserPoolClient: 'an update that drops `SupportedIdentityProviders` sets it back to `COGNITO`, as [UpdateUserPoolClient](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_UpdateUserPoolClient.html) sets a value it is not given to its default'
   AWS::Cognito::UserPoolIdentityProvider: 'Ref returns the ProviderName; changing only `ProviderType` is refused, as on AWS, because the name is always the template''s and the replacement would need the same address'
+  AWS::S3Tables::Table: '`Ref` returns the table''s name; a changed `TableName` or `Namespace` renames the table, which keeps its ARN and its data, and dropped maintenance settings stay'
+  AWS::S3Tables::TableBucketPolicy: '`Ref` returns the ARN of the table bucket; it fails when the table bucket has a policy already'
+  AWS::S3Tables::TablePolicy: '`Ref` returns the ARN of the table; it fails when the table has a policy already'
   AWS::SES::ConfigurationSet: 'Ref returns the set name; `Tags` and every option property are applied on create and updated in place, a dropped option goes back to its default and only the tag keys the stack declared are removed; `SuppressionOptions.ValidationOptions` is accepted and not stored'
+  AWS::SES::CustomVerificationEmailTemplate: '`Ref` returns the name; `FromEmailAddress` must be a verified identity'
+  AWS::SES::DedicatedIpPool: '`Ref` returns the name, `PoolName` or a generated one; a pool goes from `STANDARD` to `MANAGED` where it is, never back; it holds no addresses'
+  AWS::SES::ReceiptFilter: '`Ref` and `Id` are the filter''s name, `Filter/Name` or a generated one; every change replaces it; it is stored, and no mail is filtered'
+  AWS::SES::Tenant: '`Ref` returns the name; an update leaves resources associated outside the stack, and a `ReputationEntity` that the template drops; without `SuppressionAttributes` the tenant uses the account''s suppression list'
+  AWS::SES::VdmAttributes: 'turns the Region''s Virtual Deliverability Manager on, over settings it has; `Ref` returns a generated name; a stack''s delete turns it off'
   AWS::SES::EmailIdentity: 'BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS''s region- and identity-specific zone assignment'
   AWS::SES::ReceiptRule: 'stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery'
-  AWS::Events::Archive: '`KmsKeyIdentifier` is ignored'
+  AWS::SES::ReceiptRuleSet: 'named by `RuleSetName`, else by a generated name; another name replaces it; the active rule set can''t be deleted, so its stack''s delete fails while it is the active one'
+  AWS::SES::Template: '`Ref` and `Id` are the template''s name, `Template/TemplateName` or a generated one, and another name replaces it; everything else updates in place and a dropped part is removed'
+  AWS::Events::Archive: '`KmsKeyIdentifier` is stored and returned by DescribeArchive, and the archived events are not encrypted with it'
   AWS::Events::Connection: 'Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied'
   AWS::EventsV2::ResourcePolicy: 'Ref returns the bus ARN'
-  AWS::EventsV2::Subscriber: 'delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions'
-  AWS::AppConfig::Environment: '`Tags` and `DeletionProtectionCheck` are accepted and not stored'
-  AWS::AppConfig::ConfigurationProfile: '`Tags`, `KmsKeyIdentifier`, `RetrievalRoleArn`, `Validators` and `DeletionProtectionCheck` are accepted and not stored'
-  AWS::AppConfig::DeploymentStrategy: '`Tags` are accepted and not stored; `ReplicateTo: SSM_DOCUMENT` writes no SSM document'
-  AWS::CloudFront::Function: '`KeyValueStoreAssociations` is ignored'
+  AWS::EventsV2::Subscriber: 'delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions; `Transformer` RAW or WITH_METADATA; a target parameter takes a literal or a `$events` path'
+  AWS::AppConfig::Environment: '`DeletionProtectionCheck` is accepted and not stored'
+  AWS::AppConfig::ConfigurationProfile: '`KmsKeyIdentifier`, `RetrievalRoleArn`, `Validators` and `DeletionProtectionCheck` are accepted and not stored'
+  AWS::AppConfig::DeploymentStrategy: '`ReplicateTo: SSM_DOCUMENT` writes no SSM document'
+  AWS::AppConfig::HostedConfigurationVersion: '`Ref` returns the version number as a string; `LatestVersionNumber` and `VersionLabel` are replacement properties'
+  AWS::AppConfig::Deployment: '`Ref` and public physical IDs return the deployment number as a string; waits through rollout and bake; deletion reverts when eligible; KMS, dynamic extensions and tags are rejected; respects `floci.services.appconfig.enabled`'
+  AWS::ServiceDiscovery::Instance: '`Ref` returns the instance''s ID; an instance that the service has already is updated'
+  AWS::SSM::Association: 'Backing configuration, references, updates, rollback and deletion; State Manager runs it as one `CreateAssociation` makes, see [State Manager associations](ssm.md#state-manager-associations)'
+  AWS::SSM::ResourcePolicy: 'for an Advanced parameter or the Region''s OpsItem group; `Ref` returns `<policy ID>|<resource ARN>`; a policy that is there already fails the create'
+  AWS::SSO::Application: '`Ref` and `ApplicationArn` return the ARN; an update leaves a dropped setting and the portal''s `Visibility`, which `UpdateApplication` cannot change'
+  AWS::SSO::ApplicationAssignment: '`Ref` returns `<application ARN>|<principal type>|<principal ID>`'
+  AWS::SSO::InstanceAccessControlAttributeConfiguration: '`Ref` returns the instance''s ARN; an instance has one, so another fails'
+  AWS::SSM::Document: 'JSON content, version selection, replacement and rollback; see SSM documents for unsupported properties'
+  AWS::Glue::Classifier: 'takes one of `CsvClassifier`, `GrokClassifier`, `JsonClassifier` and `XMLClassifier`; another name or kind replaces it, and an update leaves a setting that the template drops'
+  AWS::Glue::Connection: 'another name replaces it; an update redefines the connection, so what the template drops is cleared'
+  AWS::Glue::Crawler: 'an update leaves a setting that the template drops, as `UpdateCrawler` does; a running crawler is stopped before it is deleted'
+  AWS::Glue::CustomEntityType: 'an update creates it again under its name, as Glue has no update call for it'
+  AWS::Glue::DataQualityRuleset: '`Description`, `Ruleset` and `Tags` update in place, and a dropped `Description` stays; another `TargetTable` is ignored on an update, as `UpdateDataQualityRuleset` has none'
+  AWS::Glue::Job: 'an update replaces the whole definition, so what the template drops is cleared, but for `GlueVersion` and `Timeout`, which stay'
+  AWS::Glue::SecurityConfiguration: 'an update creates it again under its name, as Glue has no update call for it'
+  AWS::Glue::Trigger: 'another `Type` or `WorkflowName` replaces it; an update leaves a setting that the template drops, and `StartOnCreation` counts for a create alone'
+  AWS::Glue::Workflow: 'an update leaves a setting that the template drops, as `UpdateWorkflow` does'
+  AWS::Glue::Partition: '`Ref` returns `CatalogId|DatabaseName|TableName|["value"]`'
+  AWS::Glue::Table: 'an update replaces the table and keeps the former version, as `UpdateTable` does; `OpenTableFormatInput` makes an [Iceberg table](glue.md#iceberg-tables)'
+  AWS::Glue::TableOptimizer: 'for an Iceberg table; `Ref` returns `TableName|DatabaseName|Type|CatalogId`, and an update replaces the whole configuration'
+  AWS::Glue::DataCatalogEncryptionSettings: 'replaces the catalog''s settings and puts the defaults back when it leaves the stack'
+  AWS::Glue::Database: '`Ref` returns the name in lower case; another `DatabaseName` replaces it, and another `Name` in `DatabaseInput` fails, as Glue renames no database; deleting it deletes its tables'
+  AWS::Glue::UserDefinedFunction: '`Ref` returns the ARN; an update replaces the definition'
+  AWS::Glue::Registry: '`Ref` returns the ARN; `Description` and `Tags` update in place'
+  AWS::Glue::Schema: '`Ref` returns the ARN; `Compatibility`, `Description`, `CheckpointVersion` and `Tags` update in place, and a dropped `Description` or `CheckpointVersion` stays; `CheckpointVersion` is ignored when the schema is created'
+  AWS::Glue::SchemaVersion: '`Ref` returns the version''s ID; a definition that the schema already has fails'
+  AWS::Glue::SchemaVersionMetadata: '`Ref` returns `SchemaVersionId|Key|Value`'
+  AWS::GuardDuty::Filter: '`Ref` returns the name; kept, as there are no findings to filter'
+  AWS::GuardDuty::IPSet: '`Ref` returns the ID; the file at `Location` is not read, and nothing is matched against it; without `Activate` it is made inactive'
+  AWS::GuardDuty::ThreatEntitySet: '`Ref` returns the ID; the file at `Location` is not read, and nothing is matched against it; without `Activate` it is made inactive'
+  AWS::GuardDuty::ThreatIntelSet: '`Ref` returns the ID; the file at `Location` is not read, and nothing is matched against it; without `Activate` it is made inactive'
+  AWS::GuardDuty::TrustedEntitySet: '`Ref` returns the ID; the file at `Location` is not read, and nothing is matched against it; without `Activate` it is made inactive'
   AWS::GuardDuty::MalwareProtectionPlan: 'management plane only: no scan runs, so the plan stays ACTIVE; Ref returns the plan id; a BucketName change is rejected'
+  AWS::RolesAnywhere::CRL: '`Ref` returns the ID; `CrlData` is the CRL as PEM or in Base64; another `TrustAnchorArn` is refused, as `UpdateCrl` takes none'
+  AWS::RolesAnywhere::Profile: '`Ref` returns the ID; an update keeps the settings that the template drops, but deletes the `AttributeMappings` it drops'
+  AWS::RolesAnywhere::TrustAnchor: '`Ref` returns the ID; an update keeps the settings that the template drops, but resets the `NotificationSettings` it drops'
   AWS::Bedrock::ApplicationInferenceProfile: 'Ref returns the profile id; InferenceProfileArn and InferenceProfileId are available through GetAtt'
-  AWS::BedrockAgentCore::Runtime: 'Ref returns the AgentRuntimeId; CapacityProviderConfiguration, FilesystemConfigurations, LifecycleConfiguration, PlatformVersion and RequestHeaderConfiguration are accepted and not stored'
+  AWS::BedrockAgentCore::BrowserCustom: '`Ref` returns the `BrowserId`; an update changes the tags alone, any other property replaces the browser'
+  AWS::BedrockAgentCore::BrowserProfile: '`Ref` returns the `ProfileId`; an update changes the tags alone, any other property replaces the profile'
+  AWS::BedrockAgentCore::CodeInterpreterCustom: '`Ref` returns the `CodeInterpreterId`; an update changes the tags alone, any other property replaces the interpreter'
+  AWS::BedrockAgentCore::Gateway: '`Ref` returns the `GatewayIdentifier`; an update replaces the whole configuration in place, so a dropped property is reset, and a changed `Name` fails as in the API; no traffic is routed, and no web ACL is associated'
+  AWS::BedrockAgentCore::GatewayRule: '`Ref` returns `<gateway ID>|<rule ID>`, the identifier of the schema; an update changes the rule in place, a new gateway replaces it, and a dropped property stays; no request is ever matched against it'
+  AWS::BedrockAgentCore::GatewayTarget: '`Ref` returns `<gateway ID>|<target ID>`; an update changes the target in place, a new gateway replaces it, and a dropped property stays; its tools are not fetched'
+  AWS::BedrockAgentCore::ApiKeyCredentialProvider: '`Ref` returns the ARN; the key, its source and the tags change in place, a new name replaces it, and a dropped property stays; no secret is made in or read from Secrets Manager'
+  AWS::BedrockAgentCore::Harness: '`Ref` returns the ARN; an update makes a new version, a change of the tags alone makes none, a new name replaces it, and a dropped property stays; no agent runtime is started and no managed memory is made'
+  AWS::BedrockAgentCore::OAuth2CredentialProvider: '`Ref` returns the ARN; the configuration and the tags change in place, a new name or vendor replaces it, and a dropped configuration stays; no secret is made in or read from Secrets Manager'
+  AWS::BedrockAgentCore::Runtime: 'Ref returns the AgentRuntimeId; LifecycleConfiguration, RequestHeaderConfiguration, FilesystemConfigurations, PlatformVersion and CapacityProviderConfiguration are stored and returned by GetAgentRuntime'
   AWS::BedrockAgentCore::RuntimeEndpoint: 'Ref returns the endpoint ARN'
-  AWS::BedrockAgentCore::Memory: 'Ref returns the memory ARN; MemoryStrategies, IndexedKeys, NamespaceKeys and StreamDeliveryResources are accepted and not stored'
-  AWS::KinesisFirehose::DeliveryStream: '`DeliveryStreamName`, `Tags` and, from an S3 destination, `BucketARN`, `RoleARN`, `Prefix`, `ErrorOutputPrefix`, `CompressionFormat`, `BufferingHints`, `CloudWatchLoggingOptions` and, from an extended S3 destination, `ProcessingConfiguration`, `DynamicPartitioningConfiguration`, `FileExtension` and `CustomTimeZone` are applied; other properties are ignored, and a destination member the template drops on update keeps its stored value, as on AWS'
+  AWS::BedrockAgentCore::Memory: 'Ref returns the memory ARN; MemoryStrategies is accepted and not stored; IndexedKeys, NamespaceKeys and StreamDeliveryResources are stored and returned by GetMemory'
+  AWS::Kinesis::Stream: 'an update that drops `RetentionPeriodHours` sets it back to the [default](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-stream.html) of 24, and one that drops `MaxRecordSizeInKiB` to the [default](https://docs.aws.amazon.com/streams/latest/dev/large-records.html) of 1 MiB; it turns off the `DesiredShardLevelMetrics` it drops; one that drops `RecordDistributionStrategy` sets it back to the [default](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kinesis-stream.html) of `USER_PARTITION_KEY`, and a dropped `WarmThroughputMiBps` stays'
+  AWS::Kinesis::StreamConsumer: 'each change replaces the consumer; as a name is unique in its stream, a change of `Tags` alone needs a new `ConsumerName`. `StreamARN` names a stream of the stack''s account and Region'
+  AWS::KinesisFirehose::DeliveryStream: '`DeliveryStreamName`, `DeliveryStreamType`, `Tags`, `DeliveryStreamEncryptionConfigurationInput`, `KinesisStreamSourceConfiguration` and one S3, HTTP endpoint or Redshift destination are applied; the destinations and sources Floci does not have are ignored. An update that changes the type or the Kinesis source replaces the stream, and a destination member the template drops keeps its stored value, both as on AWS'
 
 # Trailing prose appended to a row after its type list, for behaviour that belongs to the service
 # rather than to one type.
@@ -304,7 +746,7 @@ row_notes:
     Composite alarms have backing definitions with name Ref and Arn GetAtt, rollback, and
     replacement cleanup. Composite actions are stored only; suppression properties are rejected.
   AWS::AppConfig: >-
-    `Ref` returns the AppConfig ID of each. See [AppConfig](appconfig.md#cloudformation) for updates
+    `Ref` returns the AppConfig ID, or the hosted version number. See [AppConfig](appconfig.md#cloudformation) for updates
     and replacement.
   AWS::AppSync: >-
     `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See
