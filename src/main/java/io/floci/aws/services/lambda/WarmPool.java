@@ -38,7 +38,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
@@ -100,9 +99,11 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     private final long drainTimeoutNanos;
     private final DeadlineWaits waits;
     private final PreInitializedFunctions preInitialized;
-    /** Few environments initialize ahead of calls at once, so that they leave the machine to the calls. */
-    private final Semaphore initializingAhead =
-            new Semaphore(Math.max(1, Runtime.getRuntime().availableProcessors() / 8));
+    /**
+     * Few environments initialize ahead of calls at once, so that they leave the machine to the calls. The others wait
+     * in the order of the configuration, and those of one entry in the order in which their functions were deployed.
+     */
+    RankedPlaces initializingAhead = new RankedPlaces(Math.max(1, Runtime.getRuntime().availableProcessors() / 8));
     /** The environments that stay in the pool, by the function and the qualifier that calls name to reach them. */
     private final Map<String, Kept> kept = new ConcurrentHashMap<>();
     /** The environments in the pool that no call has used yet. */
@@ -851,8 +852,10 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
             lease = lease(fn);
         }
         kept.put(functionScope(fn) + ":" + qualifier, new Kept(lease.environmentKey(), environments));
+        int position = preInitialized.position(fn.getFunctionName(), qualifier);
         for (int i = 0; i < environments; i++) {
-            Thread.ofVirtual().name("lambda-pre-initialize").start(() -> initializeAhead(fn, lease, admission));
+            CompletableFuture<Void> place = initializingAhead.request(position);
+            Thread.ofVirtual().name("lambda-pre-initialize").start(() -> initializeAhead(fn, lease, admission, place));
         }
     }
 
@@ -860,8 +863,9 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
      * Puts one initialized environment of {@code fn} into the pool. One that fails twice, or that a later deployment or
      * a deletion overtakes, never gets there, so a call at worst finds what it would have found without it.
      */
-    private void initializeAhead(LambdaFunction fn, Lease lease, LifecycleState admission) {
-        initializingAhead.acquireUninterruptibly();
+    private void initializeAhead(LambdaFunction fn, Lease lease, LifecycleState admission,
+                                 CompletableFuture<Void> place) {
+        place.join();
         try {
             yieldToCalls(admission);
             try {
