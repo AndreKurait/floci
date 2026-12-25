@@ -2447,7 +2447,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         Instant now = Instant.now();
         association.setStatus(new SsmAssociation.AssociationStatus(
                 "Pending", "Awaiting association execution", now, null));
-        association.setOverview(new SsmAssociation.AssociationOverview("Pending", "Updating"));
+        association.setOverview(new SsmAssociation.AssociationOverview("Pending", "Creating"));
         association.setLastUpdateAssociationDate(now);
 
         associationStore.put(storageKey, association);
