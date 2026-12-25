@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.appconfig.AppConfigClient;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -124,6 +125,79 @@ class AppConfigAgentEnforcementIntegrationTest {
         EnforcementFixtures.removeRole(baseUri.getPort(), EnforcementFixtures.auth(account, "iam"), roleName);
 
         assertRefused(function, "settings");
+    }
+
+    @Test
+    void theRoleTheVariablesNameReadsInItsAccountWhenTheFunctionsRoleMayAssumeIt() {
+        String function = accountOf(1);
+        String reader = readerTrusting(function, "", readsSettings());
+        Map<String, String> variables = Map.of("AWS_APPCONFIG_EXTENSION_ROLE_ARN", reader);
+
+        assertReads(functionIn(function, policy(reader, "sts:AssumeRole"), variables), "settings", "{\"limit\":7}");
+        assertRefused(functionIn(function, policy(reader, "sts:AssumeRole"), variables), "other");
+        assertRefused(functionIn(function, readsSettings(), variables), "settings");
+        assertRefused(functionIn(accountOf(2), policy(reader, "sts:AssumeRole"), variables), "settings");
+    }
+
+    @Test
+    void theRolesTrustPolicySeesTheExternalIdAndTheSessionNameOfTheVariables() {
+        String function = accountOf(1);
+        String reader = readerTrusting(function, """
+                ,"Condition":{"StringEquals":{"sts:ExternalId":"given","sts:RoleSessionName":"agent"}}""", readsSettings());
+        String may = policy(reader, "sts:AssumeRole");
+
+        assertRefused(functionIn(function, may, Map.of("AWS_APPCONFIG_EXTENSION_ROLE_ARN", reader)), "settings");
+        assertReads(functionIn(function, may, Map.of("AWS_APPCONFIG_EXTENSION_ROLE_ARN", reader,
+                "AWS_APPCONFIG_EXTENSION_ROLE_EXTERNAL_ID", "given",
+                "AWS_APPCONFIG_EXTENSION_ROLE_SESSION_NAME", "agent")), "settings", "{\"limit\":7}");
+    }
+
+    @Test
+    void aManifestsRoleIsAssumedAsTheRoleForEveryReadAndForItsConfigurationAlone() {
+        String function = accountOf(1);
+        String between = accountOf(2);
+        String reader = readerTrusting(between, "", readsSettings());
+        String first = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), between, "/", "first",
+                trust(function, ""), policy(reader, "sts:AssumeRole"));
+        String manifest = """
+                {"%s:prod:settings":{"credentials":{"roleArn":"%s","roleExternalId":""}}}""".formatted(name, reader);
+        String may = policy("*", "sts:AssumeRole");
+        AppConfigAgent.Scope both = functionIn(function, may, Map.of("AWS_APPCONFIG_EXTENSION_ROLE_ARN", first,
+                "AWS_APPCONFIG_EXTENSION_MANIFEST", manifest));
+
+        assertReads(both, "settings", "{\"limit\":7}");
+        assertRefused(both, "other");
+        assertRefused(functionIn(function, may, Map.of("AWS_APPCONFIG_EXTENSION_MANIFEST", manifest)), "settings");
+    }
+
+    /** An account of this test other than the one that holds the configurations. */
+    private String accountOf(int number) {
+        return Long.toString(Long.parseLong(account) - 10_000_000_000L * number);
+    }
+
+    private static String trust(String trusted, String condition) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                  "Action":"sts:AssumeRole"%s}]}""".formatted(trusted, condition);
+    }
+
+    private String readsSettings() {
+        return policy(configuration(settings), "appconfig:StartConfigurationSession", "appconfig:GetLatestConfiguration");
+    }
+
+    /** A role of the configurations' account that {@code trusted} may assume, with {@code policy}. */
+    private String readerTrusting(String trusted, String condition, String policy) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), account, "/", "reader",
+                trust(trusted, condition), policy);
+    }
+
+    /** A function of {@code functionAccount} whose execution role holds {@code policy}, set up by {@code variables}. */
+    private AppConfigAgent.Scope functionIn(String functionAccount, String policy, Map<String, String> variables) {
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), functionAccount, "/",
+                "agent-" + UUID.randomUUID().toString().substring(0, 8), policy);
+        return new AppConfigAgent.Scope(functionAccount, REGION,
+                "arn:aws:lambda:" + REGION + ":" + functionAccount + ":function:reader",
+                EnforcementFixtures.assumeRole(baseUri.getPort(), functionAccount, role).accessKeyId(), variables);
     }
 
     @Test
