@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.matches;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -155,7 +156,7 @@ class CodePipelineCfnProvisionerTest {
 
     @Test
     void existingPhysicalIdRoutesToUpdatePipeline() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 2)));
         StackResource r = resource("AWS::CodePipeline::Pipeline");
@@ -238,7 +239,7 @@ class CodePipelineCfnProvisionerTest {
 
     @Test
     void removedTransitionRestrictionIsReEnabledOnUpdate() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 2)));
         // Previously deployed by this stack with "Gate" disabled; this update's template no
@@ -261,7 +262,7 @@ class CodePipelineCfnProvisionerTest {
     // disabled stayed disabled after the rollback.
     @Test
     void replayEnablesAStageTheFailedUpdateDisabled() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 3)));
         ObjectNode failedTemplate = gateClosedBy(pipelineProps("gated"), "hold");
@@ -282,7 +283,7 @@ class CodePipelineCfnProvisionerTest {
     // stage as the operator closed it, so its reason is not the one the failed template gave.
     @Test
     void replayLeavesClosedAStageAnOperatorClosedBeforeTheFailedUpdate() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 3)));
         ObjectNode failedTemplate = gateClosedBy(pipelineProps("gated"), "hold");
@@ -302,7 +303,7 @@ class CodePipelineCfnProvisionerTest {
     // the failed update's own from an operator's.
     @Test
     void replayLeavesClosedAStageWhoseTransitionItCannotRead() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 3)));
         when(service.handle(eq("GetPipelineState"), any(), any(), any()))
@@ -321,7 +322,7 @@ class CodePipelineCfnProvisionerTest {
     // name in it, came from Fn::If or Ref, and left the stage the failed update closed closed.
     @Test
     void replayReadsTheFailedTemplatesTransitionsWithTheEngineOfItsDeployment() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 3)));
         ObjectNode failedTemplate = pipelineProps("gated");
@@ -344,7 +345,7 @@ class CodePipelineCfnProvisionerTest {
     // Catches: a rollback that continues, which has no failed template, opened a stage it knew nothing of.
     @Test
     void aContinuedRollbackOpensNoStageTheRecordDoesNotName() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 3)));
         liveTransition("Gate", true, "hold");
@@ -361,7 +362,7 @@ class CodePipelineCfnProvisionerTest {
     // operator's and recorded the stage as the stack's, so a later update or a rollback opened it.
     @Test
     void anUpdateLeavesAStageAnOperatorClosedAsItIsAndDoesNotRecordIt() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 2)));
         liveTransition("Gate", true, "closed by hand for a freeze");
@@ -378,7 +379,7 @@ class CodePipelineCfnProvisionerTest {
 
     @Test
     void anUpdateClosesAnOpenStageAndRecordsIt() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 2)));
         liveTransition("Gate", false, null);
@@ -396,7 +397,7 @@ class CodePipelineCfnProvisionerTest {
     // longer there, which the service refuses, and the update failed.
     @Test
     void anUpdateDoesNotOpenAStageThePipelineNoLongerHas() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 2)));
         StackResource r = resource("AWS::CodePipeline::Pipeline");
@@ -414,7 +415,7 @@ class CodePipelineCfnProvisionerTest {
     // and the dropped gate stayed open although the update never completed.
     @Test
     void aRefusedNewEntryLeavesTheDroppedGateAsItWas() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 2)));
         when(service.handle(eq("DisableStageTransition"), any(), any(), any()))
@@ -436,7 +437,7 @@ class CodePipelineCfnProvisionerTest {
 
     @Test
     void aDroppedGateIsOpenedOnlyAfterTheNewOnesAreClosed() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 2)));
         StackResource r = resource("AWS::CodePipeline::Pipeline");
@@ -461,7 +462,7 @@ class CodePipelineCfnProvisionerTest {
     // template keeps disabled, so a stage held back by the stack was opened by its own rollback.
     @Test
     void replayLeavesAloneAStageTheFailedUpdateDisabledThatThePreviousTemplateKeepsDisabled() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 3)));
         ObjectNode failedTemplate = gateClosedBy(pipelineProps("gated"), null);
@@ -481,7 +482,7 @@ class CodePipelineCfnProvisionerTest {
     // the replayed pipeline no longer has, which the service refuses, and the rollback failed.
     @Test
     void replayDoesNotEnableAStageThePreviousTemplateNoLongerHas() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 3)));
         ObjectNode failedTemplate = pipelineProps("gated");
@@ -524,7 +525,7 @@ class CodePipelineCfnProvisionerTest {
 
     @Test
     void externallyDisabledStageIsNeverReEnabled() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 2)));
         // This stack has run the tracking code since it was created and never disabled "Gate"
@@ -542,7 +543,7 @@ class CodePipelineCfnProvisionerTest {
 
     @Test
     void legacyResourcePredatingTrackingAttributeReconcilesAllDeclaredStages() {
-        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+        when(service.handle(matches("(Get|Update)Pipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 2)));
         // A resource stored by a provisioner version predating DISABLED_STAGES_ATTR has no

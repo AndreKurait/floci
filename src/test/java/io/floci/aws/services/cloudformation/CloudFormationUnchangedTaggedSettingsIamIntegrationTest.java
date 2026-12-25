@@ -255,6 +255,19 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 \\"States\\":{\\"Done\\":{\\"Type\\":\\"Succeed\\"}}}'}""".replace("\n", "")))
                         .read(json("states", "AWSStepFunctions.DescribeStateMachine", "{'stateMachineArn':'{ref}'}"),
                                 "outside"),
+                kept("AWS::CodePipeline::Pipeline", """
+                        'Name':'{name}','RoleArn':'{role}','ArtifactStore':{'Type':'S3','Location':'first'},'Stages':[
+                        {'Name':'Gate','Actions':[{'Name':'Gate','ActionTypeId':{'Category':'Approval','Owner':'AWS',
+                        'Provider':'Manual','Version':'1'}}]},
+                        {'Name':'Release','Actions':[{'Name':'Release','ActionTypeId':{'Category':'Approval',
+                        'Owner':'AWS','Provider':'Manual','Version':'1'}}]}],
+                        'DisableInboundStageTransitions':[{'StageName':'Release','Reason':'template'}]""" + LIST)
+                        .change(json("codepipeline", "CodePipeline_20150709.DisableStageTransition", """
+                                {'pipelineName':'{name}','stageName':'Release','transitionType':'Inbound',
+                                'reason':'outside'}"""))
+                        .read(json("codepipeline", "CodePipeline_20150709.GetPipelineState", "{'name':'{name}'}"),
+                                "outside")
+                        .then("'first'", "'second'", "codepipeline:UpdatePipeline"),
                 kept("AWS::Lambda::EventSourceMapping", """
                         'FunctionName':{'Ref':'Function'},'EventSourceArn':'arn:aws:sqs:us-east-1:{account}:{name}',
                         'BatchSize':5""" + LIST)

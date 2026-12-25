@@ -33,6 +33,8 @@ import java.util.Set;
 public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(CodePipelineCfnProvisioner.class);
+    private static final String PIPELINE = "AWS::CodePipeline::Pipeline";
+    private static final String TRANSITIONS = "DisableInboundStageTransitions";
     // Configuration holds provider-defined keys that action executors match verbatim.
     private static final ApiShapeConverter.Rules API_SHAPE =
             new ApiShapeConverter.Rules(Map.of(), Set.of("Configuration"), Set.of(), false);
@@ -51,7 +53,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::CodePipeline::Pipeline",
+        return Set.of(PIPELINE,
                 "AWS::CodePipeline::CustomActionType",
                 "AWS::CodePipeline::Webhook");
     }
@@ -70,7 +72,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
-            case "AWS::CodePipeline::Pipeline" -> provisionPipeline(r, props, ctx);
+            case PIPELINE -> provisionPipeline(r, props, ctx);
             case "AWS::CodePipeline::CustomActionType" -> provisionCustomActionType(r, props, ctx);
             case "AWS::CodePipeline::Webhook" -> provisionWebhook(r, props, ctx);
             default -> throw new IllegalStateException(
@@ -83,7 +85,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         String account = regionResolver.getAccountId();
         try {
             switch (resourceType) {
-                case "AWS::CodePipeline::Pipeline" -> codePipelineService.handle("DeletePipeline",
+                case PIPELINE -> codePipelineService.handle("DeletePipeline",
                         mapper.createObjectNode().put("name", physicalId), region, account);
                 case "AWS::CodePipeline::CustomActionType" -> {
                     String[] parts = physicalId.split("\\|");
@@ -141,9 +143,14 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
             }
             ctx.requireCreate(r, props);
             response = codePipelineService.handle("CreatePipeline", request, ctx.region(), ctx.accountId());
+        } else if (ctx.leavesAllBut(PIPELINE, props, TRANSITIONS, "RestartExecutionOnUpdate", "Tags")) {
+            // UpdatePipeline takes none of these, so the pipeline stays as it is.
+            response = codePipelineService.handle("GetPipeline", mapper.createObjectNode().put("name", name),
+                    ctx.region(), ctx.accountId());
         } else {
             response = codePipelineService.handle("UpdatePipeline", request, ctx.region(), ctx.accountId());
         }
+        boolean leavesTransitions = !create && ctx.leaves(PIPELINE, props, TRANSITIONS);
 
         Set<String> desiredDisabledStages = new LinkedHashSet<>();
         if (transitions != null && transitions.isArray()) {
@@ -190,6 +197,13 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                 if (closedBySomeoneElse(stageName, managed, live)) {
                     continue;
                 }
+                if (leavesTransitions && live.containsKey(stageName)) {
+                    // It has an action of its own, which the update does not ask for: a gate opened since stays open.
+                    if (managed == null || managed.contains(stageName)) {
+                        closedStages.add(stageName);
+                    }
+                    continue;
+                }
                 JsonNode transition = null;
                 for (JsonNode candidate : transitions) {
                     if (stageName.equals(JsonNodes.asText(candidate.path("stageName")))) {
@@ -207,7 +221,8 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
             }
             for (String stageName : candidateStages) {
                 // A stage the pipeline no longer has cannot be opened, and has nothing to open.
-                if (declaredStages.contains(stageName) && !desiredDisabledStages.contains(stageName)) {
+                if (!leavesTransitions && declaredStages.contains(stageName)
+                        && !desiredDisabledStages.contains(stageName)) {
                     codePipelineService.handle("EnableStageTransition", mapper.createObjectNode()
                                     .put("pipelineName", name)
                                     .put("stageName", stageName)
