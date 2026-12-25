@@ -142,8 +142,8 @@ AWS::Backup::BackupVault	AccessPolicy	clear	the policy decides who may act on th
 AWS::Backup::BackupVault	BackupVaultName	create-only
 AWS::Backup::BackupVault	BackupVaultTags	clear	every update drives the vault's tags to the template, those added outside the stack included
 AWS::Backup::BackupVault	EncryptionKeyArn	create-only
-AWS::Backup::BackupVault	LockConfiguration	keep:a removed lock stays in force, it grants no access
-AWS::Backup::BackupVault	Notifications	keep:a removed notification target stays set, it grants no access
+AWS::Backup::BackupVault	LockConfiguration	clear	one past its lock date cannot be deleted, so the update fails
+AWS::Backup::BackupVault	Notifications	clear
 AWS::CloudTrail::Trail	AdvancedEventSelectors	keep:the selectors are only put when the template declares them
 AWS::CloudTrail::Trail	AggregationConfigurations	clear
 AWS::CloudTrail::Trail	CloudWatchLogsLogGroupArn	clear

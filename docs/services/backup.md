@@ -234,6 +234,13 @@ framework or report plan without a name gets a generated one, with underscores w
 update replaces a plan's rules and settings, a framework's controls and a report plan's delivery channel and setting;
 a description that the template drops stays. Every change of a selection replaces it.
 
+The access policy, notifications, lock and tags of an
+[`AWS::Backup::BackupVault`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-backup-backupvault.html)
+update in place, and what the template drops of them is deleted. A compliance lock
+[can be neither changed nor deleted](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-backup-backupvault-lockconfigurationtype.html)
+from its lock date on, so an update that does either then fails. An update that fails puts the lock back too; one with a
+lock date gets a date at least as late as it had.
+
 [`AWS::Backup::LogicallyAirGappedBackupVault`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-backup-logicallyairgappedbackupvault.html)
 makes a logically air-gapped vault, and `Ref` returns its ARN. Its access policy, notifications and tags update in
 place. A policy or notifications that the template drops are deleted. `MpaApprovalTeamArn` is accepted and ignored, as

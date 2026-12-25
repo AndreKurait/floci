@@ -737,7 +737,7 @@ are all it may need, more than one request takes, so Floci asks for less:
 | Create of a resource from another one, such as a DB cluster with a `SnapshotIdentifier` or a key pair with a `PublicKeyMaterial` | the action that does, such as `rds:RestoreDBClusterFromSnapshot` or `ec2:ImportKeyPair`, and not the one that makes a new one. An `AWS::RDS::DBInstance` with a `SourceDBInstanceIdentifier` needs `rds:RestoreDBInstanceToPointInTime` with a `RestoreTime` or `UseLatestRestorableTime`, and `rds:CreateDBInstanceReadReplica` without. An `Engine` that is not compatible with that of the snapshot it is restored from is [refused](rds.md#supported-management-actions) |
 | Create with a property that the create request of the service does not take, such as `Targets` of an EventBridge rule | an action that writes the property besides, such as `events:PutTargets` |
 | Update of a property | an action that writes that property, such as `lambda:UpdateFunctionCode` for the `Code` of a function; where AWS does not say which does, at least one of those that the update handler may change the resource with |
-| Update that takes a property away | that action or the one that takes it away, such as `backup:DeleteBackupVaultNotifications` for the `Notifications` of a backup vault; for some, listed below, only the one that takes it away |
+| Update that takes a property away | that action or the one that takes it away, such as `rolesanywhere:ResetNotificationSettings` for the `NotificationSettings` of a trust anchor; for some, listed below, only the one that takes it away |
 | Update that switches a property off or drops an entry of a list | the action that does, such as `kms:DisableKey` or `sns:Unsubscribe`, unless one that writes the property puts the list as a whole |
 | Property that says who may use the resource, such as `KeyPolicy` of a key, `RepositoryPolicyText` of a repository or `PublicAccessBlockConfiguration` of a bucket | on a create or an update, its own action besides, such as `ecr:SetRepositoryPolicy`; taking it away, that one or the one that deletes it, or for some, listed below, only the one that deletes it, and taking entries of a list away, such as rules of a security group, the one that takes one away |
 | Update of such a property that the update request of the service gives, such as `RepositoryPolicy` of an ECR repository creation template | the action of that request too: `ecr:UpdateRepositoryCreationTemplate` beside [`ecr:SetRepositoryPolicy`](https://docs.aws.amazon.com/AmazonECR/latest/userguide/repository-creation-templates-create.html) |
@@ -771,9 +771,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   `VPCGatewayAttachment`, `FileSystemPolicy` and `ReplicationConfiguration` of a file system, `ManagedScalingPolicy` of
   an EMR cluster and `AutoScalingPolicy` of its instance groups, `OperationsRole` of a Beanstalk environment,
   `EncryptionConfiguration` of a table bucket, `PermissionsBoundary` of a permission set, `Policy` of a Payment
-  Cryptography key, `PolicyDocument` of a DSQL cluster, `Notifications` of a logically air-gapped vault, the
-  `ScraperLoggingConfiguration` of a Prometheus scraper, and `AlertManagerDefinition`, `LoggingConfiguration` and
-  `QueryLoggingConfiguration` of a workspace. For any other property either action will do.
+  Cryptography key, `PolicyDocument` of a DSQL cluster, `LockConfiguration` of a backup vault and `Notifications` of one
+  or of a logically air-gapped vault, the `ScraperLoggingConfiguration` of a Prometheus scraper, and
+  `AlertManagerDefinition`, `LoggingConfiguration` and `QueryLoggingConfiguration` of a workspace. For any other property either action will do.
 - A KMS key whose template says nothing of `Enabled`
   [is enabled](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kms-key.html), so
   taking `Enabled: false` away needs `kms:EnableKey`. A new key with `EnableKeyRotation` needs

@@ -4294,6 +4294,10 @@
           "LockConfiguration"
         ]
       },
+      "removed": [
+        "LockConfiguration",
+        "Notifications"
+      ],
       "granting": {
         "AccessPolicy": {
           "create": [

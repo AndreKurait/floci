@@ -294,7 +294,14 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
-    /** An update that takes the notifications away leaves them, but the rollback of one that gives them deletes them. */
+    @Test
+    void theLockOfAVaultIsPutBackOnlyByWhoMay() {
+        String vault = "\"BackupVaultName\": \"" + stack + "\"";
+        assertUndoneOnlyByWhoMay("backup:PutBackupVaultLockConfiguration", "backup:DeleteBackupVaultLockConfiguration",
+                resource("AWS::Backup::BackupVault", vault), resource("AWS::Backup::BackupVault", vault
+                        + ", \"LockConfiguration\": {\"MinRetentionDays\": 7}"));
+    }
+
     @Test
     void theNotificationsOfAVaultArePutBackOnlyByWhoMay() {
         String vault = "\"BackupVaultName\": \"" + stack + "\"";

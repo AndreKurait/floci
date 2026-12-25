@@ -430,26 +430,26 @@ class CfnResourceDispatcherHandlerAccessTest {
     /** Whoever gave a property may take it back, and only who may give it gives back one that was taken. */
     @Test
     void undoingAPropertyNeedsWhatChangingItTheOtherWayRoundNeeds() {
-        type = "AWS::Backup::BackupVault";
-        String notifying = "{\"BackupVaultName\": \"one\", \"Notifications\": {\"SNSTopicArn\": \"a\"}}";
-        String silent = "{\"BackupVaultName\": \"one\"}";
-        String notify = "backup:PutBackupVaultNotifications";
-        String silence = "backup:DeleteBackupVaultNotifications";
-        String other = "backup:PutBackupVaultLockConfiguration";
+        type = "AWS::S3Tables::TableBucket";
+        String measured = "{\"TableBucketName\": \"one\", \"MetricsConfiguration\": {\"Status\": \"Enabled\"}}";
+        String unmeasured = "{\"TableBucketName\": \"one\"}";
+        String give = "s3tables:PutTableBucketMetricsConfiguration";
+        String take = "s3tables:DeleteTableBucketMetricsConfiguration";
+        String other = "s3tables:PutTableBucketMaintenanceConfiguration";
 
-        assertRefused(update(allowed(other, silence), silent, notifying), notify);
-        StackResource set = update(allowed(notify), silent, notifying);
+        assertRefused(update(allowed(other, take), unmeasured, measured), give);
+        StackResource set = update(allowed(give), unmeasured, measured);
         assertAllowed(set);
         assertThrows(AwsException.class, () -> rollback(allowed(other), set));
-        rollback(allowed(notify), set);
+        rollback(allowed(give), set);
 
-        StackResource unset = update(allowed(silence), notifying, silent);
+        StackResource unset = update(allowed(take), measured, unmeasured);
         assertAllowed(unset);
-        assertThrows(AwsException.class, () -> rollback(allowed(silence), unset));
-        rollback(allowed(notify), unset);
+        assertThrows(AwsException.class, () -> rollback(allowed(take), unset));
+        rollback(allowed(give), unset);
         // What an older version recorded of an update says only which properties it wrote.
-        unset.getAttributes().put(CfnHandlerWork.WRITTEN_ATTR, "Notifications");
-        rollback(allowed(silence), unset);
+        unset.getAttributes().put(CfnHandlerWork.WRITTEN_ATTR, "MetricsConfiguration");
+        rollback(allowed(take), unset);
     }
 
     /** Each is taken away by a request of its own, which who may write it need not be allowed. */
@@ -473,6 +473,8 @@ class CfnResourceDispatcherHandlerAccessTest {
             AWS::APS::Workspace | AlertManagerDefinition | "a" | aps:PutAlertManagerDefinition | aps:DeleteAlertManagerDefinition
             AWS::APS::Workspace | LoggingConfiguration | {"a": "b"} | aps:UpdateLoggingConfiguration | aps:DeleteLoggingConfiguration
             AWS::APS::Workspace | QueryLoggingConfiguration | {"a": "b"} | aps:UpdateQueryLoggingConfiguration | aps:DeleteQueryLoggingConfiguration
+            AWS::Backup::BackupVault | LockConfiguration | {"MinRetentionDays": 7} | backup:PutBackupVaultLockConfiguration | backup:DeleteBackupVaultLockConfiguration
+            AWS::Backup::BackupVault | Notifications | {"a": "b"} | backup:PutBackupVaultNotifications | backup:DeleteBackupVaultNotifications
             AWS::Backup::LogicallyAirGappedBackupVault | Notifications | {"a": "b"} | backup:PutBackupVaultNotifications | backup:DeleteBackupVaultNotifications
             AWS::DSQL::Cluster | PolicyDocument | "a" | dsql:PutClusterPolicy | dsql:DeleteClusterPolicy
             AWS::EC2::Instance | IamInstanceProfile | "a" | ec2:AssociateIamInstanceProfile | ec2:DisassociateIamInstanceProfile

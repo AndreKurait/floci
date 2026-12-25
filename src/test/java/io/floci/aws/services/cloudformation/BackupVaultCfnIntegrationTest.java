@@ -14,6 +14,7 @@ import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -39,6 +40,8 @@ class BackupVaultCfnIntegrationTest {
     private static final String SETTINGS_VAULT = "backup-vault-settings-cfn-it-vault";
     private static final String DROP_STACK = "backup-vault-drop-cfn-it";
     private static final String DROP_VAULT = "backup-vault-drop-cfn-it-vault";
+    private static final String LOCK_STACK = "backup-vault-lock-cfn-it";
+    private static final String LOCK_VAULT = "backup-vault-lock-cfn-it-vault";
     private static final String KEPT_STACK = "backup-vault-kept-cfn-it";
     private static final String KEPT_VAULT = "backup-vault-kept-cfn-it-vault";
     private static final String ROLLBACK_STACK = "backup-vault-rollback-cfn-it";
@@ -163,6 +166,38 @@ class BackupVaultCfnIntegrationTest {
     }
 
     @Test
+    void theLockAndTheNotificationsAnUpdateRemovesAreDeletedOrPutBackWhenItFails() {
+        String declared = ", \"LockConfiguration\": {\"MinRetentionDays\": 7, \"ChangeableForDays\": 3},"
+                + " \"Notifications\": {\"SNSTopicArn\": \"arn:aws:sns:us-east-1:000000000000:vault-alerts\","
+                + " \"BackupVaultEvents\": [\"BACKUP_JOB_FAILED\"]}";
+        cloudFormation(LOCK_STACK, vaultTemplate(LOCK_VAULT, declared), "CreateStack", Map.of("Tag", "one"));
+        describeStack(LOCK_STACK, "CREATE_COMPLETE");
+        describeVault(LOCK_VAULT).statusCode(200).body("LockDate", notNullValue());
+
+        cloudFormation(LOCK_STACK, vaultTemplate(LOCK_VAULT, "", CfnStackWaits.failingResourceAfter("Vault")),
+            "UpdateStack", Map.of("Tag", "two"));
+        describeStack(LOCK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+        describeVault(LOCK_VAULT).statusCode(200)
+            .body("Locked", equalTo(true))
+            .body("MinRetentionDays", equalTo(7))
+            .body("LockDate", notNullValue());
+        vaultSetting(LOCK_VAULT, "notification-configuration").statusCode(200)
+            .body("BackupVaultEvents", containsInAnyOrder("BACKUP_JOB_FAILED"));
+
+        cloudFormation(LOCK_STACK, vaultTemplate(LOCK_VAULT, ""), "UpdateStack", Map.of("Tag", "two"));
+        describeStack(LOCK_STACK, "UPDATE_COMPLETE");
+        describeVault(LOCK_VAULT).statusCode(200)
+            .body("Locked", equalTo(false))
+            .body("MinRetentionDays", nullValue())
+            .body("LockDate", nullValue());
+        vaultSetting(LOCK_VAULT, "notification-configuration").statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
+
+        cloudFormation(LOCK_STACK, vaultTemplate(LOCK_VAULT, ""), "DeleteStack", Map.of());
+        CfnStackWaits.awaitStackDeleted(LOCK_STACK);
+    }
+
+    @Test
     void aFailedUpdatePutsBackTheVaultsPolicyAndTags() {
         cloudFormation(ROLLBACK_STACK, rollbackTemplate("Before", ""), "CreateStack", Map.of("Tag", "one"));
         describeStack(ROLLBACK_STACK, "CREATE_COMPLETE");
@@ -261,6 +296,11 @@ class BackupVaultCfnIntegrationTest {
 
     /** One vault tagged from the {@code Tag} parameter, so an update always changes something, plus extra properties. */
     private static String vaultTemplate(String vault, String extraProperties) {
+        return vaultTemplate(vault, extraProperties, "");
+    }
+
+    /** The same with the resources in {@code later}. */
+    private static String vaultTemplate(String vault, String extraProperties, String later) {
         return """
             {
               "Parameters": {"Tag": {"Type": "String"}},
@@ -271,10 +311,10 @@ class BackupVaultCfnIntegrationTest {
                     "BackupVaultName": "%s",
                     "BackupVaultTags": {"version": {"Ref": "Tag"}}%s
                   }
-                }
+                }%s
               }
             }
-            """.formatted(vault, extraProperties);
+            """.formatted(vault, extraProperties, later);
     }
 
     private static void cloudFormation(String action, Map<String, String> parameters) {

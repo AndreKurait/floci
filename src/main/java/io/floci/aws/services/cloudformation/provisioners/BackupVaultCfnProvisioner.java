@@ -16,6 +16,8 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -37,21 +39,19 @@ import java.util.function.Predicate;
  * is createOnly too. BackupVaultTags update in place.
  *
  * <p>AccessPolicy, Notifications and LockConfiguration go to the vault's own sub-resource calls on
- * create and update. A property the template leaves out is not touched. An update that removes the
- * AccessPolicy the previous template declared deletes the policy the vault holds, because that policy
- * decides who may act on the vault and the stack no longer asks for it; a policy the stack never
- * declared survives. A removed Notifications or LockConfiguration leaves what the vault holds in
- * place, since neither grants access. The settings are applied after the vault exists and before it is
- * recorded, so one that is refused removes the vault it was creating instead of leaving it behind.
- * The policy goes last, so a refused notification or lock leaves the policy the vault already holds
- * in force. A lock the vault already carries with the same retention bounds and mode is left alone,
- * since a second put would only move a compliance lock's date and, once that date has passed, the
- * service refuses it and every later update of the stack would fail.
+ * create and update. An update that removes one the previous template declared deletes what the vault
+ * holds of it, as a vault created from the template has none; one the stack never declared survives.
+ * A compliance lock whose lock date has passed can be neither changed nor deleted, so an update that
+ * does either fails; removing it goes first, before anything else changes. The settings are applied
+ * after the vault exists and before it is recorded, so one that is refused removes the vault it was
+ * creating instead of leaving it behind. The policy goes last, so a refused notification or lock leaves
+ * the policy the vault already holds in force. A lock the vault already carries with the same retention
+ * bounds and mode is put again only where the template changed it and it has a lock date to move.
  *
- * <p>An in-place update records the tags, and the policy and notification target it is about to write,
- * before it changes anything, so a failed stack update puts them back, the policy first. A vault the
- * update had to create again, because it was deleted outside the stack, is deleted again by that
- * rollback. A lock is not undone: a compliance lock cannot be removed once its grace period has passed.
+ * <p>An in-place update records the tags, and the policy, notification target and lock it is about to
+ * write, before it changes anything, so a failed stack update puts them back, the policy first. A vault
+ * the update had to create again, because it was deleted outside the stack, is deleted again by that
+ * rollback. A lock the update gave can be undone, as its lock date is at least three days away.
  */
 @ApplicationScoped
 public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
@@ -62,10 +62,14 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
     private static final String NOT_FOUND = "ResourceNotFoundException";
     private static final String ACCESS_POLICY = "AccessPolicy";
     private static final String NOTIFICATIONS = "Notifications";
+    private static final String LOCK = "LockConfiguration";
+    private static final String PUT_LOCK = "backup:PutBackupVaultLockConfiguration";
     private static final String SNAPSHOT = CfnRollback.BACKUP_VAULT_UPDATE_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** The Backup API's limit on a vault name. */
     private static final int VAULT_NAME_MAX = 50;
+    /** "You must set ChangeableForDays to 3 or greater." */
+    private static final int CHANGEABLE_DAYS_MIN = 3;
 
     private final BackupService backupService;
 
@@ -100,18 +104,27 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                     tags = existing.getTags() == null ? Map.of() : Map.copyOf(existing.getTags());
                 }
                 rejectIfChanged("EncryptionKeyArn", existing.getEncryptionKeyArn(), encryptionKeyArn);
-                if (!carriesLock(existing, settings)) {
-                    requireLock(r, name, settings, ctx);
+                PropertyChanges changes = ctx.changes(TYPE, props);
+                if (carriesLock(existing, settings, changes.changed().contains(LOCK))) {
+                    settings = settings.without(LOCK::equals);
                 }
-                boolean policyRemoved = ctx.changes(TYPE, props).dropped().contains(ACCESS_POLICY);
-                ObjectNode held = snapshot(existing, settings, tags, policyRemoved, ctx.region());
+                requireLock(r, name, settings, ctx);
+                Set<String> dropped = changes.dropped();
+                ObjectNode held = snapshot(existing, settings, tags, dropped, ctx.region());
                 r.getAttributes().put(SNAPSHOT, held.toString());
                 if (held.has(NOTIFICATIONS)) {
                     ctx.undoneBy(r, held.get(NOTIFICATIONS).isNull() ? "backup:DeleteBackupVaultNotifications"
                             : "backup:PutBackupVaultNotifications", MAPPER.createObjectNode().put("BackupVaultName", name));
                 }
+                if (held.has(LOCK)) {
+                    ctx.undoneBy(r, held.get(LOCK).isNull() ? "backup:DeleteBackupVaultLockConfiguration" : PUT_LOCK,
+                            undoLock(name, held.get(LOCK)));
+                }
+                if (dropped.contains(LOCK)) {
+                    backupService.deleteBackupVaultLockConfiguration(name, ctx.region());
+                }
                 reconcileTags(existing, tags);
-                applySettings(existing, settings, ctx.region(), true, policyRemoved);
+                applySettings(existing, settings, ctx.region(), dropped);
                 record(r, existing);
                 return;
             }
@@ -121,7 +134,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         BackupVault created = backupService.createBackupVault(name, encryptionKeyArn,
                 UUID.randomUUID().toString(), tags, ctx.region());
         try {
-            applySettings(created, settings, ctx.region(), false, false);
+            applySettings(created, settings, ctx.region(), Set.of());
         } catch (RuntimeException e) {
             removeQuietly(created, ctx.region());
             throw e;
@@ -139,48 +152,58 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         ObjectNode request = MAPPER.createObjectNode().put("BackupVaultName", name);
-        if (settings.minRetentionDays() != null) {
-            request.put("MinRetentionDays", settings.minRetentionDays());
+        putDays(request, "MinRetentionDays", settings.minRetentionDays());
+        putDays(request, "MaxRetentionDays", settings.maxRetentionDays());
+        putDays(request, "ChangeableForDays", settings.changeableForDays());
+        ctx.requireUpdateCall(r, PUT_LOCK, request);
+    }
+
+    private static void putDays(ObjectNode node, String name, Long days) {
+        if (days != null) {
+            node.put(name, days);
         }
-        if (settings.maxRetentionDays() != null) {
-            request.put("MaxRetentionDays", settings.maxRetentionDays());
+    }
+
+    /** The request that gives the vault the lock of the snapshot again, or takes away the one it did not have. */
+    private static ObjectNode undoLock(String name, JsonNode held) {
+        ObjectNode request = MAPPER.createObjectNode().put("BackupVaultName", name);
+        if (held instanceof ObjectNode lock) {
+            request.setAll(lock.deepCopy().without("LockDate"));
         }
-        if (settings.changeableForDays() != null) {
-            request.put("ChangeableForDays", settings.changeableForDays());
-        }
-        ctx.requireUpdateCall(r, "backup:PutBackupVaultLockConfiguration", request);
+        return request;
     }
 
     /**
      * Sends the template's notification target, lock and access policy to the vault, each only when
-     * the template declares it, and deletes the access policy when {@code policyRemoved} says the
-     * update took the property away. The policy is last, so a refused setting before it leaves the
-     * policy the vault holds untouched.
+     * the template declares it, and deletes the notification target and the access policy when they are
+     * among the {@code dropped} properties. The policy is last, so a refused setting before it leaves
+     * the policy the vault holds untouched.
      */
-    private void applySettings(BackupVault vault, Settings settings, String region, boolean existing,
-                               boolean policyRemoved) {
+    private void applySettings(BackupVault vault, Settings settings, String region, Set<String> dropped) {
         String name = vault.getBackupVaultName();
         if (settings.notified()) {
             backupService.putBackupVaultNotifications(name, region, settings.snsTopicArn(), settings.events());
+        } else if (dropped.contains(NOTIFICATIONS)) {
+            backupService.deleteBackupVaultNotifications(name, region);
         }
-        if (settings.locked() && !(existing && carriesLock(vault, settings))) {
+        if (settings.locked()) {
             backupService.putBackupVaultLockConfiguration(name, region, settings.minRetentionDays(),
                     settings.maxRetentionDays(), settings.changeableForDays());
         }
         if (settings.accessPolicy() != null) {
             backupService.putBackupVaultAccessPolicy(name, region, settings.accessPolicy());
-        } else if (policyRemoved) {
+        } else if (dropped.contains(ACCESS_POLICY)) {
             backupService.deleteBackupVaultAccessPolicy(name, region);
         }
     }
 
     /**
      * What an in-place update is about to change: every tag key it manages with the value the vault holds,
-     * and, only when the update writes them, the access policy and the notification target the vault holds
-     * (JSON null for none), so a setting the update never touches is not put back.
+     * and, only when the update writes them, the access policy, the notification target and the lock the
+     * vault holds (JSON null for none), so a setting the update never touches is not put back.
      */
     private ObjectNode snapshot(BackupVault vault, Settings settings, Map<String, String> desired,
-                                boolean policyRemoved, String region) {
+                                Set<String> dropped, String region) {
         String name = vault.getBackupVaultName();
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("vaultName", name)
                 .put("vaultArn", vault.getBackupVaultArn());
@@ -188,7 +211,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         Set<String> managed = new HashSet<>(current.keySet());
         managed.addAll(desired.keySet());
         CfnRollback.putTagSnapshot(snapshot, managed, current);
-        if (settings.accessPolicy() != null || policyRemoved) {
+        if (settings.accessPolicy() != null || dropped.contains(ACCESS_POLICY)) {
             String policy = heldPolicy(name, region);
             if (policy == null) {
                 snapshot.putNull(ACCESS_POLICY);
@@ -196,7 +219,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                 snapshot.put(ACCESS_POLICY, policy);
             }
         }
-        if (settings.notified()) {
+        if (settings.notified() || dropped.contains(NOTIFICATIONS)) {
             BackupVaultNotifications held = heldNotifications(name, region);
             if (held == null) {
                 snapshot.putNull(NOTIFICATIONS);
@@ -206,7 +229,30 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                 held.getBackupVaultEvents().forEach(events::add);
             }
         }
+        if (settings.locked() || dropped.contains(LOCK)) {
+            if (vault.isLocked()) {
+                snapshot.set(LOCK, heldLock(vault));
+            } else {
+                snapshot.putNull(LOCK);
+            }
+        }
         return snapshot;
+    }
+
+    /**
+     * The lock the vault holds, with the {@code ChangeableForDays} that puts one with a lock date back: the days left
+     * until then, so that its lock date is no earlier than it was.
+     */
+    private static ObjectNode heldLock(BackupVault vault) {
+        ObjectNode lock = MAPPER.createObjectNode();
+        putDays(lock, "MinRetentionDays", vault.getMinRetentionDays());
+        putDays(lock, "MaxRetentionDays", vault.getMaxRetentionDays());
+        if (vault.getLockDate() != null) {
+            long left = vault.getLockDate() - Instant.now().getEpochSecond();
+            lock.put("LockDate", vault.getLockDate()).put("ChangeableForDays",
+                    Math.max(CHANGEABLE_DAYS_MIN, Math.ceilDiv(left, Duration.ofDays(1).toSeconds())));
+        }
+        return lock;
     }
 
     /** The access policy the vault holds, or null when it has none. */
@@ -233,12 +279,16 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** Whether the vault is already locked with these bounds and in the mode the template asks for. */
-    private static boolean carriesLock(BackupVault vault, Settings settings) {
+    /**
+     * Whether the vault is already locked with these bounds and in the mode the template asks for. One with a lock date
+     * that the template {@code changed} is not, as the days until then may be what it changed.
+     */
+    private static boolean carriesLock(BackupVault vault, Settings settings, boolean changed) {
         return vault.isLocked()
                 && Objects.equals(settings.minRetentionDays(), vault.getMinRetentionDays())
                 && Objects.equals(settings.maxRetentionDays(), vault.getMaxRetentionDays())
-                && (settings.changeableForDays() == null) == (vault.getLockDate() == null);
+                && (settings.changeableForDays() == null) == (vault.getLockDate() == null)
+                && !(changed && vault.getLockDate() != null);
     }
 
     /**
@@ -253,7 +303,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         static Settings read(JsonNode props, ProvisionContext ctx) {
             String policy = declaredAccessPolicy(props, ctx);
             JsonNode notifications = settingNode(props, NOTIFICATIONS, ctx);
-            JsonNode lock = settingNode(props, "LockConfiguration", ctx);
+            JsonNode lock = settingNode(props, LOCK, ctx);
             List<String> events = notifications != null && notifications.has("BackupVaultEvents")
                     ? ctx.resolveStringList(notifications, "BackupVaultEvents") : null;
             String snsTopicArn = notifications == null ? null : ctx.resolveOptional(notifications, "SNSTopicArn");
@@ -266,7 +316,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         /** These settings without those of the properties {@code left}, as if the template had none. */
         Settings without(Predicate<String> left) {
             boolean noNotifications = left.test(NOTIFICATIONS);
-            boolean noLock = left.test("LockConfiguration");
+            boolean noLock = left.test(LOCK);
             return new Settings(left.test(ACCESS_POLICY) ? null : accessPolicy, notified && !noNotifications,
                     noNotifications ? null : snsTopicArn, noNotifications ? null : events, locked && !noLock,
                     noLock ? null : minRetentionDays, noLock ? null : maxRetentionDays,
@@ -396,10 +446,9 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Puts back what the update's snapshot holds: the policy first, since it decides who may act on the
-     * vault, then the notification target and the tags. An update that recorded nothing changed nothing
-     * in place. A vault the update created again is deleted instead, and one that is already gone is
-     * taken as deleted; any other refusal, such as recovery points in it, fails the rollback. The
-     * vault's lock is left as the update set it.
+     * vault, then the lock, the notification target and the tags. An update that recorded nothing changed
+     * nothing in place. A vault the update created again is deleted instead, and one that is already gone
+     * is taken as deleted; any other refusal, such as recovery points in it, fails the rollback.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -424,6 +473,9 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                 backupService.putBackupVaultAccessPolicy(name, region, policy);
             }
         }
+        if (snapshot.has(LOCK)) {
+            putBackLock(name, region, snapshot.get(LOCK));
+        }
         if (snapshot.has(NOTIFICATIONS)) {
             JsonNode held = snapshot.get(NOTIFICATIONS);
             if (held.isObject()) {
@@ -439,6 +491,28 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                 keys -> backupService.untagResource(arn, keys), tags -> backupService.tagResource(arn, tags));
         resource.getAttributes().remove(SNAPSHOT);
         return true;
+    }
+
+    /** Gives the vault the lock it held, unless it still does: one past its lock date takes no other request. */
+    private void putBackLock(String name, String region, JsonNode held) {
+        BackupVault vault = backupService.describeBackupVault(name, region);
+        if (held.isNull()) {
+            if (vault.isLocked()) {
+                backupService.deleteBackupVaultLockConfiguration(name, region);
+            }
+            return;
+        }
+        Long min = heldDays(held, "MinRetentionDays");
+        Long max = heldDays(held, "MaxRetentionDays");
+        if (!vault.isLocked() || !Objects.equals(min, vault.getMinRetentionDays())
+                || !Objects.equals(max, vault.getMaxRetentionDays())
+                || !Objects.equals(heldDays(held, "LockDate"), vault.getLockDate())) {
+            backupService.putBackupVaultLockConfiguration(name, region, min, max, heldDays(held, "ChangeableForDays"));
+        }
+    }
+
+    private static Long heldDays(JsonNode held, String name) {
+        return held.hasNonNull(name) ? held.get(name).asLong() : null;
     }
 
     @Override

@@ -9,12 +9,16 @@ import io.floci.aws.services.backup.model.BackupVaultNotifications;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -716,5 +720,103 @@ class BackupVaultCfnProvisionerTest {
 
         verify(backup).deleteBackupVault("my-vault", REGION);
         assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    private void lockIs(BackupVault before, BackupVault after) {
+        vaultHolding(Map.of(), null, null);
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(before, after);
+    }
+
+    private ObjectNode locked(int min, Integer changeableForDays) {
+        ObjectNode props = props("my-vault", null, null);
+        ObjectNode lock = props.putObject("LockConfiguration").put("MinRetentionDays", min);
+        if (changeableForDays != null) {
+            lock.put("ChangeableForDays", changeableForDays);
+        }
+        return props;
+    }
+
+    private static long inDays(int days) {
+        return Instant.now().plus(days, ChronoUnit.DAYS).getEpochSecond();
+    }
+
+    @Test
+    void theLockAndTheNotificationsThatTheTemplateDropsAreDeletedTheLockFirst() {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(lockedVault(7L, 90L, null));
+
+        provisioner.provision(resource("my-vault"), props("my-vault", null, Map.of("env", "dev")),
+                ctx("my-vault", withSettings(props("my-vault", null, null))));
+
+        InOrder order = inOrder(backup);
+        order.verify(backup).deleteBackupVaultLockConfiguration("my-vault", REGION);
+        order.verify(backup).tagResource(ARN, Map.of("env", "dev"));
+        order.verify(backup).deleteBackupVaultNotifications("my-vault", REGION);
+        order.verify(backup).deleteBackupVaultAccessPolicy("my-vault", REGION);
+    }
+
+    @Test
+    void aLockThatCannotBeDeletedAnyMoreFailsTheUpdateBeforeItChangesAnything() {
+        BackupVault vault = lockedVault(7L, null, inDays(-1));
+        lockIs(vault, vault);
+        AwsException immutable = new AwsException("InvalidRequestException", "Backup vault lock is immutable", 400);
+        doThrow(immutable).when(backup).deleteBackupVaultLockConfiguration("my-vault", REGION);
+        StackResource r = resource("my-vault");
+
+        assertEquals(immutable, assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("my-vault", null, Map.of("env", "dev")), ctx("my-vault", locked(7, 3)))));
+        verify(backup, never()).tagResource(any(), anyMap());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(backup, never()).putBackupVaultLockConfiguration(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void theDaysUntilTheLockDateArePutWhereTheTemplateChangesThem() {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(lockedVault(7L, null, inDays(2)));
+
+        provisioner.provision(resource("my-vault"), locked(7, 3), ctx("my-vault", locked(7, 3)));
+        provisioner.provision(resource("my-vault"), locked(7, 3), ctx("my-vault"));
+        verify(backup, never()).putBackupVaultLockConfiguration(any(), any(), any(), any(), any());
+
+        provisioner.provision(resource("my-vault"), locked(7, 30), ctx("my-vault", locked(7, 3)));
+        verify(backup).putBackupVaultLockConfiguration("my-vault", REGION, 7L, null, 30L);
+    }
+
+    @Test
+    void aFailedUpdatePutsBackTheLockThatItDropped() {
+        lockIs(lockedVault(7L, 90L, null), vault("my-vault", null, Map.of()));
+        StackResource r = resource("my-vault");
+        provisioner.provision(r, props("my-vault", null, null), ctx("my-vault", locked(7, null)));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(backup).putBackupVaultLockConfiguration("my-vault", REGION, 7L, 90L, null);
+    }
+
+    /** With the days that are left until its lock date, or the three that the service asks for at least. */
+    @ParameterizedTest
+    @CsvSource({"10, 10", "1, 3"})
+    void aFailedUpdatePutsBackTheLockThatItChangedWithNoEarlierDate(int left, long days) {
+        lockIs(lockedVault(7L, null, inDays(left)), lockedVault(8L, null, inDays(30)));
+        StackResource r = resource("my-vault");
+        provisioner.provision(r, locked(8, 30), ctx("my-vault", locked(7, 14)));
+        clearInvocations(backup);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(backup).putBackupVaultLockConfiguration("my-vault", REGION, 7L, null, days);
+        verify(backup, never()).deleteBackupVaultLockConfiguration(any(), any());
+    }
+
+    @Test
+    void aFailedUpdateDeletesTheLockThatItGave() {
+        lockIs(vault("my-vault", null, Map.of()), lockedVault(7L, null, inDays(3)));
+        StackResource r = resource("my-vault");
+        provisioner.provision(r, locked(7, 3), ctx("my-vault", props("my-vault", null, null)));
+        verify(backup).putBackupVaultLockConfiguration("my-vault", REGION, 7L, null, 3L);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(backup).deleteBackupVaultLockConfiguration("my-vault", REGION);
     }
 }

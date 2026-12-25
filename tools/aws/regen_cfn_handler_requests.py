@@ -781,6 +781,8 @@ VALUED = {
     "AWS::APS::Scraper": {"ScraperLoggingConfiguration": "loggingDestination"},
     "AWS::APS::Workspace": {"AlertManagerDefinition": "data", "LoggingConfiguration": "logGroupArn",
                             "QueryLoggingConfiguration": "destinations"},
+    # PutBackupVaultLockConfiguration locks the vault, whatever it is given.
+    "AWS::Backup::BackupVault": {"LockConfiguration": None, "Notifications": "SNSTopicArn"},
     "AWS::Backup::LogicallyAirGappedBackupVault": {"Notifications": "SNSTopicArn"},
     "AWS::DSQL::Cluster": {"PolicyDocument": "policy"},
     "AWS::EC2::Instance": {"IamInstanceProfile": "IamInstanceProfile", "Monitoring": None},
