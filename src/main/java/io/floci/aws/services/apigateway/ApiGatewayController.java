@@ -427,11 +427,12 @@ public class ApiGatewayController {
     public Response createRestApi(@Context HttpHeaders headers,
                                   @QueryParam("mode") String mode,
                                   @QueryParam("failonwarnings") boolean failOnWarnings,
-                                  @QueryParam("endpointConfigurationTypes") String endpointType,
+                                  @Context UriInfo uriInfo,
                                   String body) {
         String region = regionResolver.resolveRegion(headers);
         if ("import".equals(mode)) {
-            RestApi api = service.importRestApi(region, body, failOnWarnings, endpointType);
+            RestApi api = service.importRestApi(region, body, failOnWarnings,
+                    RestApiImportParameters.of(uriInfo.getQueryParameters()::getFirst));
             return Response.status(201).entity(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
         }
         try {
@@ -454,9 +455,11 @@ public class ApiGatewayController {
                                @PathParam("apiId") String apiId,
                                @QueryParam("mode") String mode,
                                @QueryParam("failonwarnings") boolean failOnWarnings,
+                               @Context UriInfo uriInfo,
                                String body) {
         String region = regionResolver.resolveRegion(headers);
-        RestApi api = service.putRestApi(region, apiId, mode, body, failOnWarnings);
+        RestApi api = service.putRestApi(region, apiId, mode, body, failOnWarnings,
+                RestApiImportParameters.of(uriInfo.getQueryParameters()::getFirst));
         return Response.ok(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
     }
 

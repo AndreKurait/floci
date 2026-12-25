@@ -234,6 +234,16 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     }
 
     /**
+     * Requires what creating the resource from {@code props} needs, where the provisioner makes more of the template's
+     * properties than they were asked for as: right before it is made, on a create as on an update.
+     */
+    void requireCreateAs(StackResource resource, JsonNode props) {
+        if (handlerWork != null) {
+            handlerWork.requireCreateAs(resource, props, this);
+        }
+    }
+
+    /**
      * Requires what the Query {@code request} for {@code operation} needs that creates the resource, for a provisioner
      * that knows all of it: right before it is made, on a create as on an update.
      */

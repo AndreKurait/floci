@@ -153,6 +153,31 @@ class CloudFormationApiGatewayRestApiPolicyIamIntegrationTest {
         assertEquals("v2", description(apiId));
     }
 
+    /** The endpoint type of an imported API is asked for wherever the template gives it. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            Parameters | {"endpointConfigurationTypes": "EDGE"}
+            EndpointConfiguration | {"Types": ["EDGE"]}
+            """)
+    void anImportedApiHasOnlyAnEndpointTypeItsCallerMayGive(String property, String value) {
+        String template = """
+                {"Resources": {"Api": {"Type": "AWS::ApiGateway::RestApi", "Properties": {"Name": "%s", "%s": %s,
+                  "Body": {"openapi": "3.0.1", "info": {"title": "typed", "version": "1"}, "paths": {}}}}}}"""
+                .formatted(name, property, value);
+        String allowed = STACKS + PUT;
+        allow(allowed + """
+                ,{"Effect": "Deny", "Action": "apigateway:POST", "Resource": "*",
+                 "Condition": {"StringEquals": {"apigateway:Request/EndpointType": "EDGE"}}}""");
+        caller.createStack(request -> request.stackName(name).templateBody(template));
+        CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
+        assertTrue(gateway.getRestApis().items().stream().noneMatch(api -> name.equals(api.name())));
+        CfnStackWaits.deleteStack(root, name);
+
+        allow(allowed);
+        caller.createStack(request -> request.stackName(name).templateBody(template));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+    }
+
     /** Without its AuthorizationType a method, and a route of an HTTP API, is open to anyone. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = ROUTES)

@@ -425,6 +425,13 @@ public final class CfnHandlerWork {
     void requireCreate(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         if (!asksCreate && handlers.asks(resource.getResourceType())) {
             asksCreate = true;
+            requireCreateAs(resource, properties, ctx);
+        }
+    }
+
+    /** The same however often it was asked for, for {@code properties} other than the template's. */
+    void requireCreateAs(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+        if (handlers.asks(resource.getResourceType())) {
             handlers.requireCreate(resource.getResourceType(), applied(resource, properties, ctx),
                     ctx.engine()::resolveNode, ctx.engine().stackTagKeys(), ctx.region());
         }

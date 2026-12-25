@@ -198,6 +198,25 @@ takes the endpoint type from its
 [`endpointConfigurationTypes` parameter](https://docs.aws.amazon.com/apigateway/latest/api/API_ImportRestApi.html), and
 makes a `REGIONAL` API without it.
 
+The `parameters` of both imports say how the definition is read:
+
+- `basepath` says what the [base path](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-import-api-basePath.html)
+  of the definition is to its paths. With `ignore`, the default, it is nothing; with `prepend` every path goes below
+  it, and each part of it is a resource without methods; `split` does the same without its first part. In Swagger 2.0 it
+  is `basePath`; in OpenAPI 3.0 it is the first `basePath` variable of the servers, used by a server's URL or not, and
+  without one the path of the first server URL that has one. Another value is refused with `BadRequestException`.
+- `ignore=documentation` leaves out the documentation parts. Without it, those under
+  `x-amazon-apigateway-documentation` are [imported with the definition](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-documenting-api-quick-start-import-export.html),
+  merged into the parts of the API or, with `mode=overwrite`, in their place. A definition without that extension
+  leaves the parts of the API in either mode; no AWS page says whether an overwrite clears them. A part that
+  `ImportDocumentationParts` would refuse fails the import, which then changes nothing.
+- `endpointConfigurationTypes` counts for `ImportRestApi` alone: `PutRestApi` updates an API
+  ["without changing its endpoint configuration"](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-import-api-update.html).
+
+A stack gives them as the `Parameters` of an `AWS::ApiGateway::RestApi`, for its `Body` or `BodyS3Location`.
+`EndpointConfiguration` `Types` go before `endpointConfigurationTypes`, which an update of the stack ignores. A stack
+that makes an API with a type from `Parameters` needs `apigateway:POST` for that type, as with `EndpointConfiguration`.
+
 An imported OpenAPI or Swagger definition can refer only to itself. A `$ref` that does not start
 with `#` is refused with `400 BadRequestException` and the message
 `$ref cannot be used to reference other files.`, before anything is read or changed. This covers

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigateway.ApiGatewayService;
+import io.floci.aws.services.apigateway.RestApiImportParameters;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
@@ -584,8 +585,15 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // Mode and FailOnWarnings only govern how the Body is imported; overwrite is what a stack has always done.
         String mode = Objects.requireNonNullElse(ctx.resolveOptionalWritten(props, "Mode"), "overwrite");
         Boolean failOnWarnings = ctx.resolveOptionalBoolean(props, "FailOnWarnings");
+        Map<String, String> parameters = stringMembers("Parameters",
+                declared(props == null ? null : props.get("Parameters"), engine), engine);
+        RestApiImportParameters importParameters = RestApiImportParameters.of(parameters::get);
         ObjectNode definition = openApiDocument instanceof ObjectNode document
                 ? document.deepCopy().put("mode", mode).without("restApiId") : null;
+        if (definition != null) {
+            // Another way to read it makes another API of it, so it is imported as another definition.
+            parameters.forEach((parameter, value) -> definition.put("parameters." + parameter, value));
+        }
         boolean anotherDocument = ctx.requireImport(r, existing == null ? List.of(IMPORT, REIMPORT) : List.of(REIMPORT),
                 definition, existing == null ? Map.of() : Map.of("restApiId", existing.getId()));
         // What the update leaves as it was is not written, as it may have been changed outside the stack since. The
@@ -684,13 +692,20 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             if (!tags.isEmpty()) {
                 req.put("tags", tags);
             }
-            if (endpoint != null) {
+            String importedType = openApiDocument == null || !endpointTypes.isEmpty() ? null
+                    : importParameters.endpointType();
+            if (endpoint != null || importedType != null) {
                 Map<String, Object> epReq = new HashMap<>();
-                epReq.put("types", endpointTypes);
+                epReq.put("types", importedType == null ? endpointTypes : List.of(importedType));
                 epReq.put("vpcEndpointIds", vpcEndpointIds);
                 req.put("endpointConfiguration", epReq);
             }
             ctx.requireCreate(r, props);
+            if (importedType != null) {
+                ObjectNode typed = (ObjectNode) props.deepCopy();
+                typed.putObject("EndpointConfiguration").putArray("Types").add(importedType);
+                ctx.requireCreateAs(r, typed);
+            }
             api = apiGatewayService.createRestApi(region, req);
         }
         r.setPhysicalId(api.getId());
@@ -727,7 +742,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                     }
                     if (writesDocument) {
                         apiGatewayService.putRestApi(region, api.getId(), mode,
-                                openApiDocument.toString(), Boolean.TRUE.equals(failOnWarnings));
+                                openApiDocument.toString(), Boolean.TRUE.equals(failOnWarnings), importParameters);
                         markDocumentApplied(r);
                         // putRestApi overwrites Name and Description from the document's info, and the
                         // settings its extensions name, so the declared ones are applied again.

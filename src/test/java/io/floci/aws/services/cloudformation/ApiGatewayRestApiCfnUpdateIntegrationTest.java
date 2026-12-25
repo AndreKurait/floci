@@ -410,6 +410,44 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
         }
     }
 
+    @Test
+    void parametersSayHowTheBodyIsImported() {
+        String stack = "apigw-cfn-restapi-parameters-it";
+        String body = """
+                ,"Body":{"swagger":"2.0","info":{"title":"parameters","version":"1"},"basePath":"/a/b",
+                  "paths":{"/e":{"get":{"responses":{"200":{"description":"ok"}}}}},
+                  "x-amazon-apigateway-documentation":{"documentationParts":[
+                    {"location":{"type":"API"},"properties":{"description":"documented"}}]}}%s""";
+        String parameters = ",\"Parameters\":{\"basepath\":\"%s\",\"endpointConfigurationTypes\":\"%s\"%s}";
+        try {
+            stackAction(stack, "CreateStack", SETTINGS_TEMPLATE.formatted(body.formatted(
+                    parameters.formatted("prepend", "EDGE", ",\"ignore\":\"documentation\"")), ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+            assertPaths(apiId, "/", "/a", "/a/b", "/a/b/e");
+            assertTypeAndDocumentation(apiId, "EDGE", 0);
+
+            // An update imports the definition again, which leaves the endpoint type as it is.
+            stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted(body.formatted(
+                    parameters.formatted("split", "REGIONAL", "")), ""));
+            assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_COMPLETE").get("ApiId"));
+            assertPaths(apiId, "/", "/b", "/b/e");
+            assertTypeAndDocumentation(apiId, "EDGE", 1);
+
+            stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted(body.formatted(""), ""));
+            assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_COMPLETE").get("ApiId"));
+            assertPaths(apiId, "/", "/e");
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    private static void assertTypeAndDocumentation(String apiId, String type, int parts) {
+        given().when().get("/restapis/" + apiId).then().statusCode(200)
+                .body("endpointConfiguration.types", contains(type));
+        given().when().get("/restapis/" + apiId + "/documentation/parts").then().statusCode(200)
+                .body("item.size()", equalTo(parts));
+    }
+
     private static void assertPaths(String apiId, String... paths) {
         given().when().get("/restapis/" + apiId + "/resources").then().statusCode(200)
                 .body("item.path", containsInAnyOrder(paths));

@@ -3669,6 +3669,24 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             throw new AwsException("BadRequestException", "Warnings found during documentation import: "
                     + String.join("; ", warnings), 400);
         }
+        return new DocumentationPartImportResult(storeDocumentationParts(region, apiId, effectiveMode, parts),
+                warnings);
+    }
+
+    /**
+     * Imports the documentation parts a REST API definition brings along, unless its import leaves them out. One that
+     * brings none leaves those the API has, in either mode: a stack may have given them apart from its definition.
+     */
+    private void importDocumentation(String region, String apiId, String mode, OpenAPI openAPI,
+                                     RestApiImportParameters parameters) {
+        JsonNode parts = openAPI.getExtensions() == null ? null : JSON.valueToTree(openAPI.getExtensions())
+                .path("x-amazon-apigateway-documentation").path("documentationParts");
+        if (parameters.documentation() && parts != null && parts.isArray()) {
+            storeDocumentationParts(region, apiId, mode, parts);
+        }
+    }
+
+    private List<String> storeDocumentationParts(String region, String apiId, String mode, JsonNode parts) {
         String prefix = region + "::" + apiId + "::";
         List<DocumentationPart> existing = documentationPartStore.scan(key -> key.startsWith(prefix));
         Map<Map<String, String>, DocumentationPart> byLocation = new HashMap<>();
@@ -3698,7 +3716,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 id = shortId(6);
             }
             ObjectNode properties = JSON.createObjectNode();
-            if (previous != null && "merge".equals(effectiveMode)) {
+            if (previous != null && "merge".equals(mode)) {
                 try {
                     properties.setAll((ObjectNode) JSON.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                             .readTree(previous.getProperties()));
@@ -3715,12 +3733,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             ids.add(id);
         }
         Set<String> deletions = new HashSet<>();
-        if ("overwrite".equals(effectiveMode)) {
+        if ("overwrite".equals(mode)) {
             existing.forEach(part -> deletions.add(documentationPartKey(region, apiId, part.getId())));
             deletions.removeAll(replacements.keySet());
         }
         documentationPartStore.applyAtomically(replacements, deletions);
-        return new DocumentationPartImportResult(List.copyOf(ids), warnings);
+        return List.copyOf(ids);
     }
 
     public synchronized DocumentationPart createDocumentationPart(String region, String apiId,
@@ -6347,14 +6365,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     }
 
     public synchronized RestApi importRestApi(String region, String specBody) {
-        return importRestApi(region, specBody, false, null);
+        return importRestApi(region, specBody, false, RestApiImportParameters.NONE);
     }
 
-    /** @param endpointType the {@code endpointConfigurationTypes} parameter of the import, or null */
     public synchronized RestApi importRestApi(String region, String specBody, boolean failOnWarnings,
-                                              String endpointType) {
+                                              RestApiImportParameters parameters) {
         ParsedOpenApi parsed = parseOpenApiSpec(region, specBody, failOnWarnings);
         OpenAPI openAPI = parsed.openAPI();
+        parameters.applyBasePath(openAPI);
 
         String name = openAPI.getInfo() != null ? openAPI.getInfo().getTitle() : "Imported API";
         String description = openAPI.getInfo() != null ? openAPI.getInfo().getDescription() : null;
@@ -6362,13 +6380,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         Map<String, Object> request = new HashMap<>();
         request.put("name", name);
         request.put("description", description);
-        if (endpointType != null) {
-            request.put(EPC_KEY, Map.of(EPC_TYPES_KEY, List.of(endpointType(endpointType).name())));
+        if (parameters.endpointType() != null) {
+            request.put(EPC_KEY, Map.of(EPC_TYPES_KEY, List.of(endpointType(parameters.endpointType()).name())));
         }
         RestApi api = createRestApi(region, request);
 
         try {
             applyOpenApiSpec(region, api.getId(), openAPI);
+            importDocumentation(region, api.getId(), "merge", openAPI, parameters);
             api.setWarnings(parsed.warnings());
             apiStore.put(apiKey(region, api.getId()), api);
         } catch (RuntimeException e) {
@@ -6381,10 +6400,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     }
 
     public synchronized RestApi putRestApi(String region, String apiId, String mode, String specBody) {
-        return putRestApi(region, apiId, mode, specBody, false);
+        return putRestApi(region, apiId, mode, specBody, false, RestApiImportParameters.NONE);
     }
 
-    public synchronized RestApi putRestApi(String region, String apiId, String mode, String specBody, boolean failOnWarnings) {
+    public synchronized RestApi putRestApi(String region, String apiId, String mode, String specBody,
+                                           boolean failOnWarnings, RestApiImportParameters parameters) {
         getRestApi(region, apiId);
         if (mode != null && !"merge".equals(mode) && !"overwrite".equals(mode)) {
             // AWS PutRestApi accepts only merge (the default) and overwrite; reject anything
@@ -6393,11 +6413,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     SmithyValidationErrors.notInEnum(mode, "mode", List.of("overwrite", "merge")));
         }
         ParsedOpenApi parsed = parseOpenApiSpec(region, specBody, failOnWarnings);
+        parameters.applyBasePath(parsed.openAPI());
         RestApiSnapshot snapshot = snapshotRestApi(region, apiId);
         try {
             RestApi api = mode == null || "merge".equals(mode)
                     ? updateRestApiFromOpenApi(region, apiId, parsed.openAPI())
                     : overwriteRestApi(region, apiId, parsed.openAPI());
+            // Last, as it writes all of them or none, and a failure before it has to leave them as they were.
+            importDocumentation(region, apiId, mode == null ? "merge" : mode, parsed.openAPI(), parameters);
             api.setWarnings(parsed.warnings());
             apiStore.put(apiKey(region, apiId), api);
             return api;

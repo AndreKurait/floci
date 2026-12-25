@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigateway.ApiGatewayService;
+import io.floci.aws.services.apigateway.RestApiImportParameters;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
@@ -95,7 +96,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
         assertEquals(Set.of("RestApiId", "RootResourceId"), r.getAttributes().keySet());
         assertEquals("api-1", r.getAttributes().get("RestApiId"));
         assertEquals("root-1", r.getAttributes().get("RootResourceId"));
-        verify(api, never()).putRestApi(anyString(), anyString(), anyString(), anyString(), anyBoolean());
+        verify(api, never()).putRestApi(anyString(), anyString(), anyString(), anyString(), anyBoolean(),
+                any());
     }
 
     @Test
@@ -115,7 +117,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 ctx);
 
         InOrder order = inOrder(api);
-        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
+        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE));
         order.verify(api).updateRestApi("us-east-1", "api-1",
                 List.of(op("replace", "/policy", mapper.readTree(policy).toString())));
     }
@@ -179,7 +182,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         InOrder order = inOrder(api);
         order.verify(api).updateRestApi("us-east-1", "api-1", List.of(op("replace", "/policy", "")));
-        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
+        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE));
     }
 
     @Test
@@ -203,7 +207,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
         AwsException rejected = new AwsException("BadRequestException", "Invalid OpenAPI input", 400);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false))).thenThrow(rejected);
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE))).thenThrow(rejected);
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
 
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
@@ -229,7 +234,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx()));
 
         assertSame(rejected, failure);
-        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
+        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE));
         verify(api).deleteRestApi("us-east-1", "api-1");
     }
 
@@ -238,7 +244,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
         AwsException rejected = new AwsException("BadRequestException", "Invalid OpenAPI input", 400);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false))).thenThrow(rejected);
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE))).thenThrow(rejected);
         AwsException cleanupFailure = new AwsException("TooManyRequestsException", "Too Many Requests", 429);
         doThrow(cleanupFailure).doNothing().when(api).deleteRestApi("us-east-1", "api-1");
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
@@ -331,7 +338,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
         provisioner.provision(r, props("""
                 {"Name": "shop", "Body": {"openapi": "3.0.1", "info": {"title": "shop"}, "paths": {}}}
                 """), ctx("api-1"));
-        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
+        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE));
 
         // PutRestApi replaced the API's resources, methods and models, which the snapshot does not hold.
         assertFalse(provisioner.rollbackUpdate(r));
@@ -340,7 +348,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
     @Test
     void restApiUpdateWhoseBodyIsRejectedPutsThePatchBack() throws Exception {
         existingApi(restApi("api-1", "shop", "v1", "REGIONAL"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
 
@@ -362,7 +371,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void restApiUpdateReportsARollbackFailureWhenItsPatchCannotBePutBack() throws Exception {
         RestApi existing = restApi("api-1", "shop", "v1", "REGIONAL");
         existingApi(existing);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         AwsException restoreFailure = new AwsException("TooManyRequestsException", "Too Many Requests", 429);
         when(api.updateRestApi(eq("us-east-1"), eq("api-1"), any())).thenReturn(existing).thenThrow(restoreFailure);
@@ -473,7 +483,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void restApiRetriedRollbackPutsBackThePatchWhoseFirstRestoreFailed() throws Exception {
         RestApi existing = restApi("api-1", "shop", "v1", "REGIONAL");
         existingApi(existing);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         when(api.updateRestApi(eq("us-east-1"), eq("api-1"), any())).thenReturn(existing)
                 .thenThrow(new AwsException("TooManyRequestsException", "Too Many Requests", 429))
@@ -495,7 +506,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
     @Test
     void restApiFailedUpdateWhoseOwnUndoCompletedLeavesNoSnapshotForARetry() throws Exception {
         existingApi(restApi("api-1", "shop", "v1", "REGIONAL"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         StackResource attempted = resource("AWS::ApiGateway::RestApi", "Api");
         assertThrows(AwsException.class, () -> provisioner.provision(attempted, props("""
@@ -547,7 +559,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 .thenThrow(new AwsException("NotFoundException", "Invalid API id specified", 404));
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-2", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-2")).thenReturn(Optional.of("root-2"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString(), eq(false)))
+        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
 
@@ -584,7 +597,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 .thenThrow(new AwsException("NotFoundException", "Invalid API id specified", 404));
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-2", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-2")).thenReturn(Optional.of("root-2"));
-        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString(), eq(false)))
+        when(api.putRestApi(eq("us-east-1"), eq("api-2"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE)))
                 .thenThrow(new AwsException("BadRequestException", "Invalid OpenAPI input", 400));
         doThrow(new AwsException("TooManyRequestsException", "Too Many Requests", 429))
                 .when(api).deleteRestApi("us-east-1", "api-2");
@@ -863,7 +877,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx("api-1"));
 
         InOrder order = inOrder(api);
-        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("merge"), anyString(), eq(true));
+        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("merge"), anyString(), eq(true),
+                eq(RestApiImportParameters.NONE));
         order.verify(api).updateRestApi("us-east-1", "api-1", List.of(
                 op("replace", "/name", "shop"), op("replace", "/description", null),
                 op("replace", "/minimumCompressionSize", "10"),
@@ -2348,7 +2363,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx("api-1")));
 
         assertSame(reapplyFailure, failure);
-        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false));
+        verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE));
         return r;
     }
 
@@ -2360,7 +2376,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
         RestApi existing = restApi("api-1", "shop", "v1", "REGIONAL");
         existing.setPolicy(before);
         existingApi(existing);
-        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false)))
+        when(api.putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString(), eq(false),
+                eq(RestApiImportParameters.NONE)))
                 .thenAnswer(call -> {
                     existing.setPolicy("{\"Statement\":[{\"Effect\":\"Allow\"}]}");
                     return existing;
