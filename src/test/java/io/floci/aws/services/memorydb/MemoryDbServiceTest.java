@@ -77,7 +77,7 @@ class MemoryDbServiceTest {
         containerManager = mock(MemoryDbContainerManager.class);
         proxyManager = mock(MemoryDbProxyManager.class);
         sigV4Validator = mock(SigV4Validator.class);
-        when(sigV4Validator.admits(any(), any(), any(), any(), any(), any())).thenCallRealMethod();
+        when(sigV4Validator.admits(any(), any(), any(), any(), any())).thenCallRealMethod();
         StorageFactory storageFactory = mock(StorageFactory.class);
         config = mock(EmulatorConfig.class);
         regionResolver = mock(RegionResolver.class);
@@ -430,7 +430,8 @@ class MemoryDbServiceTest {
      */
     @Test
     void iamAuthDelegatesToSigV4Validator() {
-        when(sigV4Validator.validate("presigned-token", "iam-cluster", "iam-user", "000000000000")).thenReturn(true);
+        when(sigV4Validator.validate("presigned-token",
+                new SigV4Validator.Cache("memorydb", "us-east-1", "iam-cluster", "000000000000"), "iam-user")).thenReturn(true);
         List<String> resources = List.of("arn:aws:memorydb:us-east-1:000000000000:cluster/iam-cluster",
                 "arn:aws:memorydb:us-east-1:000000000000:user/iam-user");
 
@@ -463,7 +464,8 @@ class MemoryDbServiceTest {
     /** A cluster and user persisted without their ARNs are named by the ARNs MemoryDB mints for them. */
     @Test
     void iamTokenConnectsToTheMintedArnsOfAClusterAndUserStoredWithoutThem() {
-        when(sigV4Validator.validate("presigned-token", "iam-cluster", "iam-user", "000000000000")).thenReturn(true);
+        when(sigV4Validator.validate("presigned-token",
+                new SigV4Validator.Cache("memorydb", "us-east-1", "iam-cluster", "000000000000"), "iam-user")).thenReturn(true);
         when(sigV4Validator.authorizes("presigned-token", List.of(
                 "arn:aws:memorydb:us-east-1:000000000000:cluster/iam-cluster",
                 "arn:aws:memorydb:us-east-1:000000000000:user/iam-user"), null)).thenReturn(true);

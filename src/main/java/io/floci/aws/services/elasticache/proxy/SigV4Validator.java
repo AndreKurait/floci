@@ -8,6 +8,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 
 /**
@@ -33,25 +34,30 @@ public class SigV4Validator {
     }
 
     /**
-     * Validates the given IAM auth token against the expected cluster ID and username.
+     * The cache or cluster a token signs in to: the service and the Region the token has to be signed for ("The
+     * signature uses the service name elasticache, the AWS Region of the cache", and the {@code memorydb} service "in
+     * the Region of the cluster"), the name it names as its host, or null to take any, and the account whose long-term
+     * access keys may sign for it, or null for the calling request's.
+     */
+    public record Cache(String service, String region, String name, String ownerAccountId) {
+    }
+
+    /**
+     * Validates the given IAM auth token against the cache and the username it signs in to.
      * The token is a presigned URL without the scheme, e.g.:
      * {@code clusterId/?Action=connect&User=...&X-Amz-Signature=...}
      *
      * @param token the presigned URL token
-     * @param expectedGroupId the replication group ID to match against the token's host
+     * @param cache the cache it has to be signed for; one whose Region is not known takes none
      * @param expectedUsername the Redis username from the AUTH command;
      *                         must match the {@code User} in the token. May be null to skip.
      * @return true if the token is valid, identities match, and the token is not expired
      */
-    public boolean validate(String token, String expectedGroupId, String expectedUsername) {
-        return validate(token, expectedGroupId, expectedUsername, null);
-    }
-
-    /**
-     * As above, accepting a long-term access key only when {@code ownerAccountId} holds it, for
-     * the auth proxy, which checks tokens on its own thread outside any request.
-     */
-    public boolean validate(String token, String expectedGroupId, String expectedUsername, String ownerAccountId) {
+    public boolean validate(String token, Cache cache, String expectedUsername) {
+        if (cache.region() == null) {
+            LOG.debugv("Refusing an IAM token for a cache whose Region is not known");
+            return false;
+        }
         try {
             URI uri = URI.create("http://" + token);
             String clusterId = uri.getHost();
@@ -62,13 +68,16 @@ public class SigV4Validator {
                 return false;
             }
 
-            if (expectedGroupId != null && !expectedGroupId.equalsIgnoreCase(clusterId)) {
-                LOG.debugv("IAM token cluster mismatch: expected={0}, got={1}", expectedGroupId, clusterId);
+            if (cache.name() != null && !cache.name().equalsIgnoreCase(clusterId)) {
+                LOG.debugv("IAM token cluster mismatch: expected={0}, got={1}", cache.name(), clusterId);
                 return false;
             }
 
-            return requestValidator.validate(rawQuery, clusterId, "User", false, expectedUsername, "IAM token",
-                    ownerAccountId);
+            return requestValidator.validate(rawQuery,
+                    new SigV4RequestValidator.PresignedRequest("GET", clusterId, "connect", cache.service(),
+                            SigV4RequestValidator.TOKEN_LIFETIME),
+                    cache.region(), "User", false, expectedUsername, "IAM token", cache.ownerAccountId(),
+                    Duration.ZERO);
         } catch (Exception e) {
             // Only the class: a URI parser's message quotes the whole token, security token and signature included.
             LOG.debugv("IAM token validation error: {0}", e.getClass().getSimpleName());
@@ -77,13 +86,12 @@ public class SigV4Validator {
     }
 
     /**
-     * Whether {@code token} signs in as {@code username} to the cache or cluster {@code cacheName} from
-     * {@code sourceIp}: a valid token for them, as {@link #validate} checks with {@code ownerAccountId}, whose signer
-     * may connect to each of {@code resources}, as {@link #authorizes} checks.
+     * Whether {@code token} signs in as {@code username} to {@code cache} from {@code sourceIp}: a valid token for
+     * them, as {@link #validate} checks, whose signer may connect to each of {@code resources}, as {@link #authorizes}
+     * checks.
      */
-    public boolean admits(String token, String cacheName, String username, String ownerAccountId,
-                          List<String> resources, String sourceIp) {
-        return validate(token, cacheName, username, ownerAccountId) && authorizes(token, resources, sourceIp);
+    public boolean admits(String token, Cache cache, String username, List<String> resources, String sourceIp) {
+        return validate(token, cache, username) && authorizes(token, resources, sourceIp);
     }
 
     /**

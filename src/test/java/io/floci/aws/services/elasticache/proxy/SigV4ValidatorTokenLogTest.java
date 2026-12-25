@@ -30,7 +30,8 @@ class SigV4ValidatorTokenLogTest {
         boolean[] accepted = new boolean[1];
 
         List<String> logged = LogCapture.formattedFromThisThread(SigV4Validator.class,
-                () -> accepted[0] = validator.validate(token, "cache-cluster-01", "default"));
+                () -> accepted[0] = validator.validate(token,
+                        new SigV4Validator.Cache("elasticache", "us-east-1", "cache-cluster-01", null), "default"));
 
         assertFalse(accepted[0]);
         assertFalse(logged.isEmpty(), "the refusal is logged");

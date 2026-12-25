@@ -430,6 +430,7 @@ class ElastiCacheServerlessServiceTest {
         assertTrue(validator.getValue().validatePassword("alice", "owner-secret"));
         assertFalse(validator.getValue().validatePassword("alice", "password-a"));
         assertEquals("111111111111", validator.getValue().ownerAccountId());
+        assertEquals("cn-north-1", validator.getValue().region());
         AccountAwareStorageBackend<CacheCluster> backing = factory.create("elasticache", "elasticache-redis-clusters.json", null);
         assertTrue(backing.getForAccount("000000000000", original.getBackingCacheClusterId()).isEmpty());
         assertTrue(backing.getForAccount("111111111111", original.getBackingCacheClusterId()).isPresent());

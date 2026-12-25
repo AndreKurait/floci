@@ -29,7 +29,7 @@ public record CredentialScope(String accessKeyId, String date, String region, St
         if (credential == null) {
             return null;
         }
-        String[] parts = credential.split("/");
+        String[] parts = credential.split("/", -1);
         if (parts.length != 5 || !TERMINATOR.equals(parts[4])) {
             return null;
         }
@@ -47,7 +47,7 @@ public record CredentialScope(String accessKeyId, String date, String region, St
         if (credential == null) {
             return null;
         }
-        String[] parts = credential.split("/");
+        String[] parts = credential.split("/", -1);
         if (parts.length != 4 || !TERMINATOR.equals(parts[3])) {
             return null;
         }

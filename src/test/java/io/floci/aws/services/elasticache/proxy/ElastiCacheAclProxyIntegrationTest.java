@@ -150,6 +150,9 @@ class ElastiCacheAclProxyIntegrationTest {
 
                     @Override
                     public TransitEncryption transitEncryption() { return TransitEncryption.REQUIRED; }
+
+                    @Override
+                    public String region() { return "us-east-1"; }
                 }, sigV4, certificates::sslContext);
         proxy.start(0);
     }

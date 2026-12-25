@@ -14,6 +14,7 @@ class CredentialScopeTest {
         assertEquals("lambda", scope.service());
         assertEquals("20261017/us-east-1/lambda/aws4_request", scope.credentialScope());
         assertNull(CredentialScope.parse("AKIDEXAMPLE/20261017/lambda/aws4_request"));
+        assertNull(CredentialScope.parse("AKIDEXAMPLE/20261017/us-east-1/lambda/aws4_request/"));
     }
 
     @Test
@@ -26,6 +27,7 @@ class CredentialScopeTest {
         assertNull(CredentialScope.parseSigV4a("AKIDEXAMPLE/20261017/us-east-1/lambda/aws4_request"));
         assertNull(CredentialScope.parseSigV4a("AKIDEXAMPLE/2026101/lambda/aws4_request"));
         assertNull(CredentialScope.parseSigV4a("AKIDEXAMPLE/20261017/lambda/aws4"));
+        assertNull(CredentialScope.parseSigV4a("AKIDEXAMPLE/20261017/lambda/aws4_request/"));
         assertNull(CredentialScope.parseSigV4a(null));
     }
 }

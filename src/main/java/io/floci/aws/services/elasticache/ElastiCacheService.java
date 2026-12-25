@@ -2869,6 +2869,11 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 return account;
             }
 
+            @Override
+            public String region() {
+                return original.getRegion();
+            }
+
             // The serverless cache's ARN as ElastiCacheServerlessService mints it, in the cache's account and Region.
             @Override
             public List<String> connectResources(String username) {
@@ -4303,6 +4308,12 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             @Override
             public String ownerAccountId() {
                 return accountId;
+            }
+
+            @Override
+            public String region() {
+                return groups.getForAccount(accountId, groupId)
+                        .map(group -> AwsArnUtils.parse(group.getArn()).region()).orElse(null);
             }
 
             @Override

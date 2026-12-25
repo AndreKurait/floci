@@ -81,7 +81,7 @@ public class ElastiCacheQueryHandler {
                            String region) {
         LOG.debugv("ElastiCache action: {0}", action);
         return switch (action) {
-            case "ValidateIamAuthToken"       -> handleValidateIamAuthToken(params);
+            case "ValidateIamAuthToken"       -> handleValidateIamAuthToken(params, region);
             case "CreateReplicationGroup"     -> handleCreateReplicationGroup(params, region);
             case "DescribeReplicationGroups"  -> handleDescribeReplicationGroups(params);
             case "ModifyReplicationGroup"     -> handleModifyReplicationGroup(params);
@@ -1287,13 +1287,14 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
 
     // ── IAM Token Validation ──────────────────────────────────────────────────
 
-    private Response handleValidateIamAuthToken(MultivaluedMap<String, String> params) {
+    private Response handleValidateIamAuthToken(MultivaluedMap<String, String> params, String region) {
         String token = params.getFirst("Token");
         if (token == null || token.isBlank()) {
             return AwsQueryResponse.error("InvalidParameter", "Token parameter is required.", AwsNamespaces.EC, 400);
         }
         try {
-            boolean valid = sigV4Validator.validate(token, null, null);
+            boolean valid = sigV4Validator.validate(token,
+                    new SigV4Validator.Cache("elasticache", region, null, null), null);
             if (!valid) {
                 return AwsQueryResponse.error("SignatureDoesNotMatch",
                         "The request signature does not match.", AwsNamespaces.EC, 403);

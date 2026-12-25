@@ -715,6 +715,11 @@ aws elasticache delete-replication-group \
 
 Floci supports ElastiCache IAM auth token validation. Create a user with access strings and validate tokens the same way real ElastiCache RBAC works.
 
+A token signs in only when it is signed as the ElastiCache guide says: "The signature uses the service
+name `elasticache`, the AWS Region of the cache, and an expiration of 900 seconds or less". The date in
+its credential has to be that of its `X-Amz-Date`. `ValidateIamAuthToken` takes a token for the Region
+the request is sent to.
+
 ```bash
 # Create an ElastiCache user
 aws elasticache create-user \

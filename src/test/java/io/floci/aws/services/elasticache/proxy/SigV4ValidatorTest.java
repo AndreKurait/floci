@@ -7,9 +7,15 @@ import io.floci.aws.testutil.IamServiceTestHelper;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -21,6 +27,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SigV4ValidatorTest {
+
+    /** The cache {@code name} of us-east-1, where the test tokens are signed for. */
+    private static SigV4Validator.Cache cache(String name) {
+        return cache(name, null);
+    }
+
+    private static SigV4Validator.Cache cache(String name, String ownerAccountId) {
+        return new SigV4Validator.Cache("elasticache", "us-east-1", name, ownerAccountId);
+    }
 
     @Test
     void validateAcceptsTokenForMatchingReplicationGroup() throws Exception {
@@ -36,8 +51,8 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertTrue(validator.validate(token, "cache-cluster-01", "default"));
-        assertTrue(validator.validate(token, "CACHE-CLUSTER-01", "default"));
+        assertTrue(validator.validate(token, cache("cache-cluster-01"), "default"));
+        assertTrue(validator.validate(token, cache("CACHE-CLUSTER-01"), "default"));
     }
 
     @Test
@@ -54,7 +69,7 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertFalse(validator.validate(token, "other-cluster", "default"));
+        assertFalse(validator.validate(token, cache("other-cluster"), "default"));
     }
 
     @Test
@@ -72,7 +87,7 @@ class SigV4ValidatorTest {
         );
         String tamperedToken = validToken.replace("User=default", "User=other");
 
-        assertFalse(validator.validate(tamperedToken, "cache-cluster-01", "default"));
+        assertFalse(validator.validate(tamperedToken, cache("cache-cluster-01"), "default"));
     }
 
     @Test
@@ -89,7 +104,7 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertTrue(validator.validate(token, null, "default"));
+        assertTrue(validator.validate(token, cache(null), "default"));
     }
 
     @Test
@@ -106,7 +121,7 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertFalse(validator.validate(token, "cache-cluster-01", "default"));
+        assertFalse(validator.validate(token, cache("cache-cluster-01"), "default"));
     }
 
     @Test
@@ -123,7 +138,38 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertFalse(validator.validate(token, "cache-cluster-01", "default"));
+        assertFalse(validator.validate(token, cache("cache-cluster-01"), "default"));
+    }
+
+    /**
+     * "The signature uses the service name elasticache, the AWS Region of the cache, and an expiration of 900 seconds or
+     * less": a token signed for another service, another Region, another day or a longer time signs in to no cache.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "today/us-east-1/elasticache/aws4_request, 900, true",
+            "today/us-east-1/memorydb/aws4_request, 900, false",
+            "today/us-east-1/s3/aws4_request, 900, false",
+            "today/eu-west-1/elasticache/aws4_request, 900, false",
+            "yesterday/us-east-1/elasticache/aws4_request, 900, false",
+            "today/us-east-1/elasticache/aws4_request, 901, false"
+    })
+    void validateTakesOnlyATokenSignedForTheCachesServiceAndRegion(String scope, long expires, boolean taken)
+            throws Exception {
+        SigV4Validator validator = new SigV4Validator(
+                IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache"),
+                mock(IamAuthTokenAuthorizer.class));
+        Instant now = Instant.now();
+        DateTimeFormatter date = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
+        String token = SigV4TokenTestHelper.createTokenWithScope("cache-cluster-01",
+                Map.of("Action", "connect", "User", "default"), "AKIDCACHE", "secret-cache",
+                scope.replace("today", date.format(now))
+                        .replace("yesterday", date.format(now.minus(Duration.ofDays(1)))), now, expires);
+
+        assertEquals(taken, validator.validate(token, cache("cache-cluster-01"), "default"));
+        assertFalse(validator.validate(token,
+                new SigV4Validator.Cache("elasticache", null, "cache-cluster-01", null), "default"),
+                "a cache whose Region is not known takes no token");
     }
 
     /**
@@ -146,9 +192,9 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertTrue(validator.validate(token, "cache-cluster-01", "default", "111111111111"));
-        assertFalse(validator.validate(token, "cache-cluster-01", "default", "222222222222"));
-        assertFalse(validator.validate(token, "cache-cluster-01", "default", "000000000000"));
+        assertTrue(validator.validate(token, cache("cache-cluster-01", "111111111111"), "default"));
+        assertFalse(validator.validate(token, cache("cache-cluster-01", "222222222222"), "default"));
+        assertFalse(validator.validate(token, cache("cache-cluster-01", "000000000000"), "default"));
     }
 
     /**
@@ -172,7 +218,7 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertFalse(validator.validate(token, "cache-cluster-01", "default"));
+        assertFalse(validator.validate(token, cache("cache-cluster-01"), "default"));
     }
 
     @Test
@@ -189,7 +235,7 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertFalse(validator.validate(token, "cache-cluster-01", "attacker"),
+        assertFalse(validator.validate(token, cache("cache-cluster-01"), "attacker"),
                 "Token signed for 'default' must be rejected when client authenticates as 'attacker'");
     }
 
@@ -207,7 +253,7 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertTrue(validator.validate(token, "cache-cluster-01", null),
+        assertTrue(validator.validate(token, cache("cache-cluster-01"), null),
                 "Null expectedUsername should skip the user identity check");
     }
 
@@ -227,7 +273,7 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertTrue(validator.validate(token, "cache-cluster-01", "user+name@domain.com"));
+        assertTrue(validator.validate(token, cache("cache-cluster-01"), "user+name@domain.com"));
     }
 
     @Test
@@ -245,7 +291,7 @@ class SigV4ValidatorTest {
         );
         String withoutAction = validToken.replaceFirst("Action=connect&", "");
 
-        assertFalse(validator.validate(withoutAction, "cache-cluster-01", "default"));
+        assertFalse(validator.validate(withoutAction, cache("cache-cluster-01"), "default"));
     }
 
     @Test
@@ -263,7 +309,7 @@ class SigV4ValidatorTest {
         );
         String withoutSignature = validToken.replaceFirst("&X-Amz-Signature=[0-9a-f]+", "");
 
-        assertFalse(validator.validate(withoutSignature, "cache-cluster-01", "default"));
+        assertFalse(validator.validate(withoutSignature, cache("cache-cluster-01"), "default"));
     }
 
     @Test
@@ -277,8 +323,8 @@ class SigV4ValidatorTest {
                 "cache-cluster-01", "default", accessKeyId, secretAccessKey,
                 Instant.now().minusSeconds(60), 900, "session-token");
 
-        assertTrue(validator.validate(token, "cache-cluster-01", "default"));
-        assertTrue(validator.validate(token, "cache-cluster-01", "default", "111111111111"),
+        assertTrue(validator.validate(token, cache("cache-cluster-01"), "default"));
+        assertTrue(validator.validate(token, cache("cache-cluster-01", "111111111111"), "default"),
                 "A session is found whichever account issued it, with or without an owner to check");
     }
 
@@ -296,8 +342,8 @@ class SigV4ValidatorTest {
                 "cache-cluster-01", "default", accessKeyId, secretAccessKey,
                 Instant.now().minusSeconds(60), 900, sessionToken);
 
-        assertTrue(validator.validate(token, "cache-cluster-01", "default"));
-        assertFalse(validator.validate(token.replace("%2B", "%20"), "cache-cluster-01", "default"),
+        assertTrue(validator.validate(token, cache("cache-cluster-01"), "default"));
+        assertFalse(validator.validate(token.replace("%2B", "%20"), cache("cache-cluster-01"), "default"),
                 "a token whose session token reads a space where the issued one has a + is another token");
     }
 
@@ -312,7 +358,7 @@ class SigV4ValidatorTest {
                 "cache-cluster-01", "default", accessKeyId, secretAccessKey,
                 Instant.now().minusSeconds(60), 900);
 
-        assertFalse(validator.validate(token, "cache-cluster-01", "default"));
+        assertFalse(validator.validate(token, cache("cache-cluster-01"), "default"));
     }
 
     @Test
@@ -326,7 +372,7 @@ class SigV4ValidatorTest {
                 "cache-cluster-01", "default", accessKeyId, secretAccessKey,
                 Instant.now().minusSeconds(60), 900, "wrong-session-token");
 
-        assertFalse(validator.validate(token, "cache-cluster-01", "default"));
+        assertFalse(validator.validate(token, cache("cache-cluster-01"), "default"));
     }
 
     @Test
@@ -341,7 +387,7 @@ class SigV4ValidatorTest {
                 "cache-cluster-01", "default", accessKeyId, secretAccessKey,
                 Instant.now().minusSeconds(60), 900, "session-token");
 
-        assertFalse(validator.validate(token, "cache-cluster-01", "default"));
+        assertFalse(validator.validate(token, cache("cache-cluster-01"), "default"));
     }
 
     @Test
@@ -363,7 +409,7 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertFalse(validator.validate(token, "cache-cluster-01", "default"),
+        assertFalse(validator.validate(token, cache("cache-cluster-01"), "default"),
                 "A token self-signed with secret == accessKeyId for an unregistered access key "
                         + "must never validate; unregistered keys must fail closed");
     }
@@ -384,7 +430,7 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertFalse(validator.validate(token, "cache-cluster-01", "default"),
+        assertFalse(validator.validate(token, cache("cache-cluster-01"), "default"),
                 "Omitting User from the token must not bypass the expectedUsername identity check");
     }
 
@@ -407,7 +453,7 @@ class SigV4ValidatorTest {
                 900
         );
 
-        assertTrue(validator.validate(token, "cache-cluster-01", "default"),
+        assertTrue(validator.validate(token, cache("cache-cluster-01"), "default"),
                 "The well-known \"test\"/\"test\" local-dev credential pair must still validate");
     }
 
@@ -425,7 +471,7 @@ class SigV4ValidatorTest {
                 Instant.now().minusSeconds(60), 900);
 
         List<String> messages = logged(SigV4RequestValidator.class,
-                () -> assertFalse(validator.validate(token, "cache-cluster-01", "default")));
+                () -> assertFalse(validator.validate(token, cache("cache-cluster-01"), "default")));
 
         assertEquals(List.of("IAM token references unregistered access key=AKIDINJECTEDLINE"), messages);
     }
@@ -442,7 +488,7 @@ class SigV4ValidatorTest {
 
         List<String> messages = logged(SigV4Validator.class,
                 () -> assertFalse(validator.validate("cache-cluster-01\r\nFORGED/?Action=connect",
-                        "cache-cluster-01", "default")));
+                        cache("cache-cluster-01"), "default")));
 
         assertEquals(1, messages.size(), "expected one validation error, got: " + messages);
         assertTrue(messages.get(0).startsWith("IAM token validation error: "), messages.get(0));
@@ -461,7 +507,7 @@ class SigV4ValidatorTest {
                 Instant.now().minusSeconds(60), 900);
 
         List<String> messages = logged(SigV4RequestValidator.class,
-                () -> assertFalse(validator.validate(token, "cache-cluster-01", "default")));
+                () -> assertFalse(validator.validate(token, cache("cache-cluster-01"), "default")));
 
         assertEquals(List.of("IAM token User mismatch: expected=default, got=aliceFORGED"), messages);
     }
@@ -500,8 +546,8 @@ class SigV4ValidatorTest {
         List<String> resources = List.of("arn:aws:elasticache:us-east-1:000000000000:replicationgroup:cache-cluster-01");
         when(authorizer.allows(token.substring(token.indexOf('?') + 1), resources, "203.0.113.7")).thenReturn(true);
 
-        assertTrue(validator.admits(token, "cache-cluster-01", "default", null, resources, "203.0.113.7"));
-        assertFalse(validator.admits(token, "other-cluster", "default", null, resources, "203.0.113.7"));
+        assertTrue(validator.admits(token, cache("cache-cluster-01"), "default", resources, "203.0.113.7"));
+        assertFalse(validator.admits(token, cache("other-cluster"), "default", resources, "203.0.113.7"));
         verify(authorizer, times(1)).allows(any(), any(), any());
     }
 

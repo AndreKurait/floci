@@ -22,8 +22,12 @@ class ElastiCacheAuthProxyTest {
     /** A mock validator whose {@code admits} runs its steps, {@code validate} and {@code authorizes}, as stubbed. */
     private static SigV4Validator sigV4Validator() {
         SigV4Validator validator = mock(SigV4Validator.class);
-        when(validator.admits(any(), any(), any(), any(), any(), any())).thenCallRealMethod();
+        when(validator.admits(any(), any(), any(), any(), any())).thenCallRealMethod();
         return validator;
+    }
+
+    private static SigV4Validator.Cache cache(String name) {
+        return new SigV4Validator.Cache("elasticache", null, name, null);
     }
 
     @Test
@@ -132,9 +136,9 @@ class ElastiCacheAuthProxyTest {
     @Test
     void groupWithPasswordAuthModeAuthenticatesIamUserWhenAssociated() {
         SigV4Validator sigV4Validator = sigV4Validator();
-        when(sigV4Validator.validate("valid-sigv4", "grp-2", "iam-user", null)).thenReturn(true);
+        when(sigV4Validator.validate("valid-sigv4", cache("grp-2"), "iam-user")).thenReturn(true);
         when(sigV4Validator.authorizes(eq("valid-sigv4"), any(), any())).thenReturn(true);
-        when(sigV4Validator.validate("bad-sigv4", "grp-2", "iam-user", null)).thenReturn(false);
+        when(sigV4Validator.validate("bad-sigv4", cache("grp-2"), "iam-user")).thenReturn(false);
 
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
@@ -222,7 +226,7 @@ class ElastiCacheAuthProxyTest {
     @Test
     void groupWithMembersNormalizesEmptyUsernameToDefaultForIamValidation() {
         SigV4Validator sigV4Validator = sigV4Validator();
-        when(sigV4Validator.validate("valid-sigv4", "grp-empty", "default", null)).thenReturn(true);
+        when(sigV4Validator.validate("valid-sigv4", cache("grp-empty"), "default")).thenReturn(true);
         when(sigV4Validator.authorizes(eq("valid-sigv4"), any(), any())).thenReturn(true);
 
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
@@ -252,7 +256,7 @@ class ElastiCacheAuthProxyTest {
     @Test
     void groupWithNoMembersRequiresDefaultUserForSingleArgIamAuth() {
         SigV4Validator sigV4Validator = sigV4Validator();
-        when(sigV4Validator.validate("valid-sigv4", "grp-legacy-iam", "default", null)).thenReturn(true);
+        when(sigV4Validator.validate("valid-sigv4", cache("grp-legacy-iam"), "default")).thenReturn(true);
         when(sigV4Validator.authorizes(eq("valid-sigv4"), any(), any())).thenReturn(true);
 
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
@@ -277,7 +281,7 @@ class ElastiCacheAuthProxyTest {
     @Test
     void groupWithNoMembersPreservesLegacyIamAndAuthTokenBehaviour() {
         SigV4Validator sigV4Validator = sigV4Validator();
-        when(sigV4Validator.validate("valid-sigv4", "grp-4", "anyone", null)).thenReturn(true);
+        when(sigV4Validator.validate("valid-sigv4", cache("grp-4"), "anyone")).thenReturn(true);
         when(sigV4Validator.authorizes(eq("valid-sigv4"), any(), any())).thenReturn(true);
 
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
@@ -498,7 +502,7 @@ class ElastiCacheAuthProxyTest {
     @Test
     void iamTokenSignsInOnlyWhenItsSignerMayConnectToTheCacheAndUser() {
         SigV4Validator sigV4Validator = sigV4Validator();
-        when(sigV4Validator.validate("valid-sigv4", "grp-connect", "iam-user", null)).thenReturn(true);
+        when(sigV4Validator.validate("valid-sigv4", cache("grp-connect"), "iam-user")).thenReturn(true);
         List<String> resources = List.of("arn:aws:elasticache:us-east-1:000000000000:replicationgroup:grp-connect",
                 "arn:aws:elasticache:us-east-1:000000000000:user:iam-user");
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
@@ -534,10 +538,11 @@ class ElastiCacheAuthProxyTest {
     }
 
     @Test
-    void iamTokenIsCheckedAgainstTheAccountThatOwnsTheCache() {
+    void iamTokenIsCheckedAgainstTheAccountAndTheRegionOfTheCache() {
         SigV4Validator sigV4Validator = sigV4Validator();
-        when(sigV4Validator.validate("valid-sigv4", "grp-owned", "iam-user", "111111111111")).thenReturn(true);
-        when(sigV4Validator.validate("valid-sigv4", "grp-owned", "default", "111111111111")).thenReturn(true);
+        SigV4Validator.Cache owned = new SigV4Validator.Cache("elasticache", "eu-west-1", "grp-owned", "111111111111");
+        when(sigV4Validator.validate("valid-sigv4", owned, "iam-user")).thenReturn(true);
+        when(sigV4Validator.validate("valid-sigv4", owned, "default")).thenReturn(true);
         when(sigV4Validator.authorizes(eq("valid-sigv4"), any(), any())).thenReturn(true);
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
@@ -559,6 +564,11 @@ class ElastiCacheAuthProxyTest {
             public String ownerAccountId() {
                 return "111111111111";
             }
+
+            @Override
+            public String region() {
+                return "eu-west-1";
+            }
         };
 
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-owned", AuthMode.IAM, "127.0.0.1", 6379,
@@ -567,7 +577,7 @@ class ElastiCacheAuthProxyTest {
         assertTrue(proxy.authenticate("iam-user", "valid-sigv4", null));
         assertTrue(proxy.authenticate(null, "valid-sigv4", null));
 
-        when(sigV4Validator.validate("valid-sigv4", "grp-owned", "anyone", "111111111111")).thenReturn(true);
+        when(sigV4Validator.validate("valid-sigv4", owned, "anyone")).thenReturn(true);
         ElastiCacheAuthProxy.PasswordValidator withoutMembers = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
             public boolean validatePassword(String username, String password) {
@@ -577,6 +587,11 @@ class ElastiCacheAuthProxyTest {
             @Override
             public String ownerAccountId() {
                 return "111111111111";
+            }
+
+            @Override
+            public String region() {
+                return "eu-west-1";
             }
         };
         ElastiCacheAuthProxy legacyProxy = new ElastiCacheAuthProxy("grp-owned", AuthMode.IAM, "127.0.0.1", 6379,

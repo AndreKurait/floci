@@ -10,8 +10,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.logging.LogRecord;
 
@@ -426,6 +430,23 @@ class RdsSigV4ValidatorTest {
 
         assertTrue(validator.validate(token, "admin", new RdsProxyBinding(
                 "db.example.local", 3307, "us-east-1", "123456789012", "db-ABCDEFGHIJKL01234", false)));
+    }
+
+    /** The switch lets a token name another endpoint; it is still one for {@code rds-db}, signed on its own date. */
+    @Test
+    void validateStillRequiresTheServiceAndTheDateWhenTokensAreNotBoundToTheEndpoint() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
+        Instant now = Instant.now();
+        DateTimeFormatter date = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
+        String today = date.format(now);
+        String yesterday = date.format(now.minus(Duration.ofDays(1)));
+
+        for (String scope : List.of(today + "/us-east-1/s3/aws4_request", yesterday + "/us-east-1/rds-db/aws4_request")) {
+            String token = SigV4TokenTestHelper.createTokenWithScope("db.example.local",
+                    Map.of("Action", "connect", "DBUser", "admin"), "AKIDRDS", "secret-rds", scope, now, 900);
+            assertFalse(validator.validate(token, "admin", unboundBinding()), scope);
+        }
     }
 
     @Test

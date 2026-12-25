@@ -219,8 +219,8 @@ public class ElastiCacheAuthProxy extends AbstractRedisAuthProxy {
      * names.
      */
     private boolean admitsToken(String token, String username, String sourceIp) {
-        return sigV4Validator.admits(token, groupId, username, passwordValidator.ownerAccountId(),
-                passwordValidator.connectResources(username), sourceIp);
+        return sigV4Validator.admits(token, new SigV4Validator.Cache("elasticache", passwordValidator.region(), groupId,
+                passwordValidator.ownerAccountId()), username, passwordValidator.connectResources(username), sourceIp);
     }
 
     // read per connection: removing a cache's last user group changes it while the proxy runs
@@ -296,6 +296,11 @@ public class ElastiCacheAuthProxy extends AbstractRedisAuthProxy {
          * with, or null to look keys up in the default account.
          */
         default String ownerAccountId() {
+            return null;
+        }
+
+        /** The cache's Region, which an IAM token has to be signed for, or null where it is not known. */
+        default String region() {
             return null;
         }
 

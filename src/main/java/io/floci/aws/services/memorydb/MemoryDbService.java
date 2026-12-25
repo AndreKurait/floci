@@ -1102,7 +1102,8 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         }
         return switch (user.getAuthMode()) {
             // A long-term key signs only for its own account's cluster.
-            case IAM -> sigV4Validator.admits(secret, clusterName, user.getName(), accountId,
+            case IAM -> sigV4Validator.admits(secret,
+                    new SigV4Validator.Cache("memorydb", region, clusterName, accountId), user.getName(),
                     connectResources(cluster, user, region, accountId), sourceIp);
             case PASSWORD -> user.getPasswords() != null && user.getPasswords().contains(secret);
             case NO_PASSWORD -> true;

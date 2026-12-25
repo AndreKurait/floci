@@ -6,8 +6,10 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.auth.CredentialScope;
 import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
+import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.services.dsql.DsqlPrincipals;
 import io.floci.aws.services.dsql.model.DsqlCluster;
@@ -73,6 +75,8 @@ public class DsqlEndpoint {
     private static final DateTimeFormatter AMZ_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
     static final Duration EXPIRY_GRACE = Duration.ofSeconds(5);
+    /** "The maximum duration is 604,800 seconds, which is one week" (Aurora DSQL user guide). */
+    private static final Duration MAX_EXPIRY = Duration.ofSeconds(SigV4SignedRequest.MAX_PRESIGNED_EXPIRY_SECONDS);
     private static final int HANDSHAKE_TIMEOUT_MILLIS = 30_000;
     static final String ADMIN = "admin";
     private static final String NAMESPACE = "dsql";
@@ -356,19 +360,17 @@ public class DsqlEndpoint {
             return Admission.refused(expiredHint);
         }
 
-        String[] scope = credentialScope(rawQuery);
-        if (scope == null || !route.region().equals(scope[2]) || !"dsql".equals(scope[3])) {
-            return Admission.refused(null);
-        }
         // The endpoint checks tokens outside any request, so the key is looked up in the account
         // that owns the cluster, as ElastiCache's proxy does: a long-term key of another account
         // never signs in, and one of the cluster's own account does whichever account is Floci's default.
-        if (!validator.validate(rawQuery, host, needed, "DBUser", false, null, "DSQL IAM token", route.accountId(),
-                EXPIRY_GRACE)) {
+        CredentialScope scope = CredentialScope.parse(SigV4RequestValidator.queryParameter(rawQuery, "X-Amz-Credential"));
+        if (scope == null || !validator.validate(rawQuery,
+                new SigV4RequestValidator.PresignedRequest("GET", host, needed, NAMESPACE, MAX_EXPIRY), route.region(),
+                "DBUser", false, null, "DSQL IAM token", route.accountId(), EXPIRY_GRACE)) {
             return Admission.refused(null);
         }
 
-        String accessKeyId = scope[0];
+        String accessKeyId = scope.accessKeyId();
         // DSQL takes no cross-account access yet (its resource-based policy guide), so credentials of
         // another account are refused like any other token, a session's included.
         if (!route.accountId().equals(iamService.resolveAccountId(accessKeyId).orElse(route.accountId()))) {
@@ -547,15 +549,6 @@ public class DsqlEndpoint {
             LOG.warn("Could not record the identity of a DSQL session", e);
             return false;
         }
-    }
-
-    private static String[] credentialScope(String rawQuery) {
-        String credential = SigV4RequestValidator.queryParameter(rawQuery, "X-Amz-Credential");
-        if (credential == null) {
-            return null;
-        }
-        String[] parts = credential.split("/");
-        return parts.length >= 5 ? parts : null;
     }
 
     void opened(Route route, Socket socket) {

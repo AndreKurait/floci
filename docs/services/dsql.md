@@ -84,7 +84,8 @@ When Floci runs in Docker, publish `5432` alongside `4566`.
   role, an ECS task's role with `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED`, an `AssumeRole`
   session, an IAM user's key), its ARN with its path.
 - The signature is verified like any other Floci IAM token: the `test` key, or a key or session
-  Floci issued. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`, the principal also needs
+  Floci issued. The token has to be signed for the service `dsql` and the cluster's Region, on the date
+  its credential names, and for no longer than a week. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`, the principal also needs
   `dsql:DbConnectAdmin` or `dsql:DbConnect` on the cluster ARN, and the cluster's resource-based
   policy is evaluated as DSQL evaluates it on connect, with the client's address as
   `aws:SourceIp`, one of the keys DSQL's guide lists for it ("Use condition keys like

@@ -101,7 +101,8 @@ connect, as the MemoryDB guide says: "The IAM identity needs an associated polic
 `memorydb:Connect` on the cluster's ARN and on the user's, with each one's tags as
 `aws:ResourceTag/<key>`, and the token's long-term key has to belong to the cluster's account. The
 guide says only that "IAM authentication doesn't support all global condition context keys", naming
-none, so Floci gives the check no `aws:SourceIp`.
+none, so Floci gives the check no `aws:SourceIp`. The token has to be signed for the `memorydb` service
+in the Region of the cluster, on the date its credential names, and for no longer than 15 minutes.
 
 ## Subnet groups
 

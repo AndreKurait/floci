@@ -12,6 +12,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,6 +34,7 @@ class SigV4RequestValidatorTest {
 
     private static final String SESSION_ACCESS_KEY_ID = "ASIAEXAMPLESESSION01";
     private static final String SESSION_SECRET = "session-secret-key";
+    private static final String DSQL_HOST = "abc.dsql.eu-west-1.localhost.floci.io";
 
     /**
      * Signing-key derivation for AWS's well-known example secret key
@@ -171,23 +175,20 @@ class SigV4RequestValidatorTest {
     @Test
     void validateTakesAnExpiredTokenOnlyWithinTheGraceItIsGiven() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDDSQL", "secret-dsql");
-        String token = SigV4TokenTestHelper.createDsqlToken("abc.dsql.eu-west-1.localhost.floci.io", "eu-west-1",
+        String token = SigV4TokenTestHelper.createDsqlToken(DSQL_HOST, "eu-west-1",
                 "DbConnectAdmin", "AKIDDSQL", "secret-dsql", Instant.now().minusSeconds(63), 60, null);
         String rawQuery = token.substring(token.indexOf('?') + 1);
         SigV4RequestValidator validator = new SigV4RequestValidator(iamService);
 
-        assertTrue(validator.validate(rawQuery, "abc.dsql.eu-west-1.localhost.floci.io", "DbConnectAdmin", "DBUser",
-                false, null, "DSQL IAM token", null, Duration.ofSeconds(5)));
-        assertFalse(validator.validate(rawQuery, "abc.dsql.eu-west-1.localhost.floci.io", "DbConnectAdmin", "DBUser",
-                false, null, "DSQL IAM token", null, Duration.ZERO));
-        assertFalse(validator.validate(rawQuery, "abc.dsql.eu-west-1.localhost.floci.io", "DbConnect", "DBUser",
-                false, null, "DSQL IAM token", null, Duration.ofSeconds(5)));
+        assertTrue(validateDsql(validator, rawQuery, "DbConnectAdmin", Duration.ofSeconds(5)));
+        assertFalse(validateDsql(validator, rawQuery, "DbConnectAdmin", Duration.ZERO));
+        assertFalse(validateDsql(validator, rawQuery, "DbConnect", Duration.ofSeconds(5)));
     }
 
     @Test
     void expiryIsTheTokensDatePlusItsExpiresSeconds() throws Exception {
         Instant signedAt = Instant.parse("2026-10-22T10:15:30Z");
-        String token = SigV4TokenTestHelper.createDsqlToken("abc.dsql.eu-west-1.localhost.floci.io", "eu-west-1",
+        String token = SigV4TokenTestHelper.createDsqlToken(DSQL_HOST, "eu-west-1",
                 "DbConnectAdmin", "AKIDDSQL", "secret-dsql", signedAt, 900, null);
 
         assertEquals(Optional.of(signedAt.plusSeconds(900)),
@@ -208,28 +209,61 @@ class SigV4RequestValidatorTest {
     }
 
     /**
-     * A signed token whose expiry is more seconds than an int holds is refused, as it always was,
-     * while the same token one second shorter is taken.
+     * "The maximum duration is 604,800 seconds, which is one week" (Aurora DSQL user guide): a signed token presigned
+     * for longer is refused, one whose expiry is more seconds than an int holds included.
      */
-    @Test
-    void validateRefusesASignedTokenWhoseExpiryIsPastAnInt() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"604800, true", "604801, false", "2147483647, false", "2147483648, false", "0, false"})
+    void validateRefusesASignedTokenPresignedForLongerThanItsServiceAllows(long expires, boolean taken)
+            throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDDSQL", "secret-dsql");
-        SigV4RequestValidator validator = new SigV4RequestValidator(iamService);
-        String host = "abc.dsql.eu-west-1.localhost.floci.io";
-        for (long expires : new long[] {Integer.MAX_VALUE, Integer.MAX_VALUE + 1L}) {
-            String token = SigV4TokenTestHelper.createDsqlToken(host, "eu-west-1", "DbConnectAdmin", "AKIDDSQL",
-                    "secret-dsql", Instant.now(), expires, null);
-            String rawQuery = token.substring(token.indexOf('?') + 1);
+        String token = SigV4TokenTestHelper.createDsqlToken(DSQL_HOST, "eu-west-1", "DbConnectAdmin", "AKIDDSQL",
+                "secret-dsql", Instant.now(), expires, null);
 
-            assertEquals(expires == Integer.MAX_VALUE, validator.validate(rawQuery, host, "DbConnectAdmin", "DBUser",
-                    false, null, "DSQL IAM token", null, Duration.ofSeconds(5)), "X-Amz-Expires=" + expires);
-        }
+        assertEquals(taken, validateDsql(new SigV4RequestValidator(iamService),
+                token.substring(token.indexOf('?') + 1), "DbConnectAdmin", Duration.ofSeconds(5)));
+    }
+
+    /**
+     * The credential scope of a token names the date it was signed on, the Region and the service of what it signs in
+     * to, and ends in {@code aws4_request}, as that of a signed request does: {@code today} and {@code yesterday} stand
+     * for those dates, and each of these is otherwise signed as it says.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "today/eu-west-1/dsql/aws4_request, true",
+            "today/eu-west-1/s3/aws4_request, false",
+            "today/us-east-1/dsql/aws4_request, false",
+            "yesterday/eu-west-1/dsql/aws4_request, false",
+            "today/eu-west-1/dsql/aws4, false",
+            "today/eu-west-1/dsql/aws4_request/, false",
+            "today/eu-west-1/dsql/aws4_request/extra, false",
+            "today/eu-west-1/dsql, false"
+    })
+    void validateTakesOnlyATokenSignedForItsDateRegionAndService(String scope, boolean taken) throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDDSQL", "secret-dsql");
+        Instant now = Instant.now();
+        DateTimeFormatter date = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
+        String token = SigV4TokenTestHelper.createTokenWithScope(DSQL_HOST, Map.of("Action", "DbConnectAdmin"),
+                "AKIDDSQL", "secret-dsql", scope.replace("today", date.format(now))
+                        .replace("yesterday", date.format(now.minus(Duration.ofDays(1)))), now, 900);
+
+        assertEquals(taken, validateDsql(new SigV4RequestValidator(iamService),
+                token.substring(token.indexOf('?') + 1), "DbConnectAdmin", Duration.ZERO));
+    }
+
+    private static boolean validateDsql(SigV4RequestValidator validator, String rawQuery, String action,
+                                        Duration expiryGrace) {
+        return validator.validate(rawQuery, new SigV4RequestValidator.PresignedRequest("GET", DSQL_HOST, action, "dsql",
+                Duration.ofDays(7)), "eu-west-1", "DBUser", false, null, "DSQL IAM token", null, expiryGrace);
     }
 
     private static boolean validate(IamService iamService, String token) {
         String rawQuery = token.substring(token.indexOf('?') + 1);
-        return new SigV4RequestValidator(iamService).validate(
-                rawQuery, "db.example.local:5432", "DBUser", true, null, "RDS IAM token");
+        return new SigV4RequestValidator(iamService).validate(rawQuery,
+                new SigV4RequestValidator.PresignedRequest("GET", "db.example.local:5432", "connect", "rds-db",
+                        SigV4RequestValidator.TOKEN_LIFETIME),
+                "us-east-1", "DBUser", true, null, "RDS IAM token", null, Duration.ZERO);
     }
 
     @Test

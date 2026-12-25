@@ -223,6 +223,24 @@ public final class SigV4TokenTestHelper {
         return "k8s-aws-v1." + Base64Url.encode(url);
     }
 
+    /**
+     * A token whose {@code X-Amz-Credential} is the access key id and {@code scope} as it stands, signed for the date,
+     * the Region and the service that are its first three parts.
+     */
+    public static String createTokenWithScope(
+            String host,
+            Map<String, String> params,
+            String accessKeyId,
+            String secretKey,
+            String scope,
+            Instant timestamp,
+            long expiresSeconds
+    ) throws Exception {
+        String[] parts = scope.split("/");
+        return signToken(host, null, accessKeyId, secretKey, parts[0], parts[1], parts[2], scope, timestamp,
+                expiresSeconds, params, Map.of("host", host));
+    }
+
     private static String signToken(
             String host,
             Integer port,
@@ -236,12 +254,31 @@ public final class SigV4TokenTestHelper {
             Map<String, String> signedHeaders
     ) throws Exception {
         String date = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC).format(timestamp);
+        return signToken(host, port, accessKeyId, secretKey, date, region, service,
+                date + "/" + region + "/" + service + "/aws4_request", timestamp, expiresSeconds, params,
+                signedHeaders);
+    }
+
+    private static String signToken(
+            String host,
+            Integer port,
+            String accessKeyId,
+            String secretKey,
+            String date,
+            String region,
+            String service,
+            String namedScope,
+            Instant timestamp,
+            long expiresSeconds,
+            Map<String, String> params,
+            Map<String, String> signedHeaders
+    ) throws Exception {
         String dateTime = DATETIME_FMT.format(timestamp);
         String credentialScope = date + "/" + region + "/" + service + "/aws4_request";
 
         Map<String, String> queryParams = new LinkedHashMap<>(params);
         queryParams.put("X-Amz-Algorithm", "AWS4-HMAC-SHA256");
-        queryParams.put("X-Amz-Credential", accessKeyId + "/" + credentialScope);
+        queryParams.put("X-Amz-Credential", accessKeyId + "/" + namedScope);
         queryParams.put("X-Amz-Date", dateTime);
         queryParams.put("X-Amz-Expires", Long.toString(expiresSeconds));
         String signedHeaderNames = signedHeaders.keySet().stream()

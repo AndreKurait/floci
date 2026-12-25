@@ -20,6 +20,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -58,6 +59,12 @@ public final class SigV4RequestValidator {
     private static final String EMPTY_PAYLOAD_SHA256 =
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+    /**
+     * The longest a token for a cache or a database may be presigned for: "Each token has a lifetime of 15 minutes"
+     * (RDS), "an expiration of 900 seconds or less" (ElastiCache), "valid for 15 minutes" (MemoryDB).
+     */
+    public static final Duration TOKEN_LIFETIME = Duration.ofMinutes(15);
+
     private final IamService iamService;
 
     public SigV4RequestValidator(IamService iamService) {
@@ -75,115 +82,44 @@ public final class SigV4RequestValidator {
     }
 
     /**
-     * Verifies a SigV4 presigned-URL token's required parameters, expiry, identity, and
-     * signature.
+     * Whether a token's query string is one signed as {@code request}, for {@code region} and by a key of the target's
+     * account, that names the expected identity and is current. What a token has to carry is what
+     * {@link #verifyFromAnyAccount} asks of one, so the two read a token alike.
      *
      * @param rawQuery the token's raw (still URL-encoded) query string
-     * @param canonicalHostHeaderValue the exact string the caller signed as the canonical
-     *                                 {@code host} header, e.g. the cluster ID for
-     *                                 ElastiCache or {@code host:port} for RDS
-     * @param identityParamName the query parameter carrying the caller's identity, e.g.
-     *                          {@code User} or {@code DBUser}
-     * @param identityRequired whether the token must include {@code identityParamName},
-     *                         independent of whether an expected value was supplied
-     * @param expectedIdentityValue the identity value to require a match against, or null
-     *                              to skip the identity check entirely
-     * @param logLabel short label prefixed to this validator's debug log lines, e.g.
-     *                {@code "IAM token"} or {@code "RDS IAM token"}
-     * @return true if the token is well-formed, not expired, identity matches (when
-     *         checked), and the signature is valid
-     */
-    public boolean validate(String rawQuery, String canonicalHostHeaderValue, String identityParamName,
-                             boolean identityRequired, String expectedIdentityValue, String logLabel) {
-        return validate(rawQuery, canonicalHostHeaderValue, identityParamName, identityRequired,
-                expectedIdentityValue, logLabel, null);
-    }
-
-    /**
-     * As above, for a caller that knows which account owns the target: a long-term access key is
-     * accepted only when that account holds it. A proxy checks tokens on its own thread, outside
-     * any request, where the plain lookup sees the default account rather than the owner's.
-     *
-     * @param ownerAccountId the account that owns the target, or null to look the key up in the
+     * @param request what the token has to be signed as; its {@code host} is the exact string the caller signed as the
+     *                canonical {@code host} header, e.g. the cluster ID for ElastiCache or {@code host:port} for RDS
+     * @param region the Region the token's credential scope has to name, or null to take one signed for any
+     * @param identityParamName the query parameter carrying the caller's identity, e.g. {@code User} or {@code DBUser}
+     * @param identityRequired whether the token must include {@code identityParamName}, independent of whether an
+     *                         expected value was supplied
+     * @param expectedIdentityValue the identity value to require a match against, or null to skip the identity check
+     * @param logLabel short label prefixed to this validator's debug log lines, e.g. {@code "RDS IAM token"}
+     * @param ownerAccountId the account that owns the target: a long-term access key is accepted only when that account
+     *                       holds it. A proxy checks tokens on its own thread, outside any request, where the plain
+     *                       lookup sees the default account rather than the owner's. Null looks the key up in the
      *                       calling request's account
+     * @param expiryGrace how long after its expiry the token is still accepted: Aurora DSQL takes one up to 5 seconds
+     *                    past it, the others take none
      */
-    public boolean validate(String rawQuery, String canonicalHostHeaderValue, String identityParamName,
+    public boolean validate(String rawQuery, PresignedRequest request, String region, String identityParamName,
                              boolean identityRequired, String expectedIdentityValue, String logLabel,
-                             String ownerAccountId) {
-        return validate(rawQuery, canonicalHostHeaderValue, "connect", identityParamName, identityRequired,
-                expectedIdentityValue, logLabel, ownerAccountId, Duration.ZERO);
-    }
-
-    /**
-     * As above, for a token whose {@code Action} is not {@code connect} and whose service accepts
-     * it for a while after it expires: Aurora DSQL signs {@code DbConnect} and
-     * {@code DbConnectAdmin}, and takes a token up to 5 seconds past its expiry.
-     *
-     * @param expectedAction the {@code Action} the token must carry
-     * @param expiryGrace how long after its expiry the token is still accepted
-     */
-    public boolean validate(String rawQuery, String canonicalHostHeaderValue, String expectedAction,
-                             String identityParamName, boolean identityRequired, String expectedIdentityValue,
-                             String logLabel, String ownerAccountId, Duration expiryGrace) {
+                             String ownerAccountId, Duration expiryGrace) {
         try {
             List<QueryParameter> parameters = decodeQuery(rawQuery);
-            String action = findParam(parameters, "Action");
             String identity = findParam(parameters, identityParamName);
-            String dateTime = findParam(parameters, "X-Amz-Date");
-            String expires = findParam(parameters, "X-Amz-Expires");
-            String credential = findParam(parameters, "X-Amz-Credential");
-            String signedHeaders = findParam(parameters, "X-Amz-SignedHeaders");
-            String signature = findParam(parameters, "X-Amz-Signature");
-
-            if (!expectedAction.equals(action) || (identityRequired && identity == null) || dateTime == null
-                    || expires == null || credential == null || signedHeaders == null || signature == null) {
-                LOG.debugv("{0} missing required SigV4 parameters", logLabel);
+            if (identityRequired && identity == null) {
+                LOG.debugv("{0} names no {1}", logLabel, identityParamName);
                 return false;
             }
-
             if (expectedIdentityValue != null && !expectedIdentityValue.equals(identity)) {
                 LOG.debugv("{0} {1} mismatch: expected={2}, got={3}",
                         logLabel, identityParamName, sanitizeForLog(expectedIdentityValue), sanitizeForLog(identity));
                 return false;
             }
-
-            Optional<Instant> expiry = expiry(dateTime, expires);
-            if (expiry.isEmpty()) {
-                LOG.debugv("{0} has a date or expiry that does not parse", logLabel);
-                return false;
-            }
-            if (Instant.now().minus(expiryGrace).isAfter(expiry.get())) {
-                LOG.debugv("{0} expired", logLabel);
-                return false;
-            }
-            if (notYetCurrent(expiry.get(), expires)) {
-                LOG.debugv("{0} is signed for a time not yet current", logLabel);
-                return false;
-            }
-
-            String[] credParts = credential.split("/");
-            if (credParts.length < 5) {
-                return false;
-            }
-            String accessKeyId = credParts[0];
-            String date = credParts[1];
-            String region = credParts[2];
-            String service = credParts[3];
-
-            Optional<String> secretKey = LEGACY_ACCESS_KEY_ID.equals(accessKeyId) ? legacySecretKey(iamService)
-                    : registeredSecretKey(accessKeyId, findParam(parameters, "X-Amz-Security-Token"), ownerAccountId);
-            if (secretKey.isEmpty()) {
-                LOG.debugv("{0} references unregistered access key={1}", logLabel, sanitizeForLog(accessKeyId));
-                return false;
-            }
-
-            boolean valid = signatureMatches(parameters, "GET", canonicalHostHeaderValue, secretKey.get(), dateTime,
-                    date, region, service, signature);
-            if (!valid) {
-                LOG.debugv("{0} signature mismatch for accessKey={1}", logLabel, sanitizeForLog(accessKeyId));
-            }
-            return valid;
-
+            return verify(parameters, request, logLabel, expiryGrace,
+                    (accessKeyId, sessionToken) -> registeredSecretKey(accessKeyId, sessionToken, ownerAccountId))
+                    .filter(signed -> region == null || region.equals(signed.region())).isPresent();
         } catch (Exception e) {
             LOG.debugv("{0} validation error: {1}", logLabel, sanitizeForLog(e.getMessage()));
             return false;
@@ -219,58 +155,68 @@ public final class SigV4RequestValidator {
      */
     public Optional<SignedToken> verifyFromAnyAccount(String rawQuery, PresignedRequest request, String logLabel) {
         try {
-            List<QueryParameter> parameters = decodeQuery(rawQuery);
-            String dateTime = findParam(parameters, "X-Amz-Date");
-            String expires = findParam(parameters, "X-Amz-Expires");
-            String credential = findParam(parameters, "X-Amz-Credential");
-            String signature = findParam(parameters, "X-Amz-Signature");
-            if (!request.action().equals(findParam(parameters, "Action"))
-                    || !"AWS4-HMAC-SHA256".equals(findParam(parameters, "X-Amz-Algorithm"))
-                    || !"host".equals(findParam(parameters, "X-Amz-SignedHeaders"))
-                    || dateTime == null || expires == null || credential == null || signature == null) {
-                LOG.debugv("{0} missing required SigV4 parameters", logLabel);
-                return Optional.empty();
-            }
-            String[] scope = credential.split("/", -1);
-            if (scope.length != 5 || scope[0].isEmpty() || !dateTime.startsWith(scope[1]) || scope[2].isEmpty()
-                    || !request.service().equals(scope[3]) || !"aws4_request".equals(scope[4])) {
-                LOG.debugv("{0} has a credential scope that is not one of {1}", logLabel, request.service());
-                return Optional.empty();
-            }
-            Optional<Instant> expiry = expiry(dateTime, expires);
-            if (expiry.isEmpty() || Integer.parseInt(expires) < 1
-                    || Integer.parseInt(expires) > request.maxExpiry().toSeconds()) {
-                LOG.debugv("{0} has a date or expiry that does not parse or is out of range", logLabel);
-                return Optional.empty();
-            }
-            if (Instant.now().isAfter(expiry.get())) {
-                LOG.debugv("{0} expired", logLabel);
-                return Optional.empty();
-            }
-            if (notYetCurrent(expiry.get(), expires)) {
-                LOG.debugv("{0} is signed for a time not yet current", logLabel);
-                return Optional.empty();
-            }
-            String sessionToken = findParam(parameters, "X-Amz-Security-Token");
-            Optional<IamService.OwnedSecretKey> key = LEGACY_ACCESS_KEY_ID.equals(scope[0])
-                    ? legacySecretKey(iamService).map(secret -> new IamService.OwnedSecretKey(secret, null))
-                    : iamService.findSecretKeyInAnyAccount(scope[0], sessionToken);
-            if (key.isEmpty()) {
-                LOG.debugv("{0} references unregistered access key={1}", logLabel, sanitizeForLog(scope[0]));
-                return Optional.empty();
-            }
-            if (!signatureMatches(parameters, request.method(), request.host(), key.get().secretAccessKey(), dateTime,
-                    scope[1], scope[2], scope[3], signature)) {
-                LOG.debugv("{0} signature mismatch for accessKey={1}", logLabel, sanitizeForLog(scope[0]));
-                return Optional.empty();
-            }
-            return Optional.of(new SignedToken(scope[0], sessionToken, scope[2], credential, key.get().accountId()));
+            return verify(decodeQuery(rawQuery), request, logLabel, Duration.ZERO, iamService::findSecretKeyInAnyAccount);
         } catch (IllegalArgumentException | DateTimeException e) {
             // A parameter that does not decode or parse makes the token unusable; anything else, such as a failed
             // key lookup, is the server's and propagates rather than being answered as a bad key.
             LOG.debugv("{0} validation error: {1}", logLabel, sanitizeForLog(e.getMessage()));
             return Optional.empty();
         }
+    }
+
+    /**
+     * The key a token was signed with, looked up in {@code keys} by its access key id and the session token it carried,
+     * or empty when the token is not signed as {@code request} or not current; {@code expiryGrace} after its expiry it
+     * still is.
+     */
+    private Optional<SignedToken> verify(List<QueryParameter> parameters, PresignedRequest request, String logLabel,
+                                         Duration expiryGrace,
+                                         BiFunction<String, String, Optional<IamService.OwnedSecretKey>> keys) {
+        String dateTime = findParam(parameters, "X-Amz-Date");
+        String expires = findParam(parameters, "X-Amz-Expires");
+        String credential = findParam(parameters, "X-Amz-Credential");
+        String signature = findParam(parameters, "X-Amz-Signature");
+        if (!request.action().equals(findParam(parameters, "Action"))
+                || !SigV4SignedRequest.ALGORITHM.equals(findParam(parameters, "X-Amz-Algorithm"))
+                || !"host".equals(findParam(parameters, "X-Amz-SignedHeaders"))
+                || dateTime == null || expires == null || credential == null || signature == null) {
+            LOG.debugv("{0} missing required SigV4 parameters", logLabel);
+            return Optional.empty();
+        }
+        CredentialScope scope = CredentialScope.parse(credential);
+        if (scope == null || !dateTime.startsWith(scope.date()) || !request.service().equals(scope.service())) {
+            LOG.debugv("{0} has a credential scope that is not one of {1}", logLabel, request.service());
+            return Optional.empty();
+        }
+        Optional<Instant> expiry = expiry(dateTime, expires);
+        if (expiry.isEmpty() || Integer.parseInt(expires) < 1
+                || Integer.parseInt(expires) > request.maxExpiry().toSeconds()) {
+            LOG.debugv("{0} has a date or expiry that does not parse or is out of range", logLabel);
+            return Optional.empty();
+        }
+        if (Instant.now().minus(expiryGrace).isAfter(expiry.get())) {
+            LOG.debugv("{0} expired", logLabel);
+            return Optional.empty();
+        }
+        if (notYetCurrent(expiry.get(), expires)) {
+            LOG.debugv("{0} is signed for a time not yet current", logLabel);
+            return Optional.empty();
+        }
+        String sessionToken = findParam(parameters, "X-Amz-Security-Token");
+        Optional<IamService.OwnedSecretKey> key = LEGACY_ACCESS_KEY_ID.equals(scope.accessKeyId())
+                ? legacySecretKey(iamService).map(secret -> new IamService.OwnedSecretKey(secret, null))
+                : keys.apply(scope.accessKeyId(), sessionToken);
+        if (key.isEmpty()) {
+            LOG.debugv("{0} references unregistered access key={1}", logLabel, sanitizeForLog(scope.accessKeyId()));
+            return Optional.empty();
+        }
+        if (!signatureMatches(parameters, request.method(), request.host(), key.get().secretAccessKey(), dateTime,
+                scope.date(), scope.region(), scope.service(), signature)) {
+            LOG.debugv("{0} signature mismatch for accessKey={1}", logLabel, sanitizeForLog(scope.accessKeyId()));
+            return Optional.empty();
+        }
+        return Optional.of(new SignedToken(scope.accessKeyId(), sessionToken, scope.region(), credential,
+                key.get().accountId()));
     }
 
     /**
@@ -306,13 +252,14 @@ public final class SigV4RequestValidator {
      * A temporary key's owner is null: its session is found whichever account issued it, as
      * {@link IamService#findSecretKey(String, String)} finds it.
      */
-    private Optional<String> registeredSecretKey(String accessKeyId, String sessionToken, String ownerAccountId) {
+    private Optional<IamService.OwnedSecretKey> registeredSecretKey(String accessKeyId, String sessionToken,
+                                                                    String ownerAccountId) {
         if (ownerAccountId == null) {
-            return iamService.findSecretKey(accessKeyId, sessionToken);
+            return iamService.findSecretKey(accessKeyId, sessionToken)
+                    .map(secret -> new IamService.OwnedSecretKey(secret, null));
         }
         return iamService.findSecretKeyInAnyAccount(accessKeyId, sessionToken)
-                .filter(key -> key.accountId() == null || ownerAccountId.equals(key.accountId()))
-                .map(IamService.OwnedSecretKey::secretAccessKey);
+                .filter(key -> key.accountId() == null || ownerAccountId.equals(key.accountId()));
     }
 
     private record QueryParameter(String name, String value) {}

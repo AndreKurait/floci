@@ -1802,6 +1802,7 @@ class ElastiCacheServiceTest {
         account.set("000000000000");
         assertTrue(validator.getValue().validatePassword(null, "secret-token"));
         assertEquals("111111111111", validator.getValue().ownerAccountId());
+        assertEquals("us-east-1", validator.getValue().region());
     }
 
     /**
