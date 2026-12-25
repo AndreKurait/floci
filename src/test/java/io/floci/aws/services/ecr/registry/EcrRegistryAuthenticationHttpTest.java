@@ -9,6 +9,7 @@ import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -142,8 +143,9 @@ class EcrRegistryAuthenticationHttpTest {
             for (int i = 0; i < contentTypes.size(); i++) {
                 req.headers().add(i % 2 == 0 ? "Content-Type" : "content-type", contentTypes.get(i));
             }
-            HttpClientResponse response = req.send(Buffer.buffer(body)).toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            response.body().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            HttpClientResponse response = ClientAnswers.answer(req, Buffer.buffer(body),
+                            answered -> answered.body().map(ignored -> answered))
+                    .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
             if (response.statusCode() == 401) {
                 assertTrue(response.getHeader("WWW-Authenticate").startsWith("Basic "));
             }
