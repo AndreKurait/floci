@@ -22,13 +22,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
+import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.AliasListEntry;
 import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClient;
 
 import java.util.List;
@@ -165,6 +169,35 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
             } finally {
                 dynamoDb.deleteTable(r -> r.tableName(table));
             }
+        }
+    }
+
+    /** One call is decided on its own action, the other on the role it passes too. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\","
+                    + "\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"true\"}}}",
+            "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"},"
+                    + "{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"*\","
+                    + "\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"false\"}}}"})
+    void actionCalledThroughItsWireProtocol_isSentOverTls(String statements) {
+        Role role = role(trust(SCHEDULER, null), statements);
+        String alias = "alias/" + uniqueName("sched-uni");
+        String family = uniqueName("sched-uni-task");
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.of(REGION));
+             EcsClient ecs = AwsTestClients.create(EcsClient.builder(), ACCOUNT, Region.of(REGION))) {
+            String key = kms.createKey().keyMetadata().keyId();
+            cleanup.register(() -> kms.scheduleKeyDeletion(r -> r.keyId(key).pendingWindowInDays(7)));
+
+            harness.fireOnce(UNIVERSAL_PREFIX + "kms:createAlias", role.arn(),
+                    "{\"AliasName\":\"" + alias + "\",\"TargetKeyId\":\"" + key + "\"}", null);
+            harness.fireOnce(UNIVERSAL_PREFIX + "ecs:registerTaskDefinition", role.arn(),
+                    "{\"Family\":\"" + family + "\",\"TaskRoleArn\":\"" + role.arn() + "\",\"ContainerDefinitions\":"
+                            + "[{\"Name\":\"app\",\"Image\":\"app\",\"Memory\":128}]}", null);
+
+            assertEquals(List.of(alias), kms.listAliases(r -> r.keyId(key)).aliases().stream()
+                    .map(AliasListEntry::aliasName).toList());
+            assertEquals(1, ecs.listTaskDefinitions(r -> r.familyPrefix(family)).taskDefinitionArns().size());
         }
     }
 

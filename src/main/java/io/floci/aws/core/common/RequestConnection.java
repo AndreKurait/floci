@@ -47,6 +47,11 @@ public record RequestConnection(String sourceIp, boolean secure, Map<String, Str
         return new RequestConnection(sourceIp, secure, headerKeys, throughEndpoint, signing, tlsVersion);
     }
 
+    /** This connection, for a request that counts as sent over TLS whatever it arrived on. */
+    public RequestConnection sentOverTls() {
+        return new RequestConnection(sourceIp, true, headerKeys, endpoint, signing, tlsVersion);
+    }
+
     /** The connection {@code request} arrived on. */
     public static RequestConnection of(HttpServerRequest request) {
         boolean secure = RequestTransport.isSecure(request);

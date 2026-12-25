@@ -121,7 +121,8 @@ Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sn
 `cloudfront:createInvalidation`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement` with
 code of their own. Any other action of a service that speaks an AWS JSON protocol, such as `dynamodb:putItem`,
 `kinesis:putRecord` or `ecs:runTask`, is sent to Floci's own endpoint as that service's request, signed by a
-session of the schedule's `RoleArn`. `Input` names the members as the AWS SDK for Java does, so
+session of the schedule's `RoleArn`. It counts as sent over TLS, as Scheduler's calls are on AWS, so a policy sees
+`aws:SecureTransport` as `true`. `Input` names the members as the AWS SDK for Java does, so
 `SseSpecification` for DynamoDB's `SSESpecification`, and writes a timestamp as ISO-8601 text. An action of a
 service with another protocol, such as S3, fails when the schedule fires. `lambda:invoke` invokes the function asynchronously with
 `Payload` as the event. A `Payload` that is not JSON fails with the same `InvalidRequestContentException` as a

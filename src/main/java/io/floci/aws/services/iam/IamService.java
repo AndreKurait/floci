@@ -498,6 +498,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private final StorageBackend<String, SessionCredential> sessions;
     /** The sessions {@link #registerPreAuthorizedSession} registered, kept in this process alone. */
     private final Set<String> preAuthorizedSessions = ConcurrentHashMap.newKeySet();
+    /** The sessions {@link #registerServiceCallSession} marked, kept in this process alone. */
+    private final Set<String> serviceCallSessions = ConcurrentHashMap.newKeySet();
     /** The service-call keys Floci minted ({@link #registerServiceCallKey}); never stored. */
     private final ServiceCallKeys serviceCallKeys = new ServiceCallKeys();
     /**
@@ -7908,6 +7910,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 && presignedScope(accessKeyId).isPresent();
     }
 
+    /**
+     * Marks the session {@code accessKeyId} names as one Floci opened to make a single call of a service's own with,
+     * and hands to nobody. It is marked until it is unregistered ({@link #unregisterSession}).
+     */
+    public void registerServiceCallSession(String accessKeyId) {
+        serviceCallSessions.add(accessKeyId);
+    }
+
+    /**
+     * Whether a request with {@code accessKeyId} and {@code sessionToken} is the call a service makes with a session
+     * {@link #registerServiceCallSession} marked. The key alone says nothing, as others may come to know it: only
+     * Floci holds the token, so it is asked for whether or not signatures are validated.
+     */
+    public boolean isServiceCallSession(String accessKeyId, String sessionToken) {
+        return accessKeyId != null && serviceCallSessions.contains(accessKeyId)
+                && currentSession(accessKeyId).filter(session -> hasMatchingSessionToken(session, sessionToken))
+                .isPresent();
+    }
+
     public Optional<PresignedScope> presignedScope(String accessKeyId) {
         return currentSession(accessKeyId)
                 .filter(session -> session.getPresignedAction() != null
@@ -8290,6 +8311,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return;
         }
         preAuthorizedSessions.remove(sessionAccessKeyId);
+        serviceCallSessions.remove(sessionAccessKeyId);
         if (accountId != null && !accountId.isBlank()
                 && sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
             aware.deleteForAccount(accountId, sessionAccessKeyId);

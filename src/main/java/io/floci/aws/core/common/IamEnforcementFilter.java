@@ -1798,11 +1798,25 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * is not claimed to have been sent over TLS.
      */
     private void putRequestTransport(Map<String, List<String>> context) {
+        if (isServicesOwnCall()) {
+            IamConditionContextResolver.putServiceCallTransport(context);
+            return;
+        }
         RoutingContext routingContext = currentVertxRequest.getCurrent();
         boolean secure = routingContext != null && routingContext.request() != null
                 && RequestTransport.isSecure(routingContext.request());
         IamGlobalConditionKeys.sentOverTlsKeys()
                 .forEach(key -> context.putIfAbsent(key, List.of(Boolean.toString(secure))));
+    }
+
+    /**
+     * Whether the request being filtered is one a service makes itself through Floci's own listener, as EventBridge
+     * Scheduler calls a universal target ({@link IamService#registerServiceCallSession}): AWS sends it over TLS
+     * ({@link IamConditionContextResolver#putServiceCallTransport}), and that it reaches the listener over plain HTTP
+     * is Floci's own doing. No header or address says so, only the token of the session Floci signed it with.
+     */
+    private boolean isServicesOwnCall() {
+        return iamService.isServiceCallSession(requestContext.getAccessKeyId(), requestContext.getSessionToken());
     }
 
     /** {@link #putRequestTransport} in a context of its own. */
@@ -1827,7 +1841,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
                 serviceContext, resourceArn, region, accountId, resourceOwnerAccountId, action);
         RoutingContext routingContext = currentVertxRequest.getCurrent();
-        if (routingContext != null && routingContext.request() != null) {
+        if (isServicesOwnCall()) {
+            IamConditionContextResolver.putServiceCallTransport(context);
+        } else if (routingContext != null && routingContext.request() != null) {
             context.put("aws:SecureTransport",
                     List.of(Boolean.toString(RequestTransport.isSecure(routingContext.request()))));
         }
@@ -3823,7 +3839,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** The connection the request being checked arrived on, or null for a check made off a request. */
     private RequestConnection requestConnection() {
-        return RequestConnection.ofCurrent(currentVertxRequest);
+        RequestConnection connection = RequestConnection.ofCurrent(currentVertxRequest);
+        return connection != null && isServicesOwnCall() ? connection.sentOverTls() : connection;
     }
 
     /**

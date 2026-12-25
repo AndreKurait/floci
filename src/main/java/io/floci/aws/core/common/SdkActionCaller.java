@@ -90,8 +90,8 @@ public class SdkActionCaller {
                                       String signingName, Caller caller) {
         return RequestScopes.callAs(AwsArnUtils.parse(caller.roleArn()).accountId(), region, () -> {
             try {
-                return LocalAwsSigningSession.postAsRole(http, iam, caller.roleArn(), caller.sessionName(), uri,
-                        payload, region, signingName, headers);
+                return LocalAwsSigningSession.postServiceCallAsRole(http, iam, caller.roleArn(),
+                        caller.sessionName(), uri, payload, region, signingName, headers);
             } catch (IOException e) {
                 throw new AwsException("ServiceUnavailable", "The call did not complete: " + e.getMessage(), 503);
             } catch (InterruptedException e) {
