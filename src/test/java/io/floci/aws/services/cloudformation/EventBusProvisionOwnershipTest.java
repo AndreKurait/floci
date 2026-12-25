@@ -137,7 +137,7 @@ class EventBusProvisionOwnershipTest {
     }
 
     @Test
-    void changedTrackedPolicyFailsWithoutMutatingTheOwnedBus() {
+    void changedTrackedPolicyIsPutOnTheOwnedBusAndPutBackByARollback() {
         when(eventBridgeService.createEventBus(eq(BUS), any(), any(), any(), any(), any(), any(), eq(REGION)))
                 .thenThrow(new AwsException("ResourceAlreadyExistsException", "exists", 400));
         EventBus existingBus = bus(Instant.parse("2026-01-01T00:00:00Z"));
@@ -155,15 +155,13 @@ class EventBusProvisionOwnershipTest {
                         MANAGED_TAG_KEYS_ATTR, "[\"version\"]"),
                 properties);
 
-        assertEquals("CREATE_FAILED", r.getStatus());
-        assertEquals(
-                "Updating AWS::Events::EventBus Description or Policy is not supported "
-                        + "until transactional rollback is available.",
-                r.getStatusReason());
-        verify(eventBridgeService, never())
-                .putPermission(anyString(), any(), any(), any(), any(), anyString(), anyString());
-        verify(eventBridgeService, never()).tagResource(anyString(), any(), anyString());
-        verify(eventBridgeService, never()).untagResource(anyString(), any(), anyString());
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(eventBridgeService).putPermission(BUS, null, null, null, null, "{\"Version\":\"2012-10-17\"}", REGION);
+        assertEquals("{\"Version\":\"2012-10-17\"}", r.getAttributes().get(MANAGED_POLICY_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(eventBridgeService).restoreEventBusPolicy(BUS, "{\"Version\":\"2008-10-17\"}", REGION);
+        assertEquals("{\"Version\":\"2008-10-17\"}", r.getAttributes().get(MANAGED_POLICY_ATTR));
     }
 
     /**

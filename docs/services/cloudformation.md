@@ -1500,8 +1500,8 @@ address. Dropping exhausted debt prevents later retries, but does not establish 
 ## EventBridge Event Buses
 
 `AWS::Events::EventBus` creates a real custom EventBridge bus. `Name` is required, `Ref` returns
-the bus name, and `Fn::GetAtt` supports `Arn` and `Name`. `Description` and `Tags` are applied when
-the bus is created. Rules that reference the bus are removed before stack deletion.
+the bus name, and `Fn::GetAtt` supports `Arn` and `Name`. Rules that reference the bus are removed
+before stack deletion.
 
 The current implementation supports the `Name`, `EventSourceName`, `Description`, `Tags`, `Policy`,
 `KmsKeyIdentifier`, `DeadLetterConfig`, and `LogConfig` properties. With `EventSourceName` the resource creates a
@@ -1523,17 +1523,17 @@ is looked up, so the bus takes a key or queue that does not exist, and no `kms:*
 checked. Another `Name` replaces the bus: the new one is made first, and the old one is deleted once
 the update is done, unless `UpdateReplacePolicy` keeps it. A failed update deletes the new one
 instead. The `Name` of an `AWS::Events::ApiDestination` or `AWS::Events::Connection` works the same
-way. `Policy` is applied when the bus is created. On `UpdateStack` the template's `Tags`,
-`KmsKeyIdentifier`, `DeadLetterConfig`, and `LogConfig` are applied to the same bus in place. For
-the tags, a key the stack recorded setting and the new template drops is removed, and a tag added
+way. On `UpdateStack` the template's `Tags`, `Description`, `Policy`, `KmsKeyIdentifier`,
+`DeadLetterConfig`, and `LogConfig` are applied to the same bus in place. A template that drops
+`Policy` takes the policy it gave off the bus and leaves the statement of an
+`AWS::Events::EventBusPolicy` there. AWS's documentation does not say what dropping it does. For the
+tags, a key the stack recorded setting and the new template drops is removed, and a tag added
 outside the stack is kept, as on AWS. A bus created before Floci recorded its tag keys keeps a key
-an older template dropped. A template that drops `KmsKeyIdentifier`, `DeadLetterConfig`, or
-`LogConfig` leaves the bus's setting as it is.
+an older template dropped. A template that drops `Description`, `KmsKeyIdentifier`,
+`DeadLetterConfig`, or `LogConfig` leaves the bus's setting as it is.
 When a later resource fails the
-update, the tags and the three settings the bus had before it are put back, including removing one the
-update added. Changing `Description` or `Policy` during `UpdateStack` is
-rejected until transactional resource rollback is available; this prevents a failed stack update
-from leaving the live bus in the rejected configuration.
+update, the tags, policy and settings the bus had before it are put back, including removing one the
+update added.
 
 ## EventBridge rules
 

@@ -710,12 +710,13 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
                 throw e;
             }
-            validateEventBusMutablePropertiesUnchanged(r, bus, description, policy, props, ctx);
             // What the update leaves is not written again: it may have been changed outside the stack since.
             updateEventBusInPlace(r, bus, tags, ctx.leavesTags(r),
+                    ctx.leaves(r.getResourceType(), props, "Description") ? null : description,
                     ctx.leaves(r.getResourceType(), props, "KmsKeyIdentifier") ? null : kmsKeyIdentifier,
                     ctx.leaves(r.getResourceType(), props, "DeadLetterConfig") ? null : deadLetterConfig,
-                    ctx.leaves(r.getResourceType(), props, "LogConfig") ? null : logConfig, ctx.region());
+                    ctx.leaves(r.getResourceType(), props, "LogConfig") ? null : logConfig,
+                    ctx.leaves(r.getResourceType(), props, "Policy") ? null : policy, ctx.region());
         }
 
         // Record identity before applying the policy: rollbackCreatedResources skips any resource
@@ -728,9 +729,6 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         recordEventBusManagedTagKeys(r, tags.keySet());
         recordEventBusManagedPolicy(r, policy);
 
-        // Apply an optional inline resource policy only during creation. Updating it is rejected by
-        // validateEventBusMutablePropertiesUnchanged until stack updates can roll back live resource
-        // mutations transactionally.
         if (createdBus && !policy.isNull()) {
             eventBridgeService.putPermission(busName, null, null, null, null, policy.toString(), ctx.region());
         }
@@ -843,26 +841,46 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         return tags;
     }
 
-    private void validateEventBusMutablePropertiesUnchanged(
-            StackResource resource, EventBus bus, String requestedDescription, JsonNode requestedPolicy,
-            JsonNode props, ProvisionContext ctx) {
-        if (!ctx.leaves(resource.getResourceType(), props, "Description")
-                && !Objects.equals(bus.getDescription(), requestedDescription)) {
-            throw unsupportedEventBusMutableUpdate();
+    /**
+     * The policy the stack gave the bus. A bus from before Floci recorded it has none recorded: its own then counts as
+     * the stack's when the template gives a policy, and stays when it gives none.
+     */
+    private JsonNode managedEventBusPolicy(StackResource resource, EventBus bus, JsonNode requested) {
+        String managed = resource.getAttributes().get(EVENT_BUS_MANAGED_POLICY_ATTR);
+        if (managed != null) {
+            return parseEventBusPolicy(managed, "stored CloudFormation metadata");
         }
-        if (ctx.leaves(resource.getResourceType(), props, "Policy")) {
-            return;
-        }
+        return requested.isNull() ? requested : parseEventBusPolicy(bus.getPolicy(), "the existing event bus");
+    }
 
-        String managedPolicy = resource.getAttributes().get(EVENT_BUS_MANAGED_POLICY_ATTR);
-        JsonNode policyToCompare = managedPolicy != null
-                ? parseEventBusPolicy(managedPolicy, "stored CloudFormation metadata")
-                : parseEventBusPolicy(bus.getPolicy(), "the existing event bus");
-        if (managedPolicy != null || !requestedPolicy.isNull()) {
-            if (!policyToCompare.equals(requestedPolicy)) {
-                throw unsupportedEventBusMutableUpdate();
-            }
+    /** Gives the bus {@code policy}; without one takes the stack's off and leaves what an EventBusPolicy put there. */
+    private void writeEventBusPolicy(EventBus bus, JsonNode managed, JsonNode policy, String region) {
+        JsonNode written = policy.isNull()
+                ? withoutStatementsOf(managed, parseEventBusPolicy(bus.getPolicy(), "the existing event bus"))
+                : policy;
+        if (written.isNull()) {
+            eventBridgeService.removePermission(bus.getName(), null, true, region);
+        } else {
+            eventBridgeService.putPermission(bus.getName(), null, null, null, null, written.toString(), region);
         }
+    }
+
+    private static JsonNode withoutStatementsOf(JsonNode managed, JsonNode policy) {
+        List<JsonNode> own = policyStatements(managed);
+        List<JsonNode> others = policyStatements(policy).stream()
+                .filter(statement -> !own.contains(statement)).toList();
+        if (others.isEmpty()) {
+            return JsonNodeFactory.instance.nullNode();
+        }
+        ObjectNode rest = (ObjectNode) policy.deepCopy();
+        rest.putArray("Statement").addAll(others);
+        return rest;
+    }
+
+    private static List<JsonNode> policyStatements(JsonNode policy) {
+        JsonNode statement = policy.path("Statement");
+        return statement.isArray() ? statement.valueStream().toList()
+                : statement.isObject() ? List.of(statement) : List.of();
     }
 
     private JsonNode resolveEventBusPolicy(JsonNode props, ProvisionContext ctx) {
@@ -916,23 +934,21 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private AwsException unsupportedEventBusMutableUpdate() {
-        return new AwsException("ValidationError",
-                "Updating AWS::Events::EventBus Description or Policy is not supported "
-                        + "until transactional rollback is available.", 400);
-    }
-
     /**
      * Drives the bus the stack already owns to the template's: the tags, as AWS's update handler
      * does (a key the stack set and the template dropped is untagged, and a tag added outside the
-     * stack stays; a bus provisioned before its keys were tracked has none to drop), and the KMS
-     * key, dead-letter configuration and log configuration the template gives. One the template
-     * leaves out stays as it is. What this touches is recorded first, so {@link #rollbackUpdate}
-     * can put it back.
+     * stack stays; a bus provisioned before its keys were tracked has none to drop), and the
+     * description, KMS key, dead-letter configuration and log configuration the template gives. One the
+     * template leaves out stays as it is, but a policy it no longer gives is taken off. What this touches
+     * is recorded first, so {@link #rollbackUpdate} can put it back.
+     *
+     * @param policy null when the update leaves the bus's policy, a JSON null when the template gives none
      */
     private void updateEventBusInPlace(StackResource r, EventBus bus, Map<String, String> tags, boolean leavesTags,
-                                       String kmsKeyIdentifier, String deadLetterConfig, String logConfig,
-                                       String region) {
+                                       String description, String kmsKeyIdentifier, String deadLetterConfig,
+                                       String logConfig, JsonNode policy, String region) {
+        JsonNode managedPolicy = policy == null ? null : managedEventBusPolicy(r, bus, policy);
+        boolean writesPolicy = policy != null && !policy.equals(managedPolicy);
         Set<String> managedKeys = eventBusManagedTagKeys(r);
         Set<String> touchedKeys = new HashSet<>(managedKeys);
         touchedKeys.addAll(tags.keySet());
@@ -944,14 +960,24 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("kmsKeyIdentifier", bus.getKmsKeyIdentifier());
         snapshot.put("deadLetterConfig", bus.getDeadLetterConfig());
         snapshot.put("logConfig", bus.getLogConfig());
+        if (description != null) {
+            snapshot.put("description", bus.getDescription());
+        }
+        if (writesPolicy) {
+            snapshot.put("policy", bus.getPolicy());
+            snapshot.put("managedPolicy", r.getAttributes().get(EVENT_BUS_MANAGED_POLICY_ATTR));
+        }
         CfnRollback.putTagSnapshot(snapshot, touchedKeys, bus.getTags());
         r.getAttributes().put(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         if (!leavesTags) {
             reconcileEventBusTags(bus.getArn(), managedKeys, tags, region);
         }
-        if (kmsKeyIdentifier != null || deadLetterConfig != null || logConfig != null) {
-            eventBridgeService.updateEventBus(bus.getName(), null, kmsKeyIdentifier, deadLetterConfig, logConfig,
-                    region);
+        if (writesPolicy) {
+            writeEventBusPolicy(bus, managedPolicy, policy, region);
+        }
+        if (description != null || kmsKeyIdentifier != null || deadLetterConfig != null || logConfig != null) {
+            eventBridgeService.updateEventBus(bus.getName(), description, kmsKeyIdentifier, deadLetterConfig,
+                    logConfig, region);
         }
     }
 
@@ -994,7 +1020,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts the managed tags, tracked keys and configuration the bus had before the failed update back,
+     * Puts the policy, managed tags, tracked keys and settings the bus had before the failed update back,
      * and spends the snapshot. A bus this update did not reach carries no snapshot, which is the false
      * that keeps the stack reporting that rollback is not implemented.
      */
@@ -1003,6 +1029,15 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
+        if (snapshot.has("policy")) {
+            eventBridgeService.restoreEventBusPolicy(JsonNodes.asText(snapshot.path("name")),
+                    snapshotText(snapshot, "policy"), JsonNodes.asText(snapshot.path("region")));
+            restoreAttribute(resource, EVENT_BUS_MANAGED_POLICY_ATTR, snapshotText(snapshot, "managedPolicy"));
+        }
+        if (snapshot.has("description")) {
+            eventBridgeService.restoreEventBusDescription(JsonNodes.asText(snapshot.path("name")),
+                    snapshotText(snapshot, "description"), JsonNodes.asText(snapshot.path("region")));
+        }
         reconcileEventBusTags(JsonNodes.asText(snapshot.path("arn")), CfnRollback.snapshotTagKeys(snapshot),
                 CfnRollback.snapshotTags(snapshot), JsonNodes.asText(snapshot.path("region")));
         if (snapshot.has("name")) {
@@ -1010,14 +1045,17 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                     snapshotText(snapshot, "kmsKeyIdentifier"), snapshotText(snapshot, "deadLetterConfig"),
                     snapshotText(snapshot, "logConfig"), JsonNodes.asText(snapshot.path("region")));
         }
-        String managedTagKeys = snapshotText(snapshot, "managedTagKeys");
-        if (managedTagKeys == null) {
-            resource.getAttributes().remove(EVENT_BUS_MANAGED_TAG_KEYS_ATTR);
-        } else {
-            resource.getAttributes().put(EVENT_BUS_MANAGED_TAG_KEYS_ATTR, managedTagKeys);
-        }
+        restoreAttribute(resource, EVENT_BUS_MANAGED_TAG_KEYS_ATTR, snapshotText(snapshot, "managedTagKeys"));
         resource.getAttributes().remove(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR);
         return true;
+    }
+
+    private static void restoreAttribute(StackResource resource, String name, String value) {
+        if (value == null) {
+            resource.getAttributes().remove(name);
+        } else {
+            resource.getAttributes().put(name, value);
+        }
     }
 
     /**
