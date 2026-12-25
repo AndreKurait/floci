@@ -47,7 +47,7 @@ public final class Ec2LaunchTemplateInputs {
      * its own ({@link #takenMappings}); and its instance type and EBS optimization where the request gives none that
      * is not blank.
      */
-    static LaunchTemplateData taken(LaunchTemplateData template, MultivaluedMap<String, String> request) {
+    public static LaunchTemplateData taken(LaunchTemplateData template, MultivaluedMap<String, String> request) {
         LaunchTemplateData taken = new LaunchTemplateData();
         if (!isSet(request.getFirst("ImageId"))) {
             taken.setImageId(template.getImageId());

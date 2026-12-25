@@ -20368,20 +20368,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public LaunchTemplateData resolveLaunchTemplateData(String region, String id, String name, String version,
                                                         boolean decodeUserData) {
+        LaunchTemplateData data = launchTemplateVersion(region, id, name, version).getData();
+        if (decodeUserData) {
+            data.setUserData(Ec2UserDataDecoder.decodeIfMissing(data.getUserData(), data.getEncodedUserData()));
+        }
+        return data;
+    }
+
+    /**
+     * The launch template as its {@code version} has it, {@code $Default}, {@code $Latest}, a number or null for the
+     * default: the data of that version, whose number is its latest one.
+     */
+    public LaunchTemplate launchTemplateVersion(String region, String id, String name, String version) {
         ensureDefaultResources(region);
         LaunchTemplate launchTemplate = findLaunchTemplate(region, id, name);
         synchronized (launchTemplate) {
             // The version the launch's authorization read, where it read one (heldLaunchTemplateData).
             String pinned = pinnedLaunchTemplateVersion(region, launchTemplate.getLaunchTemplateId(), version);
-            String resolvedVersion = resolveLaunchTemplateVersion(
-                    launchTemplate,
-                    pinned != null ? pinned : version,
-                    launchTemplate.getDefaultVersionNumber());
-            LaunchTemplateData data = new LaunchTemplateData(versionData(launchTemplate, resolvedVersion));
-            if (decodeUserData) {
-                data.setUserData(Ec2UserDataDecoder.decodeIfMissing(data.getUserData(), data.getEncodedUserData()));
-            }
-            return data;
+            return copyForVersion(launchTemplate, resolveLaunchTemplateVersion(launchTemplate,
+                    pinned != null ? pinned : version, launchTemplate.getDefaultVersionNumber()));
         }
     }
 

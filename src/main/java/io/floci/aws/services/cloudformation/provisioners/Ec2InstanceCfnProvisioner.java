@@ -17,12 +17,14 @@ import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
+import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -92,6 +94,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     /** RunInstances' refusal of network interfaces beside instance-level groups, word for word. */
     private static final String INTERFACES_AND_INSTANCE_GROUPS =
             "Network interfaces and an instance-level security groups may not be specified on the same request";
+    /** Its refusal of them beside an instance-level subnet and private address, word for word. */
+    private static final String INTERFACES_AND_INSTANCE_SUBNET =
+            "Network interfaces and an instance-level subnet ID may not be specified on the same request";
+    private static final String INTERFACES_AND_INSTANCE_ADDRESS =
+            "Network interfaces and an instance-level private IP address may not be specified on the same request";
 
     /** How long {@link #delete} waits for a terminated instance, and how often it looks. */
     private static final Duration TERMINATE_TIMEOUT = Duration.ofSeconds(90);
@@ -140,12 +147,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // Only look one up when the property actually names a template. An Fn::If that selects
         // AWS::NoValue resolves to an empty node here, which on AWS means the property is absent
         // (launch without a template), so it must not turn into an InvalidLaunchTemplateId.NotFound.
+        LaunchTemplate template = null;
         LaunchTemplateData ltData = null;
         if (ltRef != null && ltRef.isObject() && (ltId != null || ltName != null)) {
             // A LaunchTemplate the stack references but that does not resolve is a real error, as on
             // AWS: let it fail the resource rather than silently launching with default config.
-            ltData = ec2Service.resolveLaunchTemplateData(region, ltId, ltName,
-                    JsonNodes.asText(ltRef.path("Version"), null), false);
+            template = ec2Service.launchTemplateVersion(region, ltId, ltName,
+                    JsonNodes.asText(ltRef.path("Version"), null));
+            ltData = template.getData();
             if (imageId == null || imageId.isBlank()) {
                 imageId = ltData.getImageId();
             }
@@ -172,8 +181,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         String subnetId = ctx.resolveOptional(engine.omitNoValue(props), "SubnetId");
         JsonNode primaryInterface = primaryNetworkInterface(props, engine);
         if (primaryInterface != null && subnetId != null) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level subnet ID may not be specified on the same request", 400);
+            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_SUBNET, 400);
         }
         Boolean associatePublicIp = null;
         if (primaryInterface != null) {
@@ -314,9 +322,30 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // while the prior instance still holds it, as on AWS, which creates the replacement first.
         String encodedUserData = userData == null ? null
                 : Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8));
-        // The template's groups are instance-level ones, refused above beside a declared primary interface.
-        if (ltData != null && primaryInterface == null && !props.has("SecurityGroupIds")) {
-            securityGroupIds = ltData.getSecurityGroupIds();
+        List<LaunchTemplateData.BlockDeviceMapping> mappings = blockDeviceMappings(props, engine, ltData);
+        MultivaluedMap<String, String> request = Ec2CfnLaunchRequest.of(
+                property -> props == null ? null : engine.resolveNodeOmittingNoValue(props.get(property)), template,
+                launchZone, tags);
+        String existingInterface = request.getFirst("NetworkInterface.1.NetworkInterfaceId");
+        Boolean deleteInterface = null;
+        if (ltData != null) {
+            // What RunInstances takes from the template beside this request, its groups and its interface among it.
+            LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(ltData, request);
+            if (primaryInterface == null && !ltData.getNetworkInterfaces().isEmpty()) {
+                requireNoneBesideInterfaces(request);
+            }
+            if (securityGroupIds.isEmpty()) {
+                securityGroupIds = taken.getSecurityGroupIds();
+            }
+            LaunchTemplateData.NetworkInterface placed = taken.primaryNetworkInterface();
+            if (placed != null) {
+                subnetId = placed.getSubnetId();
+                privateIpAddress = placed.getPrivateIpAddress();
+                associatePublicIp = placed.getAssociatePublicIpAddress();
+                existingInterface = placed.getNetworkInterfaceId();
+                deleteInterface = placed.getDeleteOnTermination();
+            }
+            ebsOptimized = ebsOptimized != null ? ebsOptimized : taken.getEbsOptimized();
         }
         // What the properties declare wins over the template's, whole setting by whole setting. Checked before
         // the launch creates anything, as RunInstances checks them.
@@ -328,8 +357,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         try (EbsKeyUser.Scope keys = Ec2VolumeCfnProvisioner.keyUser(access, region).enter()) {
             reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                     securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
-                    associatePublicIp, null, 0, launchZone, metadataOptions, cpuCredits, encodedUserData, false,
-                    null, tenancy, blockDeviceMappings(props, engine, ltData), false, privateIpAddress, null, null,
+                    associatePublicIp, existingInterface, 0, launchZone, metadataOptions, cpuCredits,
+                    encodedUserData, false, null, tenancy, mappings, false, privateIpAddress, null, deleteInterface,
                     shutdownBehavior);
         }
         Instance instance = reservation.getInstances().get(0);
@@ -522,6 +551,16 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return securityGroupIds;
+    }
+
+    /** Refuses a request that places the instance itself beside its launch template's interfaces, as RunInstances does. */
+    private static void requireNoneBesideInterfaces(MultivaluedMap<String, String> request) {
+        if (request.containsKey("SubnetId")) {
+            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_SUBNET, 400);
+        }
+        if (request.containsKey("PrivateIpAddress")) {
+            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_ADDRESS, 400);
+        }
     }
 
     private static boolean hasGroups(JsonNode groups) {

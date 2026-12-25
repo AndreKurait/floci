@@ -11,6 +11,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
@@ -139,6 +140,71 @@ class CloudFormationEc2PrimaryInterfaceIntegrationTest {
         assertEquals(before, instanceIds());
         assertEquals("Network interfaces and an instance-level subnet ID may not be specified on the same request",
                 CfnStackWaits.failedResourceReason(stack, AUTH));
+    }
+
+    /** RunInstances places a launch that gives no interface of its own on its launch template's primary one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", ",\"Version\":\"$Default\"", ",\"Version\":\"$Latest\"", ",\"Version\":\"1\"",
+            ",\"Version\":{\"Fn::GetAtt\":[\"Template\",\"LatestVersionNumber\"]}"})
+    void anInstanceIsPlacedOnItsLaunchTemplatesInterface(String version) {
+        String stack = create(onTemplate("""
+                {"DeviceIndex":0,"SubnetId":{"Ref":"Subnet"},"Groups":[{"Ref":"Group"}],
+                 "AssociatePublicIpAddress":false,"PrivateIpAddress":"10.227.1.20"}""", version, ""));
+
+        Instance placed = instance(instanceId(stack));
+        assertEquals(outputs(stack).get("Subnet"), placed.getSubnetId());
+        assertEquals("10.227.1.20", placed.getPrivateIpAddress());
+        assertEquals(List.of(outputs(stack).get("Group")), placed.getSecurityGroups().stream()
+                .map(group -> group.getGroupId()).toList());
+    }
+
+    /** An interface that exists already is the instance's own, whether its template or the instance names it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anInstanceRunsOnTheExistingInterfaceItIsGiven(boolean byTemplate) {
+        String given = "{\"DeviceIndex\":0,\"NetworkInterfaceId\":{\"Ref\":\"Card\"}}";
+        String stack = create(onTemplate(byTemplate ? given : "", "", byTemplate ? ""
+                : ",\"NetworkInterfaces\":[" + given + "]"));
+
+        Instance placed = instance(instanceId(stack));
+        assertEquals(List.of(outputs(stack).get("Card")), placed.getNetworkInterfaces().stream()
+                .map(attached -> attached.getNetworkInterfaceId()).toList());
+        assertEquals(outputs(stack).get("Subnet"), placed.getSubnetId());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            "SubnetId":{"Ref":"Subnet"}      | subnet ID
+            "PrivateIpAddress":"10.227.1.21" | private IP address
+            """)
+    void anInstancePlacedBesideItsLaunchTemplatesInterfaceIsRefused(String property, String named) {
+        List<String> before = instanceIds();
+        String stack = create(onTemplate("{\"DeviceIndex\":0,\"SubnetId\":{\"Ref\":\"Subnet\"}}", "", "," + property),
+                "ROLLBACK_COMPLETE");
+
+        assertEquals(before, instanceIds());
+        assertEquals("Network interfaces and an instance-level " + named + " may not be specified on the same request",
+                CfnStackWaits.failedResourceReason(stack, AUTH));
+    }
+
+    /** A stack whose instance names a launch template with {@code networkInterface}, at {@code version} of it. */
+    private static String onTemplate(String networkInterface, String version, String properties) {
+        return """
+                {"Resources":{
+                   "Vpc":{"Type":"AWS::EC2::VPC","Properties":{"CidrBlock":"10.227.0.0/16"}},
+                   "Subnet":{"Type":"AWS::EC2::Subnet","Properties":{
+                     "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.227.1.0/24"}},
+                   "Group":{"Type":"AWS::EC2::SecurityGroup","Properties":{
+                     "VpcId":{"Ref":"Vpc"},"GroupDescription":"the launch template's"}},
+                   "Card":{"Type":"AWS::EC2::NetworkInterface","Properties":{"SubnetId":{"Ref":"Subnet"}}},
+                   "Template":{"Type":"AWS::EC2::LaunchTemplate","Properties":{"LaunchTemplateData":{
+                     "ImageId":"ami-12345678","InstanceType":"t3.micro","NetworkInterfaces":[%s]}}},
+                   "Server":{"Type":"AWS::EC2::Instance","Properties":{
+                     "LaunchTemplate":{"LaunchTemplateId":{"Ref":"Template"}%s}%s}}
+                 },
+                 "Outputs":{"InstanceId":{"Value":{"Ref":"Server"}},"Subnet":{"Value":{"Ref":"Subnet"}},
+                            "Group":{"Value":{"Fn::GetAtt":["Group","GroupId"]}},"Card":{"Value":{"Ref":"Card"}}}}
+                """.formatted(networkInterface, version, properties);
     }
 
     private String create(String template) {

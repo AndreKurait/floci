@@ -14,6 +14,7 @@ import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
+import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
@@ -379,7 +380,7 @@ class Ec2InstanceCfnProvisionerTest {
 
     @Test
     void aLaunchTemplateThatDoesNotResolveFailsTheInstance() throws Exception {
-        when(ec2.resolveLaunchTemplateData("us-east-1", "lt-missing", null, null, false))
+        when(ec2.launchTemplateVersion("us-east-1", "lt-missing", null, null))
                 .thenThrow(new AwsException("InvalidLaunchTemplateId.NotFound",
                         "The specified launch template does not exist.", 400));
 
@@ -1408,7 +1409,11 @@ class Ec2InstanceCfnProvisionerTest {
     private LaunchTemplateData templateVersion(String launchTemplateId, String version) {
         LaunchTemplateData data = new LaunchTemplateData();
         data.setImageId("ami-1");
-        when(ec2.resolveLaunchTemplateData("us-east-1", launchTemplateId, null, version, false)).thenReturn(data);
+        LaunchTemplate template = new LaunchTemplate();
+        template.setLaunchTemplateId(launchTemplateId);
+        template.setLatestVersionNumber(version);
+        template.setData(data);
+        when(ec2.launchTemplateVersion("us-east-1", launchTemplateId, null, version)).thenReturn(template);
         return data;
     }
 

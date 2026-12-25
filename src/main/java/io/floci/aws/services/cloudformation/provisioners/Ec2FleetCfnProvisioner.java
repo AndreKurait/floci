@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -35,9 +34,6 @@ public class Ec2FleetCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String TYPE = "AWS::EC2::EC2Fleet";
     private static final Duration SETTLED_WITHIN = Duration.ofMinutes(10);
     private static final long POLL_MILLIS = 200;
-    /** What a request calls each entry of a list whose own name it does not take. */
-    private static final Map<String, String> ENTRIES = Map.of("BlockDeviceMappings", "BlockDeviceMapping",
-            "NetworkInterfaces", "NetworkInterface");
 
     private final Ec2FleetService fleets;
     private final Ec2Service ec2;
@@ -74,7 +70,7 @@ public class Ec2FleetCfnProvisioner extends InPlaceCfnLifecycle {
             r.setPhysicalId(create(values, Ec2Tags.specified(props.get("TagSpecifications"), "fleet", ctx),
                     Ec2Tags.specified(props.get("TagSpecifications"), "instance", ctx), region));
         } else {
-            MultivaluedMap<String, String> request = form(take(values, "TargetCapacitySpecification",
+            MultivaluedMap<String, String> request = Ec2QueryForm.of(take(values, "TargetCapacitySpecification",
                     "ExcessCapacityTerminationPolicy", "Context"));
             requireModify(r.getPhysicalId(), request, region);
             // A fleet that has not come to its last change yet takes no other.
@@ -88,7 +84,7 @@ public class Ec2FleetCfnProvisioner extends InPlaceCfnLifecycle {
 
     private String create(JsonNode values, Map<String, String> fleetTags, Map<String, String> instanceTags,
                           String region) {
-        MultivaluedMap<String, String> request = form(take(values, "Type", "TargetCapacitySpecification",
+        MultivaluedMap<String, String> request = Ec2QueryForm.of(take(values, "Type", "TargetCapacitySpecification",
                 "LaunchTemplateConfigs", "SpotOptions", "OnDemandOptions", "ExcessCapacityTerminationPolicy",
                 "TerminateInstancesWithExpiration", "ReplaceUnhealthyInstances", "ValidFrom", "ValidUntil",
                 "Context"));
@@ -98,52 +94,21 @@ public class Ec2FleetCfnProvisioner extends InPlaceCfnLifecycle {
             throw new AwsException("InvalidParameterValue", "The TagSpecifications of a fleet of type " + fleet.type()
                     + " may tag only the fleet.", 400);
         }
-        List<Tag> newFleetTags = tags("TagSpecification.1", "fleet", fleetTags, request);
-        List<Tag> newInstanceTags = tags("TagSpecification." + (fleetTags.isEmpty() ? 1 : 2), "instance",
-                instanceTags, request);
+        List<Tag> newFleetTags = newTags(fleetTags);
+        List<Tag> newInstanceTags = newTags(instanceTags);
+        Ec2QueryForm.tag(request, 1, "fleet", newFleetTags);
+        Ec2QueryForm.tag(request, newFleetTags.isEmpty() ? 1 : 2, "instance", newInstanceTags);
         access.requireForm("ec2:CreateFleet", SentRequest.form(request).form(), region);
         try (EbsKeyUser.Scope keys = Ec2VolumeCfnProvisioner.keyUser(access, region).enter()) {
             return fleets.create(region, fleet, newFleetTags, newInstanceTags, false).fleetId();
         }
     }
 
-    /** {@code tags} checked as a new resource's, which {@code request} gives as its {@code specification}. */
-    private static List<Tag> tags(String specification, String resourceType, Map<String, String> tags,
-                                  MultivaluedMap<String, String> request) {
+    /** {@code tags} checked as a new resource's. */
+    private static List<Tag> newTags(Map<String, String> tags) {
         List<Tag> valid = Ec2Tags.validatedTags(tags);
         Ec2Service.validateNewResourceTags(valid);
-        if (!valid.isEmpty()) {
-            request.putSingle(specification + ".ResourceType", resourceType);
-        }
-        for (int position = 1; position <= valid.size(); position++) {
-            request.putSingle(specification + ".Tag." + position + ".Key", valid.get(position - 1).getKey());
-            request.putSingle(specification + ".Tag." + position + ".Value", valid.get(position - 1).getValue());
-        }
         return valid;
-    }
-
-    /** The parameters of a Query request that gives EC2 {@code values}. */
-    private static MultivaluedMap<String, String> form(JsonNode values) {
-        MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
-        values.properties().forEach(member -> put(request, "", member.getKey(), member.getValue()));
-        return request;
-    }
-
-    private static void put(MultivaluedMap<String, String> request, String prefix, String name, JsonNode value) {
-        if (value.isObject()) {
-            value.properties().forEach(member ->
-                    put(request, prefix + name + ".", member.getKey(), member.getValue()));
-        } else if (value.isArray()) {
-            int position = 0;
-            for (JsonNode entry : value) {
-                // An entry that gives nothing would leave a gap, at which EC2 stops reading.
-                if (!entry.isNull() && !(entry.isContainer() && entry.isEmpty())) {
-                    put(request, prefix + ENTRIES.getOrDefault(name, name) + ".", String.valueOf(++position), entry);
-                }
-            }
-        } else if (!value.isNull()) {
-            request.putSingle(prefix + name, JsonNodes.asText(value));
-        }
     }
 
     private void requireModify(String fleetId, MultivaluedMap<String, String> request, String region) {

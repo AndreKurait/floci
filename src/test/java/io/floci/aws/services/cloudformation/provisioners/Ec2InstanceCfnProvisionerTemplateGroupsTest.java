@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.testing.TestTime;
@@ -109,7 +110,11 @@ class Ec2InstanceCfnProvisionerTemplateGroupsTest {
         LaunchTemplateData data = new LaunchTemplateData();
         data.setImageId("ami-1");
         data.setSecurityGroupIds(groupId == null ? List.of() : List.of(groupId));
-        when(ec2.resolveLaunchTemplateData("us-east-1", "lt-1", null, "1", false)).thenReturn(data);
+        LaunchTemplate template = new LaunchTemplate();
+        template.setLaunchTemplateId("lt-1");
+        template.setLatestVersionNumber("1");
+        template.setData(data);
+        when(ec2.launchTemplateVersion("us-east-1", "lt-1", null, "1")).thenReturn(template);
     }
 
     private void launch(String properties) throws Exception {
