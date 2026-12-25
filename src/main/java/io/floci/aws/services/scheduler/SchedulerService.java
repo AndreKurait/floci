@@ -279,8 +279,8 @@ public class SchedulerService implements StoredResourceArns {
 
     public Schedule createSchedule(ScheduleRequest req, String region) {
         validateName(req.getName());
-        validateScheduleRequest(req);
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
+        validateScheduleRequest(req, true);
         getScheduleGroup(effectiveGroup, region); // verify group exists
 
         String key = scheduleKey(region, effectiveGroup, req.getName());
@@ -327,10 +327,10 @@ public class SchedulerService implements StoredResourceArns {
     }
 
     /**
-     * Updates a schedule without asking whether its role can still be assumed. Only the CloudFormation
-     * provisioner uses it, to pause a schedule it holds or to put back what it held: the role there is the
-     * one the schedule already had, and a role whose trust changed since must not keep a stack from
-     * pausing or rolling back.
+     * Updates a schedule without asking whether its role is of this account and can still be assumed. Only the
+     * CloudFormation provisioner uses it, to pause a schedule it holds or to put back what it held: the role there
+     * is the one the schedule already had, and a role that is not accepted any more, or whose trust changed since,
+     * must not keep a stack from pausing or rolling back.
      */
     public synchronized Schedule updateScheduleWithoutRoleCheck(ScheduleRequest req, String region) {
         return update(req, region, false);
@@ -338,8 +338,8 @@ public class SchedulerService implements StoredResourceArns {
 
     private Schedule update(ScheduleRequest req, String region, boolean checkRole) {
         validateName(req.getName());
-        validateScheduleRequest(req);
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
+        validateScheduleRequest(req, checkRole);
         String key = scheduleKey(region, effectiveGroup, req.getName());
         Schedule existing = scheduleStore.get(key)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
@@ -511,7 +511,7 @@ public class SchedulerService implements StoredResourceArns {
         return groupName;
     }
 
-    private void validateScheduleRequest(ScheduleRequest req) {
+    private void validateScheduleRequest(ScheduleRequest req, boolean checkRole) {
         if (req.getScheduleExpression() == null || req.getScheduleExpression().isBlank()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("scheduleExpression"));
@@ -568,6 +568,10 @@ public class SchedulerService implements StoredResourceArns {
         if (input != null && input.isEmpty()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.lengthTooShort("target.input", input, 1));
+        }
+        if (checkRole
+                && !regionResolver.getAccountId().equals(AwsArnUtils.parse(req.getTarget().getRoleArn()).accountId())) {
+            throw new AwsException("AccessDeniedException", "Cross-account pass role is not allowed.", 403);
         }
         String targetArn = req.getTarget().getArn();
         if (AwsArnUtils.isArnFor(targetArn, "scheduler")) {
