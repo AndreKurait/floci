@@ -607,7 +607,7 @@ class BedrockServiceTest {
         refusals.forEach((foreign, message) -> {
             clearInvocations(spied);
             AwsException refused = assertThrows(AwsException.class,
-                    () -> runtime.requireGuardrail(REGION, foreign, "DRAFT", false));
+                    () -> runtime.requireGuardrail(REGION, foreign, "DRAFT", false, false));
             assertEquals("ValidationException", refused.getErrorCode());
             assertEquals(message, refused.getMessage(), foreign);
             assertEquals(message, assertThrows(AwsException.class,
