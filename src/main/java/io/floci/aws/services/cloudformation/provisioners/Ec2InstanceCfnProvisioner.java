@@ -326,6 +326,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         MultivaluedMap<String, String> request = Ec2CfnLaunchRequest.of(
                 property -> props == null ? null : engine.resolveNodeOmittingNoValue(props.get(property)), template,
                 launchZone, tags);
+        ctx.requireCreateRequest("ec2:RunInstances", request);
         String existingInterface = request.getFirst("NetworkInterface.1.NetworkInterfaceId");
         Boolean deleteInterface = null;
         if (ltData != null) {

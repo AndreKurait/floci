@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.Executi
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
+import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -175,6 +176,16 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     void requireCreate(StackResource resource, JsonNode props) {
         if (handlerWork != null && isUpdate()) {
             handlerWork.requireCreate(resource, props, this);
+        }
+    }
+
+    /**
+     * Requires what the Query request {@code operation} needs that creates the resource, for a provisioner that knows
+     * all of it: right before it is made, on a create as on an update.
+     */
+    void requireCreateRequest(String operation, MultivaluedMap<String, String> request) {
+        if (handlerWork != null) {
+            handlerWork.requireCreateRequest(operation, request, this);
         }
     }
 

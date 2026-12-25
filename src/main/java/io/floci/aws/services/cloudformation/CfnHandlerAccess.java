@@ -42,7 +42,8 @@ import java.util.stream.Stream;
  * ({@link CfnHandlerRequests#needs}). It is asked for the resource as far as the template and the stack's record name
  * it. A schema lists every permission a handler may need and not the requests it makes, so what nothing here tells, the
  * rest of an ARN or the value of a condition key, never refuses: a stack AWS lets through is let through. A provisioner
- * that knows its own request asks for that one beside it ({@link CfnResourceAccess#require}).
+ * that knows its own request asks for that one beside it ({@link CfnResourceAccess#require},
+ * {@link #requireCreateRequest}).
  *
  * <p>A create with tags needs an action that tags too, as its handler has to apply every property. The stack's own tags
  * do not ask for it: "The propagation of stack-level tags to resources, including tags with the aws: prefix, varies by
@@ -68,7 +69,7 @@ public final class CfnHandlerAccess {
     private static final String HIDDEN_PREFIX = "__Floci";
     /** What a request names a resource by that may be any one. */
     private static final String OPEN = "*";
-    private static final String TAG_KEYS = "aws:TagKeys";
+    private static final String TAG_KEYS = CfnResourceAccess.TAG_KEYS;
     private static final String REQUEST_TAG = "aws:RequestTag/";
     private static final List<String> ANY_TAGS = List.of(REQUEST_TAG + "*", TAG_KEYS);
     /** The properties of an API with its OpenAPI definition. */
@@ -117,9 +118,7 @@ public final class CfnHandlerAccess {
                 tags.orElse(Map.of())));
         // The stack's tags may be in the request too, so the template's are not every key it has.
         known.remove(TAG_KEYS);
-        List<String> open = tags.isEmpty() || stackTagKeys == null ? ANY_TAGS
-                : Stream.concat(Stream.of(TAG_KEYS, REQUEST_TAG + "aws:*"),
-                        stackTagKeys.stream().map(key -> REQUEST_TAG + key)).toList();
+        List<String> open = tags.isEmpty() ? ANY_TAGS : openTags(stackTagKeys);
         refuse(anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null, null, List.of(), known,
                 mayHave(need, open, given)), bodies(need, given, region), region)));
         Need create = needs.getFirst();
@@ -148,6 +147,25 @@ public final class CfnHandlerAccess {
         refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
                 new Needed(create.action(), tagging.apart() ? null : call, tagging.action(), null, List.of(), known,
                         open), bodies(create, given), region)));
+    }
+
+    /**
+     * Requires what the Query request {@code operation} with the parameters {@code form}, which creates a resource of a
+     * stack, needs when it is made directly in {@code region}. The provisioner gives the whole of it but for the tags
+     * of the stack, which may be in it too.
+     *
+     * @param stackTagKeys the keys of the stack's own tags, or null when they are not known
+     * @throws AwsException {@code AccessDenied} when it is not allowed
+     */
+    public void requireCreateRequest(String operation, Map<String, String> form, Set<String> stackTagKeys,
+                                     String region) {
+        access.requireForm(operation, form, openTags(stackTagKeys), region);
+    }
+
+    /** The condition keys of the tags a create may have beside those the template gives the resource. */
+    private static List<String> openTags(Set<String> stackTagKeys) {
+        return stackTagKeys == null ? ANY_TAGS : Stream.concat(Stream.of(TAG_KEYS, REQUEST_TAG + "aws:*"),
+                stackTagKeys.stream().map(key -> REQUEST_TAG + key)).toList();
     }
 
     /** Whether {@code value} is what the resource is made with anyway, {@code false} also as a structure that is off. */

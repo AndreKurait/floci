@@ -14,6 +14,7 @@ import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,6 +22,7 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -39,6 +41,7 @@ public class CfnResourceAccess {
     private static final String CLOUDFORMATION = ServicePrincipals.of("cloudformation");
     /** What the name of a request member ends with that takes an ID. */
     private static final String ID = "Id";
+    static final String TAG_KEYS = "aws:TagKeys";
 
     private final IamEnforcementFilter enforcement;
     private final GetStackOutputRoleAuthorizer operationCallers;
@@ -80,13 +83,30 @@ public class CfnResourceAccess {
      * @throws AwsException {@code AccessDenied} when it may not be made
      */
     public void requireForm(String operation, Map<String, String> form, String region) {
+        requireForm(operation, form, List.of(), region);
+    }
+
+    /**
+     * As {@link #requireForm(String, Map, String)}, for a request that may have more tags than {@code form} gives it:
+     * {@code open} names the condition keys of those as {@link IamPolicyEvaluator#OPEN_KEYS} does, and
+     * {@code aws:TagKeys} among them where the form's tags are not every key it has.
+     */
+    void requireForm(String operation, Map<String, String> form, List<String> open, String region) {
         if (!enforces()) {
             return;
         }
         String partition = AwsRegions.partitionFor(region);
         SentRequest request = new SentRequest(null, form);
+        RoleResourceAccessAuthorizer.CheckDecision decision = decision(partition, region, request);
         refuse(roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
-                decision(partition, region, request)));
+                open.isEmpty() ? decision : (check, context) -> {
+                    Map<String, List<String>> known = new LinkedHashMap<>(context);
+                    if (open.contains(TAG_KEYS)) {
+                        known.remove(TAG_KEYS);
+                    }
+                    known.put(IamPolicyEvaluator.OPEN_KEYS, open);
+                    return decision.refusal(check, known);
+                }));
     }
 
     /**

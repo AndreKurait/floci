@@ -1,0 +1,257 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.InstanceType;
+import software.amazon.awssdk.services.ec2.model.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest;
+import software.amazon.awssdk.services.ec2.model.RequestLaunchTemplateData;
+
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * A stack launches an instance from a launch template only where whoever runs it may make the same RunInstances
+ * request: on what the version of the template that it takes gives the instance, and what the instance gives itself.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforcementFixture {
+
+    private static final String RUN = "ec2:RunInstances";
+    private static final String IMAGE = "ami-12345678";
+    private static final String OWN_IMAGE = "ami-0abcdef1234567890";
+
+    private Ec2Client ec2;
+    private String vpc;
+    private String subnet;
+    private List<String> groups;
+    private String template;
+
+    /** A launch template of three versions, each with a security group of its own, the second its default one. */
+    @BeforeEach
+    void makeTemplate() {
+        ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1, baseUri);
+        vpc = ec2.createVpc(request -> request.cidrBlock("10.20.0.0/16")).vpc().vpcId();
+        subnet = subnet("10.20.1.0/24");
+        groups = Stream.of("first", "second", "third").map(this::group).toList();
+        template = ec2.createLaunchTemplate(request -> request.launchTemplateName(named("launch"))
+                .launchTemplateData(data(groups.getFirst()).build())).launchTemplate().launchTemplateId();
+        version(data(groups.get(1)));
+        version(data(groups.get(2)));
+        ec2.modifyLaunchTemplate(request -> request.launchTemplateId(template).defaultVersion("2"));
+    }
+
+    @AfterEach
+    void close() {
+        ec2.close();
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {"none,1", "$Default,1", "$Latest,2", "1,0", "2,1"})
+    void aLaunchIsCheckedOnTheVersionItTakes(String version, int taken) {
+        String own = arn("security-group/" + groups.get(taken));
+        String[] others = groups.stream().map(group -> arn("security-group/" + group)).filter(group ->
+                !own.equals(group)).map(group -> statement("Deny", RUN, group)).toArray(String[]::new);
+        String launched = launch("\"LaunchTemplateId\":\"" + template + "\"", version, "");
+
+        Map<String, String> refused = launcher(statement("Deny", RUN, own));
+        assertEquals("UnauthorizedOperation", direct(refused, version));
+        assertCreateRefused(refused, launched, RUN, own);
+        assertEquals(List.of(), ec2.describeInstances().reservations());
+        deleteStack(root);
+
+        Map<String, String> allowed = launcher(others);
+        assertEquals("DryRunOperation", direct(allowed, version));
+        deploy("CreateStack", allowed, launched, "CREATE_COMPLETE");
+    }
+
+    @Test
+    void whatTheTemplateGivesIsCheckedWhereTheInstanceGivesNoneOfItsOwn() {
+        ec2.createKeyPair(request -> request.keyName(named("template")));
+        ec2.createKeyPair(request -> request.keyName(named("own")));
+        version(data(groups.get(2)).keyName(named("template")));
+        String byName = "\"LaunchTemplateName\":\"" + named("launch") + "\"";
+        List<String> given = List.of("arn:aws:ec2:us-east-1::image/" + IMAGE, arn("key-pair/" + named("template")),
+                arn("security-group/" + groups.get(2)), arn("subnet/" + subnet));
+        for (String resource : Stream.concat(given.stream(), Stream.of(arn("instance/*"), arn("network-interface/*"),
+                arn("volume/*"))).toList()) {
+            Map<String, String> caller = launcher(statement("Deny", RUN, resource));
+            assertEquals("UnauthorizedOperation", direct(caller, "$Latest"), resource);
+            assertCreateRefused(caller, launch(byName, "$Latest", ""), RUN, resource);
+            deleteStack(root);
+        }
+
+        deploy("CreateStack", launcher(given.stream().map(resource -> statement("Deny", RUN, resource))
+                .toArray(String[]::new)), launch(byName, "$Latest", """
+                ,"ImageId":"%s","KeyName":"%s","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"%s","GroupSet":["%s"]}]
+                """.formatted(OWN_IMAGE, named("own"), subnet("10.20.2.0/24"), group("own"))), "CREATE_COMPLETE");
+    }
+
+    @Test
+    void aLaunchPassesTheRoleOfItsTemplatesProfile() {
+        String role = named("launched");
+        EnforcementFixtures.createRole(cleanup, port(), account, "/", role, TRUST_EC2, NOTHING);
+        iam("CreateInstanceProfile", "InstanceProfileName", role).statusCode(200);
+        iam("AddRoleToInstanceProfile", "InstanceProfileName", role, "RoleName", role).statusCode(200);
+        cleanup.register(() -> {
+            iam("RemoveRoleFromInstanceProfile", "InstanceProfileName", role, "RoleName", role);
+            iam("DeleteInstanceProfile", "InstanceProfileName", role);
+        });
+        version(data(groups.get(2)).iamInstanceProfile(profile -> profile.name(role)));
+
+        String latest = launch("\"LaunchTemplateId\":\"" + template + "\"", "$Latest", "");
+        assertCreateRefused(launcher(), latest, "iam:PassRole", ":role/" + role);
+        deleteStack(root);
+        deploy("CreateStack", launcher(), launch("\"LaunchTemplateId\":\"" + template + "\"", "3", ""),
+                "CREATE_COMPLETE");
+        deleteStack(root);
+        deploy("CreateStack", launcher(allow("iam:PassRole")), latest, "CREATE_COMPLETE");
+    }
+
+    /** The keys a launch has of what it makes and of its launch template hold in a stack too. */
+    @Test
+    void aLaunchHasTheConditionKeysOfTheSameRequest() {
+        String named = "\"LaunchTemplateId\":\"" + template + "\"";
+        String large = conditional("Deny", "instance/*", "StringEquals", "ec2:InstanceType", "t3.large");
+        assertCreateRefused(launcher(large), launch(named, "1", ""), RUN, arn("instance/*"));
+        deleteStack(root);
+        deploy("CreateStack", launcher(large), launch(named, "1", ",\"InstanceType\":\"t3.micro\""),
+                "CREATE_COMPLETE");
+        deleteStack(root);
+
+        String unlisted = conditional("Deny", "security-group/*", "Bool", "ec2:IsLaunchTemplateResource", "false");
+        String placed = ",\"NetworkInterfaces\":[{\"DeviceIndex\":0,\"SubnetId\":\"" + subnet + "\",\"GroupSet\":[\""
+                + groups.getFirst() + "\"]}]";
+        assertCreateRefused(launcher(unlisted), launch(named, "1", placed), RUN, groups.getFirst());
+        deleteStack(root);
+        deploy("CreateStack", launcher(unlisted), launch(named, "1", ""), "CREATE_COMPLETE");
+        deleteStack(root);
+
+        String fromTemplate = "{\"Effect\":\"Allow\",\"Action\":\"" + RUN + "\",\"Resource\":\"*\",\"Condition\":{"
+                + "\"ArnLike\":{\"ec2:LaunchTemplate\":\"" + arn("launch-template/" + template) + "\"}}}";
+        assertCreateRefused(caller(STACKS_ONLY, fromTemplate), resource("AWS::EC2::Instance", "\"ImageId\":\"" + IMAGE
+                + "\",\"InstanceType\":\"t3.micro\""), RUN, "");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, fromTemplate), launch(named, "1", ""), "CREATE_COMPLETE");
+    }
+
+    /** AWS does not say which tags of a stack its request has, so a condition on one never refuses it. */
+    @Test
+    void aTagOfTheStackMayBeInTheRequest() {
+        String launched = launch("\"LaunchTemplateId\":\"" + template + "\"", "1",
+                ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"}]");
+        assertCreateRefused(launcher(allow("ec2:CreateTags"),
+                conditional("Deny", "instance/*", "StringEquals", "aws:RequestTag/team", "red")), launched, RUN,
+                arn("instance/*"));
+        deleteStack(root);
+
+        Map<String, String> caller = caller(STACKS_ONLY, allow("ec2:CreateTags"),
+                "{\"Effect\":\"Allow\",\"Action\":\"" + RUN + "\",\"NotResource\":\"" + arn("instance/*") + "\"}",
+                conditional("Allow", "instance/*", "StringEquals", "aws:RequestTag/cost", "7"));
+        assertCreateRefused(caller, launched, RUN, arn("instance/*"));
+        deleteStack(root);
+        cfn("CreateStack", caller).formParam("TemplateBody", launched).formParam("Tags.member.1.Key", "cost")
+                .formParam("Tags.member.1.Value", "7").when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", root.get("Authorization"));
+    }
+
+    /** An update that replaces the instance launches another one, from the version the template names by then. */
+    @Test
+    void aReplacementIsCheckedAsALaunch() {
+        String named = "\"LaunchTemplateId\":\"" + template + "\"";
+        deploy("CreateStack", root, launch(named, "1", ""), "CREATE_COMPLETE");
+        String before = instances().getFirst();
+        String moved = launch(named, "$Latest", ",\"ImageId\":\"" + OWN_IMAGE + "\"");
+        String group = arn("security-group/" + groups.get(2));
+
+        deploy("UpdateStack", launcher(allow("ec2:TerminateInstances"), statement("Deny", RUN, group)), moved,
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(
+                "is not authorized to perform: " + RUN + " on resource: " + group));
+        assertEquals(List.of(before), instances());
+        deploy("UpdateStack", launcher(allow("ec2:TerminateInstances"), statement("Deny", RUN,
+                arn("security-group/" + groups.getFirst()))), moved, "UPDATE_COMPLETE");
+        assertEquals(List.of(groups.get(2)), ec2.describeInstances(request -> request.instanceIds(instances()))
+                .reservations().getFirst().instances().getFirst().securityGroups().stream()
+                .map(held -> held.groupId()).toList());
+    }
+
+    /** The instances of the account that were not terminated. */
+    private List<String> instances() {
+        return ec2.describeInstances().reservations().stream().flatMap(made -> made.instances().stream())
+                .filter(instance -> !"terminated".equals(instance.state().nameAsString()))
+                .map(instance -> instance.instanceId()).collect(Collectors.toList());
+    }
+
+    /** What EC2 answers a dry run of the same launch made directly. */
+    private String direct(Map<String, String> caller, String version) {
+        String authorization = caller.get("Authorization").replace("/cloudformation/", "/ec2/");
+        String[] launch = {"MinCount", "1", "MaxCount", "1", "DryRun", "true", "LaunchTemplate.LaunchTemplateId",
+                template};
+        String[] versioned = version == null ? launch : Stream.concat(Stream.of(launch),
+                Stream.of("LaunchTemplate.Version", version)).toArray(String[]::new);
+        return EnforcementFixtures.query(port(), authorization, "RunInstances", versioned).extract().xmlPath()
+                .getString("Response.Errors.Error.Code");
+    }
+
+    /** The headers of a user who may launch anything from any template but for what {@code statements} say. */
+    private Map<String, String> launcher(String... statements) {
+        return caller(Stream.concat(Stream.of(STACKS_ONLY, allow(RUN)), Stream.of(statements)).toArray(String[]::new));
+    }
+
+    private static String launch(String template, String version, String properties) {
+        return resource("AWS::EC2::Instance", "\"LaunchTemplate\":{" + template
+                + (version == null ? "" : ",\"Version\":\"" + version + "\"") + "}" + properties);
+    }
+
+    private String conditional(String effect, String resource, String operator, String key, String value) {
+        return "{\"Effect\":\"" + effect + "\",\"Action\":\"" + RUN + "\",\"Resource\":\"" + arn(resource)
+                + "\",\"Condition\":{\"" + operator + "\":{\"" + key + "\":\"" + value + "\"}}}";
+    }
+
+    private RequestLaunchTemplateData.Builder data(String group) {
+        return RequestLaunchTemplateData.builder().imageId(IMAGE).instanceType(InstanceType.T3_LARGE)
+                .networkInterfaces(LaunchTemplateInstanceNetworkInterfaceSpecificationRequest.builder().deviceIndex(0)
+                        .subnetId(subnet).groups(group).build());
+    }
+
+    private void version(RequestLaunchTemplateData.Builder data) {
+        ec2.createLaunchTemplateVersion(request -> request.launchTemplateId(template)
+                .launchTemplateData(data.build()));
+    }
+
+    private String subnet(String cidr) {
+        return ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidr)).subnet().subnetId();
+    }
+
+    private String group(String name) {
+        return ec2.createSecurityGroup(request -> request.vpcId(vpc).groupName(named(name)).description("launch"))
+                .groupId();
+    }
+
+    private String named(String name) {
+        return name + "-" + suffix;
+    }
+
+    private String arn(String resource) {
+        return "arn:aws:ec2:us-east-1:" + account + ":" + resource;
+    }
+}

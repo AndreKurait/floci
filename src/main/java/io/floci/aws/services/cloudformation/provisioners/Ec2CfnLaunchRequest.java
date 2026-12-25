@@ -18,8 +18,8 @@ import java.util.TreeMap;
 import java.util.function.Function;
 
 /**
- * The RunInstances request that launches a stack's {@code AWS::EC2::Instance}, as EC2 takes it, so that what a launch
- * takes from its launch template is read from it as from the same request made directly
+ * The RunInstances request that launches a stack's {@code AWS::EC2::Instance}, as EC2 takes it, so that the launch is
+ * checked on what the same request made directly is, and takes from its launch template what that request takes
  * ({@link io.floci.aws.services.ec2.Ec2LaunchTemplateInputs#taken}).
  */
 final class Ec2CfnLaunchRequest {

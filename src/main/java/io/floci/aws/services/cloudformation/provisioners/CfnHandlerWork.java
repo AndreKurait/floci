@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
@@ -14,6 +15,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.PropertyChange;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
+import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -372,6 +374,15 @@ public final class CfnHandlerWork {
             handlers.requireCreate(resource.getResourceType(), applied(resource, properties, ctx),
                     ctx.engine()::resolveNode, ctx.engine().stackTagKeys(), ctx.region());
         }
+    }
+
+    /**
+     * Requires what the Query request {@code operation} with the parameters {@code request} needs, which the
+     * provisioner creates the resource with: beside {@link #requireCreate}, which knows of it what the template says.
+     */
+    void requireCreateRequest(String operation, MultivaluedMap<String, String> request, ProvisionContext ctx) {
+        handlers.requireCreateRequest(operation, SentRequest.form(request).form(), ctx.engine().stackTagKeys(),
+                ctx.region());
     }
 
     /**
