@@ -625,7 +625,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
             }
         }
         if (readOnly) {
-            LOG.warnv("Read past the journal {0}, which snapshot {1} replaced: the snapshot's values stand and {2} "
+            LOG.warnv("Read past the journal {0}, which snapshot {1} replaced: the snapshot''s values stand and {2} "
                     + "records only the journal had are added. Both files are left as they are", walPath, snapshotPath,
                     added.size());
             return;
@@ -642,7 +642,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
                         StandardCopyOption.REPLACE_EXISTING);
             }
             journalFirst = null;
-            LOG.warnv("Set aside the journal {0}: snapshot {1} replaced it. Its values yield to the snapshot's, {2} "
+            LOG.warnv("Set aside the journal {0}: snapshot {1} replaced it. Its values yield to the snapshot''s, {2} "
                     + "records only the journal had were added, and the journal is kept at {3}", walPath, snapshotPath,
                     added.size(), archive);
         } catch (IOException e) {
