@@ -101,7 +101,7 @@ class Ec2OwnUsageDockerIntegrationTest {
     /** As when Docker sets an instance's limits after the first look at it: without them it has all CPUs of the machine. */
     @Test
     void whatGetsShorterLeavesNoEmptyLine() throws InterruptedException {
-        String guest = start(create("i-" + UUID.randomUUID(), IDLE, false));
+        String guest = start(create("i-" + UUID.randomUUID(), IDLE, false, 0));
         Thread.sleep(1_000);
         long before = read(guest, "/proc/stat").lines().filter(line -> line.startsWith("cpu")).count();
         Assumptions.assumeTrue(before > 3, "needs a machine with more than two CPUs");
@@ -109,10 +109,33 @@ class Ec2OwnUsageDockerIntegrationTest {
         Thread.sleep(1_500);
 
         assertEquals(3, read(guest, "/proc/stat").lines().filter(line -> line.startsWith("cpu")).count());
-        for (String file : List.of("/proc/stat", "/proc/loadavg", "/proc/meminfo")) {
+        for (String file : List.of("/proc/stat", "/proc/loadavg", "/proc/meminfo", "/proc/swaps")) {
             String text = read(guest, file);
             assertTrue(text.endsWith("\n") && text.lines().noneMatch(String::isBlank), file + ": " + text);
         }
+    }
+
+    /** Whatever swap space the Docker host has. */
+    @Test
+    void onlyAnInstanceWithASwapVolumeHasASwapSpace() throws InterruptedException {
+        String header = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n";
+        String space = "/dev/sdc" + " ".repeat(32) + "partition\t2097148\t\t0\t\t-2\n";
+        String without = start(create("i-" + UUID.randomUUID(), IDLE));
+        String with = start(create("i-" + UUID.randomUUID(), IDLE, true, 2));
+        // From the first moment on, and as the helper writes them.
+        for (int look = 0; look < 2; look++) {
+            assertEquals(header, read(without, "/proc/swaps"));
+            assertEquals(header + space, read(with, "/proc/swaps"));
+            Thread.sleep(2_000);
+        }
+        assertEquals(List.of("SwapTotal: 0 kB", "SwapFree: 0 kB"), swapInMeminfo(without));
+        assertEquals(List.of("SwapTotal: 2097148 kB", "SwapFree: 2097148 kB"), swapInMeminfo(with));
+    }
+
+    private List<String> swapInMeminfo(String guest) {
+        return read(guest, "/proc/meminfo").lines()
+                .filter(line -> line.startsWith("SwapTotal") || line.startsWith("SwapFree"))
+                .map(line -> line.replaceAll(" +", " ").trim()).toList();
     }
 
     /** As when a root volume is replaced: the new container is made while the old one still runs, with new files. */
@@ -146,11 +169,11 @@ class Ec2OwnUsageDockerIntegrationTest {
     }
 
     private Guest create(String instance, String command) {
-        return create(instance, command, true);
+        return create(instance, command, true, 0);
     }
 
     /** As {@link Ec2ContainerManager} makes one, or one whose limits are still to come. */
-    private Guest create(String instance, String command, boolean limited) {
+    private Guest create(String instance, String command, boolean limited, int swapGib) {
         CatalogInstanceType type = new CatalogInstanceType();
         type.vcpu = 2;
         type.memoryMib = 256;
@@ -160,8 +183,11 @@ class Ec2OwnUsageDockerIntegrationTest {
         if (limited) {
             container.withCpuUnits(type.vcpu * 1024).withMemoryMb(type.memoryMib);
         }
-        Map<String, String> files = usage.files(instance, type);
-        assertEquals(3, files.size());
+        if (swapGib > 0) {
+            container.withMemorySwapBytes((type.memoryMib + swapGib * 1024L) * 1024 * 1024);
+        }
+        Map<String, String> files = usage.files(instance, type, "/dev/sdc", swapGib);
+        assertEquals(4, files.size());
         files.forEach(container::withReadOnlyBind);
         ContainerSpec spec = container.build();
         guests.add(new Guest(instance, lifecycle.create(spec), spec));

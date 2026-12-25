@@ -962,8 +962,10 @@ class Ec2ServiceTest {
     void replaceRootVolumeTaskThatFailsLeavesTheInstanceOnItsOldImage() {
         EmulatorConfig config = mockConfig(true);
         Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        AmiImageResolver resolver = mock(AmiImageResolver.class);
+        when(resolver.resolveImage("ami-new")).thenReturn(ResolvedAmiImage.minimal("app-guest:2"));
         Ec2Service service = new Ec2Service(config, manager, mock(Ec2PortForwardManager.class),
-                mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
+                resolver, mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
                 new InMemoryStorageFactory());
         String instanceId = runningMockInstance(service);
         when(config.services().ec2().mock()).thenReturn(false);
@@ -10542,6 +10544,26 @@ class Ec2ServiceTest {
         assertEquals(2, service.describeVolumes("us-east-1", List.of(), Map.of()).size());
         verify(manager).launch(eq(reservation.getInstances().getFirst()), any(), isNull(), eq("us-east-1"),
                 any(), anyList(), anyMap(), any(), any(), any());
+    }
+
+    /** The launch has a volume of 5 GiB at /dev/sdf, and nothing at /dev/sdc. A replaced root keeps it. */
+    @ParameterizedTest
+    @CsvSource({"/dev/sdf,5", "/dev/sdc,0"})
+    void aVolumeAtTheImagesSwapDeviceBecomesItsSwapSpace(String swapDevice, int gib) {
+        AmiImageResolver resolver = mock(AmiImageResolver.class);
+        ResolvedAmiImage image = new ResolvedAmiImage("guest:latest", ResolvedAmiImage.DEFAULT_RUNTIME, false, null,
+                List.of(), 0, swapDevice, 0);
+        when(resolver.resolveImage("ami-managed")).thenReturn(image);
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = liveService(manager, resolver);
+
+        Instance instance = runWithDataMount(service, "ami-managed", "", false).getInstances().getFirst();
+
+        verify(manager).launch(eq(instance), eq(image.withSwapGib(gib)), isNull(), eq("us-east-1"), any(), anyList(),
+                anyMap(), any(), any(), any());
+        instance.setState(InstanceState.running());
+        service.createReplaceRootVolumeTask("us-east-1", instance.getInstanceId(), null, null, false, null, List.of(), false);
+        verify(manager).replaceRoot(eq(instance), eq(image.withSwapGib(gib)), any(), any(), any(), any(), any());
     }
 
     @ParameterizedTest
