@@ -255,21 +255,6 @@ class TextractIntegrationTest {
     }
 
     @Test
-    void analyzeDocument_featureTypesIsOptional() {
-        given()
-            .contentType(CONTENT_TYPE)
-            .header("X-Amz-Target", "Textract.AnalyzeDocument")
-            .header("Authorization", AUTH_HEADER)
-            .body("{}")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body("DocumentMetadata.Pages", equalTo(1))
-            .body("AnalyzeDocumentModelVersion", equalTo("1.0"));
-    }
-
-    @Test
     void detectDocumentText_wordBlockHasText() {
         given()
             .contentType(CONTENT_TYPE)

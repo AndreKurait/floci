@@ -1,0 +1,4 @@
+1.1 Textract.AnalyzeDocument	{}	FeatureTypes	InvalidParameterException	Request has invalid parameters
+1.1 Textract.AnalyzeDocument	{}	FeatureTypes[]	InvalidParameterException	Request has invalid parameters
+1.1 Textract.StartDocumentAnalysis	{}	FeatureTypes	InvalidParameterException	Request has invalid parameters
+1.1 Textract.StartDocumentAnalysis	{}	FeatureTypes[]	InvalidParameterException	Request has invalid parameters

@@ -1,5 +1,6 @@
 package io.floci.aws.services.textract;
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -33,11 +34,14 @@ public class TextractJsonHandler {
             case "DetectDocumentText"         -> textractService.detectDocumentText(
                     extractS3Key(request, "Document"));
             case "AnalyzeDocument"            -> textractService.analyzeDocument(
-                    extractS3Key(request, "Document"));
+                    extractS3Key(requireFeatureTypes(request), "Document"));
             case "StartDocumentTextDetection" -> textractService.startDocumentTextDetection();
             case "GetDocumentTextDetection"   -> textractService.getDocumentTextDetection(
                     getStringField(request, "JobId"));
-            case "StartDocumentAnalysis"      -> textractService.startDocumentAnalysis();
+            case "StartDocumentAnalysis"      -> {
+                requireFeatureTypes(request);
+                yield textractService.startDocumentAnalysis();
+            }
             case "GetDocumentAnalysis"        -> textractService.getDocumentAnalysis(
                     getStringField(request, "JobId"));
             default -> Response.status(400)
@@ -46,6 +50,14 @@ public class TextractJsonHandler {
                     .build();
         };
     }
+    private static JsonNode requireFeatureTypes(JsonNode request) {
+        JsonNode types = request == null ? null : request.get("FeatureTypes");
+        if (types == null || types.isEmpty() || types.valueStream().anyMatch(JsonNode::isNull)) {
+            throw new AwsException("InvalidParameterException", "Request has invalid parameters", 400);
+        }
+        return request;
+    }
+
     private String getStringField(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
         return (value != null && !value.isNull()) ? JsonNodes.asText(value) : null;
