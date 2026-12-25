@@ -161,7 +161,11 @@ The same node checks apply to the node IDs `CreateAssociation` and `UpdateAssoci
 an `InstanceId`, and each value of a `Targets` entry keyed `InstanceIds`, as for
 `SendCommand`'s `Targets` too. A `Targets` entry keyed by a tag (`tag:<key>`, `tag-key`) or a
 resource group names no node until the command or association runs, so it is not checked
-against node resources.
+against node resources. Neither is an association on every node (`InstanceIds` with the value `*`):
+State Manager's resources "are only enforced based on the passed-in request", as AWS's page
+[Working with associations using IAM](https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-state-manager-iam.html)
+says. The page names only `InstanceId` as a parameter that has a policy's instance enforced, so AWS may
+not check the node IDs in an association's `Targets`; Floci checks each of them.
 
 Custom documents retain `CreateDocument.Tags` and expose their own tags through
 the document description and `ResourceType=Document` tagging APIs. Tags survive
