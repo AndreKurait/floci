@@ -1,0 +1,239 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_glue_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "CreateTableOptimizer": "CreateTableOptimizerRequest",
+    "GetTableOptimizer": "GetTableOptimizerRequest",
+    "BatchGetTableOptimizer": "BatchGetTableOptimizerRequest",
+    "UpdateTableOptimizer": "UpdateTableOptimizerRequest",
+    "DeleteTableOptimizer": "DeleteTableOptimizerRequest",
+    "ListTableOptimizerRuns": "ListTableOptimizerRunsRequest"
+  },
+  "shapes": {
+    "ArnString": {
+      "type": "string",
+      "min": 20,
+      "max": 2048
+    },
+    "BatchGetTableOptimizerEntries": {
+      "type": "list",
+      "member": "BatchGetTableOptimizerEntry"
+    },
+    "BatchGetTableOptimizerEntry": {
+      "type": "structure",
+      "members": {
+        "catalogId": "CatalogIdString",
+        "databaseName": "databaseNameString",
+        "tableName": "tableNameString",
+        "type": "TableOptimizerType"
+      }
+    },
+    "BatchGetTableOptimizerRequest": {
+      "type": "structure",
+      "required": [
+        "Entries"
+      ],
+      "members": {
+        "Entries": "BatchGetTableOptimizerEntries"
+      }
+    },
+    "CatalogIdString": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*"
+    },
+    "CompactionConfiguration": {
+      "type": "structure",
+      "members": {
+        "icebergConfiguration": "IcebergCompactionConfiguration"
+      }
+    },
+    "CompactionStrategy": {
+      "type": "string",
+      "enum": [
+        "binpack",
+        "sort",
+        "z-order"
+      ]
+    },
+    "CreateTableOptimizerRequest": {
+      "type": "structure",
+      "required": [
+        "CatalogId",
+        "DatabaseName",
+        "TableName",
+        "Type",
+        "TableOptimizerConfiguration"
+      ],
+      "members": {
+        "CatalogId": "CatalogIdString",
+        "DatabaseName": "NameString",
+        "TableName": "NameString",
+        "Type": "TableOptimizerType",
+        "TableOptimizerConfiguration": "TableOptimizerConfiguration"
+      }
+    },
+    "DeleteTableOptimizerRequest": {
+      "type": "structure",
+      "required": [
+        "CatalogId",
+        "DatabaseName",
+        "TableName",
+        "Type"
+      ],
+      "members": {
+        "CatalogId": "CatalogIdString",
+        "DatabaseName": "NameString",
+        "TableName": "NameString",
+        "Type": "TableOptimizerType"
+      }
+    },
+    "GetTableOptimizerRequest": {
+      "type": "structure",
+      "required": [
+        "CatalogId",
+        "DatabaseName",
+        "TableName",
+        "Type"
+      ],
+      "members": {
+        "CatalogId": "CatalogIdString",
+        "DatabaseName": "NameString",
+        "TableName": "NameString",
+        "Type": "TableOptimizerType"
+      }
+    },
+    "IcebergCompactionConfiguration": {
+      "type": "structure",
+      "members": {
+        "strategy": "CompactionStrategy",
+        "minInputFiles": "NullableInteger",
+        "deleteFileThreshold": "NullableInteger"
+      }
+    },
+    "IcebergOrphanFileDeletionConfiguration": {
+      "type": "structure",
+      "members": {
+        "orphanFileRetentionPeriodInDays": "NullableInteger",
+        "location": "MessageString",
+        "runRateInHours": "NullableInteger"
+      }
+    },
+    "IcebergRetentionConfiguration": {
+      "type": "structure",
+      "members": {
+        "snapshotRetentionPeriodInDays": "NullableInteger",
+        "numberOfSnapshotsToRetain": "NullableInteger",
+        "cleanExpiredFiles": "NullableBoolean",
+        "runRateInHours": "NullableInteger"
+      }
+    },
+    "ListTableOptimizerRunsRequest": {
+      "type": "structure",
+      "required": [
+        "CatalogId",
+        "DatabaseName",
+        "TableName",
+        "Type"
+      ],
+      "members": {
+        "CatalogId": "CatalogIdString",
+        "DatabaseName": "NameString",
+        "TableName": "NameString",
+        "Type": "TableOptimizerType",
+        "MaxResults": "MaxListTableOptimizerRunsTokenResults",
+        "NextToken": "ListTableOptimizerRunsToken"
+      }
+    },
+    "ListTableOptimizerRunsToken": {
+      "type": "string"
+    },
+    "MaxListTableOptimizerRunsTokenResults": {
+      "type": "integer"
+    },
+    "MessageString": {
+      "type": "string"
+    },
+    "NameString": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*"
+    },
+    "NullableBoolean": {
+      "type": "boolean"
+    },
+    "NullableInteger": {
+      "type": "integer"
+    },
+    "OrphanFileDeletionConfiguration": {
+      "type": "structure",
+      "members": {
+        "icebergConfiguration": "IcebergOrphanFileDeletionConfiguration"
+      }
+    },
+    "RetentionConfiguration": {
+      "type": "structure",
+      "members": {
+        "icebergConfiguration": "IcebergRetentionConfiguration"
+      }
+    },
+    "TableOptimizerConfiguration": {
+      "type": "structure",
+      "members": {
+        "roleArn": "ArnString",
+        "enabled": "NullableBoolean",
+        "vpcConfiguration": "TableOptimizerVpcConfiguration",
+        "compactionConfiguration": "CompactionConfiguration",
+        "retentionConfiguration": "RetentionConfiguration",
+        "orphanFileDeletionConfiguration": "OrphanFileDeletionConfiguration"
+      }
+    },
+    "TableOptimizerType": {
+      "type": "string",
+      "enum": [
+        "compaction",
+        "retention",
+        "orphan_file_deletion"
+      ]
+    },
+    "TableOptimizerVpcConfiguration": {
+      "type": "structure",
+      "members": {
+        "glueConnectionName": "glueConnectionNameString"
+      }
+    },
+    "UpdateTableOptimizerRequest": {
+      "type": "structure",
+      "required": [
+        "CatalogId",
+        "DatabaseName",
+        "TableName",
+        "Type",
+        "TableOptimizerConfiguration"
+      ],
+      "members": {
+        "CatalogId": "CatalogIdString",
+        "DatabaseName": "NameString",
+        "TableName": "NameString",
+        "Type": "TableOptimizerType",
+        "TableOptimizerConfiguration": "TableOptimizerConfiguration"
+      }
+    },
+    "databaseNameString": {
+      "type": "string",
+      "min": 1
+    },
+    "glueConnectionNameString": {
+      "type": "string",
+      "min": 1
+    },
+    "tableNameString": {
+      "type": "string",
+      "min": 1
+    }
+  }
+}

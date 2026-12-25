@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
@@ -38,6 +39,7 @@ import io.floci.aws.services.glue.model.SchemaReference;
 import io.floci.aws.services.glue.model.SecurityConfiguration;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.glue.model.TableOptimizer;
 import io.floci.aws.services.glue.model.Trigger;
 import io.floci.aws.services.glue.model.TriggerAction;
 import io.floci.aws.services.glue.model.TriggerCondition;
@@ -207,6 +209,9 @@ public class GlueService {
     // BatchGetCrawlers takes a CrawlerNameList, which the API model caps at 100 names.
     private static final int MAX_BATCH_GET_CRAWLERS = 100;
 
+    private static final List<String> TABLE_OPTIMIZER_TYPES =
+            List.of("compaction", "retention", "orphan_file_deletion");
+
     private final StorageBackend<String, Database> databaseStore;
     private final StorageBackend<String, Table> tableStore;
     private final StorageBackend<String, Table> tableVersionStore;
@@ -214,6 +219,7 @@ public class GlueService {
     private final StorageBackend<String, Partition> partitionStore;
     private final StorageBackend<String, PartitionIndexDescriptor> partitionIndexStore;
     private final StorageBackend<String, Map<String, Object>> partitionColumnStatisticsStore;
+    private final StorageBackend<String, TableOptimizer> tableOptimizerStore;
     private final StorageBackend<String, UserDefinedFunction> functionStore;
     private final StorageBackend<String, Job> jobStore;
     private final StorageBackend<String, Crawler> crawlerStore;
@@ -260,6 +266,8 @@ public class GlueService {
                 "glue", "partition_indexes.json", new TypeReference<>() {});
         this.partitionColumnStatisticsStore = new RegionScopedStorage<>(storageFactory, regionResolver,
                 "glue", "partition_column_statistics.json", new TypeReference<>() {});
+        this.tableOptimizerStore = new RegionScopedStorage<>(storageFactory, regionResolver,
+                "glue", "table_optimizers.json", new TypeReference<>() {});
         this.functionStore = new RegionScopedStorage<>(storageFactory, regionResolver,
                 "glue", "functions.json", new TypeReference<>() {});
         this.jobStore = new RegionScopedStorage<>(storageFactory, regionResolver,
@@ -319,6 +327,7 @@ public class GlueService {
         this.partitionStore = partitionStore;
         this.partitionIndexStore = partitionIndexStore;
         this.partitionColumnStatisticsStore = partitionColumnStatisticsStore;
+        this.tableOptimizerStore = AccountAwareStorageBackend.inMemory("000000000000");
         this.functionStore = functionStore;
         this.jobStore = jobStore;
         this.crawlerStore = crawlerStore;
@@ -925,6 +934,8 @@ public class GlueService {
         partitionIndexStore.keys().stream()
                 .filter(indexKey -> indexKey.startsWith(key + ":"))
                 .forEach(partitionIndexStore::delete);
+        TABLE_OPTIMIZER_TYPES.forEach(type ->
+                tableOptimizerStore.delete(tableOptimizerKey(databaseName, tableName, type)));
         LOG.infov("Deleted Glue Table: {0}.{1}", databaseName, tableName);
     }
 
@@ -936,6 +947,46 @@ public class GlueService {
         storedTable(databaseName, created.getName())
                 .filter(held -> Objects.equals(held.getCreateTime(), created.getCreateTime()))
                 .ifPresent(held -> deleteTable(databaseName, held.getName()));
+    }
+
+    /** Gives an Iceberg table an optimizer of a type it has none of. */
+    synchronized void createTableOptimizer(String databaseName, String tableName, String type,
+                                           Map<String, Object> configuration) {
+        Table table = icebergTable(databaseName, tableName);
+        String key = tableOptimizerKey(databaseName, tableName, type);
+        if (tableOptimizerStore.get(key).isPresent()) {
+            throw GlueErrors.tableOptimizerAlreadyExists();
+        }
+        tableOptimizerStore.put(key, new TableOptimizer(table.getDatabaseName(), table.getName(), type, configuration));
+    }
+
+    public synchronized TableOptimizer getTableOptimizer(String databaseName, String tableName, String type) {
+        getDatabase(databaseName);
+        getTable(databaseName, tableName);
+        return tableOptimizerStore.get(tableOptimizerKey(databaseName, tableName, type))
+                .orElseThrow(() -> GlueErrors.tableOptimizerNotFound(type, tableName));
+    }
+
+    synchronized void updateTableOptimizer(String databaseName, String tableName, String type,
+                                           Map<String, Object> configuration) {
+        TableOptimizer held = getTableOptimizer(databaseName, tableName, type);
+        tableOptimizerStore.put(tableOptimizerKey(databaseName, tableName, type),
+                new TableOptimizer(held.databaseName(), held.tableName(), type, configuration));
+    }
+
+    synchronized void deleteTableOptimizer(String databaseName, String tableName, String type) {
+        getTableOptimizer(databaseName, tableName, type);
+        tableOptimizerStore.delete(tableOptimizerKey(databaseName, tableName, type));
+    }
+
+    /** The table, which must be an Iceberg one: the optimizers are for those alone. */
+    Table icebergTable(String databaseName, String tableName) {
+        getDatabase(databaseName);
+        Table table = getTable(databaseName, tableName);
+        if (!GlueTableResolver.isIcebergTable(table)) {
+            throw GlueErrors.invalidInput("Table " + tableName + " is not an Iceberg table.");
+        }
+        return table;
     }
 
     public List<BatchDeleteTableError> batchDeleteTables(String databaseName, List<String> tableNames) {
@@ -1575,6 +1626,10 @@ public class GlueService {
         return tableKey(databaseName, tableName) + ":" + normalizeName(columnName);
     }
 
+    private static String tableOptimizerKey(String databaseName, String tableName, String type) {
+        return tableKey(databaseName, tableName) + ":" + type;
+    }
+
     private static String partitionIndexKey(String databaseName, String tableName, String indexName) {
         return tableKey(databaseName, tableName) + ":" + normalizeName(indexName);
     }
@@ -1916,6 +1971,8 @@ public class GlueService {
                 tableStore.put(tableKey(database, table.getName()), table);
                 tableVersionStore.delete(tableVersionKey(database, table.getName(), table.getVersionId()));
             }
+            case TableOptimizer optimizer -> updateTableOptimizer(optimizer.databaseName(), optimizer.tableName(),
+                    optimizer.type(), optimizer.configuration());
             case Partition partition -> partitionStore.put(partitionKey(
                     getTable(partition.getDatabaseName(), partition.getTableName()).getDatabaseName(),
                     partition.getTableName(), partition.getValues()), partition);

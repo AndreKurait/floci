@@ -74,6 +74,32 @@ The transitions are driven by reads rather than by a timer, so they are determin
 Terraform provider does) converges on its next call. The `FAILED` state is not emulated, since it
 only arises from a backfill failure.
 
+#### Table optimizers
+
+| Action | Description |
+|--------|-------------|
+| CreateTableOptimizer | Gives an Iceberg table an optimizer: `compaction`, `retention` or `orphan_file_deletion`. |
+| GetTableOptimizer | Returns an optimizer's configuration, with `configurationSource` `table`. |
+| BatchGetTableOptimizer | Returns the optimizers of its `Entries`, reporting the ones not found in `Failures`. |
+| UpdateTableOptimizer | Replaces an optimizer's configuration. |
+| DeleteTableOptimizer | Deletes an optimizer. |
+| ListTableOptimizerRuns | Checks that the optimizer exists and lists no runs. |
+
+Floci keeps the configuration of the [optimizers](https://docs.aws.amazon.com/glue/latest/dg/table-optimizers.html)
+and does not run them: no files are compacted, no snapshots expire, no orphan files are deleted, and there is neither
+a `lastRun` nor a run to list. An optimizer goes with its table. The configuration is returned as the request gave it;
+the defaults of members left out, such as 24 for `runRateInHours`, are not filled in. `runRateInHours` must be between
+3 and 168.
+
+AWS's pages leave open what happens in some cases, which Floci decides as follows. A table whose `table_type` is not
+`ICEBERG`, a configuration without `roleArn` or `enabled`, and a `glueConnectionName` that names no connection are
+refused. Optimizers of a whole catalog (`CatalogOptimizationProperties`) are not applied to its tables.
+
+Under IAM enforcement the caller needs `iam:PassRole` on the role and `glue:PassConnection` on the connection, and the
+role must trust `glue.amazonaws.com` and allow `glue:GetTable` on the table, two of the
+[prerequisites](https://docs.aws.amazon.com/glue/latest/dg/optimization-prerequisites.html) AWS names; a role that does
+not is refused with `AccessDeniedException`.
+
 #### User-defined Functions
 
 | Action | Description |

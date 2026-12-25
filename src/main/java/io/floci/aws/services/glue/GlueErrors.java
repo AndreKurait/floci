@@ -80,6 +80,14 @@ final class GlueErrors {
         return invalidInput("VersionId cannot be equal to the latest.");
     }
 
+    static AwsException tableOptimizerNotFound(String type, String tableName) {
+        return notFound("Table optimizer " + type + " of table " + tableName + " not found.");
+    }
+
+    static AwsException tableOptimizerAlreadyExists() {
+        return exists("Table optimizer already exists.");
+    }
+
     static AwsException partitionNotFound() {
         return notFound("Cannot find partition.");
     }

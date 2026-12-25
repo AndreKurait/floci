@@ -5061,6 +5061,23 @@ def test_a_nested_field_documented_as_naming_what_it_is_called_names_that_type()
     assert not r.FILL_PATH_RE.match("ranges[].needs.list[].consumableResource.name")
 
 
+def test_a_type_with_several_variables_is_named_by_the_entries_that_hold_a_field_for_each():
+    # Glue's BatchGetTableOptimizer: the table each of its entries names by its database and its own name.
+    model_ = documented("BatchGetTableOptimizer", {})
+    model_["shapes"]["Entry"] = {"type": "structure", "members": {
+        name: {"shape": "String"} for name in ("catalogId", "databaseName", "tableName", "type")}}
+    model_["shapes"]["Entries"] = {"type": "list", "member": {"shape": "Entry"}}
+    model_["shapes"]["In"]["members"]["Entries"] = {"shape": "Entries"}
+    formats = {"table": "arn:${Partition}:glue:${Region}:${Account}:table/${DatabaseName}/${TableName}"}
+    fields = r.map_fields({"glue": model_}, "BatchGetTableOptimizer")
+    named = [{"type": "table", "fill": {"DatabaseName": "Entries[].databaseName", "TableName": "Entries[].tableName"}}]
+    assert r.with_map_fields([], ["table"], formats, fields) == named
+    # The names have to be of one entry: a database here and a table there name no table together.
+    apart = {"Entries[].databaseName": "databaseName", "Others[].tableName": "tableName"}
+    assert r.with_map_fields([], ["table"], formats, apart) == []
+    assert r.with_map_fields(named, ["table"], formats, fields) == named
+
+
 def test_each_field_named_after_a_type_names_one_of_its_resources_in_a_list_at_any_depth():
     # CreateApplicationStatusCheck: each health check path's source subnet, and the subnet of each of its
     # destinations, an element of a list inside each element of the top-level list.

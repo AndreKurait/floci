@@ -50,6 +50,7 @@ import regen_emr_serverless_shapes
 import regen_iam_shapes
 import regen_cloudfront_keyvaluestore_shapes
 import regen_config_shapes
+import regen_glue_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
 import regen_kms_shapes
@@ -532,6 +533,7 @@ def test_build_constraints_output_is_stable():
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
     (regen_ce_shapes, "ce/2017-10-25", "ce-request-shapes.json", {}),
+    (regen_glue_shapes, "glue/2017-03-31", "glue-request-shapes.json", {}),
     (regen_securityhub_shapes, "securityhub/2018-10-26", "securityhub-request-shapes.json",
      {"prepare": regen_securityhub_shapes.prepare}),
     (regen_ecr_shapes, "ecr/2015-09-21", "ecr-request-shapes.json", {}),
@@ -601,6 +603,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_athena_shapes,
     regen_amp_shapes,
     regen_ce_shapes,
+    regen_glue_shapes,
     regen_cur_shapes,
     regen_stepfunctions_shapes,
     regen_pricing_shapes,

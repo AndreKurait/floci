@@ -103,7 +103,9 @@ public class GlueJsonHandler {
             "GetColumnStatisticsForPartition", "GetUserDefinedFunction", "GetUserDefinedFunctions",
             "CreateConnection", "GetConnection", "GetConnections", "UpdateConnection",
             "DeleteConnection", "TestConnection", "GetDataCatalogEncryptionSettings",
-            "PutDataCatalogEncryptionSettings", "CreateCrawler", "UpdateCrawler");
+            "PutDataCatalogEncryptionSettings", "CreateCrawler", "UpdateCrawler",
+            "CreateTableOptimizer", "GetTableOptimizer", "UpdateTableOptimizer", "DeleteTableOptimizer",
+            "ListTableOptimizerRuns");
     private static final Set<String> INVALID_INPUT_ON_MISSING_CATALOG_ACTIONS = Set.of(
             "CreateDatabase", "CreateConnection",
             "GetDataCatalogEncryptionSettings", "PutDataCatalogEncryptionSettings",
@@ -118,6 +120,7 @@ public class GlueJsonHandler {
     private final GlueJobConnectionResolver connectionResolver;
     private final ObjectMapper mapper;
     private final GlueCustomEntityService customEntities;
+    private final GlueTableOptimizers tableOptimizers;
 
     public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
                            GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
@@ -143,6 +146,15 @@ public class GlueJsonHandler {
                 connectionResolver, mapper, glueService.customEntities());
     }
 
+    public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
+                           GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
+                           GlueSchemaRegistryService schemaRegistryService, GlueCatalogService catalogService,
+                           GlueJobConnectionResolver connectionResolver, ObjectMapper mapper,
+                           GlueCustomEntityService customEntities) {
+        this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
+                connectionResolver, mapper, customEntities, null);
+    }
+
     @Inject
     public GlueJsonHandler(GlueService glueService,
                            GlueJobRunService jobRunService,
@@ -152,7 +164,8 @@ public class GlueJsonHandler {
                            GlueCatalogService catalogService,
                            GlueJobConnectionResolver connectionResolver,
                            ObjectMapper mapper,
-                           GlueCustomEntityService customEntities) {
+                           GlueCustomEntityService customEntities,
+                           GlueTableOptimizers tableOptimizers) {
         this.glueService = glueService;
         this.jobRunService = jobRunService;
         this.crawlerRunService = crawlerRunService;
@@ -162,6 +175,7 @@ public class GlueJsonHandler {
         this.connectionResolver = connectionResolver;
         this.mapper = mapper;
         this.customEntities = customEntities;
+        this.tableOptimizers = tableOptimizers;
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
@@ -198,6 +212,22 @@ public class GlueJsonHandler {
             case "DeleteCustomEntityType" -> Response.ok(customEntities.delete(request, region)).build();
             case "BatchGetCustomEntityTypes" -> Response.ok(customEntities.batchGet(request, region)).build();
             case "ListCustomEntityTypes" -> Response.ok(customEntities.list(request, region)).build();
+            case "CreateTableOptimizer" -> {
+                tableOptimizers.create(request, region);
+                yield Response.ok().build();
+            }
+            case "GetTableOptimizer" -> Response.ok(tableOptimizers.get(request)).build();
+            case "BatchGetTableOptimizer" -> Response.ok(tableOptimizers.batchGet(request,
+                    catalogId -> nonDefaultCatalogRefusal(action, catalogId, region))).build();
+            case "UpdateTableOptimizer" -> {
+                tableOptimizers.update(request, region);
+                yield Response.ok().build();
+            }
+            case "DeleteTableOptimizer" -> {
+                tableOptimizers.delete(request);
+                yield Response.ok().build();
+            }
+            case "ListTableOptimizerRuns" -> Response.ok(tableOptimizers.runs(request)).build();
             case "CreateDatabase" -> {
                 Database db = mapper.treeToValue(request.get("DatabaseInput"), Database.class);
                 @SuppressWarnings("unchecked")

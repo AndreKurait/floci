@@ -2696,12 +2696,21 @@ def with_map_fields(resources: list[dict], types: list[str], formats: dict[str, 
     descriptors. Given the fields `held_fields` reads, after those of the values themselves, a type every other row
     leaves unnamed, made and unused is named the same way: RunInstances acts on the snapshot each of its block device
     mappings names, and CreateApplicationStatusCheck on the subnet of each path's source and of each of its
-    destinations."""
+    destinations. A type whose format has several variables of its own is named by the values that hold a field
+    called as each of them: Glue's BatchGetTableOptimizer acts on the table each of its `Entries` names by
+    `databaseName` and `tableName`."""
     named = {resource["type"] for resource in resources if "type" in resource}
     added = []
     for kind in types:
         variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
-        if kind in named or kind not in formats or len(variables) != 1:
+        if kind in named or kind not in formats or not variables:
+            continue
+        if len(variables) > 1:
+            held: dict[str, dict[str, str]] = {}
+            for path, field in sorted(fields.items()):
+                held.setdefault(path.removesuffix(field), {})[field.lower()] = path
+            added += [{"type": kind, "fill": {variable: value[variable.lower()] for variable in variables}}
+                      for value in held.values() if all(variable.lower() in value for variable in variables)]
             continue
         added += [{"type": kind, "fill": {variables[0]: path}} for path, field in sorted(fields.items())
                   if stem(field) == stem(kind) and compatible(field, variables[0])]
