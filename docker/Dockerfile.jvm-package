@@ -24,6 +24,11 @@ ENV AWS_ACCESS_KEY_ID=test
 ENV AWS_SECRET_ACCESS_KEY=test
 ENV AWS_CONFIG_FILE=/etc/floci/aws/config
 
+# glibc's malloc makes up to eight arenas for each processor and gives little of them back. On a machine with many
+# processors that is more than a gigabyte which nobody uses. Four are enough here: most of what Floci allocates is on
+# Java's heap.
+ENV MALLOC_ARENA_MAX=4
+
 # Privilege drop happens in the entrypoint through coreutils chroot, so no gosu
 # download.
 RUN set -eux; \
