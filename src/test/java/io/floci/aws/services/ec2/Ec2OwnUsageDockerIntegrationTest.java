@@ -84,6 +84,9 @@ class Ec2OwnUsageDockerIntegrationTest {
             // The root volume alone, which counts nothing, and not one of the Docker host's other disks.
             String disks = read(guest, "/proc/diskstats");
             assertTrue(disks.matches(" *[0-9]+ +[0-9]+ [^ ]+( 0){17}\n"), disks);
+            String root = disks.trim().split(" +")[2];
+            assertEquals(root + "\n" + "0 ".repeat(16) + "0\n",
+                    output(guest, "ls /sys/block && cat /sys/block/" + root + "/stat"));
         }
         double busyLoad = Double.parseDouble(read(busy, "/proc/loadavg").split(" ")[0]);
         assertTrue(busyLoad > 0 && busyLoad <= 2, "load " + busyLoad);
@@ -206,7 +209,7 @@ class Ec2OwnUsageDockerIntegrationTest {
             container.withMemorySwapBytes((type.memoryMib + swapGib * 1024L) * 1024 * 1024);
         }
         Map<String, String> files = usage.files(instance, type, "/dev/sdc", swapGib, List.of());
-        assertEquals(5, files.size());
+        assertEquals(6, files.size());
         files.forEach(container::withReadOnlyBind);
         ContainerSpec spec = container.build();
         guests.add(new Guest(instance, lifecycle.create(spec), spec));
@@ -220,7 +223,11 @@ class Ec2OwnUsageDockerIntegrationTest {
     }
 
     private String read(String guest, String file) {
-        ContainerExec.Result result = ContainerExec.run(docker, guest, new String[] {"cat", file}, 10);
+        return output(guest, "cat " + file);
+    }
+
+    private String output(String guest, String command) {
+        ContainerExec.Result result = ContainerExec.run(docker, guest, new String[] {"sh", "-c", command}, 10);
         assertEquals(0, result.exitCode(), result.summary());
         return result.stdout();
     }
