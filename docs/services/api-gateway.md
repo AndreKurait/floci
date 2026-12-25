@@ -2152,10 +2152,15 @@ their separate execution path. This check does not implement role assumption.
 WebSocket Lambda integrations (`AWS` and `AWS_PROXY`) without credentials check Lambda resource permissions when IAM enforcement is enabled. Grants must allow API Gateway for the qualified function and source API, stage, and selected route. Configured-role and caller-passthrough credentials retain their separate invocation behavior.
 
 HTTP API AWS/AWS_PROXY Lambda integrations without `credentialsArn` check Lambda
-resource policies when IAM enforcement is enabled. The check uses the API owner,
-stage, HTTP method and request path, the Lambda function region, and the exact
-qualified target passed to invocation. Missing permission returns HTTP 500 before
-invocation. Configured roles and caller passthrough retain their separate paths;
+resource policies when IAM enforcement is enabled. The source ARN names the function's
+Region, the API owner, the stage and the route: `<api-id>/<stage>/<VERB>/<path>`, where
+`<path>` is the route's own, such as `items/{id}`, so the grant `<api-id>/*/*/items/{id}`
+that the AWS CDK's `HttpLambdaIntegration` writes covers every item, and
+`<api-id>/<stage>/$default` for the `$default` route, as in the
+[grants of the developer guide](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-troubleshooting-lambda.html).
+`<VERB>` is the request's, also for an `ANY` route; this was not measured on AWS. The
+target is the exact qualified one passed to invocation. Missing permission returns HTTP
+500 before invocation. Configured roles and caller passthrough retain their separate paths;
 this check does not implement role assumption.
 
 ### REST Lambda caller passthrough

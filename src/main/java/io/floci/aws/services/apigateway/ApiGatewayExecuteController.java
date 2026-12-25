@@ -3907,7 +3907,7 @@ public class ApiGatewayExecuteController {
             if (credentials == null || credentials.isBlank()) {
                 String functionRegion = AwsArnUtils.parse(functionName).region();
                 String sourceArn = AwsArnUtils.Arn.of("execute-api", functionRegion, accountId,
-                        apiId + "/" + stageName + "/" + httpMethod + path).toString();
+                        apiId + "/" + stageName + "/" + routeSourceResource(route, httpMethod)).toString();
                 decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionName,
                         sourceArn, accountId);
             } else if (callerCredentialsPassthrough(credentials)) {
@@ -3947,6 +3947,18 @@ public class ApiGatewayExecuteController {
             boolean throttled = e.getHttpStatus() == 429;
             return throttled ? httpApiError(503, "Service Unavailable") : httpApiError(500, "Internal Server Error");
         }
+    }
+
+    /**
+     * What the source ARN of a call to a route's function names behind the stage: the request verb and the route's
+     * own path ({@code GET/items/{id}}), as the grant the AWS CDK's {@code HttpLambdaIntegration} writes does, or
+     * {@code $default} for the default route, as in API Gateway's developer guide ("Troubleshooting issues with HTTP
+     * API Lambda integrations").
+     */
+    private static String routeSourceResource(Route route, String httpMethod) {
+        String routeKey = route.getRouteKey();
+        int path = routeKey.indexOf('/');
+        return path < 0 ? routeKey : httpMethod + routeKey.substring(path);
     }
 
     /**

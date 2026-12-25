@@ -28,6 +28,7 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -46,6 +47,7 @@ class HttpIntegrationPermissionTest {
     private final Integration integration = new Integration();
     private final EmulatorConfig.IamServiceConfig iam = mock(EmulatorConfig.IamServiceConfig.class);
     private String policy;
+    private String routeKey = "GET /items";
     private ServiceCallAuthorizer serviceCallAuthorizer;
     private final ServiceRoleCallAuthorizer roles = mock(ServiceRoleCallAuthorizer.class);
     private ObjectMapper mapper;
@@ -90,7 +92,6 @@ class HttpIntegrationPermissionTest {
         when(remoteAddress.hostAddress()).thenReturn("127.0.0.1");
         when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
-        when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/execute-api/api/test/items"));
         integration.setIntegrationType("AWS_PROXY");
         integration.setIntegrationUri("arn:aws:lambda:us-west-2:444455556666:function:backend:live");
         when(lambda.invokeTarget(eq("us-east-1"), anyString(), any(byte[].class),
@@ -206,10 +207,51 @@ class HttpIntegrationPermissionTest {
                 eq(InvocationType.RequestResponse));
     }
 
+    /** The grants name the route as API Gateway's guide, the AWS SAM and the AWS CDK write them. */
+    @ParameterizedTest
+    @CsvSource({
+            "GET /items,      test,     items,    test/*/items",
+            "GET /items/{id}, test,     items/42, */*/items/{id}",
+            "GET /items/{id}, test,     items/42, */GET/items/*",
+            "ANY /{proxy+},   test,     a/b,      */*/{proxy+}",
+            "$default,        test,     a/b,      test/$default",
+            "$default,        $default, a/b,      $default/$default",
+            "$default,        $default, a/b,      */*",
+    })
+    void aGrantForTheRouteLetsApiGatewayInvoke(String route, String stage, String path, String granted) {
+        routeKey = route;
+        policy = grantFor(granted);
+        assertEquals(200, invoke("2.0", stage, path));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "GET /items/{id}, items/42, */*/orders/{id}",
+            "GET /items/{id}, items/42, */POST/items/{id}",
+            "GET /items,      items,    */$default",
+            "$default,        items,    */GET/items",
+    })
+    void aGrantForAnotherRouteDoesNotCoverThisOne(String route, String path, String granted) {
+        routeKey = route;
+        policy = grantFor(granted);
+        assertEquals(500, invoke("2.0", "test", path));
+        verifyNoInteractions(lambda);
+    }
+
     private int invoke(String version) {
-        try (Response response = controller(version).handleGet(headers, uri, "api", "test", "items")) {
+        return invoke(version, "test", "items");
+    }
+
+    private int invoke(String version, String stage, String path) {
+        when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/execute-api/api/" + stage + "/" + path));
+        try (Response response = controller(version).handleGet(headers, uri, "api", stage, path)) {
             return response.getStatus();
         }
+    }
+
+    /** The grant for the API's {@code resource}, which may hold wildcards. */
+    private String grantFor(String resource) {
+        return grant().replace("api/test/GET/items", "api/" + resource).replace("StringEquals", "StringLike");
     }
 
     private String grant() {
@@ -224,12 +266,12 @@ class HttpIntegrationPermissionTest {
 
     private ApiGatewayExecuteController controller(String version) {
         Route route = new Route();
-        route.setRouteKey("GET /items");
+        route.setRouteKey(routeKey);
         route.setAuthorizationType("NONE");
         route.setTarget("integrations/backend");
         integration.setPayloadFormatVersion(version);
         when(gateway.getApi("us-east-1", "api")).thenReturn(new Api());
-        when(gateway.findMatchingRoute("us-east-1", "api", "GET", "/items")).thenReturn(route);
+        when(gateway.findMatchingRoute(eq("us-east-1"), eq("api"), eq("GET"), anyString())).thenReturn(route);
         when(gateway.getIntegration("us-east-1", "api", "backend")).thenReturn(integration);
 
         ApiGatewayExecuteRouteContext routeContext = new ApiGatewayExecuteRouteContext(currentVertxRequest);
