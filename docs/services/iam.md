@@ -7303,10 +7303,14 @@ change how the other AWS-compatible APIs are configured or authorized.
 `Verify` also takes a proof signed by an IAM user: with its access key and an empty `sessionToken`, or with a
 session of GetSessionToken and its token. The answer has `kind` `USER`, the user's ARN and unique ID as
 `principalArn` and `principalId`, no role fields, and `expiresAt` only for a session. An inactive key, a deleted
-user and a session of the account's root are refused.
+user and a session of the account's root are refused. And it takes one signed by a Lambda function with the credentials
+of its execution role: `kind` is `LAMBDA_EXECUTION`, the role fields are those of that role, and `expiresAt` is one hour
+from the answer. `Verify` asks for no more than for every other session: that Floci still has it, and that the role
+is the same. Which function it is, that its container runs and that nobody has changed the function since it started says
+only [the endpoint for functions](#local-lambda-execution-identity).
 
 Success returns `correlationId`, `operation` (`Verify` or `Lookup`),
-`kind` (`ASSUMED_ROLE`, `EC2_INSTANCE_PROFILE`, `ECS_TASK_ROLE` or `USER`), `accountId`, `originAccountId`,
+`kind` (`ASSUMED_ROLE`, `EC2_INSTANCE_PROFILE`, `ECS_TASK_ROLE`, `LAMBDA_EXECUTION` or `USER`), `accountId`, `originAccountId`,
 `roleArn`, `roleId`, `roleSessionName`, `principalArn`, `principalId`, `expiresAt` and the explicit
 boolean `sessionPolicyPresent`. Only `Lookup` selected by `accessKeyId` also returns
 `accessKeyId`, bound to the current selected issuer record. `Verify` and principal
@@ -7325,7 +7329,7 @@ permissions boundaries.
 Normal AssumeRole sessions, EC2 instance-profile sessions and ECS task-role sessions issued in this
 process qualify. So does the session of a role that a service assumed for a job of yours, an EMR Serverless, EMR or Glue
 one's, as an `ASSUMED_ROLE` with the job as its session name. It lasts as long as the job, so its `expiresAt` is one
-hour from the answer. A Lambda function's own session has [an endpoint of its own](#local-lambda-execution-identity).
+hour from the answer.
 An EC2 response keeps its distinct kind, instance ID as session name, and instance-profile
 principal ID. The stored EC2 role ID and origin account must match the current IAM role.
 Instance identity-role credentials do not qualify. EC2 sessions are removed when the instance
@@ -7337,7 +7341,7 @@ stop before it is `RUNNING` is refused at once. The task's service comes from th
 record, never from the `group` a `RunTask` caller chose. The service-role session of a CodeBuild build
 does not qualify, though the same endpoint serves it.
 The AssumeRole provenance marker is not persisted; restored sessions of roles, WebIdentity, SAML, other workload
-credentials and federation refuse, and `Lookup` names no user. Removing or replacing
+credentials and federation refuse, and `Lookup` names no user and no function. Removing or replacing
 the issuer role invalidates admission. The role and registry are checked again
 before returning. Registry scans are bounded to 4,096 entries and 128 matches.
 
@@ -7350,9 +7354,9 @@ disabled implementation without sending any credential material.
 
 ## Local derived signing keys
 
-`POST /_floci/iam/derived-signing-keys/derive` returns the SigV4 derived signing key of a session
-this Floci issued, so a request verifier running outside Floci can check that session's
-signatures itself. It never returns a secret access key. It is disabled by default, is not an AWS
+`POST /_floci/iam/derived-signing-keys/derive` returns the SigV4 derived signing key of a credential
+this Floci issued, so a request verifier running outside Floci can check signatures made with it
+itself. It never returns a secret access key. It is disabled by default, is not an AWS
 API operation, and answers only the callers its settings name.
 
 Settings (`floci.services.iam.derived-signing-keys.*`):
@@ -7365,7 +7369,7 @@ Settings (`floci.services.iam.derived-signing-keys.*`):
 | `caller-roles` | Role ARNs whose sessions may call as well, for a verifier that has a role of its own, such as an ECS task: no secret needs to be handed to it. Only the role's name, the part after the last `/`, may hold `*` and `?`, for a name CloudFormation generates: `arn:aws:iam::111122223333:role/verifier-TaskRole*`. Floci refuses to start with it unless `floci.auth.validate-signatures` and `floci.services.iam.enforcement-enabled` are both on: without them, anyone who reaches Floci can get a session of the role. |
 | `allowed-regions` | Exact regions a key may be derived for. |
 | `allowed-services` | Exact SigV4 signing names a key may be derived for. A name Floci itself serves is refused at startup, unless the next setting lists it, too. |
-| `allowed-served-services` | Those of `allowed-services` that may be names Floci serves, such as `es` for a verifier in front of an OpenSearch domain of your own. Empty by default. With such a key and the session's token, whoever holds them can also send Floci requests as the session for that day and Region, to every service: unlike AWS, Floci does not compare the name in the credential scope of an `Authorization` header with the service that the request reaches. |
+| `allowed-served-services` | Those of `allowed-services` that may be names Floci serves, such as `es` for a verifier in front of an OpenSearch domain of your own. Empty by default. With such a key and, for a session, its token, whoever holds them can also send Floci requests to that service, for that day and Region. |
 | `allowed-levels` | `signing` (default; the `kSigning` key) and/or `service` (the `kService` key one step earlier, for verifiers that derive further keys from it). |
 
 When enabled, an invalid setting refuses startup with a message naming the setting.
@@ -7390,23 +7394,27 @@ The path is exactly `/_floci/iam/derived-signing-keys/derive`, with no trailing 
 The replay set lives in memory, so a restart forgets it: keep the transport private.
 
 **Request.** A JSON body of at most 16,384 bytes with exactly these string fields:
-`correlationId` (`[A-Za-z0-9_-]{1,128}`), `accessKeyId` (`ASIA` plus 16 characters),
-`sessionToken` (the session's token), `date` (`YYYYMMDD`), `region`, `service` and `level`.
+`correlationId` (`[A-Za-z0-9_-]{1,128}`), `accessKeyId` (`ASIA` or `AKIA` plus 16 characters),
+`sessionToken` (the session's token, empty for the access key of a user), `date` (`YYYYMMDD`), `region`, `service` and `level`.
 The date must be the current UTC date, or the neighbouring one within 15 minutes of midnight.
 
-**Eligible sessions.** The ones the issued-session endpoints above admit, issued in this process:
-AssumeRole sessions (including those chained from a Lambda execution role), EC2 instance-profile
-sessions minted through IMDS, and the session of an ECS task's role while the task runs. IAM user
-keys, Lambda execution, GetSessionToken, federation, web-identity, SAML and identity-role
-credentials, and any session restored after a restart, are refused.
+**Eligible credentials.** Those whose proofs the issued-session `Verify` above takes: AssumeRole
+sessions (including those chained from a Lambda execution role), EC2 instance-profile sessions minted
+through IMDS, the session of an ECS task's role while the task runs, that of a Lambda function's
+execution role, the active access key of an IAM user and a session of GetSessionToken. Federation,
+web-identity, SAML and identity-role credentials, and any role session restored after a restart, are
+refused.
 
 **Response.** `correlationId`, `accessKeyId`, `credentialKind`, `date`, `region`, `service`,
 `level`, `derivedKey` (base64, 32 bytes) and `credentialExpiresAt`, with `Cache-Control: no-store`.
 A derived key stays a valid HMAC key for its whole date, so a verifier must stop using it at
 `credentialExpiresAt`. The session of an ECS task ends before that, when ECS begins to stop the task,
-so a verifier that keeps such a key has to look the session up again before each use. This endpoint does
-not return identity: for the principal, call `/_floci/iam/issued-sessions/lookup` (its own setting) as a
-second step.
+so a verifier that keeps such a key has to look the session up again before each use. The access key
+of a user has no end, so its answer has no `credentialExpiresAt`. Floci derives nothing more for a key
+that was deactivated or deleted, but a verifier that keeps the derived key goes on taking that user's
+signatures until the date ends, so it has to ask again as often as it wants to hear of that. This
+endpoint does not return identity: for the principal, call `/_floci/iam/issued-sessions/lookup` (its
+own setting) as a second step.
 
 Errors contain only `{"code":"..."}`: 404 `DerivedSigningKeysDisabled`; 400
 `InvalidDerivedSigningKeyRequest`; 403 `DerivedSigningKeyCallerRefused`,
@@ -7418,9 +7426,9 @@ Nothing on this path is logged; do not enable `quarkus.http.access-log` or Quark
 
 **Security notes.**
 
-* Whoever holds the caller secret, or a session of a caller role, can sign requests as any eligible
-  session for the listed services. List only the signing names your verifier fronts, and give no other
-  workload a caller role.
+* Whoever holds the caller secret, or a session of a caller role, can sign requests with any eligible
+  credential for the listed services, the access keys of administrators among them. List only the signing
+  names your verifier fronts, and give no other workload a caller role.
 * Whoever may create a role whose name fits `caller-roles`, assume it or run a task with it is a caller, for
   the sessions of every account. Name no role of the default account: the published `test`/`test` credentials
   administer that account, even with both checks on.
