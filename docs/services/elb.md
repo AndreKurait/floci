@@ -270,7 +270,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
 ## Behavior Notes
 
 - `CreateLoadBalancer` retries with the same name, type, scheme, IP address type, subnets,
-  security groups and tags return the existing load balancer without resetting its listeners
+  static addresses, security groups and tags return the existing load balancer without resetting its listeners
   or attributes. Omitted defaults and reordered subnet, security-group and tag collections
   describe the same configuration. A name used with different settings returns
   `DuplicateLoadBalancerName`.
@@ -342,7 +342,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
 - Load balancers return `active` after their required backend namespaces are ready.
   Native ALBs remain `provisioning` during preparation. Failed preparation attempts clean up
   their owned resources; a cleanup failure retains the failed balancer and ENI identities for deletion.
-- `CreateLoadBalancer` is idempotent, as AWS documents it: repeating the call with the same name, type, scheme, IP address type, subnets, security groups and tags returns the existing load balancer, and changing any of them returns `DuplicateLoadBalancerName` with the message `A load balancer with the same name '<name>' exists, but with different settings`.
+- `CreateLoadBalancer` is idempotent, as AWS documents it: repeating the call with the same name, type, scheme, IP address type, subnets, [static addresses](#static-addresses), security groups and tags returns the existing load balancer, and changing any of them returns `DuplicateLoadBalancerName` with the message `A load balancer with the same name '<name>' exists, but with different settings`.
 - `CreateLoadBalancer` takes `Subnets` or `SubnetMappings`; specifying both is rejected with `ValidationError`. Application Load Balancers use the regional zone policy described below: by default, two distinct ordinary AZs are required in every region. Empty subnet requests remain invalid. Requests below the minimum return `ValidationError`: `At least two subnets in two different Availability Zones must be specified` (or `At least one subnet must be specified` when single-zone operation is enabled). Subnet-count checks precede lookup, and rejected requests create no load balancer. CloudFormation uses the same service validation; an update that keeps the balancer and omits subnets preserves its current subnets.
 - `SetSubnets` uses the same regional policy for `Subnets` and `SubnetMappings`. Specifying both, an empty request, or a request below the effective AZ minimum is rejected before mutation. Repeated zones return `InvalidConfigurationRequest`: `A load balancer cannot be attached to multiple subnets in the same Availability Zone`. With no subnets, NLB and GWLB return `ValidationError`: `At least one subnet must be specified`. AWS does not document the one-subnet ALB update error; Floci uses the create error and order. Each selected subnet must belong to the load balancer's VPC. Network Load Balancers may use one subnet. The AWS requirement that a Gateway Load Balancer retain every existing subnet is not currently enforced.
 - `DescribeProvisionedCapacity` is a Floci Query extension, using version `2015-12-01`
@@ -587,6 +587,32 @@ No allowed/denied traffic checks are claimed for these unimplemented controls.
 Use host firewalls, Docker network isolation, and published-port restrictions to
 control access to the emulator. Test AWS security-group and PrivateLink enforcement
 against AWS when that behavior is part of the application contract.
+
+### Static addresses
+
+The `SubnetMappings` of `CreateLoadBalancer` and `SetSubnets` can
+[give a Network Load Balancer an address](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_SubnetMapping.html)
+in each subnet: an Elastic IP (`AllocationId`) for an internet-facing one, a `PrivateIPv4Address` for
+an internal one and an `IPv6Address` for a `dualstack` one. `DescribeLoadBalancers` and `SetSubnets`
+return them in the `LoadBalancerAddresses` of the Availability Zone.
+
+- An Elastic IP that does not exist is refused with `AllocationIdNotFound`, and one that something
+  else has with `ResourceInUse`. An Application or an internal load balancer takes none
+  (`InvalidConfigurationRequest`), and only an internal Network Load Balancer takes a private address.
+  A private or IPv6 address that the subnet cannot give is refused with `InvalidConfigurationRequest`,
+  and one in use with `ResourceInUse`; AWS does not document these two.
+- While the load balancer has an Elastic IP, `DescribeAddresses` shows its `AssociationId`,
+  `ReleaseAddress` fails with `InvalidIPAddress.InUse`, and no other resource can have it. It is free
+  again once `SetSubnets` gives the subnet another address or leaves the subnet, or the load balancer
+  is deleted.
+- A `SetSubnets` that names a subnet of the load balancer without an address leaves the one it has.
+- The IPv6 address of a load balancer that is set to `ipv4` is not returned until it is `dualstack`
+  again.
+- With [addresses in a VPC](#addresses-in-a-vpc), the node's interface has the private and the IPv6
+  address. The Elastic IP is only recorded: the load balancer's name does not resolve to it, as
+  [no host answers on one](ec2.md#elastic-ips).
+
+`SourceNatIpv6Prefix` is not applied.
 
 ## CloudWatch metrics
 

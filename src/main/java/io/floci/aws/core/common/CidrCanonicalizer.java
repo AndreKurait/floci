@@ -52,6 +52,14 @@ public final class CidrCanonicalizer {
         });
     }
 
+    /** An IPv6 literal in the RFC 5952 form AWS reports, or empty when it is not one. */
+    public static Optional<String> canonicalIpv6Address(String address) {
+        if (address == null || !address.contains(":")) {
+            return Optional.empty();
+        }
+        return canonicalize(address.trim() + "/128").map(cidr -> cidr.substring(0, cidr.indexOf('/')));
+    }
+
     /** The canonical form of {@code cidr}, or {@code cidr} itself when it cannot be parsed. */
     public static String canonicalOrSelf(String cidr) {
         return canonicalize(cidr).orElse(cidr);

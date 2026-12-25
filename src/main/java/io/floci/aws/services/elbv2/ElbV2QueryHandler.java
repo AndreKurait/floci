@@ -16,6 +16,7 @@ import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
+import io.floci.aws.services.elbv2.model.SubnetAddresses;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.elbv2.model.TargetHealth;
@@ -167,11 +168,8 @@ public class ElbV2QueryHandler {
         Map<String, String> tags = parseTags(p);
         String enablePrefix = p.getFirst("EnablePrefixForIpv6SourceNat");
 
-        LoadBalancer lb = enablePrefix == null
-                ? service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
-                        subnets, securityGroups, tags)
-                : service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
-                        subnets, securityGroups, tags, enablePrefix);
+        LoadBalancer lb = service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
+                subnets, securityGroups, tags, enablePrefix, subnetMappingAddresses(p));
 
         // return provisioning state in create response only
         LoadBalancer provisioning = shallowCopy(lb);
@@ -327,7 +325,7 @@ public class ElbV2QueryHandler {
     private Response handleSetSubnets(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("LoadBalancerArn");
         List<String> subnets = ElbV2Service.requestedSubnets(memberList(p, "Subnets"), subnetMappingSubnetIds(p));
-        service.setSubnetsFromRequest(region, arn, subnets,
+        service.setSubnetsFromRequest(region, arn, subnets, subnetMappingAddresses(p),
                 new ElbV2Service.IpSettings(p.getFirst("IpAddressType"), p.getFirst("EnablePrefixForIpv6SourceNat")));
         LoadBalancer lb = service.getLoadBalancer(region, arn);
         XmlBuilder xml = new XmlBuilder()
@@ -1284,10 +1282,34 @@ public class ElbV2QueryHandler {
         for (AvailabilityZone az : lb.getAvailabilityZones()) {
             xml.start("member")
                     .elem("SubnetId", safe(az.getSubnetId()))
-                    .elem("ZoneName", safe(az.getZoneName()))
-                    .end("member");
+                    .elem("ZoneName", safe(az.getZoneName()));
+            // An address of a type the load balancer no longer has is not one of its addresses.
+            String ipv6 = "dualstack".equals(lb.getIpAddressType()) ? az.getIpv6Address() : null;
+            if (az.getAllocationId() != null || az.getPrivateIpv4Address() != null || ipv6 != null) {
+                xml.start("LoadBalancerAddresses").start("member")
+                        .elem("IpAddress", az.getIpAddress())
+                        .elem("AllocationId", az.getAllocationId())
+                        .elem("PrivateIPv4Address", az.getPrivateIpv4Address())
+                        .elem("IPv6Address", ipv6)
+                        .end("member").end("LoadBalancerAddresses");
+            }
+            xml.end("member");
         }
         return xml.end("AvailabilityZones").build();
+    }
+
+    /** The addresses each mapping gives its subnet, without the mappings that name a subnet alone. */
+    private static Map<String, SubnetAddresses> subnetMappingAddresses(MultivaluedMap<String, String> p) {
+        Map<String, SubnetAddresses> result = new LinkedHashMap<>();
+        for (IndexedMember mapping : AwsQueryLists.members(p, "SubnetMappings", null)) {
+            SubnetAddresses addresses = new SubnetAddresses(p.getFirst(mapping.prefix() + ".AllocationId"),
+                    p.getFirst(mapping.prefix() + ".PrivateIPv4Address"),
+                    p.getFirst(mapping.prefix() + ".IPv6Address"));
+            if (!addresses.isEmpty()) {
+                result.put(p.getFirst(mapping.prefix() + ".SubnetId"), addresses);
+            }
+        }
+        return result;
     }
 
     private static List<String> subnetMappingSubnetIds(MultivaluedMap<String, String> p) {

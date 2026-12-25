@@ -34,6 +34,7 @@ import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
+import io.floci.aws.services.elbv2.model.SubnetAddresses;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.elbv2.model.TargetHealth;
@@ -62,6 +63,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -591,8 +593,18 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                            String type, String ipAddressType,
                                            List<String> subnets, List<String> securityGroups,
                                            Map<String, String> initialTags) {
+        return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups, initialTags,
+                Map.of());
+    }
+
+    /** With the {@code addresses} that {@code SubnetMappings} give the subnets, by subnet. */
+    public LoadBalancer createLoadBalancer(String region, String name, String scheme,
+                                           String type, String ipAddressType,
+                                           List<String> subnets, List<String> securityGroups,
+                                           Map<String, String> initialTags,
+                                           Map<String, SubnetAddresses> addresses) {
         return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups,
-                initialTags, false);
+                initialTags, false, null, addresses);
     }
 
     /**
@@ -623,23 +635,26 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                                   List<String> subnets, List<String> securityGroups,
                                                   Map<String, String> initialTags,
                                                   String enablePrefixForIpv6SourceNat) {
-        return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups,
-                initialTags, true, enablePrefixForIpv6SourceNat);
+        return createLoadBalancerRequest(region, name, scheme, type, ipAddressType, subnets, securityGroups,
+                initialTags, enablePrefixForIpv6SourceNat, Map.of());
     }
 
-    private LoadBalancer createLoadBalancer(String region, String name, String scheme,
-                                            String type, String ipAddressType,
-                                            List<String> subnets, List<String> securityGroups,
-                                            Map<String, String> initialTags, boolean returnMatching) {
+    /** As above, with the {@code addresses} its {@code SubnetMappings} give the subnets, which must match too. */
+    LoadBalancer createLoadBalancerRequest(String region, String name, String scheme,
+                                           String type, String ipAddressType,
+                                           List<String> subnets, List<String> securityGroups,
+                                           Map<String, String> initialTags, String enablePrefixForIpv6SourceNat,
+                                           Map<String, SubnetAddresses> addresses) {
         return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups,
-                initialTags, returnMatching, null);
+                initialTags, true, enablePrefixForIpv6SourceNat, addresses);
     }
 
     private LoadBalancer createLoadBalancer(String region, String name, String scheme,
                                             String type, String ipAddressType,
                                             List<String> subnets, List<String> securityGroups,
                                             Map<String, String> initialTags, boolean returnMatching,
-                                            String enablePrefixForIpv6SourceNat) {
+                                            String enablePrefixForIpv6SourceNat,
+                                            Map<String, SubnetAddresses> addresses) {
         if (type != null && !LOAD_BALANCER_TYPES.contains(type)) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(type, "type", LOAD_BALANCER_TYPES));
         }
@@ -647,7 +662,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         AtomicBoolean existed = new AtomicBoolean();
         LoadBalancer balancer = ec2Service.supplyWithSubnetReferencesHeld(region, () -> createLoadBalancerWithSubnetsHeld(
                 region, name, scheme, type, ipAddressType, subnets, securityGroups, initialTags,
-                returnMatching, existed, enablePrefixForIpv6SourceNat));
+                returnMatching, existed, enablePrefixForIpv6SourceNat, addresses));
         if (vpcNetworks != null) {
             synchronized (balancer) {
                 if (!isStored(region, balancer)) {
@@ -738,7 +753,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                                            List<String> subnets, List<String> securityGroups,
                                                            Map<String, String> initialTags,
                                                            boolean returnMatching, AtomicBoolean existed,
-                                                           String enablePrefixForIpv6SourceNat) {
+                                                           String enablePrefixForIpv6SourceNat,
+                                                           Map<String, SubnetAddresses> addresses) {
         validateName(name, "load balancer");
         String lbType = type != null ? type : "application";
         String lbScheme = scheme != null ? scheme : "internet-facing";
@@ -751,6 +767,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (existing != null) {
             if (returnMatching) {
                 if (sameCreateSettings(existing, lbType, lbScheme, ipType, subnets, securityGroups, initialTags)
+                        && ElbV2MappedAddresses.of(existing.getAvailabilityZones()).equals(addresses)
                         && Objects.equals(prefixForIpv6SourceNat(existing), enablePrefixForIpv6SourceNat == null
                                 ? "off" : enablePrefixForIpv6SourceNat)) {
                     existed.set(true);
@@ -786,11 +803,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         lb.setIpAddressType(ipType);
         lb.setEnablePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat);
         lb.setRegion(region);
-        lb.setAvailabilityZones(resolveAvailabilityZones(region, subnets));
         if (securityGroups != null) lb.setSecurityGroups(new ArrayList<>(securityGroups));
 
-        regionLbs.put(arn, lb);
-        loadBalancers.put(region, regionLbs);
+        ElbV2MappedAddresses.requireSupported(lb, ipType, addresses.values());
+        giveAddresses(region, lb, resolveAvailabilityZones(region, subnets), addresses, () -> {
+            regionLbs.put(arn, lb);
+            loadBalancers.put(region, regionLbs);
+        });
         lbToListeners.put(arn, new ArrayList<>());
         if (!initialTags.isEmpty()) {
             tags.put(arn, new LinkedHashMap<>(initialTags));
@@ -854,6 +873,36 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public void validateAlbSubnets(String region, List<String> subnetIds) {
         requireSubnets(region, "application", subnetIds);
         resolveSubnetVpcId(region, "application", subnetIds);
+    }
+
+    /**
+     * Puts the load balancer on the zones with their addresses, or refuses and leaves it as it is. EC2's addresses are
+     * held until {@code publish} has made it visible, so none is released or given to another resource in between.
+     */
+    private void giveAddresses(String region, LoadBalancer lb, List<AvailabilityZone> zones,
+                               Map<String, SubnetAddresses> addresses, Runnable publish) {
+        Runnable change = () -> {
+            if (!addresses.isEmpty()) {
+                ElbV2MappedAddresses.give(ec2Service, lb, zones, addresses,
+                        loadBalancers.getOrDefault(region, Map.of()).values());
+            }
+            lb.setAvailabilityZones(zones);
+            publish.run();
+        };
+        if (addresses.isEmpty()) {
+            change.run();
+        } else {
+            ec2Service.runWithAddressesHeld(change);
+        }
+    }
+
+    /** The association of an Elastic IP that a load balancer has in one of its subnets. */
+    @Override
+    public Optional<String> elasticIpAssociation(String region, String allocationId) {
+        return loadBalancers.getOrDefault(region, Map.of()).values().stream()
+                .flatMap(lb -> lb.getAvailabilityZones().stream())
+                .filter(zone -> allocationId.equals(zone.getAllocationId()))
+                .map(AvailabilityZone::getAssociationId).findFirst();
     }
 
     /**
@@ -1360,16 +1409,20 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      * {@link #setSubnets}.
      */
     void setSubnetsFromRequest(String region, String arn, List<String> subnets) {
-        setSubnetsFromRequest(region, arn, subnets, IpSettings.UNCHANGED);
+        setSubnetsFromRequest(region, arn, subnets, Map.of(), IpSettings.UNCHANGED);
     }
 
-    /** With the IP settings the request can carry, which change together with the subnets or not at all. */
-    void setSubnetsFromRequest(String region, String arn, List<String> subnets, IpSettings settings) {
+    /**
+     * With the addresses its {@code SubnetMappings} give the subnets and the IP settings the request can carry, which
+     * change together with the subnets or not at all.
+     */
+    void setSubnetsFromRequest(String region, String arn, List<String> subnets,
+                               Map<String, SubnetAddresses> addresses, IpSettings settings) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         if (subnets.isEmpty()) {
             requireSubnets(region, lb.getType(), subnets);
         }
-        setSubnets(region, arn, subnets, settings, false);
+        setSubnets(region, arn, subnets, addresses, settings, false);
     }
 
     /** What a request says of a load balancer's IP addresses, null for each setting it leaves as it is. */
@@ -1381,11 +1434,15 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             return new IpSettings(lb.getIpAddressType(), lb.getEnablePrefixForIpv6SourceNat());
         }
 
+        /** The type the load balancer has with these settings. */
+        private String ipAddressTypeOf(LoadBalancer lb) {
+            return ipAddressType != null ? ipAddressType : lb.getIpAddressType();
+        }
+
         /** Refuses what the load balancer cannot have, before any of it changes. */
         private void requireSupported(LoadBalancer lb) {
             requireIpAddressType(lb, ipAddressType);
-            requirePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat,
-                    ipAddressType != null ? ipAddressType : lb.getIpAddressType());
+            requirePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat, ipAddressTypeOf(lb));
         }
 
         private void applyTo(LoadBalancer lb) {
@@ -1409,16 +1466,20 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      * moves a balancer an earlier Floci version saved without subnets back onto none.
      */
     public void setSubnets(String region, String arn, List<String> subnets) {
-        setSubnets(region, arn, subnets, IpSettings.UNCHANGED, false);
+        setSubnets(region, arn, subnets, Map.of(), IpSettings.UNCHANGED, false);
     }
 
     /** Restores CloudFormation's saved subnet snapshot, including legacy duplicate-zone assignments. */
     public void restoreSubnetSnapshot(String region, String arn, List<String> subnets) {
-        setSubnets(region, arn, subnets, IpSettings.UNCHANGED, true);
+        setSubnets(region, arn, subnets, Map.of(), IpSettings.UNCHANGED, true);
     }
 
-    private void setSubnets(String region, String arn, List<String> subnets, IpSettings settings,
-                            boolean restoreSnapshot) {
+    /**
+     * A subnet that the load balancer keeps and that is named without addresses keeps those it has. AWS documents no
+     * way to take them, and a static address is not given up unasked.
+     */
+    private void setSubnets(String region, String arn, List<String> subnets, Map<String, SubnetAddresses> addresses,
+                            IpSettings settings, boolean restoreSnapshot) {
         LoadBalancer balancer = requireLoadBalancer(region, arn);
         Set<String> subnetsLeft;
         synchronized (balancer) {
@@ -1426,7 +1487,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             String previousVpc = balancer.getVpcId();
             IpSettings previousSettings = IpSettings.of(balancer);
             settings.requireSupported(balancer);
-            subnetsLeft = setSubnetsWithBalancerHeld(region, arn, subnets, settings, restoreSnapshot);
+            subnetsLeft = setSubnetsWithBalancerHeld(region, arn, subnets, addresses, settings,
+                    restoreSnapshot);
             try {
                 if (vpcNetworks != null) {
                     vpcNetworks.reconcile(balancer, () -> persistRegion(loadBalancers, region));
@@ -1458,7 +1520,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     private Set<String> setSubnetsWithBalancerHeld(String region, String arn, List<String> subnets,
-                                                  IpSettings settings, boolean restoreSnapshot) {
+                                                  Map<String, SubnetAddresses> addresses, IpSettings settings,
+                                                  boolean restoreSnapshot) {
         Set<String> subnetsLeft = new HashSet<>();
         ec2Service.runWithSubnetReferencesHeld(region, () -> {
             LoadBalancer lb = requireLoadBalancer(region, arn);
@@ -1478,13 +1541,18 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 before.stream().filter(kept -> Objects.equals(kept.getSubnetId(), zone.getSubnetId())).findFirst()
                         .ifPresent(kept -> zone.setNodeAddress(kept.getNodeAddress()));
             }
+            ElbV2MappedAddresses.requireSupported(lb, settings.ipAddressTypeOf(lb), addresses.values());
+            Map<String, SubnetAddresses> wanted = new HashMap<>(addresses);
+            ElbV2MappedAddresses.of(before).forEach(wanted::putIfAbsent);
+            wanted.keySet().retainAll(after.stream().map(AvailabilityZone::getSubnetId).toList());
+            giveAddresses(region, lb, after, wanted, () -> {
+                if (vpcId != null) {
+                    lb.setVpcId(vpcId);
+                }
+                settings.applyTo(lb);
+                persistRegion(loadBalancers, region);
+            });
             subnetsLeft.addAll(ElbV2LoadBalancerAddresses.subnetsLeft(before, after));
-            lb.setAvailabilityZones(after);
-            if (vpcId != null) {
-                lb.setVpcId(vpcId);
-            }
-            settings.applyTo(lb);
-            persistRegion(loadBalancers, region);
             emulatorOriginsChanged(lb);
         });
         return subnetsLeft;

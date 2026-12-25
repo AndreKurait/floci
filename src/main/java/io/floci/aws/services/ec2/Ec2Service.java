@@ -5299,6 +5299,39 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /**
+     * Runs an action that checks Elastic IPs and private addresses and then records that a resource of another service
+     * has them, holding the lock under which EC2 releases them and gives them to its own resources. An action that
+     * also needs {@link #runWithSubnetReferencesHeld} takes that first.
+     */
+    public void runWithAddressesHeld(Runnable action) {
+        synchronized (privateIpAllocationLock) {
+            action.run();
+        }
+    }
+
+    /**
+     * The private address in canonical form, if the subnet can give it and no EC2 resource has it. {@code own} is the
+     * one that the asking resource has already, or null.
+     */
+    public String requireFreePrivateIp(String region, String subnetId, String address, String own) {
+        String canonical = validateRequestedPrivateIp(address, requireSubnet(region, subnetId), null, 1);
+        if (!canonical.equals(own)) {
+            synchronized (privateIpAllocationLock) {
+                requireRequestedPrivateIpFree(region, subnetId, canonical);
+            }
+        }
+        return canonical;
+    }
+
+    /** As {@link #requireFreePrivateIp}, for an address of the subnet's IPv6 blocks. */
+    public String requireFreeIpv6Address(String region, String subnetId, String address, String own) {
+        synchronized (privateIpAllocationLock) {
+            return claimRequestedIpv6(region, requireSubnet(region, subnetId), List.of(address),
+                    own == null ? List.of() : List.of(own)).getFirst();
+        }
+    }
+
     private TransitGatewayVpcAttachmentOptions resolveAttachmentOptions(
             TransitGatewayVpcAttachmentOptions requested) {
         TransitGatewayVpcAttachmentOptions options = new TransitGatewayVpcAttachmentOptions();
@@ -25778,12 +25811,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Whether an instance or a NAT gateway already holds the Elastic IP. The gateway scan covers
-     * gateways persisted before the Address record was marked.
+     * Whether an instance, a NAT gateway or a resource of another service already holds the Elastic IP. The gateway
+     * scan covers gateways persisted before the Address record was marked.
      */
-    private boolean isElasticIpTaken(String region, String allocationId) {
+    public boolean isElasticIpTaken(String region, String allocationId) {
         Address held = getRequiredAddress(region, allocationId);
-        return isSet(held.getAssociationId()) || isSet(held.getInstanceId()) || isHeldByNatGateway(region, allocationId);
+        return isSet(held.getAssociationId()) || isSet(held.getInstanceId()) || isHeldByNatGateway(region, allocationId)
+                || serviceAssociation(region, allocationId).isPresent();
+    }
+
+    /** The association another service's resource, such as a load balancer, has with the Elastic IP. */
+    private Optional<String> serviceAssociation(String region, String allocationId) {
+        return vpcDependencyProviders == null ? Optional.empty() : vpcDependencyProviders.stream()
+                .flatMap(provider -> provider.elasticIpAssociation(region, allocationId).stream()).findFirst();
+    }
+
+    private void requireNotHeldByService(String region, String allocationId) {
+        if (serviceAssociation(region, allocationId).isPresent()) {
+            throw new AwsException("Resource.AlreadyAssociated", "Elastic IP address " + allocationId
+                    + " is already associated with a load balancer.", 400);
+        }
     }
 
     /**
@@ -25921,6 +25968,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     throw new AwsException("Resource.AlreadyAssociated",
                             "The Elastic IP address is already associated with a NAT gateway.", 400);
                 }
+                requireNotHeldByService(region, allocationId);
                 if (address.getAssociationId() != null) {
                     disassociateAddress(region, address.getAssociationId());
                 }
@@ -25961,6 +26009,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw new AwsException("Resource.AlreadyAssociated",
                         "Elastic IP address " + allocationId + " is already associated with a NAT gateway.", 400);
             }
+            requireNotHeldByService(region, allocationId);
             Instance target = instanceId == null ? null : instances.get(key(region, instanceId)).orElse(null);
             String secondary = target == null ? null : secondaryPrivateIpOf(region, target, privateIpAddress);
             // A container instance reporting its Docker bridge address no longer records the subnet
@@ -26154,6 +26203,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // same association.
         synchronized (privateIpAllocationLock) {
             for (Address addr : addresses.scan(k -> true)) {
+                if (addr.getRegion().equals(region) && addr.getAssociationId() == null
+                        && serviceAssociation(region, addr.getAllocationId())
+                                .filter(associationId::equals).isPresent()) {
+                    throw new AwsException("InvalidParameterValue", "The association " + associationId
+                            + " belongs to a load balancer and cannot be disassociated; change its subnets or"
+                            + " delete it.", 400);
+                }
                 if (addr.getRegion().equals(region) && associationId.equals(addr.getAssociationId())) {
                     // A NAT gateway holds its Elastic IP for its whole life and is released by
                     // DeleteNatGateway; clearing only the allocation would leave the gateway and its
@@ -26306,8 +26362,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureDefaultResources(region);
         synchronized (privateIpAllocationLock) {
             Address address = getRequiredAddress(region, allocationId);
-            // A NAT gateway's Elastic IP is released by DeleteNatGateway, never out from under it.
-            if (isHeldByNatGateway(region, allocationId)) {
+            // A NAT gateway's Elastic IP is released by DeleteNatGateway, never out from under it, and a load balancer
+            // gives one back when it leaves the subnet.
+            if (isHeldByNatGateway(region, allocationId) || serviceAssociation(region, allocationId).isPresent()) {
                 throw new AwsException("InvalidIPAddress.InUse",
                         "Address " + address.getPublicIp() + " is in use.", 400);
             }
@@ -26414,6 +26471,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // DescribeAddresses filter, including the generic tag: family that works
         // against every other resource here, was a silent no-op.
         return candidates.stream()
+                .map(a -> a.getAssociationId() != null ? a
+                        : serviceAssociation(region, a.getAllocationId()).map(a::associatedAs).orElse(a))
                 .filter(a -> matchesFilters(a, filters, region))
                 .collect(Collectors.toList());
     }
@@ -30120,12 +30179,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return used;
     }
 
-    /** An IPv6 literal in the RFC 5952 form AWS reports, or empty when it is not one. */
     private static Optional<String> canonicalIpv6Literal(String address) {
-        if (address == null || !address.contains(":")) {
-            return Optional.empty();
-        }
-        return CidrCanonicalizer.canonicalize(address.trim() + "/128").map(cidr -> cidr.substring(0, cidr.indexOf('/')));
+        return CidrCanonicalizer.canonicalIpv6Address(address);
     }
 
     static byte[] ipv6Bytes(String literal) {

@@ -54,6 +54,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -362,12 +363,12 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         List<String> recovered = new ArrayList<>();
         List<String> zones = new ArrayList<>();
         Map<String, Attachment> ready = new LinkedHashMap<>();
-        Map<String, NetworkInterface> interfaces = new LinkedHashMap<>();
+        List<NetworkInterface> interfaces = new ArrayList<>();
         for (String eniId : List.copyOf(balancer.getBackendNetworkInterfaceIds())) {
             try {
                 NetworkInterface eni = ec2.describeNetworkInterfaces(region, List.of(eniId), Map.of())
                         .networkInterfaces().getFirst();
-                interfaces.put(eni.getSubnetId(), eni);
+                interfaces.add(eni);
             } catch (AwsException failure) {
                 if (!"InvalidNetworkInterfaceID.NotFound".equals(failure.getErrorCode())) {
                     throw failure;
@@ -379,14 +380,15 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
             }
         }
         for (AvailabilityZone zone : balancer.getAvailabilityZones()) {
-            NetworkInterface eni = interfaces.remove(zone.getSubnetId());
+            NetworkInterface eni = interfaces.stream().filter(candidate -> serves(candidate, zone)).findFirst()
+                    .orElse(null);
             boolean created = eni == null;
             if (created) {
-                eni = ec2.createNetworkInterface(region, zone.getSubnetId(),
-                        "ELB " + AwsArnUtils.parse(arn).resource().substring(ElbResourceType.LOAD_BALANCER.prefix().length()),
-                        null, List.of(), balancer.getSecurityGroups(), List.of());
+                eni = createInterface(balancer, zone);
                 balancer.getBackendNetworkInterfaceIds().add(eni.getNetworkInterfaceId());
                 persist.run();
+            } else {
+                interfaces.remove(eni);
             }
             ec2.holdNetworkInterfaceForService(region, eni.getNetworkInterfaceId());
             List<String> groups = nodeGroups(balancer, region, eni, persist);
@@ -409,7 +411,27 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
             }
         }
         return new Plan(launches, recovered, zones, ready,
-                interfaces.values().stream().map(NetworkInterface::getNetworkInterfaceId).toList());
+                interfaces.stream().map(NetworkInterface::getNetworkInterfaceId).toList());
+    }
+
+    /** An interface cannot change its private address, so a zone that is given another one leaves its interface. */
+    private static boolean serves(NetworkInterface eni, AvailabilityZone zone) {
+        return Objects.equals(zone.getSubnetId(), eni.getSubnetId())
+                && (zone.getPrivateIpv4Address() == null
+                        || zone.getPrivateIpv4Address().equals(eni.getPrivateIpAddress()))
+                && (zone.getIpv6Address() == null || eni.getIpv6Addresses().contains(zone.getIpv6Address()));
+    }
+
+    private NetworkInterface createInterface(LoadBalancer balancer, AvailabilityZone zone) {
+        String description = "ELB " + AwsArnUtils.parse(balancer.getLoadBalancerArn()).resource()
+                .substring(ElbResourceType.LOAD_BALANCER.prefix().length());
+        if (zone.getIpv6Address() == null) {
+            return ec2.createNetworkInterface(balancer.getRegion(), zone.getSubnetId(), description,
+                    zone.getPrivateIpv4Address(), List.of(), balancer.getSecurityGroups(), List.of());
+        }
+        return ec2.createNetworkInterface(balancer.getRegion(), zone.getSubnetId(), description,
+                zone.getPrivateIpv4Address(), List.of(), List.of(zone.getIpv6Address()), null,
+                balancer.getSecurityGroups(), List.of());
     }
 
     private void connect(LoadBalancer balancer, Plan plan, Runnable persist, long waited) {

@@ -29,6 +29,24 @@ public class Address {
 
     public Address() {}
 
+    /** A copy of the address for an answer, with the association that another service's resource has with it. */
+    public Address associatedAs(String association) {
+        Address copy = new Address();
+        copy.allocationId = allocationId;
+        copy.publicIp = publicIp;
+        copy.domain = domain;
+        copy.publicIpv4Pool = publicIpv4Pool;
+        copy.networkBorderGroup = networkBorderGroup;
+        copy.instanceId = instanceId;
+        copy.associationId = association;
+        copy.networkInterfaceId = networkInterfaceId;
+        copy.privateIpAddress = privateIpAddress;
+        copy.region = region;
+        copy.allocatedPublicIp = allocatedPublicIp;
+        copy.tags = new ArrayList<>(tags);
+        return copy;
+    }
+
     public String getAllocationId() { return allocationId; }
     public void setAllocationId(String allocationId) { this.allocationId = allocationId; }
 

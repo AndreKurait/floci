@@ -47,6 +47,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -476,6 +477,45 @@ class ElbV2VpcNetworkManagerTest {
         for (boolean egress : new boolean[]{false, true}) {
             assertTrue(SecurityGroupPolicy.allows(node.groups(), egress, "tcp", 443, -1, anyone, Map.of()));
         }
+    }
+
+    /** A static address is that of the node's interface, and an interface cannot take another one. */
+    @Test
+    void aZoneGivenAnotherPrivateAddressGetsAnotherInterfaceAndKeepsTheOneThatHasIt() {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(ec2.describeNetworkInterfaces("us-east-1", List.of("eni-old"), Map.of()))
+                .thenReturn(new NetworkInterfaceListResult(List.of(nodeInterface("eni-old", "10.0.1.10")), null));
+        when(ec2.createNetworkInterface(eq("us-east-1"), eq("subnet-a"), anyString(), eq("10.0.1.11"), anyList(),
+                anyList(), anyList())).thenReturn(nodeInterface("eni-new", "10.0.1.11"));
+        doThrow(new IllegalStateException("the test ends here")).when(firewall)
+                .createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap());
+        LoadBalancer balancer = networkLoadBalancer("static");
+        balancer.setBackendNetworkInterfaceIds(new ArrayList<>(List.of("eni-old")));
+
+        balancer.setAvailabilityZones(List.of(zone("subnet-a", "10.0.1.10")));
+        assertThrows(IllegalStateException.class, () -> manager.reconcile(balancer, () -> {}));
+        assertEquals(List.of("eni-old"), balancer.getBackendNetworkInterfaceIds());
+
+        balancer.setAvailabilityZones(List.of(zone("subnet-a", "10.0.1.11")));
+        assertThrows(IllegalStateException.class, () -> manager.reconcile(balancer, () -> {}));
+        assertEquals(List.of("eni-old", "eni-new"), balancer.getBackendNetworkInterfaceIds(),
+                "the earlier interface stays until the new one runs, so a failure can go back to it");
+        verify(ec2, never()).deleteNetworkInterface("us-east-1", "eni-old");
+    }
+
+    private static NetworkInterface nodeInterface(String id, String address) {
+        NetworkInterface eni = networkInterface(address);
+        eni.setNetworkInterfaceId(id);
+        eni.setSubnetId("subnet-a");
+        eni.setVpcId("vpc-a");
+        return eni;
+    }
+
+    private static AvailabilityZone zone(String subnet, String privateAddress) {
+        AvailabilityZone zone = zone(subnet);
+        zone.setPrivateIpv4Address(privateAddress);
+        return zone;
     }
 
     /** Interfaces that register together share one refresh of every protected namespace's policy. */

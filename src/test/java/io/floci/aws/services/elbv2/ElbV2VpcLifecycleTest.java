@@ -303,7 +303,7 @@ class ElbV2VpcLifecycleTest {
             return null;
         }).when(networks).reconcile(eq(balancer), any());
         assertThrows(IllegalStateException.class, () -> service.setSubnetsFromRequest(REGION,
-                balancer.getLoadBalancerArn(), List.of("subnet-a", "subnet-c"),
+                balancer.getLoadBalancerArn(), List.of("subnet-a", "subnet-c"), Map.of(),
                 new ElbV2Service.IpSettings("dualstack", "on")));
         assertEquals(List.of("subnet-a", "subnet-b"), balancer.getAvailabilityZones().stream()
                 .map(AvailabilityZone::getSubnetId).toList());

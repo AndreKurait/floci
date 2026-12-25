@@ -2468,7 +2468,9 @@ Deleting an interface, including deletion on instance termination, disassociates
 Elastic IP without releasing the allocation. Concurrent `AssociateAddress` and
 `DeleteNetworkInterface` requests cannot leave an association pointing to a deleted
 interface. A retained interface keeps its association after termination; release still
-follows that interface's VPC rules.
+follows that interface's VPC rules. An Elastic IP that a Network Load Balancer has
+([static addresses](elb.md#static-addresses)) can be neither released, disassociated nor
+associated with another resource.
 
 AllocateAddress draws Elastic IPs from `203.0.113.0/24`, a range reserved for documentation that
 no host answers on, in every mode, so a client never reaches someone else's host through one. An
