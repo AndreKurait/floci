@@ -1888,6 +1888,27 @@ class ElbV2CfnProvisionerTest {
         assertFalse(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
     }
 
+    // Catches: a stack an earlier version left in the middle of an update, whose former attribute is refused by now.
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS::ElasticLoadBalancingV2::LoadBalancer", "AWS::ElasticLoadBalancingV2::TargetGroup"})
+    void theAttributesOfAnEarlierVersionsUpdateArePutBackUnchecked(String type) {
+        StackResource r = resource(type, "Res");
+        boolean loadBalancer = type.endsWith("LoadBalancer");
+        r.setPhysicalId(loadBalancer ? LB_ARN : TG_ARN);
+        r.getAttributes().put(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                "{\"slow_start.duration_seconds\":\"30\"}");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        Map<String, String> prior = Map.of("slow_start.duration_seconds", "30");
+        if (loadBalancer) {
+            verify(elb).restoreLoadBalancerAttributes(REGION, LB_ARN, prior);
+        } else {
+            verify(elb).restoreTargetGroupAttributes(REGION, TG_ARN, prior);
+        }
+        assertFalse(r.getAttributes().containsKey(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+    }
+
     @Test
     void failedAttributeUndoStillRestoresHealthAndCarriesItsSnapshotForRetry() {
         priorHealth();

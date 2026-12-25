@@ -1203,9 +1203,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public void modifyLoadBalancerAttributes(String region, String arn, Map<String, String> newAttrs) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         requireValidAttributeValue(newAttrs, ElbV2ForwardedHeaders.XFF_MODE_ATTRIBUTE, ElbV2ForwardedHeaders.XFF_MODES);
-        requireBooleanAttribute(newAttrs, ElbV2ForwardedHeaders.XFF_CLIENT_PORT_ATTRIBUTE);
-        requireBooleanAttribute(newAttrs, ElbV2AccessLogs.ENABLED_ATTRIBUTE);
-        requireBooleanAttribute(newAttrs, ElbV2DefaultAttributes.DELETION_PROTECTION);
+        ElbV2AttributeRules.requireForLoadBalancer(lb, newAttrs);
         requireDeliverableAccessLogs(region, lb, newAttrs);
         lb.getAttributes().putAll(newAttrs);
         persistRegion(loadBalancers, region);
@@ -1244,15 +1242,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String arn = lb.getLoadBalancerArn();
         ElbV2AccessLogs.logOf(AwsArnUtils.parse(arn).accountId(), region, arn, after)
                 .ifPresent(accessLogs::requireDeliverable);
-    }
-
-    // As Elastic Load Balancing words its refusal of a value other than true or false for a switch attribute.
-    private static void requireBooleanAttribute(Map<String, String> attributes, String key) {
-        String value = attributes.get(key);
-        if (value != null && !"true".equals(value) && !"false".equals(value)) {
-            throw new AwsException("ValidationError",
-                    "The value of '" + key + "' must be 'true' or 'false', but was '" + value + "'", 400);
-        }
     }
 
     private static void requireValidAttributeValue(Map<String, String> attributes, String key, Set<String> allowed) {
@@ -2113,6 +2102,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public void modifyTargetGroupAttributes(String region, String arn, Map<String, String> newAttrs) {
         TargetGroup tg = requireTargetGroup(region, arn);
+        ElbV2AttributeRules.requireForTargetGroup(tg, newAttrs);
         if ("false".equalsIgnoreCase(newAttrs.get(ElbV2DefaultAttributes.PRESERVE_CLIENT_IP))
                 && Set.of("UDP", "TCP_UDP").contains(String.valueOf(tg.getProtocol()).toUpperCase(Locale.ROOT))) {
             // AWS documents that it can't, but not its words.
@@ -2277,6 +2267,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public void modifyListenerAttributes(String region, String arn, Map<String, String> newAttrs) {
         Listener listener = requireListener(region, arn);
+        ElbV2AttributeRules.requireForListenerOf(requireLoadBalancer(region, listener.getLoadBalancerArn()), newAttrs);
         validateListenerAttributes(newAttrs);
         listener.getAttributes().putAll(newAttrs);
         persistRegion(listeners, region);

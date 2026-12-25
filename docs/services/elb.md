@@ -84,7 +84,7 @@ the resolver does not synthesize an IPv6 address.
 | CreateLoadBalancer | Creates an ALB or NLB with persisted attributes and tags. It answers `provisioning`, as AWS does. The load balancer is `active` right after, or once its nodes run in its VPC. |
 | DescribeLoadBalancers | Lists or returns stored load balancers. |
 | DeleteLoadBalancer | Deletes a load balancer and stops its listener sockets. It does not wait until the load balancer's network interfaces are gone. Refused while [deletion protection](#deletion-protection) is on. |
-| ModifyLoadBalancerAttributes | Updates persisted load balancer attributes. |
+| ModifyLoadBalancerAttributes | Updates persisted load balancer attributes, those [its type can have](#attributes-by-type). |
 | DescribeLoadBalancerAttributes | Returns attributes stored for a load balancer. |
 | DescribeCapacityReservation | Returns the stored capacity reservation fields for a load balancer. |
 | DescribeProvisionedCapacity | Legacy capacity view for an application load balancer without a reservation. |
@@ -100,7 +100,7 @@ the resolver does not synthesize an IPv6 address.
 | DescribeTargetGroups | Lists or returns stored target groups. |
 | ModifyTargetGroup | Updates mutable target group settings. |
 | DeleteTargetGroup | Deletes an unused target group. |
-| ModifyTargetGroupAttributes | Updates persisted target group attributes. |
+| ModifyTargetGroupAttributes | Updates persisted target group attributes, those [its protocol can have](#attributes-by-type). |
 | DescribeTargetGroupAttributes | Returns attributes stored for a target group. |
 
 ### Targets
@@ -185,7 +185,7 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 | CreateListener | Creates a listener and its non-deletable default rule. |
 | DescribeListeners | Lists or returns stored listeners. |
 | ModifyListener | Updates a listener's configuration and default actions. |
-| ModifyListenerAttributes | Updates persisted listener attributes. |
+| ModifyListenerAttributes | Updates persisted listener attributes, those [its load balancer's type can have](#attributes-by-type). |
 | DescribeListenerAttributes | Returns attributes stored for a listener. |
 | DeleteListener | Deletes a listener and stops its socket. |
 | AddListenerCertificates | Adds certificates to a listener. |
@@ -597,6 +597,27 @@ While the attribute `deletion_protection.enabled` of a load balancer is `true`,
 of a stack that has it ends in `DELETE_FAILED`, as on AWS. Turn the attribute off with
 `ModifyLoadBalancerAttributes` first; `false` is its default. EKS Auto Mode deletes a load balancer it
 made for a Service or an Ingress all the same.
+
+### Attributes by type
+
+The API reference lists which attributes a
+[load balancer](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_LoadBalancerAttribute.html),
+a [target group](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_TargetGroupAttribute.html) and a
+[listener](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_ListenerAttribute.html)
+can have. Floci refuses these, with AWS's codes and messages, and a refused request changes nothing:
+
+- an attribute of a Network Load Balancer on an Application Load Balancer and the other way round, also on
+  their target groups, and a TCP attribute on an Application Load Balancer's listener;
+- a value other than `true` or `false` for an attribute of a load balancer that is a switch, an
+  `idle_timeout.timeout_seconds` of `0`, and `load_balancing.cross_zone.enabled` = `false` on an Application
+  Load Balancer;
+- on a target group, an unknown attribute, an unknown `stickiness.type` or
+  `load_balancing.algorithm.type`, a `stickiness.type` of another protocol, and a
+  `deregistration_delay.timeout_seconds` outside 0 to 3600;
+- slow start together with `least_outstanding_requests`, and stickiness together with `weighted_random`.
+
+Other values are stored as they are, and so is an attribute of another kind on a Gateway Load Balancer, its
+target groups and the target group of a Lambda function.
 
 ### Dualstack load balancers
 

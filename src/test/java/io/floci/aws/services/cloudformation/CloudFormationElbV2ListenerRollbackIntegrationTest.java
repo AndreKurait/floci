@@ -158,10 +158,11 @@ class CloudFormationElbV2ListenerRollbackIntegrationTest {
                 "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "404"}}]""";
     }
 
-    private String template(String settings, String team, String idleSeconds, boolean laterFails) {
-        String attributes = idleSeconds == null ? "" : """
-                "ListenerAttributes": [{"Key": "tcp.idle_timeout.seconds", "Value": "%s"}],"""
-                .formatted(idleSeconds);
+    private String template(String settings, String team, String maxAge, boolean laterFails) {
+        String attributes = maxAge == null ? "" : """
+                "ListenerAttributes": [{
+                    "Key": "routing.http.response.access_control_max_age.header_value", "Value": "%s"}],"""
+                .formatted(maxAge);
         return """
                 {"Resources": {
                   "Alb": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {
