@@ -1229,6 +1229,25 @@ class RequestResourcesTest {
                 "aws", "us-east-1", "000000000000"));
     }
 
+    /** The tagging action of a create is checked on what it makes alone, not on what it is made from or in. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            lightsail:CreateDiskSnapshot | TagResource | {'diskSnapshotName':'s','diskName':'d'} | DiskSnapshot/*
+            lightsail:CreateInstanceSnapshot | TagResource | {'instanceSnapshotName':'s','instanceName':'i'} |\
+            InstanceSnapshot/*
+            lightsail:CreateDiskFromSnapshot | TagResource | {'diskName':'d','diskSnapshotName':'s'} | Disk/*
+            lightsail:CreateInstancesFromSnapshot | TagResource | {'instanceNames':['i'],\
+            'instanceSnapshotName':'s'} | Instance/*
+            lightsail:CreateRelationalDatabaseFromSnapshot | TagResource | {'relationalDatabaseName':'d'} |\
+            RelationalDatabase/*
+            """)
+    void aCreateIsTaggedOnWhatItMakes(String operation, String tagging, String body, String made) throws Exception {
+        String namespace = operation.substring(0, operation.indexOf(':') + 1);
+        assertEquals(List.of("arn:aws:" + namespace + "us-east-1:000000000000:" + made),
+                RequestResources.created(operation, namespace + tagging, tree(body.replace('\'', '"')), "aws",
+                        "us-east-1", "000000000000"));
+    }
+
     @Test
     void anExtensionArnDoesNotAlsoNameEveryVersionOfTheExtension() {
         String arn = "arn:aws:appconfig:us-east-1:000000000000:extension/ext1234/7";

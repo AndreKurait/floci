@@ -6132,6 +6132,28 @@ def made_and_answered_alone(operation: str, types: list[str], formats: dict[str,
     return [{"type": kinds[0], "fill": {}}]
 
 
+def made_and_named(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
+    """The resource a create whose request carries tags makes where its request names it by a name its ARN doesn't
+    hold: the create's name past its verb, or before the `From` of what it is made from, is the name of a type its
+    action doesn't act on, the type's ARN ends in an id, and a member named after the type gives a name (`diskName`,
+    `instanceNames`). Its service mints the id, which stays open: Lightsail's `CreateDiskSnapshot`, whose action acts
+    on a `Disk`, makes the `DiskSnapshot` of its `diskSnapshotName`, and `CreateDiskFromSnapshot`, whose action acts on
+    a `DiskSnapshot`, a `Disk`."""
+    name = operation.split(":", 1)[1]
+    shapes = member_shapes(models, name)
+    if not CREATING_RE.match(name) or not any(stem(member) == "tag" for member in shapes):
+        return []
+    made = stem(re.sub(r"(?<=[a-z])From[A-Z]\w*$", "", CREATING_RE.sub("", name)))
+    kinds = [kind for kind in formats if stem(kind) == made]
+    if len(kinds) != 1 or kinds[0] in types:
+        return []
+    variables = set(VARIABLE_RE.findall(formats[kinds[0]])) - KNOWN_VARIABLES
+    if len(variables) != 1 or kind_of(next(iter(variables))) != "id" \
+            or not any(stem(member) == made and kind_of(member) == "name" for member in shapes):
+        return []
+    return [{"type": kinds[0], "fill": {}}]
+
+
 def minted_by_the_create(models: dict[str, dict] | None, operation: str) -> set[str]:
     """The top-level members a create's response answers that its request carries none of, across its clients: the
     ids its service mints (`ImportHostKey` answers a `HostKeyId`, its request carrying the key's `HostKeyBody`)."""
@@ -6954,6 +6976,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         alias_members(models, operation.split(":", 1)[1]), models, upstream["action"]), operation), operation)
     makes = makes or made_for_companions(operation, types, formats, models, companions_of(operation))
     makes = makes or (made_and_answered_alone(operation, types, formats, models) if not creates else [])
+    makes = makes or (made_and_named(operation, types, formats, models) if not creates else [])
     # A resource its documentation says it is authorized on too is named among them, made (`changed_entity_resources`).
     also_made = {resource["type"] for resource in resources if resource.get("made") and resource.get("type") not in types}
     makes = [made for made in makes or [] if made["type"] not in also_made]

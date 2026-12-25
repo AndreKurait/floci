@@ -4460,7 +4460,10 @@ have their tags checked on `guardrail/*` and `db-cluster/*`, not on the profile 
 name. So is the resource a create makes whose response answers its ARN, all but its id known: ECS's `RunTask` is
 checked on its task definition, and its tags on `task/<cluster>/*`, DataSync's `CreateLocationS3` on its agents, and
 its tags on `location/*`, and CloudWatch Logs' `CreateLogAnomalyDetector` on its log groups, and its tags on
-`anomaly-detector:*`. Where an AWS managed policy grants the tagging
+`anomaly-detector:*`.
+A create that names the resource it makes by a name its ARN doesn't hold leaves the id open: Lightsail's
+`CreateDiskSnapshot` is checked on its disk, and its tags on `DiskSnapshot/*`.
+Where an AWS managed policy grants the tagging
 action on the path of the create's own request, the tags are checked on that: those of Amazon Managed Service for
 Prometheus's `CreateWorkspace` on `/workspaces`, as the policy
 [`AmazonSageMakerHyperPodObservabilityAdminAccess`](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSageMakerHyperPodObservabilityAdminAccess.html)

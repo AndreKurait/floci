@@ -8706,6 +8706,26 @@ def test_the_vendored_table_checks_the_tags_of_a_create_on_what_it_answers():
         "logs:CreateLogAnomalyDetector": "anomaly-detector"}
 
 
+def test_a_create_naming_what_it_makes_by_a_name_its_arn_does_not_hold_makes_it():
+    # Lightsail's CreateDiskSnapshot acts on a disk and makes the snapshot of its `diskSnapshotName`,
+    # CreateDiskFromSnapshot acts on a snapshot and makes a disk, and each ARN ends in an id Lightsail mints.
+    arn = "arn:${Partition}:svc:${Region}:${Account}:"
+    formats = {"Disk": arn + "Disk/${Id}", "DiskSnapshot": arn + "DiskSnapshot/${Id}", "Domain": arn + "Domain/${Name}"}
+
+    def made(name: str, types: list[str], **request: str) -> list[dict]:
+        model = created_model(name, request, name + "Result", {"operations": "String"})
+        return r.made_and_named(f"svc:{name}", types, formats, {"svc": model})
+
+    names = {"diskName": "String", "diskSnapshotName": "String"}
+    assert made("CreateDiskSnapshot", ["Disk"], **names, tags="Tags") == [{"type": "DiskSnapshot", "fill": {}}]
+    assert made("CreateDiskFromSnapshot", ["DiskSnapshot"], **names, tags="Tags") == [{"type": "Disk", "fill": {}}]
+    # Not without tags, nor what its action acts on already, nor where no member gives a name, or the ARN holds it.
+    assert made("CreateDiskSnapshot", ["Disk"], **names) == []
+    assert made("CreateDiskSnapshot", ["DiskSnapshot"], **names, tags="Tags") == []
+    assert made("CreateDiskSnapshot", ["Disk"], diskName="String", tags="Tags") == []
+    assert made("CreateDomain", ["Disk"], domainName="String", tags="Tags") == []
+
+
 def test_an_operation_makes_the_resource_an_action_it_always_needs_acts_on():
     # DynamoDB's StartBulkPutItems is checked as dynamodb:BulkPutItems on its table, needs dynamodb:StartBulkOperation
     # on a bulk-operation, and answers the ARN of the one it starts.
