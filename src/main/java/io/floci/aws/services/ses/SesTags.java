@@ -79,10 +79,6 @@ final class SesTags {
     }
 
     /**
-     * Refuses a key with the reserved {@code aws:} prefix (case-insensitive). Only the key is checked,
-     * a value starting with {@code aws:} is allowed.
-     */
-    /**
      * The refusal SES's own checks give a reserved key of an operation, or empty where the handler refuses it at its own
      * place: a template's key after the template's parts, a tag's after the count and the characters of the tags, an
      * untag's after the resource is found. Any other request refuses with the system-tag words.
@@ -97,6 +93,10 @@ final class SesTags {
         };
     }
 
+    /**
+     * Refuses a key with the reserved {@code aws:} prefix (case-insensitive). Only the key is checked,
+     * a value starting with {@code aws:} is allowed.
+     */
     static void requireNoSystemKeys(List<Tag> tags, String message) {
         if (tags == null) {
             return;
