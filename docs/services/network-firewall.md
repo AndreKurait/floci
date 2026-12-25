@@ -68,6 +68,8 @@ mints, and its required `ResourceArn`, because an ARN naming no taggable resourc
 `InvalidRequestException` and one naming nothing Floci keeps with `ResourceNotFoundException`. A
 cursor within the modeled lengths that this listing did not mint is `InvalidRequestException`.
 
+`CreateFirewall` without a `FirewallName` or a `FirewallPolicyArn` is a `ValidationException` naming each one left out.
+
 ## CloudFormation
 
 A stack creates, updates and deletes

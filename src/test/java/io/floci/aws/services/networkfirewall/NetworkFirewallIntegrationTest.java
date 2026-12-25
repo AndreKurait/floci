@@ -1348,7 +1348,8 @@ class NetworkFirewallIntegrationTest {
                 .statusCode(400).body("__type", equalTo("InvalidRequestException"));
             call("CreateFirewallPolicy", "{\"FirewallPolicyName\":\"badtag-fp\"," + tags + ",\"FirewallPolicy\":{}}")
                 .statusCode(400).body("__type", equalTo("InvalidRequestException"));
-            call("CreateFirewall", "{\"FirewallName\":\"badtag-fw\"," + tags + "}")
+            call("CreateFirewall", "{\"FirewallName\":\"badtag-fw\",\"FirewallPolicyArn\":\"arn:aws:network-firewall:us-east-1:"
+                    + "723679240095:firewall-policy/badtag-fp\"," + tags + "}")
                 .statusCode(400).body("__type", equalTo("InvalidRequestException"));
         }
         call("DescribeRuleGroup", "{\"RuleGroupName\":\"badtag-rg\",\"Type\":\"STATEFUL\"}")

@@ -3,6 +3,7 @@ package io.floci.aws.services.networkfirewall;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -34,6 +35,10 @@ final class NetworkFirewallRequestShapes {
 
     private static final String VALIDATION_CODE = "com.amazon.coral.validate#ValidationException";
     private static final String OPERATION = "ListTagsForResource";
+
+    /** The members an operation requires, refused in the same envelope. */
+    static final RequiredMembers REQUIRED = new RequiredMembers("networkfirewall", VALIDATION_CODE,
+            SmithyValidationErrors.Violations.WITHOUT_VALUES, false);
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
             "aws/network-firewall-request-shapes.json", "Network Firewall request shapes", messages());

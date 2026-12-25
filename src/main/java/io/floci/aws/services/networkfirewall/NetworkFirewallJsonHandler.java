@@ -34,7 +34,8 @@ public class NetworkFirewallJsonHandler {
             case "DeleteFirewallPolicy" -> ok(service.deleteFirewallPolicy(
                     textOrNull(request, "FirewallPolicyArn"), textOrNull(request, "FirewallPolicyName"), region));
             case "ListFirewallPolicies" -> ok(service.listFirewallPolicies(region));
-            case "CreateFirewall" -> ok(service.createFirewall(request, region, accountId));
+            case "CreateFirewall" -> ok(service.createFirewall(
+                    NetworkFirewallRequestShapes.REQUIRED.checked(action, request), region, accountId));
             case "DescribeFirewall" -> Response.ok(service.describeFirewall(
                     textOrNull(request, "FirewallArn"),
                     textOrNull(request, "FirewallName"),

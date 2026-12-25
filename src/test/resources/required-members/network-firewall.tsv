@@ -1,0 +1,1 @@
+1.0 NetworkFirewall_20201112.CreateFirewall	{"FirewallName":"required-members","FirewallPolicyArn":"arn:aws:network-firewall:us-east-1:000000000000:firewall-policy/p"}	FirewallPolicyArn	com.amazon.coral.validate#ValidationException	1 validation error detected: Value at 'firewallPolicyArn' failed to satisfy constraint: Member must not be null
