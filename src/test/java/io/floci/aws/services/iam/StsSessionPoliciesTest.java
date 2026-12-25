@@ -12,6 +12,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -61,8 +62,28 @@ class StsSessionPoliciesTest {
             "arn:aws:iam::111122223333:role/wrong", "arn:aws:s3::111122223333:policy/wrong"})
     void invalidOwnerPartitionOrShapeNeverResolvesPolicy(String arn) {
         params.putSingle("PolicyArns.member.1.arn", arn);
-        assertThrows(AwsException.class, this::resolve);
+        assertEquals("ValidationError", assertThrows(AwsException.class, this::resolve).getErrorCode());
         verifyNoInteractions(iam);
+    }
+
+    /**
+     * AWS's own answers, as its evaluation suite records them in wire/sts/assume-role-policy-arn-length-bounds.json
+     * and wire/sts/assume-role-policy-arns-arn-character-pattern.json.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "arn:aws:iam::aws:pol, At least one ARN in the request is not an IAM Managed Policy ARN.",
+            "arn:aws:iam::111122223333:policy/limited\u0084, At least one Policy ARN in the PolicyArns parameter does "
+                    + "not match an existing IAM Managed Policy ARN."})
+    void anArnOfNoPolicyIsRefusedAsAwsRefusesIt(String arn, String message) {
+        params.putSingle("PolicyArns.member.1.arn", arn);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> StsSessionPolicies.resolve(params, ACCOUNT, "aws", service(AccountAwareStorageBackend.inMemory(ACCOUNT))));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(message, refused.getMessage());
     }
 
     @Test
@@ -96,6 +117,12 @@ class StsSessionPoliciesTest {
         assertEquals("MalformedPolicyDocument", assertThrows(AwsException.class, this::resolve).getErrorCode());
     }
 
+    private static IamService service(AccountAwareStorageBackend<IamPolicy> policies) {
+        return new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), policies,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver("us-east-1", ACCOUNT));
+    }
+
     private StsSessionPolicies.Resolved resolve() {
         return StsSessionPolicies.resolve(params, ACCOUNT, "aws", iam);
     }
@@ -123,9 +150,7 @@ class StsSessionPoliciesTest {
     @Test
     void resolvesPolicyFromSessionAccountInsteadOfRequestAccount() {
         AccountAwareStorageBackend<IamPolicy> policies = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        IamService service = new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), policies, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new RegionResolver("us-east-1", ACCOUNT));
+        IamService service = service(policies);
         IamPolicy policy = service.createPolicy("limited", "/path/", null, ALLOW, null);
         policies.delete(policy.getArn());
         policies.putForAccount("999988887777", policy.getArn(), policy);

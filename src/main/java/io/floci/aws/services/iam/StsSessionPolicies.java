@@ -52,17 +52,32 @@ final class StsSessionPolicies {
             try {
                 parsed = AwsArnUtils.parse(arn);
             } catch (IllegalArgumentException malformed) {
-                throw new AwsException("MalformedPolicyDocument", "Invalid session policy ARN.", 400);
+                throw notAPolicyArn();
             }
-            if (!partition.equals(parsed.partition()) || !"iam".equals(parsed.service())
-                    || !parsed.region().isEmpty() || !parsed.resource().startsWith(IamResourceType.POLICY.prefix())
+            if (!"iam".equals(parsed.service()) || !parsed.region().isEmpty()
+                    || !parsed.resource().startsWith(IamResourceType.POLICY.prefix())) {
+                throw notAPolicyArn();
+            }
+            if (!partition.equals(parsed.partition())
                     || (!accountId.equals(parsed.accountId()) && !AwsManagedPolicies.isManagedPolicyArn(arn))) {
-                throw new AwsException("MalformedPolicyDocument", "Session policy must belong to the session account.", 400);
+                throw noExistingPolicy();
             }
             String document = iamService.sessionPolicyDocument(accountId, arn);
             validate(document);
         }
         return new Resolved(inline, arns);
+    }
+
+    /** AWS's recorded answer to an ARN of something else than a policy. */
+    private static AwsException notAPolicyArn() {
+        return new AwsException("ValidationError", "At least one ARN in the request is not an IAM Managed Policy ARN.",
+                400);
+    }
+
+    /** AWS's recorded answer to a policy ARN that no policy has. */
+    static AwsException noExistingPolicy() {
+        return new AwsException("ValidationError", "At least one Policy ARN in the PolicyArns parameter does not match "
+                + "an existing IAM Managed Policy ARN.", 400);
     }
 
     private static void validate(String document) {

@@ -2710,8 +2710,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     String sessionPolicyDocument(String accountId, String policyArn) {
-        return sessionPolicy(accountId, policyArn).map(IamPolicy::getDefaultDocument).orElseThrow(() ->
-                new AwsException("MalformedPolicyDocument", "The session policy does not exist: " + policyArn, 400));
+        return sessionPolicy(accountId, policyArn).map(IamPolicy::getDefaultDocument)
+                .orElseThrow(StsSessionPolicies::noExistingPolicy);
     }
 
     private Optional<IamPolicy> sessionPolicy(String accountId, String policyArn) {
