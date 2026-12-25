@@ -140,7 +140,12 @@ inside a structure is before all of these given where the property's schema has 
 (`actions{}.actionId`, by `Actions{}/ActionId`) for every entry the template has. Of two properties that a page says
 give one member, in `DatabaseInput/Name|DatabaseName`, the first that has a value does. What says beside a name which
 resource it is of is given by the property of its own name too: the `Type` of a load balancer, whose ARN has it, the
-`OwnerAccount` of a snapshot and the `CatalogId` of a table.
+`OwnerAccount` of a snapshot and the `CatalogId` of a table. A create's or an update's member inside a structure that
+none of these gives is given by names for the same thing: the structure may be the type itself or its options
+(`webhook.targetPipeline`, by the `TargetPipeline` of a Webhook) or the thing one property is (`SchemaId.SchemaName`, by
+`Schema/SchemaName`), and a member in one may leave out its structure's name (`RegistryId.RegistryName`, by
+`Registry/Name`) or name what an identifier is of (`crossRegionConfig.guardrailProfileIdentifier`, by
+`CrossRegionConfig/GuardrailProfileArn`).
 
 `conditions` are the other members of a create that condition keys read (`Scheme`, by `elasticloadbalancing:Scheme`),
 and those naming the source a key's value is taken from where its member is left out (`SourceDbiResourceId`, of a
@@ -1315,12 +1320,25 @@ def entry_members(path: str) -> list[str]:
                                      for entry in ENTRY.finditer(path))]
 
 
-def holding(shapes: dict[str, dict], resource_type: str) -> Callable[[str, list[str]], list[str] | None]:
-    """The steps below a property of the type that the steps below a request's member are, `*` for each entry of a list
-    and `{}` for each of a map, or None where it has none of them."""
+def named_as(names: Collection[str], member: str, holder: str = "", alike: bool = False) -> str | None:
+    """The one of the names that a request's member has, letter case aside. Of two names that are `alike`, it is also
+    the one the member has beside that of the structure `holder` it is in (`Name`, for the `RegistryName` of a registry),
+    or the only one naming the thing that the member takes any identifier of (`GuardrailProfileArn`, for
+    `guardrailProfileIdentifier`)."""
+    found = [name for name in names if name == member] or [name for name in names if name.lower() == member.lower()]
+    if not found and alike:
+        found = [name for name in names if holder + name.lower() == member.lower()] or [
+            name for name in names if member.endswith("Identifier") and named_after(name) == named_after(member)]
+    return found[0] if found and (len(found) == 1 or not alike) else None
+
+
+def holding(shapes: dict[str, dict], resource_type: str,
+            alike: bool = False) -> Callable[[str, list[str]], list[str] | None]:
+    """The steps below a property of the type that the steps below a request's member are (`named_as`), `*` for each
+    entry of a list and `{}` for each of a map, or None where it has none of them."""
     def held(name: str, steps: list[str]) -> list[str] | None:
         shape = shapes.get(resource_type, {}).get("members", {}).get(name)
-        place = []
+        place, holder = [], name or ""
         for step in steps:
             shape = shapes.get(shape, {})
             if step in ENTRIES:
@@ -1329,9 +1347,9 @@ def holding(shapes: dict[str, dict], resource_type: str) -> Callable[[str, list[
                 shape = shape.get(entry) if shape.get("type") == kind else None
                 continue
             members = shape.get("members", {})
-            own = step if step in members else next((each for each in members if each.lower() == step.lower()), None)
+            own = named_as(members, step, thing(holder, KINDS), alike)
             place.append(own)
-            shape = members.get(own)
+            shape, holder = members.get(own), own or ""
         return place if shape is not None else None
     return held
 
@@ -1750,14 +1768,25 @@ class Needs:
         made = set().union(*types[1:])
         return bool(types[0] and made) and not types[0] & made
 
-    def part(self, resource_type: str, member: str) -> str | None:
+    def part(self, resource_type: str, member: str, alike: bool = False) -> str | None:
         """The part of a property that gives a request member inside structures, where the type's schema has a property
         and structures of the same names: `Export/DataQuery/QueryStatement` the `Export.DataQuery.QueryStatement` of a
         Data Exports request, `ComputeEnvironmentOrder[]/ComputeEnvironment` the
-        `computeEnvironmentOrder[].computeEnvironment` of a job queue's."""
+        `computeEnvironmentOrder[].computeEnvironment` of a job queue's. Of names that are `alike`, the structure may
+        also be the type itself or its options, whose members are properties (`webhook.targetPipeline`, of a Webhook with
+        a `TargetPipeline`), or the thing that the one property is (`SchemaId.SchemaName`, by `Schema/SchemaName`)."""
         name, *steps = re.sub(r"\[]|{}", lambda each: ".*" if each[0] == LISTED else ".{}", member).split(".")
-        given = next((each for each in self.properties[resource_type] if each.lower() == name.lower()), None)
-        place = holding(self.shapes, resource_type)(given, steps) if steps else None
+        properties = self.properties[resource_type]
+        if not alike:
+            given = named_as(properties, name)
+        elif steps and singular(name) in {*nouns(resource_type), "option"}:
+            given, steps = named_as(properties, steps[0], singular(name), alike), steps[1:]
+            if given is not None and steps in ([], ["*"]):
+                return given
+        else:
+            same = [each for each in properties if thing(each, KINDS) == thing(name, (*KINDS, *NAMING))]
+            given = same[0] if len(same) == 1 else None
+        place = holding(self.shapes, resource_type, alike)(given, steps) if steps else None
         if not place:
             return None
         # A list of values is given as a whole.
@@ -1820,8 +1849,8 @@ class Needs:
             own = {noun + name.lower(): name for noun in nouns(resource_type) for name in ("Name", "Id")
                    if name in (properties if operation == CREATE else identifier)}
             known = {variable for each in naming for member, variable in each.items() if member in members}
-            members |= {member: own[variable.lower()] for each in naming for member, variable in each.items()
-                        if variable not in known and variable.lower() in own}
+            members |= {member: own[name] for each in naming for member, variable in each.items()
+                        for name in (member.lower(), variable.lower()) if variable not in known and name in own}
         elif operation in ("tag", "untag"):
             # Its own ARN beside what holds it: `ResourceArn` and `InstanceArn` of the TagResource of SSO.
             arns = {noun + "arn" for noun in nouns(resource_type)}
@@ -1850,6 +1879,8 @@ class Needs:
                         if (part := self.part(resource_type, member)) is not None
                         and (operation == CREATE or members.get(member) not in identifier
                              or singular(re.split(r"\W+", member)[-2]) not in nouns(resource_type))}
+            members |= {member: part for member in sorted(asked.difference(members, page.get("open", ()))) if "." in member
+                        and (part := self.part(resource_type, member, alike=True)) is not None}
         members |= {member: name for member, name in page.get("members", {}).items() if member in asked}
         if operation in VERBS and alone is None:
             # Said by the property of its own name, or at its own place.

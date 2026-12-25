@@ -4672,7 +4672,8 @@
             "action": "backup:CreateRestoreTestingSelection",
             "call": "backup:CreateRestoreTestingSelection",
             "members": {
-              "RestoreTestingPlanName": "RestoreTestingPlanName"
+              "RestoreTestingPlanName": "RestoreTestingPlanName",
+              "RestoreTestingSelection.ProtectedResourceArns[]": "ProtectedResourceArns"
             }
           }
         ],
@@ -4681,7 +4682,8 @@
             "action": "backup:UpdateRestoreTestingSelection",
             "call": "backup:UpdateRestoreTestingSelection",
             "members": {
-              "RestoreTestingPlanName": "RestoreTestingPlanName"
+              "RestoreTestingPlanName": "RestoreTestingPlanName",
+              "RestoreTestingSelection.ProtectedResourceArns[]": "ProtectedResourceArns"
             }
           }
         ],
@@ -4960,13 +4962,19 @@
           {
             "action": "bedrock:CreateGuardrail",
             "call": "bedrock:CreateGuardrail",
+            "members": {
+              "crossRegionConfig.guardrailProfileIdentifier": "CrossRegionConfig/GuardrailProfileArn"
+            },
             "requestTags": true
           }
         ],
         "update": [
           {
             "action": "bedrock:UpdateGuardrail",
-            "call": "bedrock:UpdateGuardrail"
+            "call": "bedrock:UpdateGuardrail",
+            "members": {
+              "crossRegionConfig.guardrailProfileIdentifier": "CrossRegionConfig/GuardrailProfileArn"
+            }
           }
         ],
         "delete": [
@@ -8365,7 +8373,8 @@
             "action": "codepipeline:PutWebhook",
             "call": "codepipeline:PutWebhook",
             "members": {
-              "webhook.name": "Name"
+              "webhook.name": "Name",
+              "webhook.targetPipeline": "TargetPipeline"
             },
             "requestTags": true
           }
@@ -8380,7 +8389,11 @@
           },
           {
             "action": "codepipeline:PutWebhook",
-            "call": "codepipeline:PutWebhook"
+            "call": "codepipeline:PutWebhook",
+            "members": {
+              "webhook.name": "Name",
+              "webhook.targetPipeline": "TargetPipeline"
+            }
           },
           {
             "action": "codepipeline:DeregisterWebhookWithThirdParty",
@@ -9237,13 +9250,19 @@
           {
             "action": "config:PutConfigurationRecorder",
             "call": "config:PutConfigurationRecorder",
+            "members": {
+              "ConfigurationRecorder.name": "Name"
+            },
             "requestTags": true
           }
         ],
         "update": [
           {
             "action": "config:PutConfigurationRecorder",
-            "call": "config:PutConfigurationRecorder"
+            "call": "config:PutConfigurationRecorder",
+            "members": {
+              "ConfigurationRecorder.name": "Name"
+            }
           }
         ],
         "delete": [
@@ -10735,6 +10754,9 @@
           {
             "action": "rds:CreateDBClusterParameterGroup",
             "call": "rds:CreateDBClusterParameterGroup",
+            "members": {
+              "DBClusterParameterGroupName": "Name"
+            },
             "requestTags": true
           }
         ],
@@ -10781,6 +10803,9 @@
             {
               "action": "rds:ModifyDBClusterParameterGroup",
               "call": "rds:ModifyDBClusterParameterGroup",
+              "members": {
+                "DBClusterParameterGroupName": "Name"
+              },
               "unless": "{}"
             }
           ]
@@ -15191,7 +15216,8 @@
               "CustomerGatewayId": "CustomerGatewayId",
               "TransitGatewayId": "TransitGatewayId",
               "VpnConcentratorId": "VpnConcentratorId",
-              "VpnGatewayId": "VpnGatewayId"
+              "VpnGatewayId": "VpnGatewayId",
+              "Options.TransportTransitGatewayAttachmentId": "TransportTransitGatewayAttachmentId"
             },
             "requestTags": true
           }
@@ -20539,7 +20565,9 @@
             "action": "glue:CreateSchema",
             "call": "glue:CreateSchema",
             "members": {
-              "SchemaName": "Name"
+              "SchemaName": "Name",
+              "RegistryId.RegistryArn": "Registry/Arn",
+              "RegistryId.RegistryName": "Registry/Name"
             },
             "requestTags": true
           }
@@ -20584,7 +20612,12 @@
         "create": [
           {
             "action": "glue:RegisterSchemaVersion",
-            "call": "glue:RegisterSchemaVersion"
+            "call": "glue:RegisterSchemaVersion",
+            "members": {
+              "SchemaId.RegistryName": "Schema/RegistryName",
+              "SchemaId.SchemaArn": "Schema/SchemaArn",
+              "SchemaId.SchemaName": "Schema/SchemaName"
+            }
           }
         ],
         "delete": [
@@ -23832,7 +23865,13 @@
             "action": "firehose:UpdateDestination",
             "call": "firehose:UpdateDestination",
             "members": {
-              "DeliveryStreamName": "DeliveryStreamName"
+              "DeliveryStreamName": "DeliveryStreamName",
+              "HttpEndpointDestinationUpdate.SecretsManagerConfiguration.SecretARN": "HttpEndpointDestinationConfiguration/SecretsManagerConfiguration/SecretARN",
+              "IcebergDestinationUpdate.CatalogConfiguration.CatalogARN": "IcebergDestinationConfiguration/CatalogConfiguration/CatalogArn",
+              "IcebergDestinationUpdate.S3Configuration.BucketARN": "IcebergDestinationConfiguration/S3Configuration/BucketARN",
+              "RedshiftDestinationUpdate.SecretsManagerConfiguration.SecretARN": "RedshiftDestinationConfiguration/SecretsManagerConfiguration/SecretARN",
+              "SnowflakeDestinationUpdate.SecretsManagerConfiguration.SecretARN": "SnowflakeDestinationConfiguration/SecretsManagerConfiguration/SecretARN",
+              "SplunkDestinationUpdate.SecretsManagerConfiguration.SecretARN": "SplunkDestinationConfiguration/SecretsManagerConfiguration/SecretARN"
             }
           },
           {
@@ -26911,6 +26950,9 @@
           {
             "action": "rds:CreateDBClusterParameterGroup",
             "call": "rds:CreateDBClusterParameterGroup",
+            "members": {
+              "DBClusterParameterGroupName": "Name"
+            },
             "requestTags": true
           }
         ],
@@ -26974,6 +27016,9 @@
             {
               "action": "rds:ModifyDBClusterParameterGroup",
               "call": "rds:ModifyDBClusterParameterGroup",
+              "members": {
+                "DBClusterParameterGroupName": "Name"
+              },
               "unless": "{}"
             }
           ]
@@ -27075,6 +27120,9 @@
           {
             "action": "rds:CreateDBParameterGroup",
             "call": "rds:CreateDBParameterGroup",
+            "members": {
+              "DBParameterGroupName": "Name"
+            },
             "requestTags": true
           }
         ],
@@ -27138,6 +27186,9 @@
             {
               "action": "rds:ModifyDBParameterGroup",
               "call": "rds:ModifyDBParameterGroup",
+              "members": {
+                "DBParameterGroupName": "Name"
+              },
               "unless": "{}"
             }
           ]
@@ -32071,15 +32122,24 @@
         "update": [
           {
             "action": "route53resolver:CreateFirewallRule",
-            "call": "route53resolver:CreateFirewallRule"
+            "call": "route53resolver:CreateFirewallRule",
+            "members": {
+              "FirewallRuleGroupId": "Id"
+            }
           },
           {
             "action": "route53resolver:UpdateFirewallRule",
-            "call": "route53resolver:UpdateFirewallRule"
+            "call": "route53resolver:UpdateFirewallRule",
+            "members": {
+              "FirewallRuleGroupId": "Id"
+            }
           },
           {
             "action": "route53resolver:DeleteFirewallRule",
-            "call": "route53resolver:DeleteFirewallRule"
+            "call": "route53resolver:DeleteFirewallRule",
+            "members": {
+              "FirewallRuleGroupId": "Id"
+            }
           }
         ],
         "delete": [
@@ -38276,7 +38336,9 @@
             "action": "xray:UpdateSamplingRule",
             "call": "xray:UpdateSamplingRule",
             "members": {
-              "SamplingRuleUpdate.RuleARN": "RuleARN"
+              "SamplingRuleUpdate.RuleARN": "RuleARN",
+              "SamplingRuleUpdate.ResourceARN": "SamplingRule/ResourceARN",
+              "SamplingRuleUpdate.RuleName": "SamplingRule/RuleName"
             }
           }
         ],

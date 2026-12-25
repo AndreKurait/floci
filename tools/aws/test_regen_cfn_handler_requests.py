@@ -837,6 +837,32 @@ def test_what_says_which_resource_of_a_name_a_request_is_for_is_given_by_the_pro
     assert members()[0] == {"Settings.CatalogId": "Settings/CatalogId"}
 
 
+def test_a_request_names_a_resource_in_a_structure_by_other_names_for_the_same_thing():
+    members = ["thing.partName", "options.groupId", "thing.keyArns[]", "SetId.SetName", "SetId.OtherName",
+               "BoxUpdate.BoxName", "config.partIdentifier", "config.itemId", "config.ruleIdentifier", "twin.name"]
+    shapes = {THING: {"type": "structure", "members": {"Set": "Set", "Box": "Box", "Config": "Config"}},
+              "Set": {"type": "structure", "members": {"Name": "Text", "Arn": "Text"}},
+              "Box": {"type": "structure", "members": {"BoxName": "Text"}},
+              "Config": {"type": "structure", "members": {"PartArn": "Text", "ItemName": "Text", "RuleArn": "Text",
+                                                          "RuleName": "Text"}}, "Text": {"type": "string"}}
+    needed, _ = needs({"create": ["test:CreateThing"]}, identifier=("Id",), shapes=shapes, operations={
+        "test:CreateThing": [fill(f"Variable{at}", member) for at, member in enumerate(members)]},
+        properties=("PartName", "GroupId", "KeyArns", "Set", "Box", "Config", "TwinConfig", "TwinInfo"))
+
+    # A name is no ID, and of two properties or members that say the same neither is taken.
+    assert needed["create"][0]["members"] == {
+        "thing.partName": "PartName", "options.groupId": "GroupId", "thing.keyArns[]": "KeyArns",
+        "SetId.SetName": "Set/Name", "BoxUpdate.BoxName": "Box/BoxName", "config.partIdentifier": "Config/PartArn"}
+
+
+def test_a_name_of_the_types_own_gives_the_member_named_after_the_type():
+    named = [fill("OtherThingName", "ThingName")]
+    needed, _ = needs({"create": ["test:CreateThing"]}, identifier=("Name",), properties=("Name",),
+                      operations={"test:CreateThing": named})
+
+    assert needed["create"][0]["members"] == {"ThingName": "Name"}
+
+
 def test_a_page_leaves_a_member_open_that_a_part_of_a_property_would_give(monkeypatch):
     monkeypatch.setitem(r.PAGES, (THING, r.CREATE), {"page": "", "open": ("parts[].thingArn",)})
     shapes = {THING: {"type": "structure", "members": {"Parts": "Parts"}}, "Parts": {"type": "list", "member": "Part"},

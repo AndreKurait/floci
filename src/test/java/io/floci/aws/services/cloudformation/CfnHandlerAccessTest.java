@@ -106,6 +106,19 @@ class CfnHandlerAccessTest {
             ElasticLoadBalancingV2::LoadBalancer | elasticloadbalancing:CreateLoadBalancer \
             | {"Name": "edge", "Type": "network"} \
             | arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/net/edge/*
+            Glue::SchemaVersion | glue:RegisterSchemaVersion \
+            | {"Schema": {"RegistryName": "main", "SchemaName": "orders"}} \
+            | arn:aws:glue:us-east-1:000000000000:registry/main
+            Glue::Schema | glue:CreateSchema | {"Name": "orders", "Registry": {"Name": "main"}} \
+            | arn:aws:glue:us-east-1:000000000000:registry/main
+            CodePipeline::Webhook | codepipeline:PutWebhook | {"Name": "push", "TargetPipeline": "orders"} \
+            | arn:aws:codepipeline:us-east-1:000000000000:orders
+            Bedrock::Guardrail | bedrock:CreateGuardrail | {"CrossRegionConfig": {"GuardrailProfileArn": "%s"}} \
+            | arn:aws:bedrock:us-east-1:000000000000:guardrail-profile/us.guardrail.v1:0
+            EC2::VPNConnection | ec2:CreateVpnConnection | {"TransportTransitGatewayAttachmentId": "tgw-attach-1"} \
+            | arn:aws:ec2:us-east-1:000000000000:transit-gateway-attachment/tgw-attach-1
+            Neptune::DBParameterGroup | rds:CreateDBParameterGroup | {"Name": "graph"} \
+            | arn:aws:rds:us-east-1:000000000000:pg:graph
             FIS::ExperimentTemplate | fis:CreateExperimentTemplate | {"Actions": {\
             "wait": {"ActionId": "aws:fis:wait"}, "stop": {"ActionId": "aws:ec2:stop-instances"}}} \
             | arn:aws:fis:us-east-1:000000000000:action/aws:ec2:stop-instances
