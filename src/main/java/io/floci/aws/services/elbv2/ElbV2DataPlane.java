@@ -3947,11 +3947,16 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         return path != null && patterns.stream().anyMatch(p -> p.matches(path));
     }
 
+    /** Whether {@code text} matches {@code pattern} in any case, as host names, headers and query strings do. */
     private static boolean globMatches(String pattern, String text) {
+        return globMatches(pattern, text, Pattern.CASE_INSENSITIVE);
+    }
+
+    private static boolean globMatches(String pattern, String text, int flags) {
         if (text == null) {
             return false;
         }
-        StringBuilder regex = new StringBuilder("(?i)");
+        StringBuilder regex = new StringBuilder();
         for (char c : pattern.toCharArray()) {
             if (c == '*') {
                 regex.append(".*");
@@ -3961,7 +3966,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 regex.append(Pattern.quote(String.valueOf(c)));
             }
         }
-        return Pattern.matches(regex.toString(), text);
+        return Pattern.compile(regex.toString(), flags).matcher(text).matches();
     }
 
     private class CompiledRule {
@@ -4054,21 +4059,17 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                     List<String> patterns = condition.getPathPatternValues().isEmpty()
                             ? condition.getValues()
                             : condition.getPathPatternValues();
-                    yield patterns.stream().anyMatch(p -> globMatches(p, path));
+                    yield patterns.stream().anyMatch(p -> globMatches(p, path, 0));
                 }
                 case "http-header" -> {
                     String headerName = condition.getHttpHeaderName();
                     if (headerName == null) {
                         yield false;
                     }
-                    String headerValue = req.getHeader(headerName);
-                    yield condition.getHttpHeaderValues().stream().anyMatch(p -> globMatches(p, headerValue));
+                    yield req.headers().getAll(headerName).stream().anyMatch(value ->
+                            condition.getHttpHeaderValues().stream().anyMatch(p -> globMatches(p, value)));
                 }
-                case "http-request-method" -> {
-                    String method = req.method().name();
-                    yield condition.getHttpMethodValues().stream()
-                            .anyMatch(m -> m.equalsIgnoreCase(method));
-                }
+                case "http-request-method" -> condition.getHttpMethodValues().contains(req.method().name());
                 case "query-string" -> {
                     String queryString = req.query();
                     Map<String, String> queryParams = parseQueryString(queryString);

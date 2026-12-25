@@ -417,6 +417,11 @@ no blank lines, and its comments start with `#` and hold no `-`.
   the transforms it doesn't name, and `ResetTransforms` removes them. So does an empty `Transforms` list in a stack; a
   stack update that drops the property leaves them. `Regex` and `Replace` are at most 1,024 characters, with the
   regular expression features listed above.
+- Path patterns and HTTP methods are compared with case, host names, header values and query strings without, as
+  [AWS does](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/rule-condition-types.html). Of a header a
+  request sends more than once,
+  [every value is compared](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_HttpHeaderConditionConfig.html)
+  until one matches.
 - A `source-ip` condition matches when one of its blocks holds the client's address, the one Floci adds to `X-Forwarded-For`.
   A client on the Docker host that connects to a published port has the Docker network's gateway as its address, and so has
   every client on Docker Desktop. With [addresses in a VPC](#addresses-in-a-vpc), it is the client that connects to the load
