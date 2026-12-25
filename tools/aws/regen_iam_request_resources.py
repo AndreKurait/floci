@@ -4179,13 +4179,21 @@ def owner_account_members(models: dict[str, dict], operation: str) -> set[str]:
     return members
 
 
+def beside_owner(model: dict) -> set[str]:
+    """The members of a structure of the model beside the `OwnerId` that is the account owning what it describes ("The
+    ID of the Amazon Web Services account that owns the Capacity Reservation"): an account id among them is another's,
+    as `UnusedReservationBillingOwnerId` is the one that is billed for it."""
+    return {name for shape in model["shapes"].values() for name in shape.get("members", {})
+            if ACCOUNT_ID_DOC_RE.match(_lead_text(shape["members"].get("OwnerId", {}).get("documentation")))}
+
+
 def account_members(models: dict[str, dict], operation: str) -> list[str]:
     """The top-level members of the operation's request whose shape is an account id, by name, carried in its body or
     where a REST request locates it, its path or its query (CodeArtifact's `domain-owner`); not one naming the
     account of another record of the service, by that record's shape name (CloudFormation's
-    `StackInstanceAccount`, the account of a `StackInstance`, not of the stack set it belongs to), nor one beside a
-    structure that may name an account by its type, which says who that structure would: the account Service Catalog
-    shares a portfolio with (`AccountId` beside `OrganizationNode`)."""
+    `StackInstanceAccount`, the account of a `StackInstance`, not of the stack set it belongs to) or beside a record's
+    owner (`beside_owner`), nor one beside a structure that may name an account by its type, which says who that
+    structure would: the account Service Catalog shares a portfolio with (`AccountId` beside `OrganizationNode`)."""
     found: set[str] = set()
     for model in models.values():
         spec = model["operations"].get(operation)
@@ -4197,7 +4205,10 @@ def account_members(models: dict[str, dict], operation: str) -> list[str]:
                          and model["shapes"][member["shape"]].get("pattern") in ACCOUNT_ID_PATTERNS | {r"(\d{12})"}
                          and model["shapes"][member["shape"]]["type"] == "string"}
         request = model["shapes"][spec["input"]["shape"]].get("members", {})
+        others = beside_owner(model)
         for name, member in request.items():
+            if name in others:
+                continue
             shape = model["shapes"][member["shape"]]
             # An account id beside an ARN of the same name, Lambda's `SourceAccount` beside its `SourceArn`, is the
             # account of the resource that ARN names, not of one the request acts on.
@@ -5053,7 +5064,8 @@ def with_nested_type_selectors(resources: list[dict], types: list[str], formats:
 def structure_account_members(models: dict[str, dict], operation: str, types: list[str]) -> dict[str, str]:
     """The top-level members of the operation's request whose name ends in `Account`, by the type whose botocore
     structure (the one named after the type, `Snapshot` for `snapshot`) has a member of that same name; a type
-    whose structure has two of them, or none, is left out."""
+    whose structure has two of them, or none, is left out. One of a few values is no account's id: `MeteredAccount` says
+    whether the owner of an IPAM or that of each address is charged."""
     found: dict[str, set[str]] = {}
     for model in models.values():
         spec = model["operations"].get(operation)
@@ -5061,7 +5073,8 @@ def structure_account_members(models: dict[str, dict], operation: str, types: li
             continue
         accounts = [name for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items()
                     if member.get("location") in BODY_LOCATIONS and re.search(r"account$", name, re.IGNORECASE)
-                    and model["shapes"][member["shape"]]["type"] == "string"]
+                    and model["shapes"][member["shape"]]["type"] == "string"
+                    and "enum" not in model["shapes"][member["shape"]]]
         if not accounts:
             continue
         for kind in types:
