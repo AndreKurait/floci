@@ -5989,7 +5989,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * reconciliation leaves these tasks alone. A task set of any other service is left as created,
      * with the simulated scheduling {@code CreateTaskSet} reports.
      *
-     * @throws AwsException when fewer tasks run than the task set computed
+     * @throws AwsException when fewer tasks run than the task set computed, or when it was deleted meanwhile
      */
     public TaskSet startTaskSetTasks(String clusterRef, String serviceRef, String taskSetRef, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
@@ -6021,6 +6021,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 LOG.warnv("Could not start a task for task set {0} of service {1}: {2}",
                         ts.getId(), svc.getServiceName(), failure);
             }
+        }
+        // A delete beside the launches stopped only the tasks that were there. As it does, this leaves the tasks of the
+        // service's own deployment to the service.
+        if (!taskSets.containsKey(ts.getTaskSetArn())) {
+            if (!ts.getId().equals(deploymentId(svc))) {
+                stopTaskSetTasks(cluster, svc, ts.getId(), region);
+            }
+            throw taskSetNotFound(taskSetRef);
         }
         refreshScheduledTaskSet(ts, svc);
         if (ts.getRunningCount() < desired) {
@@ -8724,10 +8732,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(t -> t.getTaskSetArn().equals(ref) || t.getId().equals(ref))
                 .findFirst().orElse(null);
         if (ts == null) {
-            throw new AwsException("TaskSetNotFoundException", "Task set not found: " + ref, 400);
+            throw taskSetNotFound(ref);
         }
         refreshScheduledTaskSet(ts, svc);
         return ts;
+    }
+
+    private static AwsException taskSetNotFound(String ref) {
+        return new AwsException("TaskSetNotFoundException", "Task set not found: " + ref, 400);
     }
 
     // ── Key helpers ───────────────────────────────────────────────────────────

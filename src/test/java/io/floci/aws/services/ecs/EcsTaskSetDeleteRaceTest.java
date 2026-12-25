@@ -87,6 +87,36 @@ class EcsTaskSetDeleteRaceTest {
         assertEquals(List.of(green), taskSets());
     }
 
+    @Test
+    void aTaskSetDeletedWhileItsTasksStartLeavesNoneRunning() throws InterruptedException {
+        createService("CODE_DEPLOY");
+        String green = createTaskSet().getId();
+
+        // The start looks at the clock for the createdAt of its first task.
+        overlap(() -> service.startTaskSetTasks(CLUSTER, SERVICE, green, REGION), 1,
+                () -> service.deleteTaskSet(CLUSTER, SERVICE, green, true, REGION));
+
+        assertEquals(List.of("TaskSetNotFoundException"), refusalCodes());
+        assertEquals(0, tasksOf(green, "RUNNING"));
+        assertEquals(2, tasksOf(green, "STOPPED"));
+    }
+
+    /** The service runs them, as those of any primary task set that is deleted. */
+    @Test
+    void aTaskSetMadePrimaryAndDeletedWhileItsTasksStartLeavesThemToTheService() throws InterruptedException {
+        createService("CODE_DEPLOY");
+        String green = createTaskSet().getId();
+
+        overlap(() -> service.startTaskSetTasks(CLUSTER, SERVICE, green, REGION), 1, () -> {
+            service.updateServicePrimaryTaskSet(CLUSTER, SERVICE, green, REGION);
+            service.deleteTaskSet(CLUSTER, SERVICE, green, true, REGION);
+        });
+
+        assertEquals(List.of("TaskSetNotFoundException"), refusalCodes());
+        assertEquals(2, tasksOf(green, "RUNNING"));
+        assertEquals(0, tasksOf(green, "STOPPED"));
+    }
+
     /** Its service is deleted before the creation looks at the service's state (1), or after that (3). */
     @ParameterizedTest
     @ValueSource(ints = {1, 3})
@@ -129,6 +159,15 @@ class EcsTaskSetDeleteRaceTest {
         } catch (RuntimeException e) {
             refusals.add(e);
         }
+    }
+
+    private List<String> refusalCodes() {
+        return refusals.stream().map(refusal -> ((AwsException) refusal).getErrorCode()).toList();
+    }
+
+    private long tasksOf(String taskSetId, String desiredStatus) {
+        return EcsServiceFixtures.tasks(service, desiredStatus, REGION).stream()
+                .filter(task -> taskSetId.equals(task.getDeploymentId())).count();
     }
 
     private void createService(String controller) {
