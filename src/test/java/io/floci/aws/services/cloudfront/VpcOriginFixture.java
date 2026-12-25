@@ -6,6 +6,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudfront.model.VpcOriginEndpointConfig;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Filter;
+import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.SecurityGroup;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
@@ -16,7 +17,10 @@ import java.net.URI;
 import java.util.List;
 import java.util.function.Consumer;
 
-/** A VPC with two subnets and a security group, and the internal load balancers of it that VPC origins name. */
+/**
+ * A VPC with two subnets and a security group that admits TCP from everywhere, so CloudFront too, and the internal load
+ * balancers of it that VPC origins name.
+ */
 final class VpcOriginFixture {
 
     static final Region REGION = Region.US_WEST_2;
@@ -40,6 +44,9 @@ final class VpcOriginFixture {
             securityGroupId = ec2.createSecurityGroup(request -> request.vpcId(vpcId).groupName("internal")
                     .description("internal")).groupId();
             cleaned(each -> each.deleteSecurityGroup(request -> request.groupId(securityGroupId)));
+            ec2.authorizeSecurityGroupIngress(request -> request.groupId(securityGroupId).ipPermissions(
+                    IpPermission.builder().ipProtocol("tcp").fromPort(0).toPort(65535)
+                            .ipRanges(range -> range.cidrIp("0.0.0.0/0")).build()));
         }
     }
 
