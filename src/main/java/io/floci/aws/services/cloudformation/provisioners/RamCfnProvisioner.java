@@ -94,8 +94,8 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
             List<String> formerResources = without(listed(before, "resourceArns"), resources);
             ResourceShare now = find(r.getPhysicalId(), region);
             requireUpdate(r, now, name, external, ctx);
-            requireEach(r, DISASSOCIATE, formerPrincipals, formerResources, ctx);
-            requireEach(r, ASSOCIATE, without(principals, now.getPrincipals()),
+            requireEach(r, DISASSOCIATE, ASSOCIATE, formerPrincipals, formerResources, ctx);
+            requireEach(r, ASSOCIATE, DISASSOCIATE, without(principals, now.getPrincipals()),
                     without(resources, now.getResourceArns()), ctx);
             change(r, r.getPhysicalId(), tags, ctx, () -> become(r.getPhysicalId(), name, external,
                     formerPrincipals, principals, formerResources, resources, region));
@@ -117,17 +117,22 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
                                       ProvisionContext ctx) {
         if (!name.equals(share.getName()) || external != null && external != share.isAllowExternalPrincipals()) {
             ObjectNode request = request(r.getPhysicalId(), List.of(), List.of());
+            ObjectNode undo = request.deepCopy();
             if (external != null) {
                 request.put("allowExternalPrincipals", external);
+                undo.put("allowExternalPrincipals", share.isAllowExternalPrincipals());
             }
-            ctx.requireCall(r, "ram:UpdateResourceShare", request);
+            ctx.requireUpdateCall(r, "ram:UpdateResourceShare", request);
+            ctx.undoneBy(r, "ram:UpdateResourceShare", undo);
         }
     }
 
-    private static void requireEach(StackResource r, String operation, List<String> principals, List<String> resources,
-                                    ProvisionContext ctx) {
+    private static void requireEach(StackResource r, String operation, String undo, List<String> principals,
+                                    List<String> resources, ProvisionContext ctx) {
         if (!principals.isEmpty() || !resources.isEmpty()) {
-            ctx.requireCall(r, operation, request(r.getPhysicalId(), principals, resources));
+            ObjectNode request = request(r.getPhysicalId(), principals, resources);
+            ctx.requireUpdateCall(r, operation, request);
+            ctx.undoneBy(r, undo, request);
         }
     }
 

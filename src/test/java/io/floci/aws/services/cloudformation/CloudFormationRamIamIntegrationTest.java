@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.ram.model.ResourceShareAssociation;
 import software.amazon.awssdk.services.ram.model.ResourceShareAssociationType;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -136,6 +137,10 @@ class CloudFormationRamIamIntegrationTest {
             CfnStackWaits.createStack(caller, stack, open.replace("true", "false"), "CREATE_COMPLETE");
             CfnStackWaits.updateStack(caller, stack, open, "UPDATE_ROLLBACK_COMPLETE");
             assertReason(owner, stack, UPDATE);
+
+            CfnStackWaits.updateStack(owner, stack, open, "UPDATE_COMPLETE");
+            CfnStackWaits.updateStack(caller, stack, failing(open.replace("true", "false")), "UPDATE_ROLLBACK_FAILED");
+            continueRollback(owner, stack);
             CfnStackWaits.deleteStack(caller, stack);
         }
     }
@@ -173,15 +178,66 @@ class CloudFormationRamIamIntegrationTest {
                     .get("Share").getAttributes();
             assertFalse(kept.containsKey("__FlociHandlerValues"), kept::toString);
 
-            String failing = share(name, "333333333333").replace("}}}}",
-                    "}}" + CfnStackWaits.failingResourceAfter("Share") + "}}");
-            CfnStackWaits.updateStack(caller, stack, failing, "UPDATE_ROLLBACK_FAILED");
+            CfnStackWaits.updateStack(caller, stack, failing(share(name, "333333333333")), "UPDATE_ROLLBACK_FAILED");
             assertEquals(Set.of("333333333333"), principals(ram, made));
             owner.continueUpdateRollback(request -> request.stackName(stack));
             CfnStackWaits.awaitStatus(owner, stack, "UPDATE_ROLLBACK_COMPLETE");
             assertEquals(Set.of("222222222222", "333333333333"), principals(ram, made));
             CfnStackWaits.deleteStack(owner, stack);
         }
+    }
+
+    @Test
+    void aRollbackSharesAndUnsharesOnlyForWhoMay() {
+        String iam = auth(ACCOUNT, "iam");
+        String user = uniqueName("cfn-");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
+        try (RamClient ram = AwsTestClients.create(RamClient.builder(), ACCOUNT, Region.US_EAST_1);
+                CloudFormationClient owner =
+                        AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+                CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
+                        credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String name = uniqueName("share-");
+            String stack = uniqueName("undone-");
+            String one = share(name, "111111111111");
+            String two = share(name, "111111111111", "222222222222");
+            CfnStackWaits.createStack(owner, stack, two, "CREATE_COMPLETE");
+            String made = ram.getResourceShares(r -> r.resourceOwner(ResourceOwner.SELF).name(name)).resourceShares()
+                    .getFirst().resourceShareArn();
+
+            // An update that is refused itself changed nothing, so its rollback needs nothing.
+            for (String allowed : List.of(DISASSOCIATE, ASSOCIATE)) {
+                allow(iam, user, allowed);
+                CfnStackWaits.updateStack(caller, stack, share(name, "333333333333"), "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(Set.of("111111111111", "222222222222"), principals(ram, made));
+            }
+
+            allow(iam, user, DISASSOCIATE);
+            CfnStackWaits.updateStack(caller, stack, failing(one), "UPDATE_ROLLBACK_FAILED");
+            assertReason(owner, stack, "is not authorized to perform: " + ASSOCIATE);
+            assertEquals(Set.of("111111111111"), principals(ram, made));
+            allow(iam, user, ASSOCIATE);
+            continueRollback(caller, stack);
+            assertEquals(Set.of("111111111111", "222222222222"), principals(ram, made));
+
+            CfnStackWaits.updateStack(owner, stack, one, "UPDATE_COMPLETE");
+            CfnStackWaits.updateStack(caller, stack, failing(two), "UPDATE_ROLLBACK_FAILED");
+            assertReason(owner, stack, "is not authorized to perform: " + DISASSOCIATE);
+            assertEquals(Set.of("111111111111", "222222222222"), principals(ram, made));
+            allow(iam, user, DISASSOCIATE);
+            continueRollback(caller, stack);
+            assertEquals(Set.of("111111111111"), principals(ram, made));
+            CfnStackWaits.deleteStack(owner, stack);
+        }
+    }
+
+    private static String failing(String share) {
+        return share.replace("}}}}", "}}" + CfnStackWaits.failingResourceAfter("Share") + "}}");
+    }
+
+    private static void continueRollback(CloudFormationClient stacks, String stack) {
+        stacks.continueUpdateRollback(request -> request.stackName(stack));
+        CfnStackWaits.awaitStatus(stacks, stack, "UPDATE_ROLLBACK_COMPLETE");
     }
 
     private static String share(String name, String... principals) {
