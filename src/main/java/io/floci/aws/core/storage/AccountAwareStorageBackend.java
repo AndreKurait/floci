@@ -951,7 +951,7 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
      * Applies the batch of each account, all of them in one commit. A key that is deleted goes together with its copy
      * from before accounts ({@link #getLegacyForAccount}), which would be back after the next start.
      */
-    public void applyAtomicallyForAccounts(Map<String, StorageBatch<String, V>> batches) {
+    public synchronized void applyAtomicallyForAccounts(Map<String, StorageBatch<String, V>> batches) {
         Map<String, V> puts = new LinkedHashMap<>();
         Set<String> deletes = new LinkedHashSet<>();
         batches.forEach((account, batch) -> {
