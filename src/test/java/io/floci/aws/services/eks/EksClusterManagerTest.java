@@ -65,6 +65,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.BlockStorage;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
@@ -222,6 +223,38 @@ class EksClusterManagerTest {
                 EksClusterManager.accessEntriesWebhookPath(cluster, "cn-north-1"));
         assertEquals("/_floci/eks/clusters/demo/authorization-webhook" + scope,
                 EksClusterManager.authorizationWebhookPath(cluster, "cn-north-1"));
+    }
+
+    // Catches: a cluster stored before its creator was recorded that locks its users out once its container is made
+    // again, with nothing in the log saying why or what lets them in.
+    @Test
+    void aClusterWithoutARecordedCreatorSaysWhoGetsIn() {
+        Cluster cluster = new Cluster();
+        cluster.setName("demo");
+        cluster.setAccessConfig(new AccessConfig("API_AND_CONFIG_MAP", true));
+
+        List<String> logged = creatorNotes(cluster, true);
+        assertEquals(1, logged.size(), logged::toString);
+        assertTrue(logged.getFirst().contains("EKS cluster demo ") && logged.getFirst().contains("CreateAccessEntry"),
+                logged::toString);
+        assertEquals(List.of(), creatorNotes(cluster, false));
+
+        cluster.setCreatorPrincipalArn("arn:aws:iam::123456789012:role/admin");
+        assertEquals(1, creatorNotes(cluster, true).size());
+        cluster.setCreatorPrincipalId("AROAEXAMPLE");
+        assertEquals(List.of(), creatorNotes(cluster, true));
+
+        cluster.setCreatorPrincipalArn(null);
+        for (AccessConfig access : Arrays.asList(null, new AccessConfig("CONFIG_MAP", true),
+                new AccessConfig("API", false))) {
+            cluster.setAccessConfig(access);
+            assertEquals(List.of(), creatorNotes(cluster, true));
+        }
+    }
+
+    private static List<String> creatorNotes(Cluster cluster, boolean iamEnforced) {
+        return LogCapture.formattedFromThisThread(EksClusterManager.class,
+                () -> EksClusterManager.noteMissingCreatorEntry(cluster, iamEnforced));
     }
 
     @Test

@@ -73,6 +73,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
@@ -1482,6 +1483,7 @@ public class EksClusterManager
                     serverArgs.add("--kube-apiserver-arg=authorization-webhook-config-file="
                             + AUTHORIZATION_WEBHOOK_CONFIG_PATH);
                     serverArgs.add("--kube-apiserver-arg=authorization-webhook-version=v1");
+                    noteMissingCreatorEntry(cluster, config.services().iam().enforcementEnabled());
                 } else {
                     webhookLocalFile = null;
                     authorizationWebhookLocalFile = null;
@@ -4981,6 +4983,24 @@ public class EksClusterManager
     static String authorizationWebhookPath(Cluster cluster, String defaultRegion) {
         return "/_floci/eks/clusters/" + cluster.getName() + "/authorization-webhook"
                 + webhookScope(cluster, defaultRegion);
+    }
+
+    /**
+     * Says in the log that no IAM user or role gets into {@code cluster} by having created it, where its access entries
+     * decide who does and it asked for its creator's: the account's root created it, or Floci stored it before it
+     * recorded who did.
+     */
+    static void noteMissingCreatorEntry(Cluster cluster, boolean iamEnforced) {
+        AccessConfig access = cluster.getAccessConfig();
+        if (!iamEnforced || access == null || "CONFIG_MAP".equals(access.authenticationMode())
+                || !Boolean.TRUE.equals(access.bootstrapClusterCreatorAdminPermissions())
+                || (cluster.getCreatorPrincipalArn() != null && cluster.getCreatorPrincipalId() != null)) {
+            return;
+        }
+        LOG.infov("EKS cluster {0} has no recorded IAM user or role as its creator, so none has an access entry for "
+                + "creating it. With IAM enforcement on, only the root user of its account and principals with an access "
+                + "entry get in: call CreateAccessEntry and AssociateAccessPolicy for the others that use it",
+                cluster.getName());
     }
 
     private static String webhookScope(Cluster cluster, String defaultRegion) {
