@@ -28,6 +28,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -132,8 +133,8 @@ public class SecurityHubFindingsService implements Resettable {
     }
 
     /**
-     * BatchUpdateFindings: gives each finding the request names the attributes the request gives. A finding's UpdatedAt
-     * is its provider's and stays.
+     * BatchUpdateFindings: gives each finding the request names, the caller's or one of an account it administers, the
+     * attributes the request gives. A finding's UpdatedAt is its provider's and stays.
      */
     public synchronized UpdateResult batchUpdateFindings(String region, JsonNode request) {
         requireEnabled(region);
@@ -145,17 +146,19 @@ public class SecurityHubFindingsService implements Resettable {
         if (identifiers.size() > MAX_UPDATED_FINDINGS) {
             throw invalid("FindingIdentifiers must contain at most " + MAX_UPDATED_FINDINGS + " findings.");
         }
-        String accountId = regionResolver.getAccountId();
-        Map<String, ObjectNode> stored = stored(accountId, region);
+        Map<String, Map<String, ObjectNode>> stored = new LinkedHashMap<>();
+        visibleAccounts(region).forEach(account -> stored.put(account, stored(account, region)));
         boolean withinLimits = withinFindingLimits(request);
         String now = clock.instant().truncatedTo(ChronoUnit.MILLIS).toString();
         List<JsonNode> processed = new ArrayList<>();
         List<UpdateFailure> failures = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        List<String> changed = new ArrayList<>();
+        Map<String, List<String>> changed = new LinkedHashMap<>();
         for (JsonNode identifier : identifiers) {
             String key = keyOf(identifier);
-            ObjectNode finding = stored.get(key);
+            String account = stored.keySet().stream().filter(each -> stored.get(each).containsKey(key)).findFirst()
+                    .orElse(null);
+            ObjectNode finding = account == null ? null : stored.get(account).get(key);
             UpdateError error = !seen.add(key) ? UpdateError.DUPLICATED
                     : finding == null ? UpdateError.NOT_FOUND
                     : withinLimits ? null : UpdateError.INVALID;
@@ -164,8 +167,8 @@ public class SecurityHubFindingsService implements Resettable {
                 if (sizeOf(published(updated)) > MAX_FINDING_BYTES) {
                     error = UpdateError.TOO_LARGE;
                 } else {
-                    stored.put(key, updated);
-                    changed.add(key);
+                    stored.get(account).put(key, updated);
+                    changed.computeIfAbsent(account, each -> new ArrayList<>()).add(key);
                 }
             }
             if (error == null) {
@@ -174,7 +177,7 @@ public class SecurityHubFindingsService implements Resettable {
                 failures.add(new UpdateFailure(identifier, error.code, error.message));
             }
         }
-        store(accountId, region, stored, changed);
+        changed.forEach((account, keys) -> store(account, region, stored.get(account), keys));
         return new UpdateResult(processed, failures);
     }
 
@@ -262,11 +265,17 @@ public class SecurityHubFindingsService implements Resettable {
         return finding;
     }
 
+    /** The caller's account, then those it administers. */
+    private List<String> visibleAccounts(String region) {
+        return Stream.concat(Stream.of(regionResolver.getAccountId()),
+                securityHubService.administeredAccounts(region).stream()).toList();
+    }
+
     private Map<String, ObjectNode> stored(String accountId, String region) {
         return new LinkedHashMap<>(findings.getForAccount(accountId, region).orElseGet(LinkedHashMap::new));
     }
 
-    /** Stores the findings at {@code changed}, and tells EventBridge of each. */
+    /** Stores the findings at {@code changed}, and tells EventBridge of each, in the administrator's account too. */
     private void store(String accountId, String region, Map<String, ObjectNode> stored, List<String> changed) {
         if (changed.isEmpty()) {
             return;
@@ -276,7 +285,12 @@ public class SecurityHubFindingsService implements Resettable {
         } else {
             findings.putForAccount(accountId, region, stored);
         }
-        changed.forEach(key -> events.imported(accountId, region, published(stored.get(key))));
+        Optional<String> administrator = securityHubService.administratorOf(region, accountId);
+        for (String key : changed) {
+            ObjectNode finding = published(stored.get(key));
+            events.imported(accountId, region, finding);
+            administrator.ifPresent(account -> events.imported(account, region, finding));
+        }
     }
 
     public synchronized PaginatedResult<ObjectNode> getFindings(String region, JsonNode request) {
@@ -299,8 +313,9 @@ public class SecurityHubFindingsService implements Resettable {
             throw invalid("NextToken is invalid.");
         }
         String accountId = regionResolver.getAccountId();
-        List<ObjectNode> matches = findings.getForAccount(accountId, region).map(stored -> stored.values().stream()
-                .filter(matching).sorted(order).toList()).orElse(List.of());
+        List<ObjectNode> matches = visibleAccounts(region).stream()
+                .flatMap(account -> findings.getForAccount(account, region).stream())
+                .flatMap(stored -> stored.values().stream()).filter(matching).sorted(order).toList();
         int pageSize = maxResults == null ? 100 : maxResults;
         String namespace = "securityhub-findings:" + scopeDigest(accountId, region, filters, criteria);
         Function<String, AwsException> badToken = token -> invalid("NextToken is invalid.");

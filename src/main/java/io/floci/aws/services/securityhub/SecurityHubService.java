@@ -273,6 +273,39 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
 
     public record MemberLookup(List<SecurityHubMember> members, List<UnprocessedAccount> unprocessed) {}
 
+    /** The accounts whose findings the caller sees and updates as their administrator, in order. */
+    public synchronized List<String> administeredAccounts(String region) {
+        String administrator = regionResolver.getAccountId();
+        return state(region).getMembers().keySet().stream()
+                .filter(account -> administers(administrator, account, region)).sorted().toList();
+    }
+
+    /** The administrator of {@code account} in the Region, which gets the events of its findings too. */
+    public synchronized Optional<String> administratorOf(String region, String account) {
+        return organizationsService.findManagementAccountForResource(account)
+                .flatMap(management -> states.getForAccount(management, region))
+                .map(SecurityHubState::getAdminAccountId)
+                .filter(administrator -> administers(administrator, account, region));
+    }
+
+    /**
+     * Whether {@code administrator} is the organization's delegated administrator and {@code account} an Enabled member
+     * of it, in the same organization still, with Security Hub on in both.
+     */
+    private boolean administers(String administrator, String account, String region) {
+        SecurityHubState state = states.getForAccount(administrator, region).orElse(null);
+        if (state == null || !state.isEnabled() || !administrator.equals(state.getAdminAccountId())
+                || !"SecurityHub".equals(state.getAdminFeature())) {
+            return false;
+        }
+        SecurityHubMember member = state.getMembers().get(account);
+        Optional<String> organization = organizationsService.findManagementAccountForResource(administrator);
+        return member != null && MEMBER_ENABLED.equals(member.getMemberStatus())
+                && states.getForAccount(account, region).filter(SecurityHubState::isEnabled).isPresent()
+                && organization.isPresent()
+                && organization.equals(organizationsService.findManagementAccountForResource(account));
+    }
+
     /**
      * DisassociateMembers: the named members become Removed. Every account is checked before any changes,
      * so an account that is not a member fails the whole request with ResourceNotFoundException.

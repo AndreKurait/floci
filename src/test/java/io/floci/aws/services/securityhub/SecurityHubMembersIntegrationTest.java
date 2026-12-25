@@ -9,6 +9,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -19,6 +20,7 @@ import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class SecurityHubMembersIntegrationTest {
@@ -312,6 +314,67 @@ class SecurityHubMembersIntegrationTest {
                 .then().statusCode(200)
                 .body("Members", hasSize(1))
                 .body("Members[0].AccountId", equalTo("957100000091"));
+    }
+
+    @Test
+    void theAdministratorSeesAndUpdatesTheFindingsOfItsMembersAlone() {
+        String management = "947100000101";
+        String administrator = "947100000102";
+        String member = "947100000103";
+        String other = "947100000104";
+        createOrganization(management, administrator, member, other);
+        designateAdministrator(management, administrator);
+        createMembers(administrator, "[{\"AccountId\":\"" + member + "\"}]").then().statusCode(200);
+        enableSecurityHub(other);
+        for (String account : List.of(administrator, member, other)) {
+            importFinding(account);
+        }
+
+        assertEquals(Set.of(administrator, member), findingsSeenBy(administrator));
+        assertEquals(Set.of(member), findingsSeenBy(member));
+        given().contentType("application/json").header("Authorization", auth(administrator))
+                .body("{\"FindingIdentifiers\":[" + identifier(member) + "," + identifier(other) + "],"
+                        + "\"Workflow\":{\"Status\":\"SUPPRESSED\"}}")
+                .patch("/findings/batchupdate").then().statusCode(200)
+                .body("ProcessedFindings.Id", equalTo(List.of("finding-" + member)))
+                .body("UnprocessedFindings.ErrorCode", equalTo(List.of("FindingNotFound")));
+        given().contentType("application/json").header("Authorization", auth(member)).body("{}").post("/findings")
+                .then().body("Findings[0].Workflow.Status", equalTo("SUPPRESSED"));
+        given().contentType("application/json").header("Authorization", auth(member))
+                .body("{\"FindingIdentifiers\":[" + identifier(administrator) + "],\"Confidence\":1}")
+                .patch("/findings/batchupdate").then().statusCode(200)
+                .body("UnprocessedFindings.ErrorCode", equalTo(List.of("FindingNotFound")));
+
+        given().contentType("application/json").header("Authorization", auth(administrator))
+                .body("{\"AccountIds\":[\"" + member + "\"]}")
+                .post("/members/disassociate").then().statusCode(200);
+        assertEquals(Set.of(administrator), findingsSeenBy(administrator));
+
+        // A member that leaves the organization stays in the administrator's list, but shows it nothing any more.
+        createMembers(administrator, "[{\"AccountId\":\"" + member + "\"}]").then().statusCode(200);
+        assertEquals(Set.of(administrator, member), findingsSeenBy(administrator));
+        organizationsService.removeAccountFromOrganization(management, member);
+        assertEquals(Set.of(administrator), findingsSeenBy(administrator));
+    }
+
+    private static Set<String> findingsSeenBy(String account) {
+        return Set.copyOf(given().contentType("application/json").header("Authorization", auth(account)).body("{}")
+                .post("/findings").then().statusCode(200).extract().<List<String>>path("Findings.AwsAccountId"));
+    }
+
+    private static String identifier(String account) {
+        return "{\"Id\":\"finding-" + account + "\",\"ProductArn\":\"arn:aws:securityhub:us-east-1:" + account
+                + ":product/" + account + "/default\"}";
+    }
+
+    private static void importFinding(String account) {
+        given().contentType("application/json").header("Authorization", auth(account)).body("""
+                {"Findings": [{"SchemaVersion": "2018-10-08", "Id": "finding-%1$s", "GeneratorId": "test",
+                 "ProductArn": "arn:aws:securityhub:us-east-1:%1$s:product/%1$s/default", "AwsAccountId": "%1$s",
+                 "Title": "A finding", "Description": "What was found.", "Types": ["TTPs/Test"],
+                 "Severity": {"Label": "HIGH"}, "CreatedAt": "2026-01-01T00:00:00Z",
+                 "UpdatedAt": "2026-01-01T00:00:00Z", "Resources": [{"Type": "Other", "Id": "thing"}]}]}"""
+                .formatted(account)).post("/findings/import").then().statusCode(200).body("SuccessCount", equalTo(1));
     }
 
     private Response createMembers(String administrator, String accountDetails) {

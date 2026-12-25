@@ -21,6 +21,7 @@ import java.time.Clock;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -504,6 +505,15 @@ class SecurityHubFindingsServiceTest {
         assertEquals("NEW", found("two").path("Workflow").path("Status").asString());
         verify(events, times(3)).imported(eq(ACCOUNT), eq(REGION), any());
         verify(events).imported(ACCOUNT, REGION, updated);
+    }
+
+    @Test
+    void theAdministratorGetsTheEventsOfItsMembersFindings() {
+        when(hub.administratorOf(REGION, ACCOUNT)).thenReturn(Optional.of(OTHER_ACCOUNT));
+        service.batchImportFindings(REGION, batch(finding("one", ACCOUNT, REGION)));
+        for (String account : List.of(ACCOUNT, OTHER_ACCOUNT)) {
+            verify(events).imported(account, REGION, found("one"));
+        }
     }
 
     @Test
