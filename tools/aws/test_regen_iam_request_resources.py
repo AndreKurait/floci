@@ -2301,6 +2301,28 @@ def test_an_account_member_naming_another_records_account_gives_none(tmp_path):
     assert r.account_members(models, "DescribeStackInstance") == ["OwnerAccount"]
 
 
+def test_an_account_that_a_resource_has_beside_its_owner_is_not_its_own():
+    # EC2's UnusedReservationBillingOwnerId is billed for a capacity reservation that another account owns.
+    service = model({"AssociateThing": {"ThingId": "String", "BillingOwnerId": "AccountId"}})
+    service["shapes"]["AccountId"]["pattern"] = "[0-9]{12}"
+    service["shapes"]["Thing"] = {"type": "structure", "members": {
+        "OwnerId": {"shape": "String", "documentation": "<p>The ID of the Amazon Web Services account that owns it.</p>"},
+        "BillingOwnerId": {"shape": "String"}}}
+    assert r.account_members({"svc": service}, "AssociateThing") == []
+    service["shapes"]["Thing"]["members"]["OwnerId"]["documentation"] = "ARN of the owner of this thing."
+    assert r.account_members({"svc": service}, "AssociateThing") == ["BillingOwnerId"]
+
+
+def test_one_of_a_few_values_is_no_account():
+    # An IPAM's MeteredAccount is `ipam-owner` or `resource-owner`.
+    service = model({"ModifyThing": {"ThingId": "String", "MeteredAccount": "Metered"}})
+    service["shapes"]["Metered"] = {"type": "string"}
+    service["shapes"]["Thing"] = {"type": "structure", "members": {"MeteredAccount": {"shape": "Metered"}}}
+    assert r.structure_account_members({"svc": service}, "ModifyThing", ["thing"]) == {"thing": "MeteredAccount"}
+    service["shapes"]["Metered"]["enum"] = ["thing-owner", "resource-owner"]
+    assert r.structure_account_members({"svc": service}, "ModifyThing", ["thing"]) == {}
+
+
 def test_an_account_beside_a_structure_that_may_name_one_is_whom_the_resource_is_shared_with():
     # Service Catalog's CreatePortfolioShare gives the portfolio to an account, or to an organization's node.
     service = model({"CreateThingShare": {"ThingId": "String", "AccountId": "AccountId", "Node": "Node"}})
