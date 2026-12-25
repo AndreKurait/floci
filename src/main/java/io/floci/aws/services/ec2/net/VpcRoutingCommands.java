@@ -5,12 +5,15 @@ import io.floci.aws.services.ec2.SecurityGroupNftCompiler.ControlConnection;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler.ControlListener;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 /** Linux commands for owned namespaces; no command addresses the Docker host. */
 final class VpcRoutingCommands {
@@ -94,10 +97,10 @@ final class VpcRoutingCommands {
         }
     }
 
-    /** A Gateway endpoint destination and the public API backends its ports 80 and 443 reach. */
-    record GatewayApi(String address, String httpAddress, int httpPort, String httpsAddress, int httpsPort) {
+    /** The addresses of one or more VPC endpoints and the public API backends their ports 80 and 443 reach. */
+    record GatewayApi(List<String> addresses, String httpAddress, int httpPort, String httpsAddress, int httpsPort) {
         GatewayApi {
-            address = VpcRouteSelection.ipv4(address);
+            addresses = addresses.stream().map(VpcRouteSelection::ipv4).toList();
             httpAddress = VpcRouteSelection.ipv4(httpAddress);
             httpsAddress = VpcRouteSelection.ipv4(httpsAddress);
             if (httpPort < 1 || httpPort > 65535 || httpsPort < 1 || httpsPort > 65535) {
@@ -556,14 +559,15 @@ final class VpcRoutingCommands {
     static Map<String, String> gatewayRoutes(String privateAddress, String transportDevice, List<GatewayApi> routes) {
         String way = direct(transportDevice, VpcRouteSelection.ipv4(privateAddress));
         Map<String, String> ways = new TreeMap<>();
-        routes.forEach(route -> ways.put(route.address(), way));
+        routes.stream().flatMap(route -> route.addresses().stream()).forEach(address -> ways.put(address, way));
         return ways;
     }
 
     /**
-     * The rules of the Gateway endpoints, behind those of {@link #endpointWithFrontends}: an admitted S3 or DynamoDB
-     * destination is translated to the public API backend and leaves through the caller's own Docker
-     * transport with that transport's source address, so no out-of-subnet address crosses the bridge.
+     * The rules of the VPC endpoints, behind those of {@link #endpointWithFrontends}: an admitted destination, that of
+     * a Gateway endpoint or an interface of an Interface endpoint, is translated to the public API backend and leaves
+     * through the caller's own Docker transport with that transport's source address, so no out-of-subnet address
+     * crosses the bridge.
      * Accepts are inserted ahead of the route policy's final drop; every other destination keeps it.
      */
     static String gatewayApi(String privateAddress, String transportAddress, String transportDevice,
@@ -585,13 +589,14 @@ final class VpcRoutingCommands {
                 throw new IllegalArgumentException("Gateway endpoints require a distinct transport address");
             }
             for (GatewayApi route : routes) {
+                String destination = oneOf(route.addresses());
                 for (int port : List.of(80, 443)) {
                     String backend = port == 80 ? route.httpAddress() : route.httpsAddress();
                     int backendPort = port == 80 ? route.httpPort() : route.httpsPort();
                     String original = "meta l4proto tcp ct direction original ct status dnat ct original ip daddr "
-                            + route.address() + " ct original proto-dst " + port + " ip daddr " + backend
+                            + destination + " ct original proto-dst " + port + " ip daddr " + backend
                             + " tcp dport " + backendPort;
-                    rules.append("add rule ip floci_gateway_api destination ip daddr ").append(route.address())
+                    rules.append("add rule ip floci_gateway_api destination ip daddr ").append(destination)
                             .append(" tcp dport ").append(port).append(" dnat to ").append(backend).append(':')
                             .append(backendPort).append('\n')
                             .append("add rule ip floci_gateway_api egress ").append(original)
@@ -599,19 +604,23 @@ final class VpcRoutingCommands {
                             .append("add rule ip floci_gateway_api source oifname \"").append(device)
                             .append("\" ip saddr ").append(logical).append(" ip daddr ").append(backend)
                             .append(" tcp dport ").append(backendPort).append(" ct original ip daddr ")
-                            .append(route.address()).append(" ct original proto-dst ").append(port)
+                            .append(destination).append(" ct original proto-dst ").append(port)
                             .append(" snat to ").append(transport).append('\n')
                             .append("insert rule inet floci_vpc_routes egress ").append(original)
                             .append(" counter accept\n");
                 }
             }
         }
+        Set<String> translated = new TreeSet<>(VpcRouteSelection.GATEWAY_SERVICES.stream()
+                .map(VpcRouteSelection::gatewayAddress).toList());
+        routes.forEach(route -> translated.addAll(route.addresses()));
         rules.append("add rule ip floci_gateway_api egress meta l4proto tcp ct direction original ct status dnat")
-                .append(" ct original ip daddr { ")
-                .append(String.join(", ", VpcRouteSelection.GATEWAY_SERVICES.stream()
-                        .map(VpcRouteSelection::gatewayAddress).toList()))
-                .append(" } counter drop\n");
+                .append(" ct original ip daddr ").append(oneOf(translated)).append(" counter drop\n");
         return rules.toString();
+    }
+
+    private static String oneOf(Collection<String> addresses) {
+        return addresses.size() == 1 ? addresses.iterator().next() : "{ " + String.join(", ", addresses) + " }";
     }
 
     /** Closes a NAT gateway's namespace, whatever it has. */

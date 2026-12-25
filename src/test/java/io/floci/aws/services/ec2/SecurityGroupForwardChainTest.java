@@ -248,8 +248,6 @@ class SecurityGroupForwardChainTest {
             add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.3 ct original proto-dst 443 counter accept
             add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.4 ct original proto-dst 80 counter accept
             add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.4 ct original proto-dst 443 counter accept
-            add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.5 ct original proto-dst 80 counter accept
-            add rule inet floci_sg egress meta l4proto tcp ct direction original ct status dnat ct original ip daddr 192.0.2.5 ct original proto-dst 443 counter accept
             add rule inet floci_sg egress ip daddr 172.17.0.1 udp dport 53 accept
             add rule inet floci_sg egress ip daddr 172.17.0.1 tcp dport 53 accept
             add rule inet floci_sg egress ip daddr 172.17.0.20 tcp dport 8443 accept

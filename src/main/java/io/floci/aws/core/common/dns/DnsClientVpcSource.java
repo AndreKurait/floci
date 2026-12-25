@@ -1,5 +1,7 @@
 package io.floci.aws.core.common.dns;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -57,11 +59,11 @@ public interface DnsClientVpcSource {
     }
 
     /**
-     * The private DNS names, lower case and possibly {@code *.}-prefixed, of the {@code available} Interface
-     * endpoints with private DNS enabled in the VPC of the live namespace at {@code clientAddress}. Empty
+     * The addresses of the {@code available} Interface endpoints with private DNS enabled in the VPC of the live
+     * namespace at {@code clientAddress}, by private DNS name, lower case and possibly {@code *.}-prefixed. Empty
      * keeps the ordinary routed public API address for those names.
      */
-    default Set<String> interfaceEndpointNames(String clientAddress) {
-        return Set.of();
+    default Map<String, List<String>> interfaceEndpoints(String clientAddress) {
+        return Map.of();
     }
 }
