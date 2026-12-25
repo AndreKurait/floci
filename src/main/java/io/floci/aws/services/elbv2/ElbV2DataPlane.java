@@ -3716,7 +3716,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                                 }
                             } else {
                                 accessLog.targetFailed(null);
-                                if (!forwardedReset(req, error, forwardResets)) {
+                                if (forwardedReset(req, error, forwardResets)) {
+                                    accessLog.finish();
+                                } else {
                                     req.response().setStatusCode(502).end("Body error");
                                 }
                             }
@@ -3731,7 +3733,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                                     }
                                 } else {
                                     accessLog.targetFailed(null);
-                                    if (!forwardedReset(req, error, forwardResets)) {
+                                    if (forwardedReset(req, error, forwardResets)) {
+                                        accessLog.finish();
+                                    } else {
                                         req.response().setStatusCode(502).end("Bad gateway");
                                     }
                                 }
@@ -3757,10 +3761,6 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
     }
 
-    /**
-     * Cuts an answer whose head the client has, so that it does not take the rest for complete. HTTP/1.1 can only close
-     * the connection. An HTTP/2 connection carries the client's other requests too, so only this one's stream is reset.
-     */
     /** Whether a target group asks for an HTTP/2 or GRPC target's RST_STREAM code to reach the client as it is. */
     private static boolean forwardsResets(TargetGroup tg) {
         return tg.getAttributes() != null
@@ -3780,6 +3780,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         return true;
     }
 
+    /**
+     * Cuts an answer whose head the client has, so that it does not take the rest for complete. HTTP/1.1 can only close
+     * the connection. An HTTP/2 connection carries the client's other requests too, so only this one's stream is reset.
+     */
     private static void breakOff(HttpServerRequest req) {
         if (req.version() == HttpVersion.HTTP_2) {
             req.response().reset(HTTP2_INTERNAL_ERROR);
