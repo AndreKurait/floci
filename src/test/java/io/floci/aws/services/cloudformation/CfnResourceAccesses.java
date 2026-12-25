@@ -24,6 +24,7 @@ import jakarta.enterprise.inject.Instance;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -54,6 +55,11 @@ public final class CfnResourceAccesses {
         return enforcing(policy, mock(IamService.class), List.of());
     }
 
+    /** As {@link #enforcing(String)}, with a policy that may change between two checks. */
+    public static CfnResourceAccess enforcing(Supplier<String> policy) {
+        return enforcing(policy, mock(IamService.class), List.of(), new ResourceArnBuilder());
+    }
+
     /** As {@link #enforcing(String)}, with the ARNs of one service completed by its {@code reader}. */
     @SuppressWarnings("unchecked")
     public static CfnResourceAccess enforcing(String policy, StoredResourceArns reader) {
@@ -68,14 +74,19 @@ public final class CfnResourceAccesses {
         return enforcing(policy, iam, lookups, new ResourceArnBuilder());
     }
 
-    @SuppressWarnings("unchecked")
     private static CfnResourceAccess enforcing(String policy, IamService iam, List<PassedRoleLookup> lookups,
                                                ResourceArnBuilder arns) {
+        return enforcing(() -> policy, iam, lookups, arns);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static CfnResourceAccess enforcing(Supplier<String> policy, IamService iam,
+                                               List<PassedRoleLookup> lookups, ResourceArnBuilder arns) {
         IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
         when(enforcement.enforces()).thenReturn(true);
         GetStackOutputRoleAuthorizer callers = mock(GetStackOutputRoleAuthorizer.class);
-        when(callers.reader(any(), any())).thenReturn(Optional.of(new Caller.Session(
-                CallerContext.of(List.of(policy)), new CallerArns(DEPLOYER, DEPLOYER))));
+        when(callers.reader(any(), any())).thenAnswer(call -> Optional.of(new Caller.Session(
+                CallerContext.of(List.of(policy.get())), new CallerArns(DEPLOYER, DEPLOYER))));
         when(callers.forwardsCaller()).thenCallRealMethod();
         RegionResolver regions = mock(RegionResolver.class);
         when(regions.getAccountId()).thenReturn(ACCOUNT);
