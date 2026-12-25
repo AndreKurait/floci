@@ -12500,6 +12500,7 @@
               "Placement.GroupName": "PlacementGroupName",
               "SubnetId": "SubnetId",
               "NetworkInterfaces[].SubnetId": "NetworkInterfaces[]/SubnetId",
+              "NetworkInterfaces[].Groups[]": "NetworkInterfaces[]/GroupSet",
               "BlockDeviceMappings[].Ebs.SnapshotId": "BlockDeviceMappings[]/Ebs/SnapshotId",
               "LaunchTemplate.LaunchTemplateId": "LaunchTemplate/LaunchTemplateId",
               "LaunchTemplate.LaunchTemplateName": "LaunchTemplate/LaunchTemplateName",
@@ -13246,7 +13247,8 @@
             "action": "ec2:CreateNetworkInterface",
             "call": "ec2:CreateNetworkInterface",
             "members": {
-              "SubnetId": "SubnetId"
+              "SubnetId": "SubnetId",
+              "Groups[]": "GroupSet"
             },
             "requestTags": true
           }
@@ -24271,14 +24273,16 @@
             "action": "lambda:PutProvisionedConcurrencyConfig",
             "call": "lambda:PutProvisionedConcurrencyConfig",
             "members": {
-              "FunctionName": "FunctionName"
+              "FunctionName": "FunctionName",
+              "Qualifier": "Name"
             }
           },
           {
             "action": "lambda:DeleteProvisionedConcurrencyConfig",
             "call": "lambda:DeleteProvisionedConcurrencyConfig",
             "members": {
-              "FunctionName": "FunctionName"
+              "FunctionName": "FunctionName",
+              "Qualifier": "Name"
             }
           }
         ],
@@ -24321,7 +24325,8 @@
             "action": "lambda:PutProvisionedConcurrencyConfig",
             "call": "lambda:PutProvisionedConcurrencyConfig",
             "members": {
-              "FunctionName": "FunctionName"
+              "FunctionName": "FunctionName",
+              "Qualifier": "Name"
             },
             "apart": true
           }

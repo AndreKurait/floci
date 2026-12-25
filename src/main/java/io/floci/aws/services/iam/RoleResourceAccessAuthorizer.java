@@ -134,20 +134,22 @@ public class RoleResourceAccessAuthorizer {
      * @param open      those it may have beside them, named as {@link IamPolicyEvaluator#OPEN_KEYS} names its own
      * @param further   the operation whose own request {@code tags} is needed for, after the one that makes what it is
      *                  on, or null: the condition keys it has are then those the request's members give that operation
+     * @param ahead     whether it is asked before what it is on is there: another account can give it only once that
+     *                  is, so of its resources it is not asked then
      */
     public record Needed(String action, String operation, String tags, String on, List<String> held,
-                         Map<String, List<String>> known, List<String> open, String further) {
+                         Map<String, List<String>> known, List<String> open, String further, boolean ahead) {
 
         public Needed(String action, String operation, String tags, String on, List<String> held,
                       Map<String, List<String>> known, List<String> open) {
-            this(action, operation, tags, on, held, known, open, null);
+            this(action, operation, tags, on, held, known, open, null, false);
         }
 
         /** The same of a request that is known not to have the condition keys {@code absent}. */
         public Needed without(List<String> absent) {
             return absent.isEmpty() ? this : new Needed(action, operation, tags, on, held, known,
                     Stream.concat(open.stream(), absent.stream().map(key -> IamPolicyEvaluator.NOT_OPEN + key))
-                            .toList(), further);
+                            .toList(), further, ahead);
         }
 
         String decided() {
@@ -175,6 +177,10 @@ public class RoleResourceAccessAuthorizer {
                     && RequestResources.actsOnNoResource(operation)
                     || RequestResources.recordedOn(operation, check.resource()));
             String resource = anyResource ? check.resource() : settled(operation, check.resource(), needed.held());
+            if (needed.ahead() && relationship(accountId, ResourcePolicyProviders.ownerAccount(List.of(), resource))
+                    == ResourceAccountRelationship.CROSS_ACCOUNT) {
+                continue;
+            }
             List<Map<String, List<String>>> carried = needed.further() != null
                     ? checkContexts(needed.further(), request, region, accountId,
                             new RequestChecks.Check(action, resource, IamConditionContextResolver

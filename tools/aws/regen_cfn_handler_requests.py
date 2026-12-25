@@ -684,6 +684,10 @@ SET_PARAMETERS = {
 NODES_BY_TARGET = {
     "page": "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-state-manager-iam.html",
     "open": ("Targets[].Values[]",)}
+ALIAS_CONCURRENCY = {
+    # "Qualifier": "The version number or alias name." and of the template "Name": "The name of the alias."
+    "page": "https://docs.aws.amazon.com/lambda/latest/api/API_PutProvisionedConcurrencyConfig.html",
+    "members": {"Qualifier": "Name"}}
 PAGES = {
     **{(resource_type, CREATE): reference(service, **by(action, name)) | {"unless": {name: "{}"}}
        for resource_type, (service, name, action) in SET_PARAMETERS.items()},
@@ -709,6 +713,8 @@ PAGES = {
         # "SnapshotIdentifier": "The name of the snapshot from which to create the new cluster."
         "with": {"redshift:RestoreFromClusterSnapshot": ("SnapshotIdentifier",)}},
     ("AWS::Redshift::Cluster", UPDATE): NAMESPACE_POLICY | {"writes": WAREHOUSE},
+    ("AWS::Lambda::Alias", CREATE): ALIAS_CONCURRENCY,
+    ("AWS::Lambda::Alias", UPDATE): ALIAS_CONCURRENCY,
     # "DatabaseName": "The name of the catalog database", as the `Name` of its input is, and neither is required.
     ("AWS::Glue::Database", CREATE): {
         "page": TEMPLATE.format("glue-database"),
@@ -736,6 +742,13 @@ PAGES = {
         "page": "https://docs.aws.amazon.com/opensearch-service/latest/APIReference/API_UpdateDomainConfig.html",
         "names": {"es:UpdateDomain": "es:UpdateDomainConfig"}, "writes": {"EngineVersion": ("es:UpgradeDomain",)},
         "own": {"AccessPolicies": ("es:UpdateDomainConfig",)}},
+    # "GroupSet": "The IDs of the security groups for the network interface." The requests have them as its "Groups".
+    ("AWS::EC2::Instance", CREATE): {
+        "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
+                "aws-properties-ec2-instance-networkinterface.html",
+        "members": {"NetworkInterfaces[].Groups[]": "NetworkInterfaces[]/GroupSet"}},
+    ("AWS::EC2::NetworkInterface", CREATE): {
+        "page": TEMPLATE.format("ec2-networkinterface"), "members": {"Groups[]": "GroupSet"}},
     ("AWS::EC2::Instance", UPDATE): INSTANCE_ATTRIBUTES | {"writes": INSTANCE_PARTS},
     ("AWS::EC2::NetworkInterface", UPDATE): INTERFACE_ATTRIBUTES | {"writes": INTERFACE_ADDRESSES},
     ("AWS::EC2::Subnet", CREATE): SUBNET_ATTRIBUTES,

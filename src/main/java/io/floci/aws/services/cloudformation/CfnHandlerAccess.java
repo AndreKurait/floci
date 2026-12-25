@@ -173,21 +173,28 @@ public final class CfnHandlerAccess {
 
     /**
      * Why {@code need}, a further request for a resource that {@code create} makes, is not allowed: on that resource, or
-     * on what {@code given} says that it names beside it, as the volume to attach to an instance.
+     * on what {@code given} says that it names beside it, as the volume to attach to an instance, or instead.
      *
      * @param call the operation {@code create} calls, or null where it may be one of several
      */
     private Optional<String> refusal(Need create, Need need, String call, Function<String, JsonNode> given,
                                      String region) {
-        List<ObjectNode> named = List.of(JacksonConfig.jsonMapper().createObjectNode());
+        Needed own = new Needed(need.action(), need.call(), null, null, List.of(), Map.of(), ANY_TAGS, null,
+                need.apart());
+        List<ObjectNode> named = need.apart() ? bodies(need, given)
+                : List.of(JacksonConfig.jsonMapper().createObjectNode());
         for (Map.Entry<String, String> member : need.added().entrySet()) {
             ArrayNode entries = CfnPropertyValues.entries(given.apply(CfnHandlerRequests.whole(member.getValue())));
             named = CfnHandlerRequests.naming(named, member.getKey(), entries == null ? List.of()
                     : CfnHandlerRequests.named(member.getValue(), entries.valueStream()));
         }
+        if (need.apart()) {
+            // Of another resource than the new one, as the version of a function, which its own members name.
+            return refusal(own, named, region);
+        }
         List<ObjectNode> naming = named.stream().filter(body -> !body.isEmpty()).toList();
-        return refusal(further(create, need, call), bodies(create, need, given), region).or(() -> refusal(
-                new Needed(need.action(), need.call(), null, null, List.of(), Map.of(), ANY_TAGS), naming, region));
+        return refusal(further(create, need, call), bodies(create, need, given), region)
+                .or(() -> refusal(own, naming, region));
     }
 
     /** Of the requests that make a resource, those for what {@code given} makes it from, as a snapshot is. */
@@ -478,7 +485,7 @@ public final class CfnHandlerAccess {
     /** What {@code need}, a request of its own, needs on the resource that {@code call}, that of {@code named}, names. */
     private static Needed further(Need named, Need need, String call) {
         return new Needed(named.action(), need.apart() ? null : call, need.action(), null, List.of(), Map.of(),
-                ANY_TAGS, need.call());
+                ANY_TAGS, need.call(), false);
     }
 
     private Optional<String> refusal(Needed needed, List<ObjectNode> bodies, String region) {

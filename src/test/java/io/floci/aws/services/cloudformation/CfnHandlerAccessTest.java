@@ -99,6 +99,10 @@ class CfnHandlerAccessTest {
             {"Ebs": {"SnapshotId": "snap-1"}}]} | arn:aws:ec2:us-east-1::snapshot/snap-1
             EC2::Instance | ec2:RunInstances | {"NetworkInterfaces": [{"DeviceIndex": "0", "SubnetId": "subnet-1"}]} \
             | arn:aws:ec2:us-east-1:000000000000:subnet/subnet-1
+            EC2::Instance | ec2:RunInstances | {"NetworkInterfaces": [{"DeviceIndex": "0", "GroupSet": ["sg-1"]}]} \
+            | arn:aws:ec2:us-east-1:000000000000:security-group/sg-1
+            EC2::NetworkInterface | ec2:CreateNetworkInterface | {"SubnetId": "subnet-1", "GroupSet": ["sg-1"]} \
+            | arn:aws:ec2:us-east-1:000000000000:security-group/sg-1
             Glue::Database | glue:CreateDatabase | {"DatabaseInput": {"Name": "sales"}} \
             | arn:aws:glue:us-east-1:000000000000:database/sales
             Glue::Database | glue:CreateDatabase | {"DatabaseName": "sales", "DatabaseInput": {}} \
@@ -186,16 +190,29 @@ class CfnHandlerAccessTest {
             SES::Tenant | ses:CreateTenant | ses:CreateTenantResourceAssociation \
             | {"TenantName": "acme", "ResourceAssociations": [\
             {"ResourceArn": "arn:aws:ses:us-east-1:000000000000:template/welcome"}]} | tenant/acme/* | template/welcome
+            Lambda::Alias | lambda:CreateAlias | lambda:PutProvisionedConcurrencyConfig \
+            | {"FunctionName": "web", "Name": "live", "FunctionVersion": "1", \
+            "ProvisionedConcurrencyConfig": {"ProvisionedConcurrentExecutions": 1}} \
+            | function:web:live | function:web:live
+            Lambda::Version | lambda:PublishVersion | lambda:PutProvisionedConcurrencyConfig \
+            | {"FunctionName": "web", "ProvisionedConcurrencyConfig": {"ProvisionedConcurrentExecutions": 1}} \
+            | function:web:* | function:web:*
+            CodePipeline::Pipeline | codepipeline:CreatePipeline | codepipeline:DisableStageTransition \
+            | {"Name": "orders", "DisableInboundStageTransitions": [{"StageName": "Build"}, {"StageName": "Ship"}]} \
+            | orders/Build | orders/Ship
             """)
     void aCreatesFurtherRequestNeedsNoRightToAnythingElse(String type, String create, String action, String properties,
                                                           String made, String named) {
-        String arn = "arn:aws:" + action.substring(0, action.indexOf(':')) + ":*:";
-        String others = statement("Allow", create) + "," + on("Allow", action, arn + made) + ",";
+        String arn = "arn:aws:" + action.substring(0, action.indexOf(':')) + ":us-east-1:000000000000:";
+        String mayCreate = statement("Allow", create);
 
-        assertDoesNotThrow(() -> create(others + on("Allow", action, arn + named), "AWS::" + type, properties));
-        if (!made.equals(named)) {
-            assertRefused(() -> create(others + on("Allow", action, arn + named + "-other"), "AWS::" + type,
-                    properties));
+        assertDoesNotThrow(() -> create(mayCreate + "," + on("Allow", action, arn + made) + ","
+                + on("Allow", action, arn + named), "AWS::" + type, properties));
+        for (String missing : List.of(made, named)) {
+            String rest = missing.equals(made) ? named : made;
+            String other = missing.replaceFirst("([:/]\\*)?$", "-other$1");
+            assertRefused(() -> create(mayCreate + "," + on("Allow", action, arn + other)
+                    + (rest.equals(missing) ? "" : "," + on("Allow", action, arn + rest)), "AWS::" + type, properties));
         }
     }
 

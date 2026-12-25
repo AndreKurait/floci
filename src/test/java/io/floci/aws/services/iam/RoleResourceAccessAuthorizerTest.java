@@ -269,6 +269,20 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(taggedVersion(policy, "two").orElseThrow(), containsString("on resource: " + version + "two"));
     }
 
+    /** Another account can give the capacity of a version only once there is one, so before that it is not asked for. */
+    @Test
+    void whatIsNotThereYetIsNeededInTheCallersOwnAccountOnly() {
+        String concurrency = "lambda:PutProvisionedConcurrencyConfig";
+        String nothing = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        Function<String, Optional<String>> ahead = function -> neededRefusal(nothing, new Needed(concurrency,
+                concurrency, null, null, List.of(), Map.of(), List.of(), null, true),
+                JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", function));
+
+        assertThat(ahead.apply("web").orElse(""), containsString(ACCOUNT + ":function:web:"));
+        assertThat(ahead.apply("arn:aws:lambda:us-east-1:" + OTHER_ACCOUNT + ":function:web"),
+                equalTo(Optional.empty()));
+    }
+
     private Optional<String> taggedVersion(String policy, String version) {
         return tagged(policy, "iot:DeletePackageVersion", "iot:TagResource", JacksonConfig.jsonMapper()
                 .createObjectNode().put("packageName", "firmware").put("versionName", version));
