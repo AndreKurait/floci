@@ -2013,6 +2013,10 @@ public class IotService {
 
     private IotTopicRule buildAndStoreTopicRule(String ruleName, JsonNode payload, Map<String, String> tags,
                                                 String region, Instant createdAt) {
+        if (!payload.hasNonNull("sql")) {
+            throw SmithyValidationErrors.exception("InvalidRequestException",
+                    SmithyValidationErrors.notNullWithoutValue("topicRulePayload.sql"));
+        }
         IotTopicRule rule = new IotTopicRule();
         rule.setRuleName(ruleName);
         rule.setTags(tags);

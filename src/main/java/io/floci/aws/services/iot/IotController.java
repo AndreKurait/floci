@@ -5,7 +5,9 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SignedServiceRoute;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.UrlEncodedTags;
 import io.floci.aws.services.iot.model.IotCertificate;
 import io.floci.aws.services.iot.model.IotJob;
@@ -51,6 +53,9 @@ import java.util.Map;
 public class IotController {
 
     private static final Logger LOG = Logger.getLogger(IotController.class);
+    private static final RequiredMembers REQUIRED = new RequiredMembers("iot", "InvalidRequestException",
+            SmithyValidationErrors.Violations.WITHOUT_VALUES, true);
+
     /** The header CreateTopicRule's {@code tags} member is sent in. */
     private static final String TAGGING_HEADER = "x-amz-tagging";
     /** The one place AWS documents for the certificate or Cognito ID a thing request is about. */
@@ -278,6 +283,7 @@ public class IotController {
                                  String body) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
+            REQUIRED.check("CreatePolicy", member -> "policyName".equals(member) || request.hasNonNull(member));
             IotPolicy policy = iotService.createPolicy(policyName, JsonNodes.asText(request.path("policyDocument")), regionResolver.resolveRegion(headers));
             return Response.ok(buildPolicyResponse(policy)).build();
         } catch (JacksonException e) {

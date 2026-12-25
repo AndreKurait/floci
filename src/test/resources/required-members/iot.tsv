@@ -1,0 +1,2 @@
+POST /policies/required-members	{}	policyDocument	InvalidRequestException	1 validation error detected: Value at 'policyDocument' failed to satisfy constraint: Member must not be null
+POST /rules/required_members	{"actions":[]}	sql	InvalidRequestException	1 validation error detected: Value at 'topicRulePayload.sql' failed to satisfy constraint: Member must not be null
