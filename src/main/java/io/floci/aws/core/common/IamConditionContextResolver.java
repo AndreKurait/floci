@@ -259,7 +259,7 @@ public class IamConditionContextResolver {
     private final Instance<IamService> iamService;
     private final Instance<LambdaWebService> lambdaWebService;
     private final Instance<RequestConditionSpelling> requestConditionSpellings;
-    private final Instance<StoredResourceArns> storedResourceArns;
+    private final StoredResourceArnsByNamespace storedResourceArns;
     private final RequestContext requestContext;
     private final RegionResolver regionResolver;
     private final Instance<LambdaService> lambdaService;
@@ -512,7 +512,7 @@ public class IamConditionContextResolver {
         this.memoryDbParameterGroups = memoryDbParameterGroups;
         this.batchSchedulingPolicies = batchSchedulingPolicies;
         this.requestConditionSpellings = requestConditionSpellings;
-        this.storedResourceArns = storedResourceArns;
+        this.storedResourceArns = new StoredResourceArnsByNamespace(storedResourceArns);
         this.regionResolver = regionResolver != null ? regionResolver
                 : new RegionResolver(config.defaultRegion(), config.defaultAccountId(),
                         config.partitions() == null ? AwsRegions.partitionFor(config.defaultRegion())
@@ -1200,16 +1200,7 @@ public class IamConditionContextResolver {
     }
 
     private List<StoredResourceArns> storedResourceArns(String namespace) {
-        if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
-            return List.of();
-        }
-        List<StoredResourceArns> readers = new ArrayList<>();
-        for (StoredResourceArns stored : storedResourceArns) {
-            if (namespace != null && namespace.equals(stored.namespace())) {
-                readers.add(stored);
-            }
-        }
-        return readers;
+        return storedResourceArns.of(namespace);
     }
 
     /**
