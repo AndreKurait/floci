@@ -99,7 +99,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class ElbV2ServiceTest {
 
-    private static final String REGION = "us-west-2";
+    static final String REGION = "us-west-2";
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     // Application Load Balancers require subnets in at least two Availability Zones.

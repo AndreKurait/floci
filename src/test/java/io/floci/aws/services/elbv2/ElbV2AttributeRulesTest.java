@@ -29,7 +29,7 @@ import static org.mockito.Mockito.mock;
  */
 class ElbV2AttributeRulesTest {
 
-    private static final String REGION = "us-east-1";
+    private static final String REGION = ElbV2ServiceTest.REGION;
 
     private final ElbV2Service service = new ElbV2Service();
 
