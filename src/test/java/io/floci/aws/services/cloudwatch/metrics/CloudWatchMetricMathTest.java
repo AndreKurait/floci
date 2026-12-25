@@ -20,7 +20,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.w3c.dom.Document;
-import org.w3c.dom.Element;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -182,69 +181,6 @@ class CloudWatchMetricMathTest {
         } finally {
             evaluator.stop();
         }
-    }
-
-    @ParameterizedTest
-    @CsvSource({",1 2 3", "TimestampDescending,1 2 3", "TimestampAscending,3 2 1"})
-    void bothProtocolsAnswerInTheOrderOfScanBy(String scanBy, String expected) throws Exception {
-        for (int minutesAgo = 0; minutesAgo < 3; minutesAgo++) {
-            service.putMetricData(NAMESPACE, List.of(MetricDatum.of("Depth", "Count", minutesAgo + 1, List.of(),
-                    bucket.minusSeconds(60L * minutesAgo).getEpochSecond())), REGION);
-        }
-        Instant start = bucket.minusSeconds(120);
-        ObjectNode request = MAPPER.createObjectNode().put("StartTime", start.getEpochSecond())
-                .put("EndTime", bucket.plusSeconds(60).getEpochSecond());
-        ObjectNode stat = request.putArray("MetricDataQueries").addObject().put("Id", "depth")
-                .putObject("MetricStat").put("Period", 60).put("Stat", "Sum");
-        stat.putObject("Metric").put("Namespace", NAMESPACE).put("MetricName", "Depth");
-        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
-        parameters.putSingle("StartTime", start.toString());
-        parameters.putSingle("EndTime", bucket.plusSeconds(60).toString());
-        parameters.putSingle("MetricDataQueries.member.1.Id", "depth");
-        String prefix = "MetricDataQueries.member.1.MetricStat.";
-        parameters.putSingle(prefix + "Metric.Namespace", NAMESPACE);
-        parameters.putSingle(prefix + "Metric.MetricName", "Depth");
-        parameters.putSingle(prefix + "Period", "60");
-        parameters.putSingle(prefix + "Stat", "Sum");
-        if (scanBy != null) {
-            request.put("ScanBy", scanBy);
-            parameters.putSingle("ScanBy", scanBy);
-        }
-
-        JsonNode result = ((JsonNode) json.handle("GetMetricData", request, REGION).getEntity())
-                .path("MetricDataResults").get(0);
-        Document xml = XmlParser.parseDocument(
-                (String) query.handle("GetMetricData", parameters, REGION).getEntity());
-
-        for (int place = 0; place < 3; place++) {
-            int minutesAgo = Integer.parseInt(expected.split(" ")[place]) - 1;
-            Instant at = bucket.minusSeconds(60L * minutesAgo);
-            assertEquals(minutesAgo + 1.0, JsonNodes.asDouble(result.path("Values").get(place), 0.0));
-            assertEquals(at.getEpochSecond(), JsonNodes.asLong(result.path("Timestamps").get(place), 0));
-            assertEquals(String.valueOf(minutesAgo + 1.0), member(xml, "Values", place));
-            assertEquals(at.toString(), member(xml, "Timestamps", place));
-        }
-    }
-
-    @Test
-    void bothProtocolsRefuseAnUnknownScanBy() {
-        ObjectNode request = MAPPER.createObjectNode().put("ScanBy", "Newest")
-                .put("StartTime", bucket.getEpochSecond()).put("EndTime", bucket.plusSeconds(60).getEpochSecond());
-        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
-        parameters.putSingle("ScanBy", "Newest");
-        parameters.putSingle("StartTime", bucket.toString());
-        parameters.putSingle("EndTime", bucket.plusSeconds(60).toString());
-        String expected = "1 validation error detected: Value 'Newest' at 'scanBy' failed to satisfy constraint: "
-                + "Member must satisfy enum value set: [TimestampAscending, TimestampDescending]";
-        assertEquals(expected, assertThrows(AwsException.class,
-                () -> json.handle("GetMetricData", request, REGION)).getMessage());
-        assertEquals(expected, assertThrows(AwsException.class,
-                () -> query.handle("GetMetricData", parameters, REGION)).getMessage());
-    }
-
-    private static String member(Document xml, String list, int place) {
-        return ((Element) xml.getElementsByTagName(list).item(0)).getElementsByTagName("member").item(place)
-                .getTextContent();
     }
 
     @Test

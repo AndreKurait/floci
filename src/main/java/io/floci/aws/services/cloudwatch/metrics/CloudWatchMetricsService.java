@@ -848,7 +848,11 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         });
     }
 
-    /** Each result has its newest point first, unless {@code scanBy} is {@code TimestampAscending}. */
+    /**
+     * Each query's result with its datapoints in the order {@code scanBy} names: newest first for
+     * {@code TimestampDescending}, which is also the default when it is null, oldest first for
+     * {@code TimestampAscending}.
+     */
     public List<MetricDataResult> getMetricData(
             List<MetricDataQuery> queries,
             Instant startTime,
@@ -856,8 +860,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
             String scanBy,
             String region) {
         if (scanBy != null && !SCAN_BY.contains(scanBy)) {
-            throw SmithyValidationErrors.validationError(
-                    List.of(SmithyValidationErrors.notInEnum(scanBy, "scanBy", SCAN_BY)));
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(scanBy, "scanBy", SCAN_BY));
         }
         List<MetricDataResult> oldestFirst = metricMathData(metricMath(queries), startTime, endTime, region);
         return "TimestampAscending".equals(scanBy) ? oldestFirst
