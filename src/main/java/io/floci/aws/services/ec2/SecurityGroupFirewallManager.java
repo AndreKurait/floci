@@ -2673,6 +2673,18 @@ public class SecurityGroupFirewallManager
         return List.copyOf(addresses);
     }
 
+    /** The groups of an account in a Region by id, and the prefix lists that their rules name. */
+    public record Rules(Map<String, SecurityGroup> groups, Map<String, List<String>> prefixLists) {}
+
+    /**
+     * {@link #refreshPolicies(String, String, Map, Map)} with what {@code current} reads once no other pass runs. Read
+     * before, it would lack the group of a namespace that registered while this waited.
+     */
+    public synchronized void refreshPolicies(String accountId, String region, Supplier<Rules> current) {
+        Rules rules = current.get();
+        refreshPolicies(accountId, region, rules.groups(), rules.prefixLists());
+    }
+
     /** Refreshes the caller's EC2 instances and ECS tasks after a control-plane rule change. */
     public synchronized void refreshPolicies(String accountId, String region, Map<String, SecurityGroup> groups,
                                              Map<String, List<String>> prefixLists) {

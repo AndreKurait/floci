@@ -304,10 +304,10 @@ public class Ec2ContainerManager {
 
     private volatile boolean dockerUnavailableLogged;
 
-    public void refreshSecurityGroups(String accountId, String region, Map<String, SecurityGroup> groups,
-                                      Map<String, List<String>> prefixLists) {
+    public void refreshSecurityGroups(String accountId, String region,
+                                      Supplier<SecurityGroupFirewallManager.Rules> current) {
         if (firewallManager != null && firewallManager.enabled()) {
-            firewallManager.refreshPolicies(accountId, region, groups, prefixLists);
+            firewallManager.refreshPolicies(accountId, region, current);
         }
     }
 

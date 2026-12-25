@@ -8458,10 +8458,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!securityGroupEnforcementEnabled() || config.services().ec2().mock()) {
             return;
         }
-        List<SecurityGroup> current = securityGroups.scan(k -> k.startsWith(region + "::"));
-        Map<String, SecurityGroup> byId = current.stream()
-                .collect(Collectors.toMap(SecurityGroup::getGroupId, Function.identity()));
-        containerManager.refreshSecurityGroups(callerAccountId(), region, byId, policyPrefixLists(region, current));
+        containerManager.refreshSecurityGroups(callerAccountId(), region, () -> {
+            List<SecurityGroup> current = securityGroups.scan(k -> k.startsWith(region + "::"));
+            return new SecurityGroupFirewallManager.Rules(current.stream()
+                    .collect(Collectors.toMap(SecurityGroup::getGroupId, Function.identity())),
+                    policyPrefixLists(region, current));
+        });
     }
 
     /**

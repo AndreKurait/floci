@@ -13266,9 +13266,10 @@ class Ec2ServiceTest {
         when(manager.enforcesSecurityGroups(eq("000000000000"), eq(region), anySet())).thenReturn(true);
         AtomicReference<Map<String, List<String>>> policyLists = new AtomicReference<>();
         doAnswer(invocation -> {
-            policyLists.set(invocation.getArgument(3));
+            Supplier<SecurityGroupFirewallManager.Rules> current = invocation.getArgument(2);
+            policyLists.set(current.get().prefixLists());
             return null;
-        }).when(manager).refreshSecurityGroups(eq("000000000000"), eq(region), anyMap(), anyMap());
+        }).when(manager).refreshSecurityGroups(eq("000000000000"), eq(region), any());
         Ec2Service service = new Ec2Service(config, manager, mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
                 new InMemoryStorageFactory());
@@ -15781,10 +15782,10 @@ class Ec2ServiceTest {
         when(manager.enforcesSecurityGroups("000000000000", "us-east-1", Set.of(held))).thenReturn(true);
 
         changeEveryRule(service, unused);
-        verify(manager, never()).refreshSecurityGroups(anyString(), anyString(), anyMap(), anyMap());
+        verify(manager, never()).refreshSecurityGroups(anyString(), anyString(), any());
 
         changeEveryRule(service, held);
-        verify(manager, times(6)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
+        verify(manager, times(6)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), any());
     }
 
     /** The namespaces of a VPC decide what its endpoint's groups let in, though none of them holds these groups. */
@@ -15812,7 +15813,7 @@ class Ec2ServiceTest {
         changeEveryRule(service, byDefault);
         verify(manager, times(6)).refreshServiceEndpoints(vpc);
         // That one hands over the groups as they were before it waits, and fails for an interface with a newer one.
-        verify(manager, never()).refreshSecurityGroups(anyString(), anyString(), anyMap(), anyMap());
+        verify(manager, never()).refreshSecurityGroups(anyString(), anyString(), any());
 
         Map<List<String>, Set<String>> groups = service.serviceEndpoints("000000000000", "us-east-1", vpc).stream()
                 .collect(Collectors.toMap(SecurityGroupNftCompiler.ServiceEndpoint::addresses,
@@ -15897,7 +15898,7 @@ class Ec2ServiceTest {
 
         service.associateAmazonProvidedIpv6CidrBlock("us-east-1", vpc.getVpcId());
 
-        verify(manager, times(1)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
+        verify(manager, times(1)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), any());
         for (String name : List.of("default", "first", "second")) {
             assertEquals(List.of("::/0"), ipv6Egress(groupNamed(service, vpc.getVpcId(), name)));
         }
@@ -15913,7 +15914,7 @@ class Ec2ServiceTest {
         service.createSecurityGroup("us-east-1", "second", "second", vpc.getVpcId());
         clearInvocations(manager);
         doThrow(new IllegalStateException("firewall unavailable")).doNothing().when(manager)
-                .refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
+                .refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), any());
 
         assertThrows(IllegalStateException.class,
                 () -> service.associateAmazonProvidedIpv6CidrBlock("us-east-1", vpc.getVpcId()));
@@ -15922,7 +15923,7 @@ class Ec2ServiceTest {
                     "A failed firewall refresh must not leave later groups without their default rule");
         }
         assertDoesNotThrow(() -> service.associateAmazonProvidedIpv6CidrBlock("us-east-1", vpc.getVpcId()));
-        verify(manager, times(2)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
+        verify(manager, times(2)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), any());
         for (String name : List.of("default", "first", "second")) {
             SecurityGroup group = groupNamed(service, vpc.getVpcId(), name);
             assertEquals(1, service.describeSecurityGroupRules("us-east-1", List.of(group.getGroupId()), List.of())
