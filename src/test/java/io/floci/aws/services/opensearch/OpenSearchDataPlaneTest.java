@@ -166,6 +166,7 @@ class OpenSearchDataPlaneTest {
             assertEquals(new Answered(201, "indexed"), send(host, Map.of()), "front " + front);
             assertEquals("PUT /logs/_doc/1?refresh=true {\"a\":1}", nodeSaw.get());
         }
+        assertEquals(1, admission.admissions.get(), "the domain's one, which knows the connections it let in");
         assertEquals(Set.of(CONTAINER), Set.copyOf(admission.peers), "not the relay, nor what a header names");
         assertEquals(Set.of(Optional.of(inside)), Set.copyOf(admission.resources));
     }

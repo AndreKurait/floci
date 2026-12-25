@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 /**
@@ -20,6 +21,8 @@ public final class RecordingVpcAdmission extends HostListenerAddresses {
 
     public final List<String> peers = new CopyOnWriteArrayList<>();
     public final List<Optional<VpcResource>> resources = new CopyOnWriteArrayList<>();
+    /** How many listeners, or resources of one, asked for an admission of their own. */
+    public final AtomicInteger admissions = new AtomicInteger();
     /** Where every peer is; null, the default, for a VPC of no resource. */
     public volatile VpcResource peersVpc;
 
@@ -39,6 +42,7 @@ public final class RecordingVpcAdmission extends HostListenerAddresses {
 
     @Override
     public ConnectionAdmission forVpc(Supplier<VpcResource> resource) {
+        admissions.incrementAndGet();
         return new ConnectionAdmission() {
             @Override
             public Verdict verdict(InetAddress local, InetAddress peer) {

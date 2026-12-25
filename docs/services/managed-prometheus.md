@@ -764,9 +764,10 @@ absent, as OpenSearch reports no device I/O in a container. The tables are "repr
       everyone `es:ESHttpGet`, as the exporter signs nothing; see
       [Access policies under IAM enforcement](opensearch.md#access-policies-under-iam-enforcement).
 
-  A rule or a policy taken away stops the next scrape's metrics. `CreateScraper` and `UpdateScraper`
-  accept a domain that lets the exporter read nothing, whose scraper is `ACTIVE` without the domain's
-  metrics; Floci logs the reason once for the scraper.
+  A policy taken away stops the next scrape's metrics, and a rule the exporter's next connection; see
+  [Security groups of a domain in a VPC](opensearch.md#security-groups-of-a-domain-in-a-vpc).
+  `CreateScraper` and `UpdateScraper` accept a domain that lets the exporter read nothing, whose
+  scraper is `ACTIVE` without the domain's metrics; Floci logs the reason once.
 - **Restarts.** A domain whose node does not run yet leaves the collector running alone, and the
   next minute's pass restarts it with the exporter once the node runs. A collector whose exporter
   stopped is restarted the same way.

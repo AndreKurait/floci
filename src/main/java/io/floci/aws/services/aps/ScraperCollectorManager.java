@@ -24,12 +24,13 @@ import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.FlociOwnership;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
-import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.WorkloadSecurityGroups;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
@@ -47,7 +48,6 @@ import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.opensearch.OpenSearchDomainClients;
 import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.opensearch.model.Domain;
-import io.floci.aws.services.opensearch.model.VpcOptions;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -138,7 +138,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class ScraperCollectorManager
         implements ScraperCollectors, ContainerTeardown, VpcDependencyProvider, DnsClientVpcSource,
-        OpenSearchDomainClients, AccountPurgeable {
+        OpenSearchDomainClients, WorkloadSecurityGroups, AccountPurgeable {
 
     private static final String SERVICE = "aps";
     static final String COMPONENT = "aps-scraper";
@@ -657,8 +657,14 @@ public class ScraperCollectorManager
 
     /** The collector at {@code address} whose exporter reads {@code domainArn}, or null for none. */
     private DomainReader domainReader(String domainArn, String address) {
+        DomainReader reader = domainReader(address);
+        return reader == null || !reader.domainArn().equals(domainArn) ? null : reader;
+    }
+
+    /** The collector at {@code address} whose exporter reads a domain, or null for none. */
+    private DomainReader domainReader(String address) {
         DomainReader reader = domainReaders.get(address);
-        if (reader == null || !reader.domainArn().equals(domainArn)) {
+        if (reader == null) {
             return null;
         }
         if (vpcLeases.lease(reader.containerId()).map(VpcContainerLeases.Lease::address).filter(address::equals)
@@ -677,9 +683,10 @@ public class ScraperCollectorManager
 
     /**
      * Whether the exporter of the collector at {@code address} may reach {@code domain} now: the domain is still the
-     * one the scraper resolved, and, where security groups are enforced, the domain's admit the collector on 443, as
-     * the guide asks: "Security groups that allow the managed collector to reach your OpenSearch Service domain
-     * endpoint over HTTPS (port 443)". The domain's access policy decides after it, on the request itself.
+     * one the scraper resolved. Where security groups are enforced, the domain's decide on the collector as on any
+     * workload ({@link #peerAt}), which the guide asks for: "Security groups that allow the managed collector to reach
+     * your OpenSearch Service domain endpoint over HTTPS (port 443)". The domain's access policy decides after both,
+     * on the request itself.
      */
     @Override
     public boolean mayReach(Domain domain, String address) {
@@ -691,40 +698,15 @@ public class ScraperCollectorManager
             logRefusal(reader, "it was created again since the scraper resolved it, which UpdateScraper does anew");
             return false;
         }
-        if (ec2.isSecurityGroupEnforcementEnabled() && !securityGroupsAdmit(domain, reader, address)) {
-            logRefusal(reader, "its security groups do not admit the collector on port "
-                    + OpenSearchExporter.ADMITTED_PORT);
-            return false;
-        }
         return true;
     }
 
-    /**
-     * Whether an inbound rule of the domain's security groups admits the collector at {@code address}. A domain given
-     * none has its VPC's default one: "If you do not provide a security group ID, OpenSearch Service uses the default
-     * security group for the VPC" (OpenSearch Service API Reference, VPCOptions).
-     */
-    private boolean securityGroupsAdmit(Domain domain, DomainReader reader, String address) {
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
-        VpcOptions options = domain.getVpcOptions();
-        if (options == null) {
-            return false;
-        }
-        try {
-            return RequestScopes.callAs(arn.accountId(), arn.region(), () -> {
-                List<SecurityGroup> groups = options.getSecurityGroupIds().isEmpty()
-                        ? vpcOfSubnets(arn.accountId(), arn.region(), options.getSubnetIds())
-                                .flatMap(vpcId -> ec2.defaultSecurityGroupOf(arn.region(), vpcId)).stream().toList()
-                        : ec2.describeSecurityGroups(arn.region(), options.getSecurityGroupIds(), List.of(), Map.of());
-                return !groups.isEmpty() && SecurityGroupPolicy.allows(groups, false, "tcp",
-                        OpenSearchExporter.ADMITTED_PORT, -1, new SecurityGroupPolicy.Peer(address,
-                                reader.accountId(), reader.vpcId(), reader.groupIds()),
-                        ec2.policyPrefixLists(arn.accountId(), arn.region(), groups));
-            });
-        } catch (AwsException expected) {
-            // EC2 has no such group, or no such subnet to find the default one by: nothing admits the collector.
-            return false;
-        }
+    /** A collector whose exporter reads a domain, which the domain's security groups admit or not as any workload. */
+    @Override
+    public Optional<SecurityGroupPolicy.Peer> peerAt(String address, VpcNetworkOwner vpc) {
+        return Optional.ofNullable(domainReader(address)).filter(reader -> reader.vpcId().equals(vpc.vpcId()))
+                .map(reader -> new SecurityGroupPolicy.Peer(address, reader.accountId(), reader.vpcId(),
+                        reader.groupIds()));
     }
 
     @Override

@@ -10,7 +10,6 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
@@ -20,12 +19,12 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.StateDirectories;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
-import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
-import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.eks.EksService;
@@ -855,38 +854,26 @@ class ScraperCollectorManagerTest {
         assertEquals(List.of(), start.knownAsTheExporterStarted);
     }
 
-    // Catches: a security group rule for the collector that does not count, or one taken away that still does, or a
-    // domain given no group left open to every collector rather than in its VPC's default one.
+    // Catches: a collector the domain's security groups take for a workload without groups, or for one whose container
+    // is gone, whose address another may hold now.
     @Test
-    void whereSecurityGroupsAreEnforcedTheDomainsDecideOnEachRequestOfTheExporter() {
+    void aCollectorWhoseExporterReadsADomainIsKnownByItsSecurityGroups() {
         Start start = new Start("").ofAVpcSourceWithAnOpenSearchExporter();
         start.scraper.setSource("{\"vpcConfiguration\": {\"subnetIds\": [\"subnet-1\"], \"securityGroupIds\":"
                 + " [\"sg-collector\"]}}");
         when(start.ec2.describeSecurityGroups("eu-west-1", List.of("sg-collector"), List.of(), Map.of()))
-                .thenReturn(List.of(group("sg-collector", null, 0)));
+                .thenReturn(List.of(group("sg-collector")));
         Domain resolved = domain(1, "os-1");
-        resolved.getVpcOptions().setSubnetIds(List.of("subnet-1"));
-        resolved.getVpcOptions().setSecurityGroupIds(List.of("sg-domain"));
         start.finds(resolved);
+        VpcNetworkOwner vpc = new VpcNetworkOwner("000000000000", "eu-west-1", "vpc-1");
+        assertEquals(Optional.empty(), start.manager.peerAt(COLLECTOR, vpc), "nothing runs yet");
         assertEquals(Optional.empty(), start.run());
-        when(start.ec2.describeSecurityGroups("eu-west-1", List.of("sg-domain"), List.of(), Map.of()))
-                .thenReturn(List.of(group("sg-domain", "sg-collector", 443)),
-                        List.of(group("sg-domain", "sg-collector", 9200)),
-                        List.of(group("sg-domain", "sg-another", 443)))
-                .thenThrow(new AwsException("InvalidGroup.NotFound", "The security group does not exist", 400));
 
-        assertTrue(start.manager.mayReach(resolved, COLLECTOR), "nothing enforces security groups");
-        when(start.ec2.isSecurityGroupEnforcementEnabled()).thenReturn(true);
-        assertTrue(start.manager.mayReach(resolved, COLLECTOR), "443 is open to the collector's group");
-        assertFalse(start.manager.mayReach(resolved, COLLECTOR), "another port is");
-        assertFalse(start.manager.mayReach(resolved, COLLECTOR), "another group is let in");
-        assertFalse(start.manager.mayReach(resolved, COLLECTOR), "the domain's group is gone");
-
-        resolved.getVpcOptions().setSecurityGroupIds(List.of());
-        assertFalse(start.manager.mayReach(resolved, COLLECTOR), "the VPC has no default group");
-        when(start.ec2.defaultSecurityGroupOf("eu-west-1", "vpc-1"))
-                .thenReturn(Optional.of(group("sg-default", "sg-collector", 443)));
-        assertTrue(start.manager.mayReach(resolved, COLLECTOR), "the VPC's default group lets the collector in");
+        assertEquals(Optional.of(new SecurityGroupPolicy.Peer(COLLECTOR, "000000000000", "vpc-1",
+                Set.of("sg-collector"))), start.manager.peerAt(COLLECTOR, vpc));
+        assertEquals(Optional.empty(), start.manager.peerAt("10.0.1.31", vpc));
+        assertEquals(Optional.empty(), start.manager.peerAt(COLLECTOR,
+                new VpcNetworkOwner("000000000000", "eu-west-1", "vpc-2")), "another VPC's address");
     }
 
     // Catches: a line for each request of each scrape a domain refuses, or a refusal nobody is told of.
@@ -2853,21 +2840,10 @@ class ScraperCollectorManagerTest {
         return domain;
     }
 
-    /** A security group whose one inbound rule, for no {@code from} none, admits that group on TCP {@code port}. */
-    private static SecurityGroup group(String groupId, String from, int port) {
+    private static SecurityGroup group(String groupId) {
         SecurityGroup group = new SecurityGroup();
         group.setGroupId(groupId);
         group.setVpcId("vpc-1");
-        if (from != null) {
-            UserIdGroupPair pair = new UserIdGroupPair();
-            pair.setGroupId(from);
-            IpPermission rule = new IpPermission();
-            rule.setIpProtocol("tcp");
-            rule.setFromPort(port);
-            rule.setToPort(port);
-            rule.setUserIdGroupPairs(List.of(pair));
-            group.setIpPermissions(List.of(rule));
-        }
         return group;
     }
 

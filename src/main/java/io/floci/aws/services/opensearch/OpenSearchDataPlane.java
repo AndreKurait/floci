@@ -30,7 +30,9 @@ import org.jboss.logging.Logger;
 
 import java.net.InetAddress;
 import java.net.URI;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Serves each domain at its host in AWS's form ({@link OpenSearchDomainHost}) on Floci's own ports: a request for one
@@ -45,6 +47,7 @@ public class OpenSearchDataPlane {
     private static final Logger LOG = Logger.getLogger(OpenSearchDataPlane.class);
     private static final String SERVICE = "es";
     private static final String NODE_SCHEME = "http://";
+    private static final int MAX_ADMISSIONS = 1024;
 
     private final OpenSearchService service;
     private final OpenSearchSecurityFronts fronts;
@@ -57,6 +60,7 @@ public class OpenSearchDataPlane {
     private final BridgeGatewayRelay bridgeGatewayRelay;
     private final Vertx vertx;
     private final HttpClient client;
+    private final Map<String, ConnectionAdmission> vpcAdmissions = new ConcurrentHashMap<>();
 
     @Inject
     public OpenSearchDataPlane(OpenSearchService service, OpenSearchSecurityFronts fronts,
@@ -100,7 +104,7 @@ public class OpenSearchDataPlane {
         }
         Domain domain = found.get();
         ConnectionAdmission admission = domain.getVpcOptions() == null ? ConnectionAdmission.ALL
-                : listenerAddresses.forVpc(() -> vpcEndpoints.vpcOf(domain.getArn()));
+                : vpcAdmission(domain.getArn());
         SocketAddress peer = transportPeer(request);
         String address = peer == null ? null : peer.hostAddress();
         for (OpenSearchDomainClients clients : ownClients) {
@@ -116,6 +120,16 @@ public class OpenSearchDataPlane {
         }
         ConnectionAdmission.requests(vertx, admission, this::transportPeer, admitted -> serve(domain, admitted))
                 .handle(request);
+    }
+
+    /** The one admission of a domain in a VPC, which knows the connections it let in and the clients it refused. */
+    private ConnectionAdmission vpcAdmission(String domainArn) {
+        if (vpcAdmissions.size() >= MAX_ADMISSIONS) {
+            // Domains that are gone leave theirs behind; one made again asks anew.
+            vpcAdmissions.clear();
+        }
+        return vpcAdmissions.computeIfAbsent(domainArn,
+                arn -> listenerAddresses.forVpc(() -> vpcEndpoints.vpcOf(arn)));
     }
 
     /** Admits a request of a client Floci runs only while {@code clients} says it may reach {@code domain}. */

@@ -54,6 +54,15 @@ The front listens in Floci itself. When Floci runs in a container, publish the r
 
 The plugin starts from the domain's settings at creation. A domain created while the setting was off keeps running without the plugin. A later `UpdateDomainConfig` doesn't change the master: the plugin keeps the user name and password, or the ARN, the domain was created with, even when `DescribeDomain` reports a master an update gave. A domain that runs the plugin keeps it whatever an update says of its `AdvancedSecurityOptions`, and when the setting is turned off later, as AWS doesn't let fine-grained access control be disabled once enabled. A domain created with fine-grained access control and an internal master user but no master password runs without the plugin, and Floci logs a warning. A domain created by a Floci that didn't serve the front yet keeps HTTP basic only, at its container's address. Elasticsearch domains never run the plugin, since their OSS images carry no Security plugin. Floci keeps only a bcrypt hash of the master password, and never answers it. It also keeps the key the front signs its tokens to the plugin with, which it never answers either.
 
+### Security groups of a domain in a VPC
+
+With `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true`, as under the [`aws` fidelity profile](../configuration/fidelity.md), and VPC networks, the security groups of a domain in a VPC decide which workloads in a VPC connect to it at its AWS host and at its front.
+
+- An inbound rule for TCP 443 has to admit the workload, by a security group it is in or by its address in its VPC, whichever of Floci's ports it calls. A domain created without `SecurityGroupIds` has its VPC's default security group, which admits its own members until you add a rule. A workload that comes through a VPC endpoint to the domain is admitted by the endpoint's security groups instead.
+- Floci knows the security groups of EC2 instances, `awsvpc` tasks and Lambda functions in a VPC, and of the collector of a [managed Prometheus scraper](managed-prometheus.md) with an OpenSearch exporter. Any other workload in a VPC is admitted by a rule for its address alone. A client in no VPC, such as one on your host, isn't filtered.
+- A refused connection is closed without an answer, and Floci logs the reason once for the workload and the domain. As in an instance's own firewall, a rule you add or remove counts for the next connection, and a connection that is open stays open.
+- The workload's own outbound rules are checked by its firewall, against Floci's address and not the domain's security groups.
+
 ### Access policies under IAM enforcement
 
 With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, a domain's `AccessPolicies` and its callers' own policies decide which requests the domain answers, at its AWS host on Floci's ports and at the front of a domain with fine-grained access control. With enforcement off, which is the default, the policy is stored and decides nothing.

@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -50,6 +51,8 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -516,6 +519,49 @@ class ConnectionAdmissionTest {
 
         assertEquals("ping", echo(port));
         assertEquals(port, asked.get());
+    }
+
+    // Catches: an admission that cannot tell the requests of one connection from those of the next, and so lets no
+    // connection stay, or lets another in for it.
+    @Test
+    void aReadOfDockerIsAskedByTheConnectionEachRequestCameOn() throws Exception {
+        List<Object> asked = new CopyOnWriteArrayList<>();
+        ConnectionAdmission remembering = new ConnectionAdmission() {
+            @Override
+            public Verdict verdict(InetAddress local, InetAddress peer) {
+                return Verdict.READ_DOCKER;
+            }
+
+            @Override
+            public boolean admits(InetAddress local, InetAddress peer) {
+                return false;
+            }
+
+            @Override
+            public boolean admits(InetAddress local, int localPort, InetAddress peer, Object connection) {
+                asked.add(connection);
+                return true;
+            }
+        };
+        int port = httpServer(ConnectionAdmission.both(remembering, admission(ConnectionAdmission.Verdict.ADMIT, true,
+                new AtomicInteger())));
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(5_000);
+            for (int request = 0; request < 2; request++) {
+                socket.getOutputStream().write("GET / HTTP/1.1\r\nHost: x\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                StringBuilder answer = new StringBuilder();
+                while (!answer.toString().endsWith("got:")) {
+                    int next = socket.getInputStream().read();
+                    assertTrue(next >= 0, answer.toString());
+                    answer.append((char) next);
+                }
+            }
+        }
+        assertEquals("got:payload", post(port));
+
+        assertEquals(3, asked.size());
+        assertSame(asked.get(0), asked.get(1), "one connection");
+        assertNotSame(asked.get(0), asked.get(2), "another");
     }
 
     @Test

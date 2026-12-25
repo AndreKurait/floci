@@ -21,9 +21,6 @@ import java.util.Optional;
  */
 final class OpenSearchExporter {
 
-    /** The port the guide asks a domain's security group to open to the collector: "over HTTPS (port 443)". */
-    static final int ADMITTED_PORT = 443;
-
     private OpenSearchExporter() {
     }
 
