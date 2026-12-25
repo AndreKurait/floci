@@ -326,8 +326,17 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     ctx.resolveOptionalBoolean(written, "SourceDestCheck"),
                     ctx.resolveOptionalBoolean(written, "EbsOptimized"),
                     shutdownBehavior(ctx.resolveOptional(written, "InstanceInitiatedShutdownBehavior")), dropped);
-            boolean tagsChanged = !ctx.leavesTags(r) && Ec2Tags.reconcileOwned(ec2Service, region,
-                    prior.getInstanceId(), Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), desiredTags);
+            ObjectNode tagsBefore = null;
+            if (!ctx.leavesTags(r)) {
+                Set<String> ownedTags = Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx);
+                Map<String, String> currentTags = Ec2Tags.current(ec2Service, region, prior.getInstanceId());
+                if (Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(), ownedTags, desiredTags,
+                        currentTags)) {
+                    tagsBefore = MAPPER.createObjectNode();
+                    Ec2Tags.snapshotOwned(tagsBefore, ownedTags, desiredTags, currentTags,
+                            attributesBefore.get(DECLARED_TAG_KEYS_ATTR));
+                }
+            }
             String profileBefore = prior.getIamInstanceProfileArn();
             boolean profileChange = profileChange(prior, profileToApply,
                     attributesBefore.get(DECLARED_IAM_PROFILE_ATTR)) != ProfileChange.NONE;
@@ -342,8 +351,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             // only what is declared, so a rollback can always put the declarations back.
             r.getAttributes().put(PRIOR_IN_PLACE_ATTR, priorInPlaceUpdate(region,
                     metadataOptionsChange ? optionsBefore : null, profileChange, profileBefore, attributesBefore,
-                    otherChange || tagsChanged, terminationBefore,
-                    hostNamesChange ? Ec2HostNames.of(prior) : null));
+                    otherChange, terminationBefore, hostNamesChange ? Ec2HostNames.of(prior) : null, tagsBefore));
             // The changes a rollback can undo come after everything else. When one of them fails, those
             // before it are undone here: the engine then takes the resource as it was before the update.
             try {
@@ -1217,11 +1225,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Undoes an update that kept the instance: puts back the MetadataOptions, the PrivateDnsNameOptions, the
-     * termination protection and the instance profile, if it changed them, and the instance's
+     * termination protection, the instance profile and the tags, if it changed them, and the instance's
      * {@code __FlociDeclared} records, so a stack
      * rollback leaves neither settings nor declarations the stack no longer has. The rollback counts
-     * as done only when nothing else changed in that update: the instance type, groups, user data and
-     * tags have no rollback here, and the stack says so for them. An update that changed no EC2
+     * as done only when nothing else changed in that update: the instance type, groups and user data
+     * have no rollback here, and the stack says so for them. An update that changed no EC2
      * setting at all, only what is declared, is undone in full.
      */
     private boolean restoreInPlaceUpdate(StackResource resource) {
@@ -1262,6 +1270,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (termination.isBoolean()) {
             ec2Service.modifyInstanceAttribute(region, resource.getPhysicalId(), "disableApiTermination",
                     String.valueOf(JsonNodes.asBoolean(termination, false)));
+        }
+        JsonNode tags = prior.path("tags");
+        if (tags.isObject()) {
+            Ec2Tags.restoreOwned(ec2Service, region, resource.getPhysicalId(), resource, DECLARED_TAG_KEYS_ATTR, tags);
         }
         joins.make(region, resource.getPhysicalId(), Ec2InstanceJoins.steps(
                 Ec2InstanceJoins.read(resource.getAttributes().get(DECLARED_JOINS_ATTR)),
@@ -1305,13 +1317,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * MetadataOptions before the update, or null when the update left them as they were, and
      * {@code profile} holds the instance profile ARN before the update, null for none, only when the
      * update changed it, and {@code disableApiTermination} the attribute and {@code hostNames} the
-     * PrivateDnsNameOptions before the update, only when the update changed them.
+     * PrivateDnsNameOptions before the update, only when the update changed them, as {@code tags} is
+     * what {@link Ec2Tags#snapshotOwned} took of its tags.
      */
     private static String priorInPlaceUpdate(String region, LaunchTemplateData.MetadataOptions options,
                                              boolean profileChanged, String profileBefore,
                                              Map<String, String> attributesBefore, boolean otherChanges,
                                              Boolean terminationBefore,
-                                             LaunchTemplateData.PrivateDnsNameOptions hostNamesBefore) {
+                                             LaunchTemplateData.PrivateDnsNameOptions hostNamesBefore,
+                                             ObjectNode tagsBefore) {
         ObjectNode saved = MAPPER.createObjectNode();
         saved.put("region", region);
         if (options != null) {
@@ -1330,6 +1344,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         if (hostNamesBefore != null) {
             saved.set("hostNames", MAPPER.valueToTree(hostNamesBefore));
+        }
+        if (tagsBefore != null) {
+            saved.set("tags", tagsBefore);
         }
         ObjectNode declared = saved.putObject("declarations");
         attributesBefore.forEach((key, value) -> {

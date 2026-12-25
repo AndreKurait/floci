@@ -53,6 +53,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
@@ -2407,9 +2408,8 @@ class Ec2InstanceCfnProvisionerTest {
         assertFalse(r.getAttributes().containsKey("__FlociPriorInPlaceUpdate"));
     }
 
-    /** A tag change in the same update has no rollback either, so the options go back and the rollback reports it. */
     @Test
-    void aRolledBackUpdateThatAlsoChangedTagsPutsTheOptionsBackButReportsItUndone() throws Exception {
+    void aRolledBackUpdateThatAlsoChangedTagsPutsTheOptionsAndTheTagsBack() throws Exception {
         launchRequiringTokens();
         StackResource r = resource("Server");
         provisioner.provision(r, props("""
@@ -2420,20 +2420,20 @@ class Ec2InstanceCfnProvisionerTest {
                 {"ImageId": "ami-1", "MetadataOptions": {"HttpTokens": "optional"},
                  "Tags": [{"Key": "env", "Value": "prod"}]}
                 """), ctx("i-1"));
-        assertFalse(provisioner.rollbackUpdate(r));
+        when(ec2.describeTags(any(), any())).thenReturn(List.of(Map.of("key", "env", "value", "prod")));
+        assertTrue(provisioner.rollbackUpdate(r));
 
+        verify(ec2).deleteTags(eq("us-east-1"), eq(List.of("i-1")),
+                argThat(tags -> tags.stream().map(Tag::getKey).toList().equals(List.of("env"))));
         ArgumentCaptor<LaunchTemplateData.MetadataOptions> applied =
                 ArgumentCaptor.forClass(LaunchTemplateData.MetadataOptions.class);
         verify(ec2, times(2)).modifyInstanceMetadataOptions(eq("us-east-1"), eq("i-1"), applied.capture());
         assertEquals("required", applied.getAllValues().get(1).getHttpTokens());
     }
 
-    /**
-     * An update that changes only the tags, which have no rollback here, still has its declarations
-     * put back, and the rollback reports that it could not undo the update; the options are untouched.
-     */
+    /** The rollback of an update that changes only the tags puts those and the declarations back, and nothing else. */
     @Test
-    void aRolledBackTagOnlyUpdatePutsTheRecordBackAndReportsItCouldNotUndoIt() throws Exception {
+    void aRolledBackTagOnlyUpdatePutsTheTagsAndTheRecordBack() throws Exception {
         launchRequiringTokens();
         StackResource r = resource("Server");
         provisioner.provision(r, props("""
@@ -2445,8 +2445,12 @@ class Ec2InstanceCfnProvisionerTest {
                 {"ImageId": "ami-1", "MetadataOptions": {"HttpTokens": "required", "HttpPutResponseHopLimit": 1},
                  "Tags": [{"Key": "env", "Value": "prod"}]}
                 """), ctx("i-1"));
-        assertFalse(provisioner.rollbackUpdate(r));
+        when(ec2.describeTags(any(), any())).thenReturn(List.of(Map.of("key", "env", "value", "prod"),
+                Map.of("key", "outside", "value", "stays")));
+        assertTrue(provisioner.rollbackUpdate(r));
 
+        verify(ec2).deleteTags(eq("us-east-1"), eq(List.of("i-1")),
+                argThat(tags -> tags.stream().map(Tag::getKey).toList().equals(List.of("env"))));
         assertEquals(declared, declarations(r));
         assertFalse(r.getAttributes().containsKey("__FlociPriorInPlaceUpdate"));
         verify(ec2, never()).modifyInstanceMetadataOptions(any(), any(), any());
