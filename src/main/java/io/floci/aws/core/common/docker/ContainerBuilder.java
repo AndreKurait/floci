@@ -298,6 +298,7 @@ public class ContainerBuilder {
         private final Map<String, String> storageOpts = new HashMap<>();
         private Long memorySwapBytes;
         private Long memorySwappiness;
+        private Integer oomScoreAdj;
         private boolean javaTrustStore;
         private String dnsName;
         private final List<String> joinedNetworks = new ArrayList<>();
@@ -1004,6 +1005,12 @@ public class ContainerBuilder {
             return this;
         }
 
+        /** How much sooner than others, up to 1000, the kernel ends its processes without memory ({@code --oom-score-adj}). */
+        public Builder withOomScoreAdj(int oomScoreAdj) {
+            this.oomScoreAdj = oomScoreAdj;
+            return this;
+        }
+
         /** Caps the container's processes and threads. */
         public Builder withPidsLimit(long limit) {
             if (limit < 1) {
@@ -1141,7 +1148,7 @@ public class ContainerBuilder {
                                     .sorted(Map.Entry.comparingByKey())
                                     .map(entry -> new Ulimit(entry.getKey(), entry.getValue().soft(),
                                             entry.getValue().hard()))
-                                    .toList(), endpointSysctls),
+                                    .toList(), endpointSysctls, oomScoreAdj),
                     javaTrustStore,
                     dnsName,
                     List.copyOf(joinedNetworks),
