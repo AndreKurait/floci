@@ -9116,7 +9116,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Every private address a live instance, network interface, NAT gateway or EC2 Instance Connect
-     * Endpoint holds in the subnet, and those {@link #allocateVpcPrivateIp} leased to containers.
+     * Endpoint holds in the subnet, those {@link #allocateVpcPrivateIp} leased to containers and those of other
+     * services' resources.
      */
     private Set<String> privateIpsInUse(String region, String subnetId) {
         return new HashSet<>(privateIpsBySubnet(region).getOrDefault(subnetId, Set.of()));
@@ -9140,7 +9141,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 natGateways.scan(k -> k.startsWith(regionPrefix)),
                 instanceConnectEndpoints.scan(k -> k.startsWith(regionPrefix)));
         // Read here, the one occupancy every allocator and endpoint derivation shares, so a derived
-        // endpoint interface cannot land on a container's address.
+        // endpoint interface cannot land on the address of another service's resource or of a container.
+        serviceDependencies().forEach(provider -> provider.privateIpsBySubnet(region).forEach((subnetId, held) ->
+                bySubnet.computeIfAbsent(subnetId, ignored -> new HashSet<>()).addAll(held)));
         String containerPrefix = callerAccountId() + "::" + regionPrefix;
         synchronized (privateIpAllocationLock) {
             containerPrivateIps.forEach((subnetKey, addresses) -> {
@@ -15126,7 +15129,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .flatMap(endpoint -> endpoint.getSubnetConfigurations().stream())
                 .filter(pin -> subnetId.equals(pin.getSubnetId()) && isSet(pin.getIpv6()))
                 .map(VpcEndpointSubnetConfiguration::getIpv6);
-        if (Stream.concat(ipv6AddressesHeld(region, subnetId).stream(), pinned)
+        Stream<String> ofServices = serviceDependencies()
+                .flatMap(provider -> provider.ipv6Addresses(region).stream());
+        if (Stream.of(ipv6AddressesHeld(region, subnetId).stream(), pinned, ofServices).flatMap(held -> held)
                 .anyMatch(address -> CidrCanonicalizer.contains(ipv6CidrBlock, address))) {
             throw new AwsException("DependencyViolation", "The CIDR block '" + ipv6CidrBlock + "' of the subnet '"
                     + subnetId + "' has addresses in use and cannot be disassociated.", 400);
@@ -25830,8 +25835,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** The association another service's resource, such as a load balancer, has with the Elastic IP. */
     private Optional<String> serviceAssociation(String region, String allocationId) {
-        return vpcDependencyProviders == null ? Optional.empty() : vpcDependencyProviders.stream()
+        return serviceDependencies()
                 .flatMap(provider -> provider.elasticIpAssociation(region, allocationId).stream()).findFirst();
+    }
+
+    private Stream<VpcDependencyProvider> serviceDependencies() {
+        return vpcDependencyProviders == null ? Stream.empty() : vpcDependencyProviders.stream();
     }
 
     private void requireNotHeldByService(String region, String allocationId) {
@@ -30174,7 +30183,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Every IPv6 address an interface of the caller's in {@code region} holds; a terminated instance holds none. */
+    /**
+     * Every IPv6 address an interface of the caller's or a resource of another service holds in {@code region}; a
+     * terminated instance holds none.
+     */
     private Set<String> usedIpv6Addresses(String region) {
         String prefix = region + "::";
         Set<String> used = new HashSet<>();
@@ -30184,6 +30196,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(inst -> inst.getNetworkInterfaces() != null)
                 .flatMap(inst -> inst.getNetworkInterfaces().stream())
                 .forEach(eni -> used.addAll(eni.getIpv6Addresses()));
+        serviceDependencies().forEach(provider -> used.addAll(provider.ipv6Addresses(region)));
         return used;
     }
 

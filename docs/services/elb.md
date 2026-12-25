@@ -605,6 +605,8 @@ return them in the `LoadBalancerAddresses` of the Availability Zone.
   `ReleaseAddress` fails with `InvalidIPAddress.InUse`, and no other resource can have it. It is free
   again once `SetSubnets` gives the subnet another address or leaves the subnet, or the load balancer
   is deleted.
+- EC2 gives its private and IPv6 addresses to no network interface or other resource in the meantime
+  either, and `DescribeSubnets` does not count them as available.
 - A `SetSubnets` that names a subnet of the load balancer without an address leaves the one it has.
 - The IPv6 address of a load balancer that is set to `ipv4` is not returned until it is `dualstack`
   again.

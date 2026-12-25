@@ -908,6 +908,28 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 .map(AvailabilityZone::getAssociationId).findFirst();
     }
 
+    @Override
+    public Map<String, Set<String>> privateIpsBySubnet(String region) {
+        Map<String, Set<String>> held = new HashMap<>();
+        zonesWithoutInterface(region).filter(zone -> zone.getPrivateIpv4Address() != null)
+                .forEach(zone -> held.computeIfAbsent(zone.getSubnetId(), ignored -> new HashSet<>())
+                        .add(zone.getPrivateIpv4Address()));
+        return held;
+    }
+
+    @Override
+    public Set<String> ipv6Addresses(String region) {
+        return zonesWithoutInterface(region).map(AvailabilityZone::getIpv6Address).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+    }
+
+    /** A load balancer with a network of its own has its static addresses on its interfaces, which EC2 knows. */
+    private Stream<AvailabilityZone> zonesWithoutInterface(String region) {
+        return loadBalancers.getOrDefault(region, Map.of()).values().stream()
+                .filter(lb -> vpcNetworks == null || !vpcNetworks.needsNetwork(lb))
+                .flatMap(lb -> lb.getAvailabilityZones().stream());
+    }
+
     /**
      * A subnet is in use while a load balancer is configured with it. Account-scoped through the
      * request-scoped storage, and a target group does not count: it pins nothing in AWS either.
