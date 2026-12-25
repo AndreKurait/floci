@@ -115,7 +115,7 @@ class VpcRouteChangeTest {
     @Test
     void aRemovedGatewayEndpointIsClosedBeforeItsRouteIsWritten() throws Exception {
         List<VpcRoutingCommands.GatewayApi> s3 = List.of(
-                new VpcRoutingCommands.GatewayApi("192.0.2.3", "172.18.0.9", 4566, "172.18.0.9", 4566));
+                new VpcRoutingCommands.GatewayApi(List.of("192.0.2.3"), "172.18.0.9", 4566, "172.18.0.9", 4566));
         Run added = run(gatewayEndpoints(s3), "192.0.2.3 dev eth1 scope link src 10.0.2.10 \n", null);
         assertTrue(added.rulesInForce().stream().anyMatch(line -> line.contains("dnat to 172.18.0.9:4566")));
 

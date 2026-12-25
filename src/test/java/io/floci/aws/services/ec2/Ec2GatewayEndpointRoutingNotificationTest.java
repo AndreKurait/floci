@@ -18,6 +18,7 @@ import org.mockito.InOrder;
 
 import java.lang.reflect.Field;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -93,6 +95,77 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         verify(routing, times(2)).reconcile();
         service.deleteVpcEndpoints(REGION, List.of(endpoint.getVpcEndpointId()));
         verify(routing, times(3)).reconcile();
+    }
+
+    /** Catches: a call that the endpoint's group refuses, let through while a route to an old address of it remains. */
+    @Test
+    void theGroupsOfAnEndpointDecideUntilNoRouteLeadsToItsOldAddresses() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String vpc = service.createVpc(REGION, "10.197.0.0/16", false).getVpcId();
+        String first = service.createSubnet(REGION, vpc, "10.197.1.0/24", null).getSubnetId();
+        String second = service.createSubnet(REGION, vpc, "10.197.2.0/24", null).getSubnetId();
+        String id = interfaceEndpoint(service, vpc, first);
+        Map<String, String> addresses = service.describeVpcEndpoints(REGION, List.of(id), Map.of()).getFirst()
+                .getInterfaceAddresses();
+        String old = addresses.get(first);
+        assertEquals(List.of(old), decidedByGroups(service, vpc));
+        List<List<String>> duringThePass = new ArrayList<>();
+        doAnswer(invocation -> duringThePass.add(decidedByGroups(service, vpc))).when(routing).reconcile();
+
+        VpcEndpoint moved = service.modifyVpcEndpoint(REGION, id, List.of(), List.of(), List.of(second),
+                List.of(first), List.of(), List.of(), null, null, null);
+        String current = moved.getInterfaceAddresses().get(second);
+        assertEquals(List.of(current), decidedByGroups(service, vpc));
+        service.modifyVpcEndpoint(REGION, id, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), null,
+                null, false);
+        assertEquals(List.of(), decidedByGroups(service, vpc));
+        service.modifyVpcEndpoint(REGION, id, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), null,
+                null, true);
+        service.deleteVpcEndpoints(REGION, List.of(id));
+
+        assertEquals(List.of(List.of(old, current), List.of(current), List.of(current), List.of(current)),
+                duringThePass);
+        assertEquals(List.of(), decidedByGroups(service, vpc));
+    }
+
+    /** Catches: a change of an endpoint that ends early what another change of it still holds. */
+    @Test
+    void eachOfTwoChangesAtOnceKeepsTheAddressesThatItGivesUp() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String vpc = service.createVpc(REGION, "10.196.0.0/16", false).getVpcId();
+        List<String> subnets = Stream.of("10.196.1.0/24", "10.196.2.0/24", "10.196.3.0/24")
+                .map(cidr -> service.createSubnet(REGION, vpc, cidr, null).getSubnetId()).toList();
+        String id = interfaceEndpoint(service, vpc, subnets.getFirst());
+        List<String> held = new ArrayList<>(decidedByGroups(service, vpc));
+        HeldRoutes routes = new HeldRoutes(routing);
+        List<Thread> changes = new ArrayList<>();
+        try {
+            for (int next = 1; next < 3; next++) {
+                String gives = subnets.get(next - 1);
+                String takes = subnets.get(next);
+                changes.add(Thread.startVirtualThread(() -> service.modifyVpcEndpoint(REGION, id, List.of(), List.of(),
+                        List.of(takes), List.of(gives), List.of(), List.of(), null, null, null)));
+                routes.awaitPass();
+                await().until(() -> service.describeVpcEndpoints(REGION, List.of(id), Map.of()).getFirst()
+                        .getInterfaceAddresses().containsKey(takes));
+                held.add(service.describeVpcEndpoints(REGION, List.of(id), Map.of()).getFirst()
+                        .getInterfaceAddresses().get(takes));
+                assertEquals(held, decidedByGroups(service, vpc));
+            }
+        } finally {
+            routes.release();
+        }
+        for (Thread change : changes) {
+            assertTrue(change.join(Duration.ofSeconds(10)));
+        }
+        assertEquals(held.subList(2, 3), decidedByGroups(service, vpc));
+    }
+
+    private static List<String> decidedByGroups(Ec2Service service, String vpc) {
+        return service.serviceEndpoints(ACCOUNT, REGION, vpc).stream()
+                .flatMap(endpoint -> endpoint.addresses().stream()).toList();
     }
 
     /**

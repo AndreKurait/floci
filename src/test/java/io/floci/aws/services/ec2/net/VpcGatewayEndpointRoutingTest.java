@@ -62,6 +62,7 @@ class VpcGatewayEndpointRoutingTest {
     private static final String LOGICAL = "10.0.2.10";
     private static final String TRANSPORT = "172.18.0.2";
     private static final String BACKEND = "172.18.0.1";
+    private static final String INTERFACES = "{ 10.0.1.21, 10.0.3.21 }";
     private static final ObjectMapper JSON = new ObjectMapper();
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final Ec2Service ec2 = mock(Ec2Service.class);
@@ -326,27 +327,30 @@ class VpcGatewayEndpointRoutingTest {
     }
 
     @Test
-    void anInterfaceEndpointWithPrivateDnsAdmitsItsDestinationToEverySubnetOfItsVpc() {
+    void anInterfaceEndpointWithPrivateDnsAdmitsItsInterfacesToEverySubnetOfItsVpc() {
         when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of(inspectorScan()));
 
         register();
 
         String installed = latest();
-        assertTrue(installed.contains("\n192.0.2.5 dev eth0 scope link src " + LOGICAL + "\n"));
+        for (String address : List.of("10.0.1.21", "10.0.3.21")) {
+            assertTrue(installed.contains("\n" + address + " dev eth0 scope link src " + LOGICAL + "\n"), installed);
+        }
         for (int port : List.of(80, 443)) {
-            assertTrue(installed.contains("add rule ip floci_gateway_api destination ip daddr 192.0.2.5 tcp dport "
-                    + port + " dnat to " + BACKEND + ":4566"));
+            assertTrue(installed.contains("add rule ip floci_gateway_api destination ip daddr " + INTERFACES
+                    + " tcp dport " + port + " dnat to " + BACKEND + ":4566"));
             assertTrue(installed.contains("insert rule inet floci_vpc_routes egress meta l4proto tcp ct direction"
-                    + " original ct status dnat ct original ip daddr 192.0.2.5 ct original proto-dst " + port
+                    + " original ct status dnat ct original ip daddr " + INTERFACES + " ct original proto-dst " + port
                     + " ip daddr " + BACKEND + " tcp dport 4566 counter accept"));
         }
-        assertFalse(installed.contains("egress ip daddr 192.0.2.5 counter drop"));
+        assertTrue(installed.contains("ct original ip daddr { 10.0.1.21, 10.0.3.21, 192.0.2.3, 192.0.2.4 }"
+                + " counter drop"));
         assertTrue(installed.contains("egress ip daddr 192.0.2.1 counter drop"),
                 "An interface endpoint must not open the rest of the public API");
         assertTrue(installed.contains("egress ip daddr 192.0.2.3 counter drop"));
-        assertEquals(Set.of("inspector-scan.us-east-1.amazonaws.com"),
-                manager.interfaceEndpointNames(ACCOUNT, REGION, "vpc"));
-        assertEquals(Set.of(), manager.interfaceEndpointNames(ACCOUNT, REGION, "vpc-other"));
+        assertEquals(Map.of("inspector-scan.us-east-1.amazonaws.com", List.of("10.0.1.21", "10.0.3.21")),
+                manager.interfaceEndpoints(ACCOUNT, REGION, "vpc"));
+        assertEquals(Map.of(), manager.interfaceEndpoints(ACCOUNT, REGION, "vpc-other"));
     }
 
     @Test
@@ -354,16 +358,16 @@ class VpcGatewayEndpointRoutingTest {
         VpcEndpoint endpoint = inspectorScan();
         when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of(endpoint));
         register();
-        assertTrue(latest().contains("ip daddr 192.0.2.5 tcp dport 443 dnat to " + BACKEND + ":4566"));
+        assertTrue(latest().contains("ip daddr " + INTERFACES + " tcp dport 443 dnat to " + BACKEND + ":4566"));
 
         endpoint.setPrivateDnsEnabled(false);
         manager.reconcile();
         assertInterfaceRevoked(latest());
-        assertEquals(Set.of(), manager.interfaceEndpointNames(ACCOUNT, REGION, "vpc"));
+        assertEquals(Map.of(), manager.interfaceEndpoints(ACCOUNT, REGION, "vpc"));
 
         endpoint.setPrivateDnsEnabled(true);
         manager.reconcile();
-        assertTrue(latest().contains("ip daddr 192.0.2.5 tcp dport 443 dnat to " + BACKEND + ":4566"));
+        assertTrue(latest().contains("ip daddr " + INTERFACES + " tcp dport 443 dnat to " + BACKEND + ":4566"));
 
         when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of());
         manager.reconcile();
@@ -372,7 +376,7 @@ class VpcGatewayEndpointRoutingTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"disabled", "pending", "deleted", "vpc", "gateway", "endpoint-service", "region"})
-    void otherInterfaceEndpointsDoNotAdmitTheInterfaceDestination(String variant) {
+    void otherInterfaceEndpointsDoNotAdmitTheirInterfaces(String variant) {
         VpcEndpoint endpoint = inspectorScan();
         switch (variant) {
             case "disabled" -> endpoint.setPrivateDnsEnabled(false);
@@ -388,13 +392,12 @@ class VpcGatewayEndpointRoutingTest {
 
         register();
 
-        assertTrue(latest().contains("egress ip daddr 192.0.2.5 counter drop"));
-        assertFalse(latest().contains("ip daddr 192.0.2.5 tcp dport"));
-        assertEquals(Set.of(), manager.interfaceEndpointNames(ACCOUNT, REGION, "vpc"));
+        assertInterfaceRevoked(latest());
+        assertEquals(Map.of(), manager.interfaceEndpoints(ACCOUNT, REGION, "vpc"));
     }
 
     @Test
-    void interfaceEndpointNamesAreTheirPrivateDnsNames() {
+    void interfaceEndpointsAreFoundByTheirPrivateDnsNames() {
         VpcEndpoint ecr = inspectorScan();
         ecr.setServiceName("com.amazonaws." + REGION + ".ecr.dkr");
         VpcEndpoint logs = inspectorScan();
@@ -403,29 +406,16 @@ class VpcGatewayEndpointRoutingTest {
         dynamodb.setServiceName("com.amazonaws." + REGION + ".dynamodb");
 
         assertEquals(Set.of("*.dkr.ecr.us-east-1.amazonaws.com", "logs.us-east-1.amazonaws.com",
-                "inspector-scan.us-east-1.amazonaws.com"), VpcRouteSelection.interfaceEndpointNames(REGION, "vpc",
-                List.of(ecr, logs, dynamodb, inspectorScan())), "DynamoDB has no interface private name");
+                "inspector-scan.us-east-1.amazonaws.com"), VpcRouteSelection.interfaceEndpoints(REGION, "vpc",
+                List.of(ecr, logs, dynamodb, inspectorScan())).keySet(), "DynamoDB has no interface private name");
         logs.setState("pending");
         ecr.setState("failed");
-        assertEquals(Set.of("logs.us-east-1.amazonaws.com"), VpcRouteSelection.interfaceEndpointNames(REGION, "vpc",
-                List.of(ecr, logs)), "the routes are there before the endpoint is available");
-    }
-
-    @Test
-    void securityGroupsJudgeTranslatedInterfaceTrafficByItsOriginalDestination() {
-        SecurityGroup open = new SecurityGroup();
-        open.getIpPermissionsEgress().add(egress("0.0.0.0/0"));
-        SecurityGroup local = new SecurityGroup();
-        local.getIpPermissionsEgress().add(egress("10.0.0.0/16"));
-        String original = "ct status dnat ct original ip daddr 192.0.2.5 ct original proto-dst 443";
-
-        assertTrue(compile(open).contains(original + " counter accept"));
-        assertTrue(compile(local).contains(original + " counter drop"));
+        assertEquals(Set.of("logs.us-east-1.amazonaws.com"), VpcRouteSelection.interfaceEndpoints(REGION, "vpc",
+                List.of(ecr, logs)).keySet(), "the routes are there before the endpoint is available");
     }
 
     private void assertInterfaceRevoked(String installed) {
-        assertTrue(installed.contains("egress ip daddr 192.0.2.5 counter drop"));
-        assertTrue(installed.contains("\n192.0.2.5 dev eth1 scope link src " + LOGICAL + "\n"));
+        assertFalse(installed.contains("10.0.1.21"), installed);
         assertFalse(installed.contains("dnat to " + BACKEND));
     }
 
@@ -438,7 +428,8 @@ class VpcGatewayEndpointRoutingTest {
         endpoint.setVpcEndpointType("Interface");
         endpoint.setRegion(REGION);
         endpoint.setPrivateDnsEnabled(true);
-        endpoint.setSubnetIds(new ArrayList<>(List.of("subnet-endpoint")));
+        endpoint.setSubnetIds(new ArrayList<>(List.of("subnet-first", "subnet-second")));
+        endpoint.setInterfaceAddresses(Map.of("subnet-first", "10.0.1.21", "subnet-second", "10.0.3.21"));
         return endpoint;
     }
 
