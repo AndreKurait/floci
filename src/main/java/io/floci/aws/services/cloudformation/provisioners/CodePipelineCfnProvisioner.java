@@ -335,8 +335,8 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
      * now with the reason that template gave it: one an operator had closed before keeps the operator's
      * reason (the update leaves it alone), and one whose state cannot be read or does not match stays
      * closed. The failed template is read with the engine of the deployment that applied it, so a list or
-     * a stage name written with {@code Fn::If} or {@code Ref} is seen. A rollback that continues has no
-     * failed template, and opens none.
+     * a stage name written with {@code Fn::If} or {@code Ref} is seen. A rollback that continues opens
+     * none where the stack does not know what the failed update declared.
      */
     private static Set<String> stagesTheFailedUpdateClosed(ProvisionContext ctx, Set<String> declared,
                                                            Map<String, LiveTransition> live) {

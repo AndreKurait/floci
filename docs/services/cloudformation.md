@@ -3602,7 +3602,9 @@ stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused with
   an `UPDATE_ROLLBACK_IN_PROGRESS` stack event whose reason is `User Initiated`. A retry re-runs
   the restore of each resource still owed one, including the delete of a replacement whose earlier
   delete failed; a resource whose restore cannot be redone fails again, leaving the stack in
-  `UPDATE_ROLLBACK_FAILED`, and can be passed in `ResourcesToSkip`. `ResourcesToSkip` names
+  `UPDATE_ROLLBACK_FAILED`, and can be passed in `ResourcesToSkip`. The stack keeps what the failed
+  update declared until then, also over a restart, so a retry takes away what only that update gave.
+  `ResourcesToSkip` names
   `UPDATE_FAILED` resources to report as `UPDATE_COMPLETE` with the reason `Resource skipped
   during UpdateRollback`, without rolling them back; a skipped resource keeps the state its failed
   update and rollback left it in. A replacement whose delete failed before the skip is deleted by the

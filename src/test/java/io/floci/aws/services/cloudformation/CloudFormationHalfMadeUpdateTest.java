@@ -89,8 +89,12 @@ class CloudFormationHalfMadeUpdateTest {
     private static final ServiceCalls CALLS = new ServiceCalls();
     /** Numbers the stacks whose update is let through, as one that is protected stays for the next test. */
     private static final AtomicInteger WATCHED = new AtomicInteger();
+    /** The call that makes the log group which {@link #withLater} adds. */
+    private static final String LATER = "CloudWatchLogsService.createLogGroup#1";
 
     private static JsonNode cases;
+    /** The {@link #cases} and those of the types that only their previous properties put back. */
+    private static JsonNode continuedCases;
 
     /** What an update left, or a line of half-made-updates.tsv, which has a reason in the place of the text. */
     private record Left(String type, String field, String text) {
@@ -129,13 +133,14 @@ class CloudFormationHalfMadeUpdateTest {
     @AfterAll
     static void forgetTheCases() {
         cases = null;
+        continuedCases = null;
         CloudFormationUpdateAuditTest.forgetTheFiles();
     }
 
     @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
     @MethodSource("parts")
     void anUpdateThatFailsHalfWayIsUndone(int part) throws Exception {
-        failEach(part, "half-made-updates.tsv", (client, name, one, first, second, calls, found) -> {
+        failEach(part, "half-made-updates.tsv", false, (client, name, one, first, second, calls, found) -> {
             for (int number = 1; number < calls.size(); number++) {
                 String call = calls.get(number);
                 String stack = ("h" + name + number).toLowerCase();
@@ -156,12 +161,31 @@ class CloudFormationHalfMadeUpdateTest {
     @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
     @MethodSource("parts")
     void whatWasNotUndoneIsPutRightByTheNextOperation(int part) throws Exception {
-        failEach(part, "not-undone-updates.tsv", (client, name, one, first, second, calls, found) -> {
+        failEach(part, "not-undone-updates.tsv", false, (client, name, one, first, second, calls, found) -> {
             // The last call leaves the most behind. One after the update is done does not fail it.
             boolean failed = false;
             for (int number = calls.size() - 1; number > 0 && !failed; number--) {
                 String stack = ("n" + name + number).toLowerCase();
                 failed = leave(client, name, one, first, second, stack, calls.get(number), found);
+            }
+        });
+    }
+
+    /**
+     * A rollback of which each call is refused leaves the resource as the update made it. Once ContinueUpdateRollback
+     * succeeds, nothing of the update is left: neither of one that failed for a later resource, nor of one that failed
+     * at its last call. What stays has its rows in {@code continued-rollbacks.tsv}. {@code replayed-cases.json} adds
+     * the types that only their previous properties put back and that the other tests have no case for.
+     */
+    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
+    @MethodSource("parts")
+    void whatAFailedRollbackLeftIsPutRightByContinuingIt(int part) throws Exception {
+        failEach(part, "continued-rollbacks.tsv", true, (client, name, one, first, second, calls, found) -> {
+            continueRollback(client, name, one, first, second, ("c" + name).toLowerCase(), LATER, found);
+            boolean failed = false;
+            for (int number = calls.size() - 1; number > 0 && !failed; number--) {
+                String stack = ("c" + name + number).toLowerCase();
+                failed = continueRollback(client, name, one, first, second, stack, calls.get(number), found);
             }
         });
     }
@@ -172,7 +196,7 @@ class CloudFormationHalfMadeUpdateTest {
                 List<String> calls, List<Left> found) throws IOException;
     }
 
-    private void failEach(int part, String rows, Failure failure) throws Exception {
+    private void failEach(int part, String rows, boolean continued, Failure failure) throws Exception {
         List<Left> found = new ArrayList<>();
         Set<String> own = new TreeSet<>();
         services.storage = storage;
@@ -181,17 +205,20 @@ class CloudFormationHalfMadeUpdateTest {
             services.cloudFormation = client;
             if (cases == null) {
                 String text = Files.readString(RESOURCES.resolve("cases.json"));
+                String replayed = Files.readString(RESOURCES.resolve("replayed-cases.json"));
                 for (Output output : CloudFormationUpdateAuditTest.deployTheCommonStack(client)) {
                     text = text.replace("@{" + output.outputKey() + "}", output.outputValue());
+                    replayed = replayed.replace("@{" + output.outputKey() + "}", output.outputValue());
                 }
                 cases = MAPPER.readTree(text);
+                continuedCases = ((ObjectNode) MAPPER.readTree(text)).setAll((ObjectNode) MAPPER.readTree(replayed));
             }
             CALLS.standBeforeTheServices(Path.of(storage));
-            List<String> types = typesWithACase();
+            List<String> types = typesWithACase(continued);
             for (int number = part; number < types.size(); number += PARTS) {
                 own.add(types.get(number));
             }
-            for (Map.Entry<String, JsonNode> named : cases.properties()) {
+            for (Map.Entry<String, JsonNode> named : (continued ? continuedCases : cases).properties()) {
                 String name = named.getKey();
                 JsonNode one = named.getValue();
                 if (!own.contains(one.get("type").asString())) {
@@ -208,7 +235,7 @@ class CloudFormationHalfMadeUpdateTest {
         assertEquals(List.of(), found.stream()
                         .filter(left -> known.stream().noneMatch(one -> one.covers(left))).toList(),
                 "An update that failed half way left something changed. < is what the resource had, > what it has now");
-        List<String> types = typesWithACase();
+        List<String> types = typesWithACase(continued);
         assertEquals(List.of(), known.stream()
                         .filter(one -> own.contains(one.type) && found.stream().noneMatch(one::covers)
                                 || !types.contains(one.type)).toList(),
@@ -216,8 +243,9 @@ class CloudFormationHalfMadeUpdateTest {
     }
 
     /** The types in the order in which the parts take them. All cases of a type are in one part, as are its rows. */
-    private static List<String> typesWithACase() {
-        return cases.valueStream().map(one -> one.get("type").asString()).distinct().sorted().toList();
+    private static List<String> typesWithACase(boolean continued) {
+        return (continued ? continuedCases : cases).valueStream().map(one -> one.get("type").asString()).distinct()
+                .sorted().toList();
     }
 
     /** Fails an update from {@code first} to {@code second}, once it is known which calls it makes. */
@@ -318,6 +346,50 @@ class CloudFormationHalfMadeUpdateTest {
         } finally {
             delete(client, id);
         }
+    }
+
+    /** @return whether the update failed, and its rollback was looked at */
+    private boolean continueRollback(CloudFormationClient client, String name, JsonNode one, JsonNode first,
+                                     JsonNode second, String stack, String call, List<Left> found) throws IOException {
+        String type = one.get("type").asString();
+        String id = create(client, stack, template(one, type, first, stack, false));
+        try {
+            Map<String, String> before = services.stored(others(type));
+            CALLS.refuse(call, true);
+            String status;
+            try {
+                String update = template(one, type, second, stack, true);
+                client.updateStack(request -> request.stackName(stack)
+                        .templateBody(LATER.equals(call) ? withLater(update) : update));
+                status = CfnStackWaits.awaitTerminal(id).status();
+            } finally {
+                CALLS.refused();
+            }
+            if ("UPDATE_COMPLETE".equals(status)) {
+                return false;
+            }
+            if ("UPDATE_ROLLBACK_FAILED".equals(status)) {
+                client.continueUpdateRollback(request -> request.stackName(stack));
+                CfnStackWaits.StackState ended = CfnStackWaits.awaitTerminal(id);
+                status = ended.status();
+                if (!"UPDATE_ROLLBACK_COMPLETE".equals(status)) {
+                    report(found, type, name, call, "status", ended.toString());
+                }
+            }
+            LOG.info("CONTINUED\t" + type + "\t" + name + "\t" + call + "\t" + status);
+            compare(type, name, stack, call, before, found);
+            return true;
+        } finally {
+            delete(client, id);
+        }
+    }
+
+    /** The template with a log group that comes after its resource {@code R}. */
+    private static String withLater(String template) {
+        ObjectNode later = (ObjectNode) MAPPER.readTree(template);
+        ((ObjectNode) later.get("Resources")).putObject("Later")
+                .put("Type", "AWS::Logs::LogGroup").put("DependsOn", "R");
+        return later.toString();
     }
 
     /** Reports what the services have of the stack's resources that is not what they had {@code before}. */

@@ -1,10 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -16,6 +18,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -24,6 +27,7 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
@@ -71,6 +75,10 @@ class CloudFormationInterruptedOperationTest {
     private volatile String heldResource = "Held";
     private volatile boolean holdDeletes;
     private volatile boolean refuseDeletes;
+    private volatile boolean replays;
+    private volatile int refusedReplays;
+    private final List<JsonNode> attempted = new CopyOnWriteArrayList<>();
+    private final List<PropertyChanges> changes = new CopyOnWriteArrayList<>();
     private final CfnResourceDispatcher dispatcher = mock(CfnResourceDispatcher.class, call -> {
         switch (call.getMethod().getName()) {
             case "provision" -> {
@@ -94,12 +102,29 @@ class CloudFormationInterruptedOperationTest {
                 deleted.add(call.<StackResource>getArgument(0).getPhysicalId());
                 return null;
             }
+            case "rollsBackByPreviousProperties" -> {
+                return replays;
+            }
+            case "provisionPreviousProperties" -> {
+                CloudFormationTemplateEngine engine = call.getArgument(10);
+                attempted.add(engine == null ? null : engine.resolveNode(call.getArgument(7)));
+                changes.add(call.getArgument(8));
+                StackResource previous = call.getArgument(0);
+                return resource(previous.getLogicalId(), previous.getResourceType(),
+                        attempted.size() <= refusedReplays ? "CREATE_FAILED" : "CREATE_COMPLETE");
+            }
             case "rollbackUpdate" -> {
+                if (replays) {
+                    return false;
+                }
                 rolledBack.add(call.<StackResource>getArgument(0).getLogicalId());
                 return true;
             }
             case "completeDeleteCleanup", "completeUpdate" -> {
                 return UpdateCleanupResult.notApplicable();
+            }
+            case "referenceValue" -> {
+                return "ref-" + call.getArgument(1);
             }
             default -> {
                 return RETURNS_DEFAULTS.answer(call);
@@ -233,6 +258,70 @@ class CloudFormationInterruptedOperationTest {
         assertEquals(List.of("First"), rolledBack);
         assertEquals(List.of("First"), List.copyOf(stack.resourcesSnapshot().keySet()));
         assertEquals(previous, stack.getTemplateBody());
+    }
+
+    /**
+     * The rollback that ContinueUpdateRollback goes on with gets what the failed update declared, as the first one
+     * does: by the values that its parameters, and the resources it made, had then.
+     */
+    @ParameterizedTest
+    @CsvSource({"Held, 0", "Refused, 1", "Refused, 2"})
+    void aContinuedRollbackKnowsWhatTheUpdateDeclared(String end, int refused) throws Exception {
+        replays = true;
+        refusedReplays = refused;
+        String previous = """
+                Parameters: {Delay: {Type: String}, Key: {Type: String, Default: ''}}
+                Resources:
+                  First:
+                    Type: AWS::SQS::Queue
+                    Properties: {QueueName: one, DelaySeconds: {Ref: Delay}}
+                """;
+        String update = """
+                Parameters: {Delay: {Type: String}, Key: {Type: String, Default: ''}}
+                Resources:
+                  Added: {Type: AWS::SQS::Queue}
+                  First:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      QueueName: one
+                      DelaySeconds: {Ref: Delay}
+                      KmsMasterKeyId: {Ref: Key}
+                      RedrivePolicy: {deadLetterTargetArn: {Ref: Added}}
+                  %s: {Type: AWS::SQS::Queue, DependsOn: First}
+                """.formatted(end);
+        Path file = directory.resolve("stacks.json");
+        CloudFormationService service = start(file);
+        service.createChangeSet(STACK, "create", "CREATE", previous, null, Map.of("Delay", "1"), List.of(), Map.of(),
+                REGION);
+        service.executeChangeSet(STACK, "create", REGION).get(10, TimeUnit.SECONDS);
+        service.createChangeSet(STACK, "update", "UPDATE", update, null, Map.of("Delay", "2", "Key", "alias/a"),
+                List.of(), Map.of(), REGION);
+        Future<?> failed = service.executeChangeSet(STACK, "update", REGION);
+        if ("Held".equals(end)) {
+            killed = failed;
+            file = kill();
+        } else {
+            failed.get(10, TimeUnit.SECONDS);
+        }
+
+        for (int retry = Math.max(refused, 1); retry > 0; retry--) {
+            service = start(file);
+            assertEquals("UPDATE_ROLLBACK_FAILED", stack(service, STACK).getStatus());
+            service.continueUpdateRollback(STACK, List.of(), false, REGION).get(10, TimeUnit.SECONDS);
+        }
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(service, STACK).getStatus());
+        assertNull(stack(service, STACK).getUpdateRollbackSnapshot());
+        assertEquals(refused + 1, attempted.size());
+        for (JsonNode declared : attempted) {
+            assertEquals(JacksonConfig.jsonMapper().readTree("""
+                    {"QueueName": "one", "DelaySeconds": "2", "KmsMasterKeyId": "alias/a",
+                     "RedrivePolicy": {"deadLetterTargetArn": "ref-Added-id"}}"""), declared);
+        }
+        PropertyChanges last = changes.getLast();
+        assertEquals(Set.of("QueueName", "DelaySeconds"), last.changed());
+        assertEquals(Set.of("KmsMasterKeyId", "RedrivePolicy"), last.dropped());
+        assertFalse(last.requiresReplacement());
     }
 
     @Test

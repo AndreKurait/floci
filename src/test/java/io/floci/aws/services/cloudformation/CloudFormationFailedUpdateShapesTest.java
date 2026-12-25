@@ -11,7 +11,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -65,9 +65,12 @@ class CloudFormationFailedUpdateShapesTest {
             "\"\"");
 
     private volatile boolean failing;
+    private boolean disablesRollback;
     private final CfnResourceDispatcher dispatcher = mock(CfnResourceDispatcher.class, call ->
             switch (call.getMethod().getName()) {
                 case "provision" -> resource(call.getArgument(0), call.getArgument(1));
+                case "rollsBackByPreviousProperties" -> true;
+                case "provisionPreviousProperties" -> restored(call.getArgument(0));
                 case "attributeValue" -> StringNode.valueOf(call.getArgument(2));
                 case "referenceValue" -> call.getArgument(1);
                 case "deleteRefusal" -> Optional.empty();
@@ -82,10 +85,14 @@ class CloudFormationFailedUpdateShapesTest {
         service.stop();
     }
 
-    /** @param inTheUpdate whether the update that fails has the value, or the template before it */
+    /**
+     * @param inTheUpdate whether the update that fails has the value, or the template before it
+     * @param rollsBack   whether it is rolled back, which fails too and is continued
+     */
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void anUpdateThatFailsEndsWhateverItsTemplateHas(boolean inTheUpdate) throws Exception {
+    @CsvSource({"true, false", "false, false", "true, true", "false, true"})
+    void anUpdateThatFailsEndsWhateverItsTemplateHas(boolean inTheUpdate, boolean rollsBack) throws Exception {
+        disablesRollback = !rollsBack;
         List<String> endless = new ArrayList<>();
         Set<String> taken = new TreeSet<>();
         Set<String> reached = new TreeSet<>();
@@ -107,8 +114,9 @@ class CloudFormationFailedUpdateShapesTest {
                 failing = true;
                 String failed = run(stack, "UPDATE", inTheUpdate ? shaped : plain);
                 failing = false;
-                String next = number % 2 == 0 ? run(stack, "UPDATE", TEMPLATE.formatted(3)) : rollBack(stack);
-                if ("UPDATE_FAILED".equals(failed)) {
+                String next = rollsBack ? continueRollback(stack)
+                        : number % 2 == 0 ? run(stack, "UPDATE", TEMPLATE.formatted(3)) : rollBack(stack);
+                if ((rollsBack ? "UPDATE_ROLLBACK_FAILED" : "UPDATE_FAILED").equals(failed)) {
                     reached.add(place);
                 }
                 if (failed.endsWith("IN_PROGRESS") || next.endsWith("IN_PROGRESS")) {
@@ -133,7 +141,7 @@ class CloudFormationFailedUpdateShapesTest {
             ChangeSet changeSet = service.createChangeSet(stack, kind.toLowerCase(), kind, template, null, Map.of(),
                     List.of(), Map.of(), REGION);
             end(service.executeChangeSetForRequest(stack, changeSet.getChangeSetName(), REGION,
-                    "UPDATE".equals(kind), null));
+                    disablesRollback && "UPDATE".equals(kind), null));
         } catch (AwsException refused) {
             return "CREATE".equals(kind) ? "REFUSED" : status(stack);
         }
@@ -151,6 +159,13 @@ class CloudFormationFailedUpdateShapesTest {
         return status(stack);
     }
 
+    private String continueRollback(String stack) throws Exception {
+        if ("UPDATE_ROLLBACK_FAILED".equals(status(stack))) {
+            end(service.continueUpdateRollback(stack, List.of(), false, REGION));
+        }
+        return status(stack);
+    }
+
     private static void end(Future<?> operation) throws Exception {
         try {
             operation.get(10, TimeUnit.SECONDS);
@@ -164,8 +179,15 @@ class CloudFormationFailedUpdateShapesTest {
         return described.getStatus();
     }
 
+    private StackResource restored(StackResource previous) {
+        return resource(previous.getLogicalId(), previous.getResourceType(), failing);
+    }
+
     private StackResource resource(String logicalId, String type) {
-        boolean fails = failing && "Second".equals(logicalId);
+        return resource(logicalId, type, failing && "Second".equals(logicalId));
+    }
+
+    private static StackResource resource(String logicalId, String type, boolean fails) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setResourceType(type);

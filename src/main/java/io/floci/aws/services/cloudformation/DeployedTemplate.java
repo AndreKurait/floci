@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -10,6 +9,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * The template a stack's resources are deployed from once an update failed and was not undone. The template of that
@@ -133,25 +133,40 @@ final class DeployedTemplate {
      * The definition with the value from before the update for each function whose value the update moved: a resource
      * that reads what another one returns still has the old value while the update did not reach it.
      */
-    private JsonNode withMoved(JsonNode node) {
+    private JsonNode withMoved(JsonNode definition) {
+        return withValues(definition, function -> {
+            JsonNode old = before.resolveNodeWithoutDynamicReferences(function);
+            return old.equals(now.resolveNodeWithoutDynamicReferences(function)) ? function : old;
+        });
+    }
+
+    /** The definitions by logical ID, with the value that {@code values} gives each function that it can resolve. */
+    static JsonNode withValues(JsonNode definitions, CloudFormationTemplateEngine values) {
+        ObjectNode resolved = JsonNodeFactory.instance.objectNode();
+        definitions.properties().forEach(definition -> resolved.set(definition.getKey(),
+                withValues(definition.getValue(), values::resolveNodeWithoutDynamicReferences)));
+        return resolved;
+    }
+
+    private static JsonNode withValues(JsonNode node, UnaryOperator<JsonNode> value) {
         if (ComparedTemplate.intrinsicName(node) != null) {
             try {
-                JsonNode old = before.resolveNodeWithoutDynamicReferences(node);
-                return old.equals(now.resolveNodeWithoutDynamicReferences(node)) ? node : old;
-            } catch (AwsException e) {
+                return value.apply(node);
+            } catch (RuntimeException e) {
                 return node;
             }
         }
         if (node.isArray()) {
             ArrayNode array = JsonNodeFactory.instance.arrayNode();
-            node.forEach(element -> array.add(withMoved(element)));
+            node.forEach(element -> array.add(withValues(element, value)));
             return array;
         }
         if (!node.isObject()) {
             return node;
         }
         ObjectNode object = JsonNodeFactory.instance.objectNode();
-        node.properties().iterator().forEachRemaining(field -> object.set(field.getKey(), withMoved(field.getValue())));
+        node.properties().iterator().forEachRemaining(field ->
+                object.set(field.getKey(), withValues(field.getValue(), value)));
         return object;
     }
 }
