@@ -6097,7 +6097,8 @@ floci populates:
   restrict the complete requested set without a `Null` guard; no tags still means absent context.
 - `dynamodb:LeadingKeys`, `dynamodb:Attributes`, `dynamodb:Select`: from the DynamoDB request
   body, for `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `BatchGetItem` and
-  `BatchWriteItem` (`dynamodb:Select` for `Query` and `Scan`). `LeadingKeys` holds the
+  `BatchWriteItem` (`dynamodb:Select` for the reads [DynamoDB's page](dynamodb.md#iam-selection) lists,
+  and for no PartiQL statement). `LeadingKeys` holds the
   partition-key values the request names: from `Key`, `Item`, the `KeyConditionExpression`
   equality, the legacy `KeyConditions` `EQ` entry, or each `RequestItems` entry. `Attributes`
   holds the attribute names the request *names* (item and key fields, `AttributesToGet`,
