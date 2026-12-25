@@ -244,6 +244,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     }
 
     static Stream<Kept> deployments() {
+        String deploy = "CodeDeploy_20141006.";
         return Stream.of(
                 kept("AWS::StepFunctions::StateMachine", """
                         'StateMachineName':'{name}','RoleArn':'{role}',
@@ -255,6 +256,16 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 \\"States\\":{\\"Done\\":{\\"Type\\":\\"Succeed\\"}}}'}""".replace("\n", "")))
                         .read(json("states", "AWSStepFunctions.DescribeStateMachine", "{'stateMachineArn':'{ref}'}"),
                                 "outside"),
+                kept("AWS::CodeDeploy::DeploymentGroup", """
+                        'ApplicationName':'{name}','DeploymentGroupName':'group','ServiceRoleArn':'{role}',
+                        'DeploymentConfigName':'CodeDeployDefault.AllAtOnce'""" + LIST)
+                        .before(json("codedeploy", deploy + "CreateApplication", "{'applicationName':'{name}'}"))
+                        .tags("codedeploy:TagResource")
+                        .change(json("codedeploy", deploy + "UpdateDeploymentGroup", """
+                                {'applicationName':'{name}','currentDeploymentGroupName':'group',
+                                'deploymentConfigName':'CodeDeployDefault.OneAtATime'}"""))
+                        .read(json("codedeploy", deploy + "GetDeploymentGroup",
+                                "{'applicationName':'{name}','deploymentGroupName':'group'}"), "OneAtATime"),
                 kept("AWS::CodePipeline::Pipeline", """
                         'Name':'{name}','RoleArn':'{role}','ArtifactStore':{'Type':'S3','Location':'first'},'Stages':[
                         {'Name':'Gate','Actions':[{'Name':'Gate','ActionTypeId':{'Category':'Approval','Owner':'AWS',

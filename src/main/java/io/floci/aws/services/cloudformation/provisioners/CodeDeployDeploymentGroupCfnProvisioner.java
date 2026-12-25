@@ -248,9 +248,13 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
             restore(snapshot);
             resource.getAttributes().remove(SNAPSHOT_ATTR);
         }, () -> {
-            codeDeployService.replaceDeploymentGroupSettings(ctx.region(), application, name, configName,
-                    serviceRole, fields);
-            reconcileTags(arn, Ec2Tags.touched(owned, tags), tags);
+            if (!ctx.changesTagsAlone(resource)) {
+                codeDeployService.replaceDeploymentGroupSettings(ctx.region(), application, name, configName,
+                        serviceRole, fields);
+            }
+            if (!ctx.leavesTags(resource)) {
+                reconcileTags(arn, Ec2Tags.touched(owned, tags), tags);
+            }
         });
     }
 
