@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -58,13 +59,20 @@ public final class ContainerCaBundle {
     static final List<String> ENV_KEYS = List.of(
             "SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "AWS_CA_BUNDLE");
 
+    /**
+     * A container labelled with this also has the bundle written over its image's system CA files, for the clients
+     * that read those and none of {@link #ENV_KEYS}.
+     */
+    public static final String SYSTEM_TRUST_LABEL = "io.floci.trust.system";
+
     public static final String JAVA_TRUST_STORE_FILE_NAME = "floci-ca-bundle.p12";
     public static final String JAVA_TRUST_STORE_PATH = CONTAINER_DIR + "/" + JAVA_TRUST_STORE_FILE_NAME;
 
     private static final String JAVA_TOOL_OPTIONS = "JAVA_TOOL_OPTIONS";
+    private static final String LAST_JAVA_OPTIONS = "_JAVA_OPTIONS";
     // The variables a JVM reads options from, in the order it reads them; a later one's option wins.
     private static final List<String> JVM_OPTION_VARIABLES = List.of(JAVA_TOOL_OPTIONS, "JDK_JAVA_OPTIONS",
-            "_JAVA_OPTIONS");
+            LAST_JAVA_OPTIONS);
 
     /**
      * The JVM option that makes a JVM trust what the trust store at {@link #JAVA_TRUST_STORE_PATH} holds: its
@@ -101,9 +109,18 @@ public final class ContainerCaBundle {
      *                                  public roots would cut containers off from public HTTPS
      */
     public static Path write(Path tlsDir, Path trustAnchorFile) throws IOException, GeneralSecurityException {
-        List<X509Certificate> anchors = parseCertificates(Files.readString(trustAnchorFile));
-        if (anchors.isEmpty()) {
-            throw new IllegalArgumentException(trustAnchorFile + " holds no certificate");
+        return write(tlsDir, List.of(trustAnchorFile));
+    }
+
+    /** Append every configured anchor file, preserving JVM roots and never copying private keys. */
+    public static Path write(Path tlsDir, List<Path> trustAnchorFiles) throws IOException, GeneralSecurityException {
+        List<X509Certificate> anchors = new ArrayList<>();
+        for (Path trustAnchorFile : trustAnchorFiles) {
+            List<X509Certificate> certificates = parseCertificates(Files.readString(trustAnchorFile));
+            if (certificates.isEmpty()) {
+                throw new IllegalArgumentException(trustAnchorFile + " holds no certificate");
+            }
+            anchors.addAll(certificates);
         }
         List<X509Certificate> roots = systemRoots();
         if (roots.isEmpty()) {
@@ -203,6 +220,26 @@ public final class ContainerCaBundle {
         return certificatePem(Files.readString(Path.of(certificate.get()))) + localCa;
     }
 
+    /**
+     * The certificates the {@code floci.tls.extra-ca-certs} file adds to the bundle, each as a PEM text of its own, for a
+     * machine that installs them in its own trust store. The public roots among them are left out, as such a machine
+     * has them. None with TLS off, when no container gets the bundle either.
+     */
+    public static List<String> extraAnchors(EmulatorConfig config) throws IOException, GeneralSecurityException {
+        Optional<String> file = config.tls().extraCaCerts().filter(path -> !path.isBlank());
+        if (!config.tls().enabled() || file.isEmpty()) {
+            return List.of();
+        }
+        Set<X509Certificate> roots = Set.copyOf(systemRoots());
+        List<String> anchors = new ArrayList<>();
+        for (X509Certificate certificate : certificates(Path.of(file.get()))) {
+            if (!roots.contains(certificate)) {
+                anchors.add(toPem(certificate));
+            }
+        }
+        return anchors;
+    }
+
     /** The {@code KEY=value} entries that make each runtime read {@link #CONTAINER_PATH}. */
     public static List<String> env() {
         return appendEnv(null);
@@ -289,6 +326,20 @@ public final class ContainerCaBundle {
                     .reduce((earlier, later) -> later)
                     .orElse(JAVA_TOOL_OPTIONS), option));
         }
+        return merged;
+    }
+
+    /**
+     * {@code env} with {@code _JAVA_OPTIONS} ending in Floci's option: after the value {@code env} gives it, or, when it
+     * gives none, after the one in {@code imageEnv}. A JVM reads this variable last, after its command line, so the option
+     * replaces a trust store named anywhere else, for {@code floci.tls.java-trust-overrides-command-line}.
+     */
+    public static List<String> appendOverridingJavaTrustEnv(List<String> env, List<String> imageEnv, String directory) {
+        String options = lastValue(env, LAST_JAVA_OPTIONS).or(() -> lastValue(imageEnv, LAST_JAVA_OPTIONS)).orElse("");
+        List<String> merged = new ArrayList<>(env);
+        merged.removeIf(entry -> entry.equals(LAST_JAVA_OPTIONS) || entry.startsWith(LAST_JAVA_OPTIONS + "="));
+        merged.add(LAST_JAVA_OPTIONS + "=" + (options.isBlank() ? "" : options + " ")
+                + "-Djavax.net.ssl.trustStore=" + directory + "/" + JAVA_TRUST_STORE_FILE_NAME);
         return merged;
     }
 

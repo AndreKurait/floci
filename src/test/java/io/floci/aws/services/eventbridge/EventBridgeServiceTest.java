@@ -1,7 +1,9 @@
 package io.floci.aws.services.eventbridge;
 
+import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
@@ -17,7 +19,10 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.testing.AllowingAuthorizers;
+import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.PartitionMatrix;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
@@ -37,6 +42,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 
+import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -47,6 +54,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.doThrow;
@@ -54,6 +62,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class EventBridgeServiceTest {
@@ -99,7 +108,8 @@ class EventBridgeServiceTest {
                 replayDispatcherMock,
                 new ResourceGroupsTaggingService(null),
                 mock(AppSyncTargetValidator.class),
-                v2Service
+                v2Service,
+                allowServiceRoles()
         );
     }
 
@@ -116,6 +126,49 @@ class EventBridgeServiceTest {
 
         assertEquals(ReplayState.CANCELLING, cancelled.getState());
         verify(replayDispatcherMock).requestCancel(replay.getReplayArn());
+    }
+
+    @Test
+    void aReplayThatIsBeingAnsweredDoesNotEndUnderTheAnswer() {
+        storeRunningReplay();
+        Replay answered = service.describeReplay("shared", REGION);
+
+        service.updateReplayState("shared", ReplayState.COMPLETED, REGION);
+
+        assertEquals(ReplayState.RUNNING, answered.getState());
+        assertNull(answered.getReplayEndTime());
+        Replay ended = service.describeReplay("shared", REGION);
+        assertEquals(ReplayState.COMPLETED, ended.getState());
+        assertNotNull(ended.getReplayEndTime());
+        assertEquals(answered.getReplayArn(), ended.getReplayArn());
+    }
+
+    @Test
+    void aCancelDoesNotReplaceTheStateTheReplayEndsIn() throws InterruptedException {
+        Replay replay = storeRunningReplay();
+        Thread worker = new Thread(() -> service.updateReplayState("shared", ReplayState.CANCELLED, REGION));
+        when(replayDispatcherMock.requestCancel(replay.getReplayArn())).thenAnswer(invocation -> {
+            // The worker sees the cancellation and ends the replay before cancelReplay has gone on.
+            worker.start();
+            ThreadStates.awaitBlockedOrDone(worker);
+            return true;
+        });
+
+        service.cancelReplay("shared", REGION);
+        worker.join();
+
+        Replay ended = service.describeReplay("shared", REGION);
+        assertEquals(ReplayState.CANCELLED, ended.getState());
+        assertNotNull(ended.getReplayEndTime());
+    }
+
+    private Replay storeRunningReplay() {
+        Replay replay = new Replay();
+        replay.setReplayName("shared");
+        replay.setReplayArn("arn:aws:events:us-east-1:000000000000:replay/shared");
+        replay.setState(ReplayState.RUNNING);
+        replayStore.put("replay:" + REGION + ":shared", replay);
+        return replay;
     }
 
     // ──────────────────────────── Event Buses ────────────────────────────
@@ -253,7 +306,8 @@ class EventBridgeServiceTest {
         EventBus bus = service.createEventBus("archive-tags", null, null, REGION);
         String existing = service.createArchive("guarded", bus.getArn(), null, null, 0, REGION).getArchiveArn();
         String missing = existing.replace("archive/guarded", "archive/missing");
-        EventBridgeHandler handler = new EventBridgeHandler(service, JacksonConfig.jsonMapper());
+        EventBridgeHandler handler = new EventBridgeHandler(
+                service, AllowingAuthorizers.allowBusKeys(), JacksonConfig.jsonMapper());
 
         for (String arn : List.of(existing, missing)) {
             for (Executable tagOperation : List.<Executable>of(
@@ -280,7 +334,8 @@ class EventBridgeServiceTest {
     @Test
     void createArchiveRefusesATagListAndAcceptsAnEmptyOne() throws Exception {
         String source = service.createEventBus("archive-create-tags", null, null, REGION).getArn();
-        EventBridgeHandler handler = new EventBridgeHandler(service, JacksonConfig.jsonMapper());
+        EventBridgeHandler handler = new EventBridgeHandler(
+                service, AllowingAuthorizers.allowBusKeys(), JacksonConfig.jsonMapper());
 
         try (Response response = handler.handle("CreateArchive", JacksonConfig.jsonMapper().readTree(
                 "{\"ArchiveName\":\"tagged\",\"EventSourceArn\":\"" + source
@@ -495,6 +550,33 @@ class EventBridgeServiceTest {
                         "n".repeat(257), "description", null, null, null, REGION));
         assertEquals("ValidationException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
+    }
+
+    @Test
+    void restoreEventBusConfigurationPutsTheGivenValuesBackAndClearsTheRest() {
+        service.createEventBus("my-bus", null, null, "alias/old", "{\"Arn\":\"old\"}", "{\"Level\":\"ERROR\"}",
+                null, REGION);
+        service.updateEventBus("my-bus", null, "alias/new", "{\"Arn\":\"new\"}", "{\"Level\":\"INFO\"}", REGION);
+
+        service.restoreEventBusConfiguration("my-bus", "alias/old", "{\"Arn\":\"old\"}", "{\"Level\":\"ERROR\"}",
+                REGION);
+        EventBus restored = service.describeEventBus("my-bus", REGION);
+        assertEquals("alias/old", restored.getKmsKeyIdentifier());
+        assertEquals("{\"Arn\":\"old\"}", restored.getDeadLetterConfig());
+        assertEquals("{\"Level\":\"ERROR\"}", restored.getLogConfig());
+
+        service.restoreEventBusConfiguration("my-bus", null, null, null, REGION);
+        EventBus cleared = service.describeEventBus("my-bus", REGION);
+        assertNull(cleared.getKmsKeyIdentifier());
+        assertNull(cleared.getDeadLetterConfig());
+        assertNull(cleared.getLogConfig());
+    }
+
+    @Test
+    void restoreEventBusConfigurationOfAMissingBusIsNotFound() {
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.restoreEventBusConfiguration("no-such-bus", null, null, null, REGION));
+        assertEquals("ResourceNotFoundException", error.getErrorCode());
     }
 
     @Test
@@ -773,6 +855,58 @@ class EventBridgeServiceTest {
         assertEquals(description, archive.getDescription());
         assertEquals(pattern, archive.getEventPattern());
         assertEquals(0, archive.getRetentionDays());
+    }
+
+    @Test
+    void archiveKmsKeyIdentifierIsStoredReplacedClearedAndLeftAloneWhenOmitted() {
+        String keyArn = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+        service.createArchive("orders-archive", DEFAULT_BUS, null, null, 0, "alias/orders", REGION);
+        assertEquals("alias/orders", service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
+
+        service.updateArchive("orders-archive", "described", null, null, null, REGION);
+        assertEquals("alias/orders", service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
+
+        service.updateArchive("orders-archive", null, null, keyArn, null, REGION);
+        assertEquals(keyArn, service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
+
+        service.updateArchive("orders-archive", null, null, "", null, REGION);
+        assertNull(service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
+        assertEquals("described", service.describeArchive("orders-archive", REGION).getDescription());
+    }
+
+    @Test
+    void createArchiveWithAnEmptyOrNoKmsKeyIdentifierStoresNoKey() {
+        service.createArchive("empty-key", DEFAULT_BUS, null, null, 0, "", REGION);
+        service.createArchive("no-key", DEFAULT_BUS, null, null, 0, REGION);
+
+        assertNull(service.describeArchive("empty-key", REGION).getKmsKeyIdentifier());
+        assertNull(service.describeArchive("no-key", REGION).getKmsKeyIdentifier());
+    }
+
+    @Test
+    void archiveKmsKeyIdentifierOutsideItsShapeIsRejectedOnCreateAndUpdate() {
+        service.createArchive("orders-archive", DEFAULT_BUS, null, null, 0, "alias/orders", REGION);
+        String tooLong = "k".repeat(2049);
+        String expectedPattern = "1 validation error detected: Value 'bad key!' at 'kmsKeyIdentifier' failed to "
+                + "satisfy constraint: Member must satisfy regular expression pattern: ^[a-zA-Z0-9_\\-/:]*$";
+
+        AwsException badOnCreate = assertThrows(AwsException.class, () -> service.createArchive(
+                "bad-archive", DEFAULT_BUS, null, null, 0, "bad key!", REGION));
+        AwsException badOnUpdate = assertThrows(AwsException.class, () -> service.updateArchive(
+                "orders-archive", null, null, "bad key!", null, REGION));
+        AwsException longOnCreate = assertThrows(AwsException.class, () -> service.createArchive(
+                "long-archive", DEFAULT_BUS, null, null, 0, tooLong, REGION));
+        AwsException longOnUpdate = assertThrows(AwsException.class, () -> service.updateArchive(
+                "orders-archive", null, null, tooLong, null, REGION));
+
+        assertEquals("ValidationException", badOnCreate.getErrorCode());
+        assertEquals(expectedPattern, badOnCreate.getMessage());
+        assertEquals(expectedPattern, badOnUpdate.getMessage());
+        assertTrue(longOnCreate.getMessage().endsWith("failed to satisfy constraint: "
+                + "Member must have length less than or equal to 2048"), longOnCreate.getMessage());
+        assertTrue(longOnUpdate.getMessage().contains("at 'kmsKeyIdentifier'"), longOnUpdate.getMessage());
+        assertEquals("alias/orders", service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
+        assertEquals(1, service.listArchives(null, null, null, REGION).size());
     }
 
     private static String patternOfLength(int length) {
@@ -1803,10 +1937,11 @@ class EventBridgeServiceTest {
         assertFalse(service.testEventPattern("{\"version\":[\"1\"]}", event));
     }
 
-    @Test
-    void putEventsDispatchesOnlyWhenEventTimeMatches() {
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"prefix\":\"2026-01-02\"}", "\"2026-01-02T03:04:05.678Z\""})
+    void putEventsDispatchesOnlyWhenEventTimeMatches(String timePattern) {
         Rule rule = service.putRule("time-rule", null,
-                "{\"time\":[{\"prefix\":\"2026-01-02\"}],\"id\":[{\"exists\":true}],\"version\":[\"0\"]}", null,
+                "{\"time\":[" + timePattern + "],\"id\":[{\"exists\":true}],\"version\":[\"0\"]}", null,
                 RuleState.ENABLED, null, null, null, REGION);
         Target target = new Target("t1", "arn:aws:sns:us-east-1:000000000000:alerts", null, null);
         service.putTargets("time-rule", null, List.of(target), REGION);
@@ -1818,7 +1953,7 @@ class EventBridgeServiceTest {
                         "Time", Instant.parse("2026-01-03T03:04:05Z"))), REGION);
 
         verify(dispatcherMock, Mockito.times(1))
-                .dispatch(eq(rule.getArn()), eq(target), contains("\"time\":\"2026-01-02T03:04:05Z\""),
+                .dispatch(eq(rule.getArn()), eq(target), contains("\"time\":\"2026-01-02T03:04:05.678Z\""),
                         eq(REGION), any());
         verify(dispatcherMock, Mockito.times(1))
                 .dispatch(eq(rule.getArn()), eq(target), anyString(), eq(REGION), any());
@@ -2481,6 +2616,72 @@ class EventBridgeServiceTest {
 
     // ─────────────── Envelope region/account propagation ───────────────
 
+    @ParameterizedTest
+    @MethodSource("eventTimestampCases")
+    void eventEnvelopeUsesWholeSecondsForGeneratedTimeAndPreservesExplicitTime(
+            String now, Object supplied, boolean request, String expected) throws Exception {
+        service = new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
+                new ObjectMapper(), null, dispatcherMock, replayDispatcherMock,
+                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class),
+                new ManualClock(Instant.parse(now)), allowServiceRoles());
+        service.putRule("timestamp-rule", null, "{\"source\":[\"example.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
+        Target target = new Target();
+        target.setId("queue");
+        target.setArn("arn:aws:sqs:us-east-1:000000000000:events");
+        service.putTargets("timestamp-rule", null, List.of(target), REGION);
+        Map<String, Object> entry = new HashMap<>(Map.of(
+                "Source", "example.app", "DetailType", "Example", "Detail", "{}"));
+        if (supplied != null) {
+            entry.put("Time", supplied);
+        }
+
+        if (request) {
+            EventBridgeHandler handler = new EventBridgeHandler(
+                    service, AllowingAuthorizers.allowBusKeys(), OBJECT_MAPPER);
+            try (Response response = handler.handle("PutEvents",
+                    OBJECT_MAPPER.valueToTree(Map.of("Entries", List.of(entry))), REGION)) {
+                assertEquals(200, response.getStatus());
+                assertEquals(0, ((JsonNode) response.getEntity()).path("FailedEntryCount").asInt());
+            }
+        } else {
+            assertEquals(0, service.putEvents(List.of(entry), REGION).failedCount());
+        }
+
+        ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+        verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq(REGION), any());
+        assertEquals(expected, JsonNodes.asText(OBJECT_MAPPER.readTree(json.getValue()).path("time")));
+    }
+
+    static Stream<Arguments> eventTimestampCases() {
+        String now = "2030-04-05T06:07:08.123456789Z";
+        return Stream.of(
+                Arguments.of(now, null, false, "2030-04-05T06:07:08Z"),
+                Arguments.of("2030-04-05T06:07:59.999999999Z", null, true, "2030-04-05T06:07:59Z"),
+                Arguments.of("2030-04-05T06:07:08Z", null, true, "2030-04-05T06:07:08Z"),
+                Arguments.of(now, Instant.parse("2026-01-02T03:04:05.123456789Z"), false,
+                        "2026-01-02T03:04:05.123456789Z"),
+                Arguments.of(now, new BigDecimal("1700000000.125"), true, "2023-11-14T22:13:20.125Z"),
+                Arguments.of(now, BigDecimal.ZERO, true, "1970-01-01T00:00:00Z"),
+                Arguments.of(now, new BigDecimal("-0.125"), true, "1969-12-31T23:59:59.875Z")
+        );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"not-a-timestamp\"", "\"2026-01-02T03:04:05Z\"", "{}", "true", "1e100"})
+    void putEventsRejectsInvalidExplicitTimeInsteadOfReplacingItWithNow(String supplied) throws Exception {
+        EventBridgeHandler handler = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), OBJECT_MAPPER);
+        JsonNode request = OBJECT_MAPPER.readTree("{\"Entries\":[{\"Source\":\"example.app\","
+                + "\"DetailType\":\"Example\",\"Detail\":\"{}\",\"Time\":" + supplied + "}]}");
+        try (Response response = handler.handle("PutEvents", request, REGION)) {
+            assertEquals(400, response.getStatus());
+            assertEquals("SerializationException", ((AwsErrorResponse) response.getEntity()).type());
+        }
+        verifyNoInteractions(dispatcherMock);
+    }
+
     @Test
     void putEvents_envelopeRegionMatchesPutEventsCallRegion() throws Exception {
         service.putRule("my-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
@@ -2984,6 +3185,66 @@ class EventBridgeServiceTest {
                 "ServiceEvent", true), entry);
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", null).get("Resources")).size());
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", " ").get("Resources")).size());
+    }
+
+
+    // The instant an event is archived decides whether a replay window covers it, so it is read
+    // from the same clock as the dates of the bus, the archive and the replay.
+    @Test
+    @SuppressWarnings("unchecked")
+    void busesArchivesArchivedEventsAndReplaysAreDatedOnTheServiceClock() {
+        Instant start = Instant.parse("2026-01-01T00:00:00Z");
+        ManualClock clock = new ManualClock(start);
+        ReplayDispatcher replays = mock(ReplayDispatcher.class);
+        EventBridgeService timed = new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
+                new ObjectMapper(), null, mock(TargetDispatcher.class), replays,
+                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class), clock,
+                allowServiceRoles());
+
+        EventBus bus = timed.createEventBus("orders", null, null, REGION);
+        Archive archive = timed.createArchive("kept", bus.getArn(), null, null, 0, REGION);
+        assertEquals(start, bus.getCreatedTime());
+        assertEquals(start, archive.getCreationTime());
+
+        clock.advance(Duration.ofSeconds(90));
+        Map<String, Object> entry = Map.of("Source", "app", "DetailType", "placed", "Detail", "{}",
+                "EventBusName", "orders");
+        assertEquals(0, timed.putEvents(List.of(entry), REGION).failedCount());
+
+        clock.advance(Duration.ofSeconds(30));
+        Replay replay = timed.startReplay("again", null, archive.getArchiveArn(), start, start.plusSeconds(120),
+                bus.getArn(), REGION);
+
+        assertEquals(start.plusSeconds(120), replay.getReplayStartTime());
+        ArgumentCaptor<List<ArchivedEvent>> archived = ArgumentCaptor.forClass(List.class);
+        verify(replays).dispatch(any(), archived.capture(), any(), any(), any());
+        assertEquals(List.of(start.plusSeconds(90)),
+                archived.getValue().stream().map(ArchivedEvent::getEventTime).toList());
+    }
+
+    // A rule another service manages is dated as the rules a caller puts are: from the clock the service is built with.
+    @Test
+    void aManagedRuleIsDatedOnTheServiceClock() {
+        Instant start = Instant.parse("2026-01-01T00:00:00Z");
+        ManualClock clock = new ManualClock(start);
+        EventBridgeService timed = new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
+                new ObjectMapper(), null, mock(TargetDispatcher.class), mock(ReplayDispatcher.class),
+                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class), clock,
+                allowServiceRoles());
+
+        Rule created = timed.putManagedRule("managed", "events.amazonaws.com", "{\"source\":[\"app\"]}",
+                new Target("t1", "arn:aws:sqs:us-east-1:000000000000:q", null, null), REGION);
+        assertEquals(start, created.getCreatedAt());
+
+        // Putting it again keeps the date it was first given.
+        clock.advance(Duration.ofMinutes(5));
+        Rule replaced = timed.putManagedRule("managed", "events.amazonaws.com", "{\"source\":[\"app\"]}",
+                new Target("t1", "arn:aws:sqs:us-east-1:000000000000:q", null, null), REGION);
+        assertEquals(start, replaced.getCreatedAt());
     }
 
     @Test
