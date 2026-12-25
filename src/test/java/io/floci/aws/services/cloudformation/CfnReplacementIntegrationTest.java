@@ -102,6 +102,9 @@ class CfnReplacementIntegrationTest {
     private static final String PIPE_TO_QUEUE_A = "'Target': {'Fn::GetAtt': ['QueueA', 'Arn']},"
             + " 'RoleArn': 'arn:aws:iam::000000000000:role/repl-pipe', 'DesiredState': 'STOPPED'";
 
+    private static final String JOB_QUEUE =
+            "'Priority': 1, 'ComputeEnvironmentOrder': [{'Order': 1, 'ComputeEnvironment': {'Ref': 'Compute'}}]";
+
     /** The cluster names a subnet group whose own name comes from a parameter that changes in the update. */
     private static final Row SUBNET_GROUP_REPLACED = createOnlyRow("ElastiCache cluster in a replaced subnet group",
             json(vpcAndSubnet("10.73")
@@ -360,6 +363,10 @@ class CfnReplacementIntegrationTest {
                                 + " 'VpcB': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.73.0.0/16'}}"),
                         "", "AWS::EC2::NetworkAcl", json("'VpcId': {'Ref': 'VpcA'}"), json("'VpcId': {'Ref': 'VpcB'}"),
                         "True", false, null),
+                createOnlyRow("Batch job queue JobQueueType",
+                        json("'Compute': {'Type': 'AWS::Batch::ComputeEnvironment', 'Properties': {'Type': 'UNMANAGED'}}"),
+                        "", "AWS::Batch::JobQueue", json("'JobQueueType': 'ECS', " + JOB_QUEUE),
+                        json("'JobQueueType': 'EKS', " + JOB_QUEUE), "True", false, null),
                 createOnlyRow("flow log TrafficType",
                         json("'Vpc': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.74.0.0/16'}}"), "",
                         "AWS::EC2::FlowLog", json("'ResourceId': {'Ref': 'Vpc'}, 'ResourceType': 'VPC',"

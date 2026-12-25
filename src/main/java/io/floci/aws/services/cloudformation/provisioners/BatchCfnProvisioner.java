@@ -365,6 +365,9 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     private void provisionJobQueue(StackResource r, JsonNode props, ProvisionContext ctx,
                                    Map<String, String> attributesBefore) {
         String name = stableName(r, ctx, props, "JobQueueName");
+        if (ctx.isUpdate() && ctx.changes("AWS::Batch::JobQueue", props).requiresReplacement()) {
+            name = replacementName(r, ctx, props, "JobQueueName");
+        }
         String priority = ctx.resolveOptional(props, "Priority");
         require("AWS::Batch::JobQueue", "Priority", priority);
         int priorityValue = requireInt("AWS::Batch::JobQueue", "Priority", priority);

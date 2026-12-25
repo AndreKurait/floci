@@ -224,7 +224,8 @@ When the rule fires, Floci submits an equivalent Batch job to the target queue. 
 Floci provisions these resource types:
 
 - `AWS::Batch::ComputeEnvironment`
-- `AWS::Batch::JobQueue`
+- `AWS::Batch::JobQueue`. Another `JobQueueType` or name makes another queue, and the old one is deleted once the
+  update is done.
 - `AWS::Batch::JobDefinition`
 - `AWS::Batch::SchedulingPolicy`, whose `Ref` is its ARN. A policy that the template no longer has stays, as its type
   "cannot be removed or changed"; deleting one that a job queue uses fails.
