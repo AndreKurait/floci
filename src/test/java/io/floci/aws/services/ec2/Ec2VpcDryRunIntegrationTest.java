@@ -113,15 +113,15 @@ class Ec2VpcDryRunIntegrationTest {
         await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).untilAsserted(() ->
                 assertEquals("running", ec2(ACCOUNT, "DescribeInstances", "InstanceId.1", IDS.get("instance"))
                         .getString("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name")));
+        IDS.put("address", create("AllocateAddress", "allocationId", "Domain", "vpc"));
+        IDS.put("associatedAddress", create("AllocateAddress", "allocationId", "Domain", "vpc"));
+        IDS.put("addressAssociation", create("AssociateAddress", "associationId",
+                "AllocationId", IDS.get("associatedAddress"), "InstanceId", IDS.get("instance")));
         IDS.put("attachedInterface", create("CreateNetworkInterface", "networkInterface.networkInterfaceId",
                 "SubnetId", IDS.get("subnet")));
         IDS.put("attachment", create("AttachNetworkInterface", "attachmentId",
                 "NetworkInterfaceId", IDS.get("attachedInterface"), "InstanceId", IDS.get("instance"),
                 "DeviceIndex", "1"));
-        IDS.put("address", create("AllocateAddress", "allocationId", "Domain", "vpc"));
-        IDS.put("associatedAddress", create("AllocateAddress", "allocationId", "Domain", "vpc"));
-        IDS.put("addressAssociation", create("AssociateAddress", "associationId",
-                "AllocationId", IDS.get("associatedAddress"), "InstanceId", IDS.get("instance")));
         IDS.put("egressOnlyGateway", create("CreateEgressOnlyInternetGateway",
                 "egressOnlyInternetGateway.egressOnlyInternetGatewayId", "VpcId", IDS.get("vpc")));
         IDS.put("natGateway", create("CreateNatGateway", "natGateway.natGatewayId", "SubnetId", IDS.get("subnet"),
@@ -193,9 +193,9 @@ class Ec2VpcDryRunIntegrationTest {
                         + PERMISSION.formatted(443) + " IpPermissions.1.IpRanges.1.Description=changed"},
                 new String[] {"AllocateAddress", "Domain=vpc"},
                 new String[] {"AllocateAddress", "Domain=vpc " + TAG.formatted("elastic-ip")},
-                new String[] {"AssociateAddress", "AllocationId={address} InstanceId={instance}"},
                 new String[] {"AssociateAddress", "AllocationId={address} NetworkInterfaceId={networkInterface}"},
-                new String[] {"AssociateAddress", "AllocationId={associatedAddress} InstanceId={instance}"},
+                new String[] {"AssociateAddress",
+                        "AllocationId={associatedAddress} NetworkInterfaceId={networkInterface}"},
                 new String[] {"ReleaseAddress", "AllocationId={address}"},
                 new String[] {"CreateNetworkInterface", "SubnetId={freeSubnet}"},
                 new String[] {"CreateNetworkInterface", "SubnetId={freeSubnet} PrivateIpAddress=10.0.2.50 "
@@ -352,10 +352,13 @@ class Ec2VpcDryRunIntegrationTest {
             // Measured on AWS: an unknown allocation, and an address in use.
             "ReleaseAddress | AllocationId=" + MISSING_ALLOCATION + " | InvalidAllocationID.NotFound",
             "ReleaseAddress | AllocationId={associatedAddress} | InvalidIPAddress.InUse",
-            // Measured on AWS: an unknown allocation. (AWS answered an unknown instance so too, but Floci's real call
-            // doesn't refuse one yet.)
-            "AssociateAddress | AllocationId=" + MISSING_ALLOCATION + " InstanceId={instance}"
+            // Measured on AWS: an unknown allocation, and an unknown instance. Not measured: an instance with more than
+            // one interface.
+            "AssociateAddress | AllocationId=" + MISSING_ALLOCATION + " NetworkInterfaceId={networkInterface}"
                     + " | InvalidAllocationID.NotFound",
+            "AssociateAddress | AllocationId={address} InstanceId=" + MISSING_INSTANCE
+                    + " | InvalidInstanceID.NotFound",
+            "AssociateAddress | AllocationId={address} InstanceId={instance} | InvalidInstanceID",
             // Not measured: a target missing or named twice, and a private address the interface doesn't hold, which
             // the real call finds out only from the address and its target. AssociateAddress's model requires none.
             "AssociateAddress | AllocationId={address} | MissingParameter",
