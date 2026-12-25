@@ -60,6 +60,7 @@ import io.vertx.core.Handler;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.Http2Settings;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpConnection;
@@ -119,7 +120,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -169,6 +169,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     private static final String IDLE_TIMEOUT_ATTRIBUTE = "idle_timeout.timeout_seconds";
     static final String TCP_IDLE_TIMEOUT_ATTRIBUTE = "tcp.idle_timeout.seconds";
     static final String HTTP2_ATTRIBUTE = "routing.http2.enabled";
+    /** "You can send up to 128 requests in parallel using one HTTP/2 connection" (ALB guide, "Listeners"). */
+    static final long MAX_HTTP2_REQUESTS = 128;
+    /** The error code of RFC 9113 for a stream that ends because its sender can't go on. */
+    private static final long HTTP2_INTERNAL_ERROR = 0x2;
     private static final long DEFAULT_IDLE_TIMEOUT_SECONDS = 60;
     private static final int MAX_LAMBDA_BODY_BYTES = 1024 * 1024;
     static final int TCP_IDLE_TIMEOUT_SECONDS = 350;
@@ -941,33 +945,32 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
 
     /**
      * Starts the TLS servers of a load balancer's listeners again. A server takes its ALPN offer from the attributes of
-     * the load balancers it serves when it is made, so a changed routing.http2.enabled needs new servers.
+     * the load balancers it serves when it is made, so a changed routing.http2.enabled needs new servers: the one that
+     * serves the listener in its VPC, and the one it shares on its port of Floci's address, which is awaited.
      */
     void restartSecureListeners(String loadBalancerArn) {
-        if (stopping) {
-            return;
-        }
-        List<String> dedicated = new ArrayList<>();
-        Set<Integer> shared = new TreeSet<>();
+        List<Integer> restarted = new ArrayList<>();
         for (Map.Entry<String, ListenerBinding> entry : listenerBindings.entrySet()) {
-            ListenerBinding binding = entry.getValue();
-            if (!loadBalancerArn.equals(binding.loadBalancerArn()) || !binding.secure() || binding.tcp()) {
+            String arn = entry.getKey();
+            int port = entry.getValue().port();
+            if (!loadBalancerArn.equals(entry.getValue().loadBalancerArn())) {
                 continue;
             }
-            if (binding.dedicatedOnly()) {
-                dedicated.add(entry.getKey());
-            } else {
-                shared.add(binding.port());
-            }
-        }
-        for (String arn : dedicated) {
-            ListenerBinding binding = listenerBindings.get(arn);
-            if (binding != null) {
+            onPort(port, state -> {
+                ListenerBinding binding = listenerBindings.get(arn);
+                if (stopping || binding == null || binding.port() != port || !binding.secure() || binding.tcp()) {
+                    return null;
+                }
                 closeOwnedListener(arn);
                 ensureOwnedListener(arn, binding);
-            }
+                if (listenersByHostAndPort.getOrDefault(port, Map.of()).containsValue(arn)) {
+                    restartPortServer(port);
+                    restarted.add(port);
+                }
+                return null;
+            });
         }
-        shared.forEach(this::restartPortServer);
+        restarted.forEach(this::awaitPort);
     }
 
     private boolean currentDedicatedSocket(String listenerArn, Object owner) {
@@ -1414,7 +1417,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         if (secure) {
             state.tlsKeyManager = new ReloadingKeyManager(new SniKeyManager(vertx, tlsKeyCertOptions(port)));
             options.setSsl(true).setKeyCertOptions(KeyCertOptions.wrap(state.tlsKeyManager));
-            options.setUseAlpn(offersHttp2(listenersByHostAndPort.getOrDefault(port, Map.of()).values().stream()));
+            offerHttp2(options, listenersByHostAndPort.getOrDefault(port, Map.of()).values().stream());
             ElbV2ClientCertificates.configure(options, () -> mutualTls().wanted(
                     servedBindings(port).map(ListenerBinding::mutual).filter(Objects::nonNull).toList()));
         }
@@ -1508,7 +1511,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             keyManager = new ReloadingKeyManager(new SniKeyManager(vertx,
                     tlsKeyCertOptions(binding.port(), List.of(binding))));
             options.setSsl(true).setKeyCertOptions(KeyCertOptions.wrap(keyManager));
-            options.setUseAlpn(offersHttp2(Stream.of(arn)));
+            offerHttp2(options, Stream.of(arn));
             askForClientCertificates(options, arn);
         }
         refuseCleartextHttp2(options, binding.secure());
@@ -3161,12 +3164,15 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     /**
-     * Whether a TLS server offers HTTP/2 through ALPN. It does not when a listener it serves belongs to a load balancer
-     * with routing.http2.enabled set to false; a load balancer without the attribute has the default, true.
+     * Has a TLS server offer HTTP/2 through ALPN, with the quotas of an ALB: a request header may be as large as over
+     * HTTP/1.1, for which Vert.x has a setting of its own. It offers none when a listener it serves belongs to a load
+     * balancer with routing.http2.enabled set to false; a load balancer without the attribute has the default, true.
      */
-    private boolean offersHttp2(Stream<String> listenerArns) {
-        return listenerArns.allMatch(arn ->
-                !"false".equalsIgnoreCase(loadBalancerAttribute(arn, AwsArnUtils.parse(arn).region(), HTTP2_ATTRIBUTE)));
+    private void offerHttp2(HttpServerOptions options, Stream<String> listenerArns) {
+        options.setUseAlpn(listenerArns.allMatch(arn -> !"false".equalsIgnoreCase(
+                loadBalancerAttribute(arn, AwsArnUtils.parse(arn).region(), HTTP2_ATTRIBUTE))));
+        options.setInitialSettings(new Http2Settings(options.getInitialSettings())
+                .setMaxConcurrentStreams(MAX_HTTP2_REQUESTS).setMaxHeaderListSize(MAX_REQUEST_HEADER_SIZE));
     }
 
     private String loadBalancerAttribute(String listenerArn, String region, String key) {
@@ -3540,9 +3546,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                         resp.pipeTo(req.response());
                         resp.exceptionHandler(error -> {
                             if (req.response().headWritten()) {
-                                // The response never ends, so its entry is recorded as the connection is cut.
+                                // The response never ends, so its entry is recorded as it is cut.
                                 accessLog.finish();
-                                req.connection().close();
+                                breakOff(req);
                             } else {
                                 accessLog.targetFailed(null);
                                 req.response().setStatusCode(502).end("Body error");
@@ -3553,7 +3559,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                             if (requestFailed.compareAndSet(false, true)) {
                                 if (responseStarted.get() || req.response().headWritten()) {
                                     accessLog.finish();
-                                    req.connection().close();
+                                    breakOff(req);
                                 } else {
                                     accessLog.targetFailed(null);
                                     req.response().setStatusCode(502).end("Bad gateway");
@@ -3567,6 +3573,18 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                     req.resume();
                 })
                 .onFailure(err -> backendConnectionFailed(req, err));
+    }
+
+    /**
+     * Cuts an answer whose head the client has, so that it does not take the rest for complete. HTTP/1.1 can only close
+     * the connection. An HTTP/2 connection carries the client's other requests too, so only this one's stream is reset.
+     */
+    private static void breakOff(HttpServerRequest req) {
+        if (req.version() == HttpVersion.HTTP_2) {
+            req.response().reset(HTTP2_INTERNAL_ERROR);
+        } else {
+            req.connection().close();
+        }
     }
 
     private void backendConnectionFailed(HttpServerRequest req, Throwable error) {
