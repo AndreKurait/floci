@@ -138,7 +138,7 @@ AWS::CloudWatch::ResourceMetricsConfiguration	engine
 AWS::CodeArtifact::Domain	engine
 AWS::CodeArtifact::PackageGroup	engine
 AWS::CodeArtifact::Repository	engine
-AWS::CodeBuild::Project	unchecked:not read yet
+AWS::CodeBuild::Project	engine
 AWS::CodeBuild::ReportGroup	engine
 AWS::CodeBuild::SourceCredential	engine
 AWS::CodeDeploy::Application	engine

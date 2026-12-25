@@ -8,6 +8,8 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codebuild.CodeBuildJsonHandler;
 import io.floci.aws.services.codebuild.CodeBuildResourceType;
+import io.floci.aws.services.codebuild.CodeBuildService;
+import io.floci.aws.services.codebuild.model.Project;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -16,8 +18,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for CodeBuild: {@code AWS::CodeBuild::Project}.
@@ -30,43 +35,80 @@ import java.util.Set;
 public class CodeBuildCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(CodeBuildCfnProvisioner.class);
+    private static final String PROJECT = "AWS::CodeBuild::Project";
+    private static final int NAME_MAX = 150;
+    /** The project a create made, by {@link #identity}. */
+    private static final String MADE_ATTR = "__FlociCodeBuildProject";
     private static final ApiShapeConverter.Rules API_SHAPE =
             new ApiShapeConverter.Rules(Map.of("BuildSpec", "buildspec"), Set.of(), Set.of(), false);
 
     private final CodeBuildJsonHandler codeBuildJsonHandler;
+    private final CodeBuildService codeBuild;
     private final RegionResolver regionResolver;
     private final ObjectMapper mapper;
 
     @Inject
-    public CodeBuildCfnProvisioner(CodeBuildJsonHandler codeBuildJsonHandler,
+    public CodeBuildCfnProvisioner(CodeBuildJsonHandler codeBuildJsonHandler, CodeBuildService codeBuild,
                                    RegionResolver regionResolver, ObjectMapper mapper) {
         this.codeBuildJsonHandler = codeBuildJsonHandler;
+        this.codeBuild = codeBuild;
         this.regionResolver = regionResolver;
         this.mapper = mapper;
     }
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::CodeBuild::Project");
+        return Set.of(PROJECT);
     }
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
         ObjectNode request = (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
-        boolean update = r.getPhysicalId() != null && !r.getPhysicalId().isBlank();
-        String name = JsonNodes.asText(request.path("name"), null);
-        if (name == null || name.isBlank()) {
-            name = update ? r.getPhysicalId() : ctx.generatePhysicalName(r.getLogicalId(), 150, false);
-            request.put("name", name);
+        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        ProvisionContext.NamedChange change = ctx.changes(PROJECT, props, JsonNodes.asText(request.path("name"), null),
+                r.getLogicalId(), NAME_MAX, false, UnaryOperator.identity(), stub);
+        String name = change.name();
+        request.put("name", name);
+
+        if (ctx.isUpdate() && !stub && !change.replaces()) {
+            identify(r, name, handle("UpdateProject", request, ctx.region(), ctx.accountId()), ctx);
+        } else {
+            identify(r, name, handle("CreateProject", request, ctx.region(), ctx.accountId()), ctx);
+            project(name, ctx.region()).ifPresent(project -> r.getAttributes().put(MADE_ATTR, identity(project)));
         }
+    }
 
-        JsonNode response = handle(update ? "UpdateProject" : "CreateProject",
-                request, ctx.region(), ctx.accountId());
-
+    private static void identify(StackResource r, String name, JsonNode response, ProvisionContext ctx) {
         r.setPhysicalId(name);
-        r.getAttributes().put("Arn",
-                JsonNodes.asText(response.path("project").path("arn"), AwsArnUtils.Arn.of("codebuild", ctx.region(), ctx.accountId(),
-                                CodeBuildResourceType.PROJECT.prefix() + name).toString()));
+        r.getAttributes().put("Arn", JsonNodes.asText(response.path("project").path("arn"),
+                AwsArnUtils.Arn.of("codebuild", ctx.region(), ctx.accountId(),
+                        CodeBuildResourceType.PROJECT.prefix() + name).toString()));
+    }
+
+    private Optional<Project> project(String name, String region) {
+        return codeBuild.batchGetProjects(region, List.of(name)).stream().findFirst();
+    }
+
+    /** What a project made later under the same name does not share. */
+    private static String identity(Project project) {
+        return project.getCreated() + " " + project.getName();
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return ReplacementCleanup.rollback(resource,
+                (resourceType, name, region) -> deleteOwned(resource, resourceType, name, region));
+    }
+
+    /** Leaves a project alone that somebody made under the name of the one the stack had made, which is gone. */
+    private void deleteOwned(StackResource owner, String resourceType, String name, String region) {
+        String made = owner.getAttributes().get(MADE_ATTR);
+        boolean another = made != null && made.endsWith(" " + name)
+                && project(name, region).map(CodeBuildCfnProvisioner::identity).filter(made::equals).isEmpty();
+        if (!another) {
+            delete(resourceType, name, region);
+        }
     }
 
     @Override
