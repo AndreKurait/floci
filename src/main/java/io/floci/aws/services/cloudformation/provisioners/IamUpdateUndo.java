@@ -134,7 +134,8 @@ final class IamUpdateUndo {
         requireSamePolicy(policyIds, policyArn, action);
     }
 
-    private void requireSamePolicy(JsonNode ids, String policyArn, String action) {
+    /** As {@link #requireSamePolicy(String, String)}, against the IDs that {@code ids} holds by ARN. */
+    void requireSamePolicy(JsonNode ids, String policyArn, String action) {
         String priorId = policyArn == null ? null : CfnRollback.snapshotText(ids, policyArn);
         if (priorId == null) {
             return;
