@@ -281,6 +281,26 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 "{'AcceleratorArn':'{ref}','Enabled':false}"))
                         .read(json("globalaccelerator", "GlobalAccelerator_V20180706.DescribeAccelerator",
                                 "{'AcceleratorArn':'{ref}'}"), "\"Enabled\":false"),
+                kept("AWS::ServiceDiscovery::HttpNamespace", "'Name':'{name}','Description':'first'" + LIST)
+                        .change(json("servicediscovery", "Route53AutoNaming_v20170314.TagResource", """
+                                {'ResourceARN':'arn:aws:servicediscovery:us-east-1:{account}:namespace/{ref}',
+                                'Tags':[{'Key':'team','Value':'outside'}]}"""))
+                        .read(json("servicediscovery", "Route53AutoNaming_v20170314.ListTagsForResource",
+                                "{'ResourceARN':'arn:aws:servicediscovery:us-east-1:{account}:namespace/{ref}'}"),
+                                "outside")
+                        .then("'first'", "'second'", "servicediscovery:UpdateHttpNamespace"),
+                kept("AWS::ServiceDiscovery::Service", """
+                        'Name':'kept','NamespaceId':{'Ref':'Namespace'},'Type':'HTTP','Description':'first',
+                        'ServiceAttributes':{'mode':'template'}""" + LIST)
+                        .with("""
+                                'Namespace':{'Type':'AWS::ServiceDiscovery::HttpNamespace',
+                                'Properties':{'Name':'{name}'}}""", "${Resource}")
+                        .tags("servicediscovery:TagResource")
+                        .change(json("servicediscovery", "Route53AutoNaming_v20170314.UpdateServiceAttributes",
+                                "{'ServiceId':'{ref}','Attributes':{'mode':'outside'}}"))
+                        .read(json("servicediscovery", "Route53AutoNaming_v20170314.GetServiceAttributes",
+                                "{'ServiceId':'{ref}'}"), "outside")
+                        .then("'first'", "'second'", "servicediscovery:UpdateService"),
                 kept("AWS::Route53Resolver::ResolverRule", """
                         'Name':'template','RuleType':'SYSTEM','DomainName':'inside.example.com'""" + LIST)
                         .tags("route53resolver:TagResource")

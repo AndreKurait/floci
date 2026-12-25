@@ -89,8 +89,12 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             Namespace current = cloudMapService.getNamespace(ctx.priorPhysicalId(), ctx.region());
             snapshot(r, current.getDescription(), null, null, current.getTags(), dns ? current.getSoaTtl() : null,
                     null, ctx.region());
-            cloudMapService.updateNamespace(ctx.priorPhysicalId(), description, soaTtl, ctx.region());
-            reconcileTags(r.getAttributes().get("Arn"), tags, ctx.region());
+            if (!ctx.changesTagsAlone(r)) {
+                cloudMapService.updateNamespace(ctx.priorPhysicalId(), description, soaTtl, ctx.region());
+            }
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(r.getAttributes().get("Arn"), tags, ctx.region());
+            }
             return;
         }
 
@@ -137,12 +141,17 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             Service current = cloudMapService.getService(ctx.priorPhysicalId(), ctx.region());
             snapshot(r, current.getDescription(), current.getDnsConfig(), current.getHealthCheckConfig(),
                     current.getTags(), null, attributes == null ? null : current.getAttributes(), ctx.region());
-            cloudMapService.updateService(ctx.priorPhysicalId(), description, json(dnsConfig),
-                    json(healthCheckConfig), ctx.region());
-            if (attributes != null) {
+            // The attributes and the tags have actions of their own, so each is written only where it changes.
+            if (!ctx.leavesAllBut(SERVICE, props, "ServiceAttributes", "Tags")) {
+                cloudMapService.updateService(ctx.priorPhysicalId(), description, json(dnsConfig),
+                        json(healthCheckConfig), ctx.region());
+            }
+            if (attributes != null && !ctx.leaves(SERVICE, props, "ServiceAttributes")) {
                 replaceAttributes(current, attributes);
             }
-            reconcileTags(r.getAttributes().get("Arn"), tags, ctx.region());
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(r.getAttributes().get("Arn"), tags, ctx.region());
+            }
             return;
         }
 
