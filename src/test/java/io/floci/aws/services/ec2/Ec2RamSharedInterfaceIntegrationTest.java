@@ -13,6 +13,12 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
+import software.amazon.awssdk.services.ecs.EcsClient;
+import software.amazon.awssdk.services.ecs.model.Compatibility;
+import software.amazon.awssdk.services.ecs.model.ContainerDefinition;
+import software.amazon.awssdk.services.ecs.model.LaunchType;
+import software.amazon.awssdk.services.ecs.model.NetworkMode;
+import software.amazon.awssdk.services.ecs.model.Task;
 import software.amazon.awssdk.services.ram.RamClient;
 
 import java.util.List;
@@ -44,6 +50,7 @@ class Ec2RamSharedInterfaceIntegrationTest {
     private Ec2Client memberEc2;
     private Ec2Client outsiderEc2;
     private RamClient ownerRam;
+    private EcsClient memberEcs;
 
     /** An organization of its own, and the clients that outlive the test body; the organization is deleted last. */
     @BeforeEach
@@ -60,11 +67,13 @@ class Ec2RamSharedInterfaceIntegrationTest {
         memberEc2 = AwsTestClients.create(Ec2Client.builder(), member, Region.US_EAST_1);
         outsiderEc2 = AwsTestClients.create(Ec2Client.builder(), OUTSIDER, Region.US_EAST_1);
         ownerRam = AwsTestClients.create(RamClient.builder(), OWNER, Region.US_EAST_1);
+        memberEcs = AwsTestClients.create(EcsClient.builder(), member, Region.US_EAST_1);
         cleanup.register(() -> {
             ownerEc2.close();
             memberEc2.close();
             outsiderEc2.close();
             ownerRam.close();
+            memberEcs.close();
         });
     }
 
@@ -162,6 +171,63 @@ class Ec2RamSharedInterfaceIntegrationTest {
                 .subnetId(network.kept()).groups(group)));
     }
 
+    @Test
+    void aMembersInterfaceKeepsWorkingAfterTheShareOfItsSubnetEnded() {
+        Network network = network("10.103");
+        String share = share(network.sharedArn());
+        String group = memberGroup(network.vpc(), "mine");
+        NetworkInterface mine = anInterface(network.shared(), group);
+        ownerRam.deleteResourceShare(request -> request.resourceShareArn(share));
+
+        assertAwsError("InvalidSubnetID.NotFound", 400, () -> memberEc2.createNetworkInterface(request -> request
+                .subnetId(network.shared()).groups(group)));
+        List<String> added = memberEc2.assignPrivateIpAddresses(request -> request
+                .networkInterfaceId(mine.networkInterfaceId()).secondaryPrivateIpAddressCount(1))
+                .assignedPrivateIpAddresses().stream().map(address -> address.privateIpAddress()).toList();
+        assertEquals(1, added.size());
+        assertTrue(added.getFirst().startsWith("10.103.1."), added.getFirst());
+        memberEc2.unassignPrivateIpAddresses(request -> request.networkInterfaceId(mine.networkInterfaceId())
+                .privateIpAddresses(added));
+        memberEc2.deleteNetworkInterface(request -> request.networkInterfaceId(mine.networkInterfaceId()));
+        assertEquals(0, memberEc2.describeNetworkInterfaces().networkInterfaces().size());
+    }
+
+    @Test
+    void anEcsTaskOfAMemberGetsItsInterfaceInASharedSubnetWithGroupsOfTheMember() {
+        Network network = network("10.104");
+        share(network.sharedArn());
+        String group = memberGroup(network.vpc(), "task");
+        String family = "shared-" + UUID.randomUUID();
+        String cluster = memberEcs.createCluster(request -> request.clusterName(family)).cluster().clusterArn();
+        cleanup.register(() -> memberEcs.deleteCluster(request -> request.cluster(cluster)));
+        String definition = memberEcs.registerTaskDefinition(request -> request.family(family)
+                .requiresCompatibilities(Compatibility.FARGATE).networkMode(NetworkMode.AWSVPC).cpu("256")
+                .memory("512").containerDefinitions(ContainerDefinition.builder().name("app").image("nginx:latest")
+                        .build()))
+                .taskDefinition().taskDefinitionArn();
+        cleanup.register(() -> memberEcs.deregisterTaskDefinition(request -> request.taskDefinition(definition)));
+
+        assertAwsError("InvalidParameterException", 400, () -> memberEcs.runTask(request -> request.cluster(cluster)
+                .taskDefinition(definition).launchType(LaunchType.FARGATE).networkConfiguration(configuration ->
+                        configuration.awsvpcConfiguration(awsvpc -> awsvpc.subnets(network.shared())))));
+        Task task = memberEcs.runTask(request -> request.cluster(cluster).taskDefinition(definition)
+                .launchType(LaunchType.FARGATE).networkConfiguration(configuration -> configuration
+                        .awsvpcConfiguration(awsvpc -> awsvpc.subnets(network.shared()).securityGroups(group))))
+                .tasks().getFirst();
+        cleanup.register(() -> memberEcs.stopTask(request -> request.cluster(cluster).task(task.taskArn())));
+
+        String interfaceId = task.attachments().getFirst().details().stream()
+                .filter(detail -> "networkInterfaceId".equals(detail.name())).findFirst().orElseThrow().value();
+        NetworkInterface made = memberEc2.describeNetworkInterfaces(request -> request
+                .networkInterfaceIds(interfaceId)).networkInterfaces().getFirst();
+        assertEquals(member, made.ownerId());
+        assertEquals(network.shared(), made.subnetId());
+        assertEquals(List.of(group), made.groups().stream().map(GroupIdentifier::groupId).toList());
+        assertTrue(made.privateIpAddress().startsWith("10.104.1."), made.privateIpAddress());
+        assertAwsError("DependencyViolation", 400, () -> ownerEc2.deleteSubnet(request -> request
+                .subnetId(network.shared())));
+    }
+
     private NetworkInterface anInterface(String subnet, String group) {
         NetworkInterface made = memberEc2.createNetworkInterface(request -> request.subnetId(subnet).groups(group))
                 .networkInterface();
@@ -193,11 +259,12 @@ class Ec2RamSharedInterfaceIntegrationTest {
         return subnet;
     }
 
-    private void share(String arn) {
+    private String share(String arn) {
         String share = ownerRam.createResourceShare(request -> request.name("subnet-" + UUID.randomUUID())
                 .principals(member).resourceArns(arn).allowExternalPrincipals(false))
                 .resourceShare().resourceShareArn();
         cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
+        return share;
     }
 
     private record Network(String vpc, String shared, String kept, String sharedArn) {

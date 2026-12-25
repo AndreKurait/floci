@@ -8752,6 +8752,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return subnets.get(key(region, subnetId)).or(() -> sharedSubnetNamed(region, subnetId));
     }
 
+    /**
+     * The subnet {@code ni}, an interface of the caller's, is in: the caller's own, the one another account shares with
+     * it, or, once that share has ended, the one its owner still stores, which the owner cannot delete while the
+     * interface exists. The VPC sharing guide lets a participant modify and delete its resources in the subnet, shared
+     * or not any more, and only a new resource needs the share ({@link #requireSubnetOrShared}).
+     */
+    private Subnet subnetOfOwnInterface(String region, NetworkInterface ni) {
+        return subnetKeptByCaller(region, ni.getSubnetId()).orElseThrow(() -> subnetNotFound(ni.getSubnetId()));
+    }
+
+    /**
+     * As {@link #subnetOrShared}, and the subnet another account stores when the share has ended. Only for what
+     * the caller already holds in {@code subnetId}, never to let it start something new there.
+     */
+    private Optional<Subnet> subnetKeptByCaller(String region, String subnetId) {
+        if (subnetId == null) {
+            return Optional.empty();
+        }
+        return subnetOrShared(region, subnetId)
+                .or(() -> entryInAnyAccount(subnets, callerAccountId(), key(region, subnetId), held -> true)
+                        .map(AccountAwareStorageBackend.AccountEntry::value));
+    }
+
     /** The subnet another account shares with the caller under {@code subnetId}, as a participant sees it. */
     private Optional<Subnet> sharedSubnetNamed(String region, String subnetId) {
         return sharedSubnets(region).stream().filter(subnet -> subnetId.equals(subnet.getSubnetId())).findFirst();
@@ -9207,7 +9230,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 return allocated.get();
             }
         }
-        Optional<Subnet> stored = subnetOrShared(region, subnetId);
+        Optional<Subnet> stored = subnetKeptByCaller(region, subnetId);
         Cidr4 cidr = stored.flatMap(subnet -> Cidr4.parse(subnet.getCidrBlock()))
                 .or(() -> Cidr4.parse(SYNTHETIC_FALLBACK_CIDR))
                 .orElseThrow();
@@ -31794,7 +31817,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (privateIpAllocationLock) {
                 requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
                 NetworkInterface ni = interfaceRecord(region, networkInterfaceId);
-                Subnet subnet = requireSubnetOrShared(region, ni.getSubnetId());
+                Subnet subnet = subnetOfOwnInterface(region, ni);
                 Set<String> held = new HashSet<>(privateAddresses(ni, false));
                 List<String> wanted = nullToEmpty(requested).stream()
                         .map(address -> validateRequestedPrivateIp(address, subnet, null, 1))

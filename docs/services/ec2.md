@@ -1609,7 +1609,15 @@ A subnet of a default VPC is never shared.
   `InvalidSecurityGroupID.NotFound`, as for any group the account does not have. The interface is the
   participant's: it takes `AssignPrivateIpAddresses`, modification, attachment and deletion as one in its own subnets
   does, and an instance of the participant launches on it. It gets no IPv6 address or prefix, and asking for one is
-  `InvalidParameterValue`, as Floci does not track which IPv6 addresses accounts hold in a shared subnet.
+  `InvalidParameterValue`, as Floci does not track which IPv6 addresses accounts hold in a shared subnet. Once the
+  share has ended the interface keeps working: `AssignPrivateIpAddresses`, `UnassignPrivateIpAddresses` and the
+  deletion still answer, with addresses of the subnet; only a new interface or instance needs the share.
+- **Tasks and endpoints:** what makes an interface for the participant through the same call takes a shared subnet the
+  same way, with the groups the request names. An ECS task on the `awsvpc` network mode does (a `RunTask` naming
+  no group fails with `InvalidParameterException`, as the group lookup fails), and so does a Route 53 Resolver
+  endpoint. Floci's tests cover the task only; a VPC-attached Lambda function and an ELBv2 load balancer reach the same
+  call and are not checked. An interface a service makes for itself under its own allocation token, for a Classic
+  Load Balancer or a SageMaker notebook, takes the account's own subnets only.
 - **Owner:** the owner cannot delete the subnet or the VPC while a participant holds a network interface or a group in
   them, with `DependencyViolation`, and this also holds once the share has ended: what a participant launched keeps
   running.
