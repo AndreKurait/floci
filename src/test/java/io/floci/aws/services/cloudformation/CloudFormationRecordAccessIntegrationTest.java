@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -233,7 +234,8 @@ class CloudFormationRecordAccessIntegrationTest extends CloudFormationEnforcemen
             assertCreateRefused(caller(STACKS_ONLY, statement("Allow", update, arn + "-other")), west, update, table);
             deleteStack(root);
             assertEquals(Set.of(), replicas(dynamoDb, table));
-            deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", update, arn)), west, "CREATE_COMPLETE");
+            deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", update, arn),
+                    addsReplica(arn.replace("us-east-1", "us-west-2"))), west, "CREATE_COMPLETE");
 
             assertUpdateRefused(replica(table, "eu-west-1"), update, allow("dynamodb:UpdateItem"));
             assertEquals(Set.of("us-west-2"), replicas(dynamoDb, table));
@@ -260,6 +262,13 @@ class CloudFormationRecordAccessIntegrationTest extends CloudFormationEnforcemen
 
     private static String replica(String table, String region) {
         return resource("Custom::DynamoDBReplica", "\"TableName\":\"" + table + "\",\"Region\":\"" + region + "\"");
+    }
+
+    /** What adding a replica needs on the table in the replica's Region. */
+    private static String addsReplica(String arn) {
+        return Stream.of("CreateTableReplica", "CreateTable", "Query", "Scan", "UpdateItem", "PutItem", "GetItem",
+                "DeleteItem", "BatchWriteItem").map(action -> statement("Allow", "dynamodb:" + action, arn))
+                .collect(Collectors.joining(","));
     }
 
     /** The Regions of the table's replicas beside its own. */
