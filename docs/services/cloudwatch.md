@@ -307,7 +307,8 @@ in Floci those masked while there was one stay so after it is deleted. `GetLogEv
 Insights, metric filters, subscription filters and exports see masked events. What a policy masked is shown to:
 
 - `GetLogEvents` and `FilterLogEvents` with `unmask`;
-- a Logs Insights query with `unmask(@message)`. No other field can be unmasked.
+- a Logs Insights query with `unmask(@message)`, also under another name, as in
+  `fields unmask(@message) as plain | filter plain like /…/`. No other field can be unmasked.
 
 Under IAM enforcement each needs `logs:Unmask` on the log group, for a query from the caller of `StartQuery` and from
 that of `GetQueryResults`. For `GetLogEvents` the resource is the group's ARN followed by `:log-stream:`, as in AWS's
@@ -676,7 +677,7 @@ with `InvalidParameterException`. Supported commands:
 
 | Command | Notes |
 |---|---|
-| `fields a, b, ...` | Projection. Defaults to `@timestamp, @message`. `display` is an alias |
+| `fields a, b as c, ...` | Projection. Defaults to `@timestamp, @message`. `display` is an alias. A field may get another name with `as`, which the stages after it can use |
 | `filter <field> = 'v'` | Equality. `!=` and `==` are also accepted; `where` is an alias. An unquoted value must be a number and compares by value, so `n = 2` matches `2` and `2.0`. Comparisons can be joined with `or` (any case) and grouped with parentheses, for example `filter (type = 'A' or type = 'B')` |
 | `filter ispresent(field)` | Keeps events whose field exists and is not JSON `null` |
 | `filter field like /regex/` | Matches with a regular expression; `like 'text'` matches a substring, and `not like` negates either form |

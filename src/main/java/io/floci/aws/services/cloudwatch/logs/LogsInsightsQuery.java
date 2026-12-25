@@ -12,7 +12,9 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,6 +31,7 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>{@code fields a, b, ...}: projection (defaults to {@code @timestamp, @message})</li>
  *   <li>{@code fields unmask(@message)}: the event with the data its policies protect</li>
+ *   <li>{@code fields a as b}: another name for a field, in the result and in the stages after it</li>
  *   <li>{@code filter <field> = 'v'} / {@code filter <field> != 'v'}: equality / inequality</li>
  *   <li>{@code filter ispresent(field)} and {@code filter field like /regex/}: presence and pattern matching</li>
  *   <li>{@code filter a = 'x' or b = 'y'}: any comparison matches; {@code or} in any case, with parentheses</li>
@@ -65,9 +68,14 @@ final class LogsInsightsQuery {
     private static final Pattern TIME_BIN = Pattern.compile("(?i)^bin\\(\\s*(\\d+)\\s*(ms|s|m|h)\\s*\\)$");
     /** The one use of {@code unmask}, which the user guide gives for the whole event and nothing else. */
     private static final Pattern UNMASKED_MESSAGE = Pattern.compile("(?i)unmask\\(\\s*@message\\s*\\)");
+    private static final String UNMASKED = "unmask(@message)";
+    private static final Pattern ALIAS = Pattern.compile("[@A-Za-z_]\\w*");
     private static final Pattern STATS_BY = Pattern.compile("(?i)\\s+by\\s+");
 
-    private final List<String> fields = new ArrayList<>();
+    /** What is shown, by its name in the result: a field, or {@link #UNMASKED}. */
+    private final Map<String, String> fields = new LinkedHashMap<>();
+    /** What an alias of a stage before stands for, a field or {@link #UNMASKED}. */
+    private final Map<String, String> aliases = new HashMap<>();
     private final List<List<Filter>> filters = new ArrayList<>();
     private String sortField;
     private boolean sortDesc;
@@ -75,6 +83,8 @@ final class LogsInsightsQuery {
     private Integer limit;
     private StatsSpec stats;
     private boolean sortAfterStats;
+    /** Stays true once a stage read {@link #UNMASKED}, also when its alias is given to another field later. */
+    private boolean unmasks;
     private String unsupportedReason;
 
     private enum FilterOp { EQUALS, NOT_EQUALS, PRESENT, LIKE, NOT_LIKE }
@@ -111,8 +121,8 @@ final class LogsInsightsQuery {
             }
         }
         if (q.fields.isEmpty()) {
-            q.fields.add("@timestamp");
-            q.fields.add("@message");
+            q.fields.put("@timestamp", "@timestamp");
+            q.fields.put("@message", "@message");
         }
         return q;
     }
@@ -127,9 +137,9 @@ final class LogsInsightsQuery {
         return unsupportedReason != null;
     }
 
-    /** Whether the query shows the text a data protection policy masked, which its caller needs a permission for. */
+    /** Whether a stage reads the text a data protection policy masked, which its caller needs a permission for. */
     boolean unmasks() {
-        return fields.stream().anyMatch(field -> UNMASKED_MESSAGE.matcher(field).matches());
+        return unmasks;
     }
 
     /** The first unsupported command or filter expression encountered, or {@code null} if none. */
@@ -190,11 +200,9 @@ final class LogsInsightsQuery {
                 if (stats != null) {
                     noteUnsupported("Fields after stats are unsupported");
                 } else {
-                    splitCsv(args, fields);
-                    if (fields.stream().anyMatch(field -> field.toLowerCase(Locale.ROOT).startsWith("unmask(")
-                            && !UNMASKED_MESSAGE.matcher(field).matches())) {
-                        noteUnsupported("Only @message can be unmasked: " + args);
-                    }
+                    List<String> shown = new ArrayList<>();
+                    splitCsv(args, shown);
+                    shown.forEach(this::show);
                 }
             }
             case "filter", "where" -> {
@@ -208,9 +216,9 @@ final class LogsInsightsQuery {
             case "sort", "order" -> {
                 String[] s = args.split("\\s+");
                 if (s.length > 0 && !s[0].isEmpty()) {
-                    sortField = s[0].trim();
-                    sortDesc = s.length > 1 && s[1].trim().equalsIgnoreCase("desc");
                     sortAfterStats = stats != null;
+                    sortField = sortAfterStats ? s[0].trim() : field(s[0].trim());
+                    sortDesc = s.length > 1 && s[1].trim().equalsIgnoreCase("desc");
                 } else {
                     noteUnsupported("Sort command is missing its field");
                 }
@@ -221,6 +229,7 @@ final class LogsInsightsQuery {
                 }
                 dedupFields = new ArrayList<>();
                 splitCsv(args, dedupFields);
+                dedupFields.replaceAll(this::field);
                 if (dedupFields.isEmpty()) {
                     noteUnsupported("Dedup command is missing its field(s): " + args);
                 }
@@ -242,7 +251,37 @@ final class LogsInsightsQuery {
         }
     }
 
-    private static StatsSpec parseStats(String args) {
+    /** Adds one of the {@code fields} a stage names, with its alias. */
+    private void show(String shown) {
+        String[] words = shown.split("\\s+");
+        int as = words.length - 2;
+        String name = as > 0 && words[as].equalsIgnoreCase("as") && ALIAS.matcher(words[as + 1]).matches()
+                ? words[as + 1] : null;
+        String source = name == null ? shown : String.join(" ", Arrays.copyOf(words, as));
+        if (UNMASKED_MESSAGE.matcher(source).matches()) {
+            source = UNMASKED;
+        } else if (source.toLowerCase(Locale.ROOT).startsWith("unmask(")) {
+            noteUnsupported("Only @message can be unmasked: " + shown);
+            return;
+        } else if (name != null && !FIELD.matcher(source).matches()) {
+            noteUnsupported("Only a field can have an alias: " + shown);
+            return;
+        }
+        source = field(source);
+        if (name != null) {
+            aliases.put(name, source);
+        }
+        fields.put(name == null ? shown : name, source);
+    }
+
+    /** The field {@code name} stands for, which is itself unless a stage before made it an alias. */
+    private String field(String name) {
+        String field = aliases.getOrDefault(name, name);
+        unmasks |= UNMASKED.equals(field);
+        return field;
+    }
+
+    private StatsSpec parseStats(String args) {
         Matcher byClause = STATS_BY.matcher(args);
         int byStart = -1;
         int byEnd = -1;
@@ -278,7 +317,7 @@ final class LogsInsightsQuery {
             if (!outputNames.add(name)) {
                 return null;
             }
-            aggregates.add(new AggregateSpec(name, op, field));
+            aggregates.add(new AggregateSpec(name, op, field == null ? null : field(field)));
         }
         List<GroupSpec> groups = new ArrayList<>();
         if (byStart >= 0) {
@@ -315,7 +354,7 @@ final class LogsInsightsQuery {
                     }
                     groups.add(new GroupSpec(token, "@timestamp", Math.min(amount, cap) * unit));
                 } else if (FIELD.matcher(token).matches()) {
-                    groups.add(new GroupSpec(token, token, 0));
+                    groups.add(new GroupSpec(token, field(token), 0));
                 } else {
                     return null;
                 }
@@ -349,7 +388,7 @@ final class LogsInsightsQuery {
      * Parse comparisons joined with {@code or} (any case), optionally grouped in parentheses.
      * Returns {@code null} when any term is not a single supported comparison.
      */
-    private static List<Filter> parseDisjunction(String expr) {
+    private List<Filter> parseDisjunction(String expr) {
         String body = stripGroup(expr.trim());
         List<String> terms = splitOr(body);
         if (terms.size() == 1) {
@@ -416,22 +455,24 @@ final class LogsInsightsQuery {
         return Character.isWhitespace(c) || c == '\'' || c == '"' || c == '(' || c == ')';
     }
 
-    private static Filter parseFilter(String expr) {
+    private Filter parseFilter(String expr) {
         String body = expr.trim();
         if (body.regionMatches(true, 0, "ispresent(", 0, 10) && body.endsWith(")")) {
             String field = body.substring(10, body.length() - 1).trim();
-            return FIELD.matcher(field).matches() ? new Filter(field, FilterOp.PRESENT, null, false, null) : null;
+            return FIELD.matcher(field).matches()
+                    ? new Filter(field(field), FilterOp.PRESENT, null, false, null) : null;
         }
         Matcher like = LIKE_FILTER.matcher(body);
         if (like.matches()) {
             String raw = like.group(3).trim();
             boolean negate = like.group(2) != null;
+            String field = field(like.group(1));
             if (raw.length() >= 2 && raw.startsWith("/") && raw.endsWith("/")) {
                 if (firstUnescapedSlash(raw, 1) != raw.length() - 1) {
                     return null;
                 }
                 try {
-                    return new Filter(like.group(1), negate ? FilterOp.NOT_LIKE : FilterOp.LIKE,
+                    return new Filter(field, negate ? FilterOp.NOT_LIKE : FilterOp.LIKE,
                             null, false, com.google.re2j.Pattern.compile(raw.substring(1, raw.length() - 1)));
                 } catch (IllegalArgumentException e) {
                     return null;
@@ -440,7 +481,7 @@ final class LogsInsightsQuery {
             if (raw.startsWith("'") || raw.startsWith("\"")) {
                 String value = literal(raw);
                 return value != null && raw.indexOf('\\') < 0
-                        ? new Filter(like.group(1), negate ? FilterOp.NOT_LIKE : FilterOp.LIKE,
+                        ? new Filter(field, negate ? FilterOp.NOT_LIKE : FilterOp.LIKE,
                         value, false, null) : null;
             }
             return null;
@@ -465,7 +506,7 @@ final class LogsInsightsQuery {
                     if (value == null || raw.indexOf('\\') >= 0 || !FIELD.matcher(field).matches()) {
                         return null;
                     }
-                    return new Filter(field, op.equals("!=") ? FilterOp.NOT_EQUALS : FilterOp.EQUALS,
+                    return new Filter(field(field), op.equals("!=") ? FilterOp.NOT_EQUALS : FilterOp.EQUALS,
                             value, NUMBER.matcher(raw).matches(), null);
                 }
             }
@@ -550,11 +591,10 @@ final class LogsInsightsQuery {
         List<LinkedHashMap<String, String>> out = new ArrayList<>(matched.size());
         for (Row row : matched) {
             LinkedHashMap<String, String> projected = new LinkedHashMap<>();
-            for (String field : fields) {
-                String value = UNMASKED_MESSAGE.matcher(field).matches()
-                        ? row.event.messageAsSent() : resolve(row, field);
-                projected.put(field, value != null ? value : "");
-            }
+            fields.forEach((name, field) -> {
+                String value = resolve(row, field);
+                projected.put(name, value != null ? value : "");
+            });
             projected.putIfAbsent("@ptr", row.event.getEventId());
             out.add(projected);
         }
@@ -713,6 +753,8 @@ final class LogsInsightsQuery {
                 return TS_FORMAT.format(Instant.ofEpochMilli(row.event.getIngestionTime()));
             case "@message":
                 return row.event.getMessage();
+            case UNMASKED:
+                return row.event.messageAsSent();
             case "@transformationError":
                 return row.event.getTransformationError();
             case "@ptr":

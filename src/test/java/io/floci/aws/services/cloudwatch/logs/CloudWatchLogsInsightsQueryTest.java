@@ -52,6 +52,37 @@ class CloudWatchLogsInsightsQueryTest {
     }
 
     @Test
+    void anAliasNamesAFieldInTheResultAndInTheStagesAfterIt() {
+        createGroupStream(service, "/alias", "s");
+        put("/alias", "s", BASE_MS, "INFO", "JOB-1", "alpha");
+        put("/alias", "s", BASE_MS + 1, "WARN", "JOB-2", "beta");
+        put("/alias", "s", BASE_MS + 2, "WARN", "JOB-2", "gamma");
+
+        assertEquals(List.of(Map.of("text", "gamma", "job", "JOB-2"), Map.of("text", "beta", "job", "JOB-2")),
+                aliased("fields message AS text, params.job_id as job | filter job = 'JOB-2' | sort text desc"));
+        assertEquals(List.of(Map.of("job", "JOB-2", "again", "JOB-2")),
+                aliased("fields params.job_id as job | fields job as again | filter ispresent(again)"
+                        + " | filter again != 'JOB-1' | dedup again"));
+        assertEquals(List.of(Map.of("kind", "WARN", "n", "2"), Map.of("kind", "INFO", "n", "1")),
+                aliased("fields level as kind | stats count(kind) as n by kind | sort n desc"));
+        assertEquals("Failed", query("fields strlen(message) as length").status());
+    }
+
+    private List<Map<String, String>> aliased(String query) {
+        return query(query).rows().stream().map(row -> {
+            Map<String, String> shown = new LinkedHashMap<>(row);
+            shown.remove("@ptr");
+            return shown;
+        }).toList();
+    }
+
+    private CloudWatchLogsService.QueryState query(String query) {
+        long start = BASE_MS / 1000 - 10;
+        return service.getQueryResults(service.startQuery(List.of("/alias"), start, start + 60, query, null, REGION),
+                REGION);
+    }
+
+    @Test
     void startQueryFiltersSortsAndDedups() {
         String group = "/app/etl/worker-logs";
         String stream = "worker-1";

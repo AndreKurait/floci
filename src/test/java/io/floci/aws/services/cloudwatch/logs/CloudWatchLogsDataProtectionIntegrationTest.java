@@ -104,6 +104,12 @@ class CloudWatchLogsDataProtectionIntegrationTest {
         assertEquals(List.of("*******"), queried("fields to", "to"));
         assertEquals(List.of(), queried("fields @message | filter @message like /a@b/", "@message"));
         assertEquals(List.of("{\"to\":\"a@b.com\"}"), queried("fields unmask(@message)", "unmask(@message)"));
+        String both = "fields @message as shown, unmask(@message) as plain | filter plain like /a@b/";
+        assertEquals(List.of("{\"to\":\"a@b.com\"}"), queried(both, "plain"));
+        assertEquals(List.of("{\"to\":\"*******\"}"), queried(both, "shown"));
+        assertEquals(List.of(), queried(both + " | filter shown like /a@b/", "shown"));
+        assertEquals(List.of("1"), queried("fields unmask(@message) as plain | filter plain like /a@b/"
+                + " | stats count(*) as n by plain", "n"));
     }
 
     @Test

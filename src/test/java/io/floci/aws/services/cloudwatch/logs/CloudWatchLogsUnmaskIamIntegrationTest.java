@@ -74,6 +74,12 @@ class CloudWatchLogsUnmaskIamIntegrationTest {
                         .logGroupIdentifier(GROUP_ARN + group).unmask(true)));
                 assertRefused(() -> query(reader, UNMASKING));
                 assertRefused(() -> query(reader, "fields @timestamp | display UNMASK( @message )"));
+                assertRefused(() -> query(reader, "fields unmask(@message) as plain | stats count(*) by plain"));
+                assertRefused(() -> query(reader, "fields @timestamp | sort unmask(@message)"));
+                for (String use : List.of("filter plain like /a@b/", "sort plain", "dedup plain")) {
+                    assertRefused(() -> query(reader, "fields unmask(@message) as plain | " + use
+                            + " | fields @timestamp as plain"));
+                }
                 assertRefused(() -> reader.getQueryResults(request -> request.queryId(query)));
             }
         }
