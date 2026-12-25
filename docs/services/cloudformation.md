@@ -704,7 +704,10 @@ are all it may need, more than one request takes, so Floci asks for less:
   entries have none of these, a changed one needs only the action that gives it.
 - A KMS key whose template says nothing of `Enabled`
   [is enabled](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kms-key.html), so
-  taking `Enabled: false` away needs `kms:EnableKey`.
+  taking `Enabled: false` away needs `kms:EnableKey`. A new key with `EnableKeyRotation` needs
+  [`kms:EnableKeyRotation`](https://docs.aws.amazon.com/kms/latest/APIReference/API_EnableKeyRotation.html) and one with
+  `Enabled: false` `kms:DisableKey`, which the `KeyPolicy` of the template may allow, as for a direct request. A stack
+  refused either schedules the key for deletion.
 - A part of a property may have an action of its own, as the `ResourcePolicy` in the
   [`StreamSpecification`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-dynamodb-table-streamspecification.html)
   of a DynamoDB table and in each of the `Replicas` of a global table needs `dynamodb:PutResourcePolicy`, and the
@@ -714,7 +717,7 @@ are all it may need, more than one request takes, so Floci asks for less:
   what the resource has anyway, and AWS does not say whether the handler makes a request for it then.
 - An action is a property's own where the Service Reference says that it manages permissions and it is named after the
   property. [`CreateKey`](https://docs.aws.amazon.com/kms/latest/APIReference/API_CreateKey.html) takes the key policy
-  itself, so creating a key needs no other, and
+  itself, so creating a key needs no other for that, and
   [`CreateBucket`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html) needs `s3:PutBucketAcl` for
   any `AccessControl` but `Private`. A create and an update that changes it are checked with the canned ACL the bucket
   gets as `s3:x-amz-acl`, `public-read` for `PublicRead`, and a rollback with the one it puts back.

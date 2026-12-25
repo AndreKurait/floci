@@ -11,6 +11,7 @@ import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -112,18 +113,39 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("KeyId", keyId);
         recordPendingWindow(r, pendingWindow);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, ReservedTags.stripReservedTags(tags));
+        boolean rotates = Boolean.TRUE.equals(rotation);
+        // A key imported later (Origin EXTERNAL) starts disabled, which is what Enabled false asks for.
+        boolean disables = Boolean.FALSE.equals(enabled) && key.isEnabled();
         // A step that fails after the key is stored schedules it for deletion: a key cannot be removed outright.
         CfnRollback.guarded(r, ctx, true,
                 () -> kmsService.scheduleKeyDeletion(keyId, MIN_DELETION_WINDOW_DAYS, ctx.region()),
                 () -> { }, () -> {
-                    if (rotation != null && rotation) {
+                    requireSwitches(r, ctx, keyId, rotates, rotationPeriod, disables);
+                    if (rotates) {
                         kmsService.enableKeyRotation(keyId, rotationPeriod, ctx.region());
                     }
-                    // A key imported later (Origin EXTERNAL) starts disabled, which is what Enabled false asks for.
-                    if (enabled != null && !enabled && key.isEnabled()) {
+                    if (disables) {
                         kmsService.disableKey(keyId, ctx.region());
                     }
                 });
+    }
+
+    /**
+     * Requires the requests CreateKey leaves to be made for the new key. Its own policy decides them too, "Required
+     * permissions: kms:EnableKeyRotation (key policy)", so they are asked for once the key is there to have it.
+     */
+    private static void requireSwitches(StackResource r, ProvisionContext ctx, String keyId, boolean rotates,
+                                        Integer rotationPeriod, boolean disables) {
+        if (rotates) {
+            ObjectNode request = JsonNodeFactory.instance.objectNode().put("KeyId", keyId);
+            if (rotationPeriod != null) {
+                request.put("RotationPeriodInDays", rotationPeriod);
+            }
+            ctx.requireUpdateCall(r, "kms:EnableKeyRotation", request);
+        }
+        if (disables) {
+            ctx.requireUpdateCall(r, "kms:DisableKey", JsonNodeFactory.instance.objectNode().put("KeyId", keyId));
+        }
     }
 
     /**

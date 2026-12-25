@@ -1,0 +1,146 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeyState;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** With IAM enforcement on, a stack turns the rotation of a new key on, or the key off, only for whoever may. */
+@QuarkusTest
+@TestProfile(IamEnforcedServiceSettingsProfile.class)
+class CloudFormationKmsKeyAccessIntegrationTest {
+
+    private static final String ROTATE = "kms:EnableKeyRotation";
+    private static final String DISABLE = "kms:DisableKey";
+    private static final String CREATES = statement("Allow", "cloudformation:*", "*") + ","
+            + statement("Allow", "kms:CreateKey", "*");
+    private static final String ROTATED = "\"EnableKeyRotation\": true";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private final String name = uniqueName("key-access-");
+    private CloudFormationClient root;
+    private CloudFormationClient caller;
+    private KmsClient kms;
+    private String user;
+
+    @BeforeEach
+    void setUp() {
+        root = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+        kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1);
+        user = uniqueName("cfn-");
+        EnforcementFixtures.UserCredentials credentials =
+                EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(ACCOUNT, "iam"), user);
+        caller = AwsTestClients.create(CloudFormationClient.builder(), credentials.accessKeyId(),
+                credentials.secretAccessKey(), Region.US_EAST_1);
+    }
+
+    @AfterEach
+    void tearDown() {
+        CfnStackWaits.deleteStack(root, name);
+        root.close();
+        caller.close();
+        kms.close();
+    }
+
+    /** The API page has the permission as "kms:EnableKeyRotation (key policy)". */
+    @Test
+    void theKeyPolicyOfTheTemplateAllowsWhatTheCallersOwnPoliciesDoNot() {
+        assertRefused(CREATES, ROTATED, "", ROTATE);
+        String key = create(CREATES, ROTATED, "," + keyStatement("Allow", "kms:*"));
+        assertTrue(kms.getKeyRotationStatus(request -> request.keyId(key)).keyRotationEnabled());
+    }
+
+    @Test
+    void aDenyInTheKeyPolicyOrTheCallersRefusesTheRotation() {
+        String everyKey = CREATES + "," + statement("Allow", "kms:*", "*");
+        assertRefused(everyKey, ROTATED, "," + keyStatement("Deny", ROTATE), ROTATE);
+        assertRefused(everyKey + "," + statement("Deny", ROTATE, "*"), ROTATED,
+                "," + keyStatement("Allow", "kms:*"), ROTATE);
+        create(everyKey, ROTATED, "");
+    }
+
+    @Test
+    void theRotationIsCheckedWithItsPeriod() {
+        String upToAYear = CREATES + "," + statement("Allow", "kms:*", "*") + """
+                ,{"Effect": "Deny", "Action": "kms:EnableKeyRotation", "Resource": "*",
+                 "Condition": {"NumericGreaterThan": {"kms:RotationPeriodInDays": "365"}}}""";
+        assertRefused(upToAYear, ROTATED + ", \"RotationPeriodInDays\": 2000", "", ROTATE);
+        create(upToAYear, ROTATED + ", \"RotationPeriodInDays\": 180", "");
+    }
+
+    @Test
+    void aKeyIsMadeDisabledOnlyByWhoMayDisableIt() {
+        String disabled = "\"Enabled\": false";
+        assertRefused(CREATES, disabled, "", DISABLE);
+        String key = create(CREATES, disabled, "," + keyStatement("Allow", "kms:*"));
+        assertEquals(KeyState.DISABLED, state(key));
+    }
+
+    /** CreateKey takes what the switches are when they are off, or on, by default. */
+    @Test
+    void aKeyThatIsAsCreateKeyMakesItNeedsNothingElse() {
+        create(CREATES, "\"Enabled\": true, \"EnableKeyRotation\": false", "");
+    }
+
+    /** The key is left to be deleted, as one cannot be removed outright. */
+    private void assertRefused(String statements, String properties, String keyStatements, String action) {
+        deploy(statements, properties, keyStatements, "ROLLBACK_COMPLETE");
+        StackEvent refused = root.describeStackEvents(request -> request.stackName(name)).stackEvents().stream()
+                .filter(event -> "Key".equals(event.logicalResourceId())
+                        && "CREATE_FAILED".equals(event.resourceStatusAsString())).findFirst().orElseThrow();
+        assertTrue(refused.resourceStatusReason().contains(action), refused::resourceStatusReason);
+        assertEquals(KeyState.PENDING_DELETION, state(refused.physicalResourceId()));
+        CfnStackWaits.deleteStack(root, name);
+    }
+
+    private String create(String statements, String properties, String keyStatements) {
+        deploy(statements, properties, keyStatements, "CREATE_COMPLETE");
+        return root.describeStackResource(request -> request.stackName(name).logicalResourceId("Key"))
+                .stackResourceDetail().physicalResourceId();
+    }
+
+    private void deploy(String statements, String properties, String keyStatements, String status) {
+        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "stacks",
+                policyOf(statements));
+        String owner = """
+                {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::%s:root"}, "Action": "kms:*", "Resource": "*"}"""
+                .formatted(ACCOUNT);
+        caller.createStack(request -> request.stackName(name).templateBody("""
+                {"Resources": {"Key": {"Type": "AWS::KMS::Key", "Properties": {"KeyPolicy": %s, %s}}}}"""
+                .formatted(policyOf(owner + keyStatements), properties)));
+        CfnStackWaits.awaitStatus(root, name, status);
+    }
+
+    private String keyStatement(String effect, String action) {
+        return """
+                {"Effect": "%s", "Principal": {"AWS": "arn:aws:iam::%s:user/%s"}, "Action": "%s", "Resource": "*"}"""
+                .formatted(effect, ACCOUNT, user, action);
+    }
+
+    private KeyState state(String key) {
+        return kms.describeKey(request -> request.keyId(key)).keyMetadata().keyState();
+    }
+}
