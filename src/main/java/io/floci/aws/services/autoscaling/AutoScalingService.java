@@ -1625,7 +1625,9 @@ public class AutoScalingService implements PassedRoleLookup {
                     .findFirst()
                     .filter(instance -> "Healthy".equals(healthStatus) || !shouldRespectGracePeriod
                             || !inGracePeriod(asg, instance))
-                    .ifPresent(instance -> instance.setHealthStatus(healthStatus));
+                    .ifPresentOrElse(instance -> instance.setHealthStatus(healthStatus),
+                            () -> LOG.debugv("ASG {0}: {1} is not marked as unhealthy within its grace period of {2} s",
+                                    asg.getAutoScalingGroupName(), instanceId, asg.getHealthCheckGracePeriod()));
         });
     }
 
