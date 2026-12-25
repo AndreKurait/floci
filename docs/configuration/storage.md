@@ -75,7 +75,7 @@ This build's journaled stores, in `wal` mode and under `persistent` mode, use th
 
 ## A journal that cannot be read
 
-When a store's `.wal` journal holds a record that Floci cannot read, for example one a newer version wrote, the start fails and the journal stays as it is: start the newer version again, or stop Floci and move the journal away to go on with what the JSON file holds. This applies to the `wal` mode and to the journaled stores under `persistent` mode. Only what a crash leaves at the end, an incomplete record or one that is zero from some byte on, is cut off.
+When a store's `.wal` journal holds a record that Floci cannot read, for example one a newer version wrote, the start fails and the journal stays as it is: start the newer version again, or stop Floci and move the journal away to go on with what the JSON files hold. This applies to the `wal` mode, to the journaled stores under `persistent` mode and to the `journal.wal` of DynamoDB items kept per table. Only what a crash leaves at the end, an incomplete record or one that is zero from some byte on, is cut off.
 
 ## Versioned regional datasets
 
