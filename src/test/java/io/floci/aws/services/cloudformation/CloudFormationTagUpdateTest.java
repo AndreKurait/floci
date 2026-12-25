@@ -170,7 +170,7 @@ class CloudFormationTagUpdateTest {
         return Files.readAllLines(RESOURCES.resolve("update-tags/known-gaps.tsv")).stream().map(Gap::of).toList();
     }
 
-    private static Set<String> notMade() throws IOException {
+    static Set<String> notMade() throws IOException {
         return Files.readAllLines(RESOURCES.resolve("update-tags/not-made.tsv")).stream()
                 .map(line -> line.split("\t")[0]).collect(Collectors.toSet());
     }
@@ -289,7 +289,7 @@ class CloudFormationTagUpdateTest {
     }
 
     /** Whether a change of the tags of {@code type} makes another resource. */
-    private static boolean tagsReplace(String type) {
+    static boolean tagsReplace(String type) {
         return CfnCreateOnlyProperties.isCreateOnly(type, CfnHandlerRequests.tagPointer(type).split("/")[1]);
     }
 
@@ -318,7 +318,7 @@ class CloudFormationTagUpdateTest {
         }
     }
 
-    private static Map<String, String> tags(String... keysAndValues) {
+    static Map<String, String> tags(String... keysAndValues) {
         Map<String, String> tags = new LinkedHashMap<>();
         for (int i = 0; i < keysAndValues.length; i += 2) {
             tags.put(keysAndValues[i], keysAndValues[i + 1]);
@@ -378,7 +378,7 @@ class CloudFormationTagUpdateTest {
     }
 
     /** Gives {@code properties} the {@code tags}, in the form the case has them, or none of them. */
-    private static void tag(String pointer, JsonNode one, ObjectNode properties, Map<String, String> tags) {
+    static void tag(String pointer, JsonNode one, ObjectNode properties, Map<String, String> tags) {
         String holder = pointer.split("/")[1];
         properties.remove(holder);
         if (tags.isEmpty()) {

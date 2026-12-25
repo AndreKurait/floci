@@ -89,8 +89,8 @@ class CloudFormationUpdateAuditTest {
     private static final int PARTS = 6;
 
     /** Files that describe a stack, a point in time or a whole account, not the resource. */
-    private static final Pattern OTHER_FILES = Pattern.compile("cloudformation|cloudtrail-event|resourceexplorer2|"
-            + "cloudwatch-metric|config-|tagging|billing|health|route53-changes|cwlogs-streams|cwalarms|sqs-messages|"
+    static final Pattern OTHER_FILES = Pattern.compile("cloudformation|cloudtrail-event|resourceexplorer2|"
+            + "cloudwatch-metric|(?<!app)config-|tagging|billing|health|route53-changes|cwlogs-streams|cwalarms|sqs-messages|"
             + "cloudmap-operations|eks-updates|codedeploy-deployment-configs|scheduler-groups|scheduler-schedule-runs|"
             + "iam-sessions|lightsail-operations");
     /** Fields that differ between any two resources, or tell only when and how often one was changed. */
@@ -139,7 +139,7 @@ class CloudFormationUpdateAuditTest {
     }
 
     /** One record of a service's file: its fields, each with how often it has that value. */
-    private record Held(Map<String, Integer> fields) {
+    record Held(Map<String, Integer> fields) {
 
         int inCommonWith(Held other) {
             return fields.entrySet().stream()
@@ -173,7 +173,7 @@ class CloudFormationUpdateAuditTest {
     /** {@code cases.json} with the outputs of the common stack filled in. */
     private static String deployableCases;
 
-    private CloudFormationClient cloudFormation;
+    CloudFormationClient cloudFormation;
 
     public static class Profile implements QuarkusTestProfile {
         @Override
@@ -378,7 +378,7 @@ class CloudFormationUpdateAuditTest {
         }
     }
 
-    private static String template(JsonNode one, JsonNode properties, String stack) {
+    static String template(JsonNode one, JsonNode properties, String stack) {
         ObjectNode template = MAPPER.createObjectNode();
         ObjectNode resources = template.putObject("Resources");
         one.path("extra").properties().forEach(extra -> resources.set(extra.getKey(), extra.getValue()));
@@ -391,11 +391,16 @@ class CloudFormationUpdateAuditTest {
 
     /** Everything the services hold: "file key" to the record's JSON. */
     private Map<String, String> stored() throws IOException {
+        return stored(OTHER_FILES);
+    }
+
+    /** What the services hold in the files whose names {@code others} does not find. */
+    Map<String, String> stored(Pattern others) throws IOException {
         Map<String, String> stored = new HashMap<>();
         Path folder = Path.of(storage);
         for (Path path : storedFiles(folder)) {
             String name = storeName(folder.relativize(path));
-            if (name.isEmpty() || OTHER_FILES.matcher(name).find()) {
+            if (name.isEmpty() || others.matcher(name).find()) {
                 continue;
             }
             StoredFile file = read(path);
@@ -471,7 +476,7 @@ class CloudFormationUpdateAuditTest {
     }
 
     /** The records this stack made or changed, by file. Of one that was there before, only what the stack changed in it. */
-    private Map<String, List<Held>> held(Map<String, String> before, Map<String, String> after, String stack) {
+    Map<String, List<Held>> held(Map<String, String> before, Map<String, String> after, String stack) {
         Map<String, String> names = new TreeMap<>(Comparator.comparing(String::length).reversed()
                 .thenComparing(Comparator.naturalOrder()));
         for (StackResource resource : cloudFormation.describeStackResources(request -> request.stackName(stack))
@@ -565,7 +570,7 @@ class CloudFormationUpdateAuditTest {
     }
 
     /** Each difference as "path TAB text". The two most similar records of a file are taken for the same one. */
-    private static List<String> differences(Map<String, List<Held>> wanted, Map<String, List<Held>> got) {
+    static List<String> differences(Map<String, List<Held>> wanted, Map<String, List<Held>> got) {
         List<String> differences = new ArrayList<>();
         Set<String> names = new TreeSet<>(wanted.keySet());
         names.addAll(got.keySet());
