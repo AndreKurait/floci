@@ -458,9 +458,14 @@ ROTATED_AT_ONCE = {"RotateImmediately": "RotateImmediatelyOnUpdate"}
 VISIBILITY = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility",)) | {
     # "Specifies the visibility of the project's builds", in the template and in the request.
     "reads": {"projectVisibility": "Visibility"}}
+# "Specifies the type of build this webhook will trigger", "configuration information about the scope for a webhook", in
+# the template and in the request. No property says who makes the webhook, as manualCreation does.
+WEBHOOK = {"buildType": "Triggers/BuildType"} | {
+    f"scopeConfiguration.{name.lower()}": f"Triggers/ScopeConfiguration/{name}" for name in ("Domain", "Name", "Scope")}
 # "create webhook", "update the webhook", "delete webhook". Triggers that turn Webhook off count as giving one.
 PROJECT = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility",), Triggers=(
-    "codebuild:CreateWebhook", "codebuild:UpdateWebhook", "codebuild:DeleteWebhook")) | {"reads": VISIBILITY["reads"]}
+    "codebuild:CreateWebhook", "codebuild:UpdateWebhook", "codebuild:DeleteWebhook")) | {
+        "reads": VISIBILITY["reads"] | WEBHOOK}
 # "associate an additional Amazon VPC with a private hosted zone", "disassociate an Amazon Virtual Private Cloud from
 # a Route 53 private hosted zone", "create a configuration for DNS query logging", "delete [one]", "update the comment
 # for a specified hosted zone". CreateHostedZone takes the first VPC.
@@ -1035,6 +1040,7 @@ PAGES = {
     ("AWS::AmazonMQ::Broker", UPDATE): MQ_USERS,
     ("AWS::CodeBuild::Project", CREATE): VISIBILITY | {
         "own": VISIBILITY["own"] | {"Triggers/Webhook": ("codebuild:CreateWebhook",)},
+        "reads": VISIBILITY["reads"] | WEBHOOK,
         "unless": {"Visibility": "PRIVATE", "Triggers/Webhook": "false"}},
     ("AWS::CodeBuild::Project", UPDATE): PROJECT,
     # "You can specify only one Amazon VPC when you create a private hosted zone [...] To associate additional Amazon VPCs

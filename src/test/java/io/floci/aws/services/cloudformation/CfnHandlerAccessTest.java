@@ -1314,6 +1314,38 @@ class CfnHandlerAccessTest {
                 "{\"BearerTokenAuthenticationEnabled\": false}"));
     }
 
+    /** The webhook of a project is made with what its Triggers say, by a request of its own. */
+    @ParameterizedTest
+    @CsvSource({"buildType, BUILD_BATCH, BUILD", "scopeConfiguration.scope, GITHUB_GLOBAL, GITHUB_ORGANIZATION",
+        "scopeConfiguration.name, denied, allowed", "scopeConfiguration.domain, denied.example, allowed.example"})
+    void aWebhookIsMadeWithTheKeysOfTheProjectsTriggers(String key, String denied, String allowed) {
+        String project = """
+                {"Name": "built", "Triggers": {"Webhook": %s, %s}}""";
+        String triggers = switch (key) {
+            case "buildType" -> "\"BuildType\": \"%s\"";
+            case "scopeConfiguration.scope" -> "\"ScopeConfiguration\": {\"Name\": \"a\", \"Scope\": \"%s\"}";
+            case "scopeConfiguration.name" -> "\"ScopeConfiguration\": {\"Name\": \"%s\"}";
+            default -> "\"ScopeConfiguration\": {\"Name\": \"a\", \"Domain\": \"%s\"}";
+        };
+        String condition = """
+                "Condition": {"StringEquals": {"codebuild:%s": "%s"}}}""";
+        String denies = statement("Allow", "codebuild:*") + """
+                ,{"Effect": "Deny", "Action": "codebuild:CreateWebhook", "Resource": "*",\s"""
+                + condition.formatted(key, denied);
+        String allows = statement("Allow", "codebuild:CreateProject") + """
+                ,{"Effect": "Allow", "Action": "codebuild:CreateWebhook", "Resource": "*",\s"""
+                + condition.formatted(key, allowed);
+
+        for (String statements : List.of(denies, allows)) {
+            assertRefused(() -> create(statements, "AWS::CodeBuild::Project",
+                    project.formatted(true, triggers.formatted(denied))));
+            assertDoesNotThrow(() -> create(statements, "AWS::CodeBuild::Project",
+                    project.formatted(true, triggers.formatted(allowed))));
+            assertDoesNotThrow(() -> create(statements, "AWS::CodeBuild::Project",
+                    project.formatted(false, triggers.formatted(denied))));
+        }
+    }
+
     /** What says who may use the resource takes its own action when it is made too, unless the create gives it. */
     @Test
     void aCreateNeedsTheActionThatSaysWhoMayUseWhatItMakes() {

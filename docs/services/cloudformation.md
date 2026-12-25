@@ -812,6 +812,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   A list counts entry by entry however the template gives it, as text or by `Fn::Split` too.
 - A further request that a create needs is checked with what its own condition keys read: `events:PutTargets` with the
   ARN of each of the `Targets`, `codebuild:UpdateProjectVisibility` with the `Visibility`,
+  `codebuild:CreateWebhook` with the `BuildType` and the
+  [`ScopeConfiguration`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codebuild-project-projecttriggers.html)
+  of the `Triggers`,
   `ec2:ModifySubnetAttribute` with `MapPublicIpOnLaunch`, `kms:EnableKeyRotation` with the `RotationPeriodInDays`,
   `s3:PutInventoryConfiguration` with the `OptionalFields` of each inventory, and `sns:Subscribe` with the `Protocol`
   and the `Endpoint` of each `Subscription` of a topic. An update is checked with those of each subscription it adds.

@@ -7796,6 +7796,12 @@
             "call": "codebuild:CreateWebhook",
             "members": {
               "projectName": "Name"
+            },
+            "changed": {
+              "buildType": "Triggers/BuildType",
+              "scopeConfiguration.domain": "Triggers/ScopeConfiguration/Domain",
+              "scopeConfiguration.name": "Triggers/ScopeConfiguration/Name",
+              "scopeConfiguration.scope": "Triggers/ScopeConfiguration/Scope"
             }
           },
           {
@@ -7803,6 +7809,9 @@
             "call": "codebuild:UpdateWebhook",
             "members": {
               "projectName": "Name"
+            },
+            "changed": {
+              "buildType": "Triggers/BuildType"
             }
           },
           {
@@ -7895,6 +7904,12 @@
               "members": {
                 "projectName": "Name"
               },
+              "conditions": {
+                "buildType": "Triggers/BuildType",
+                "scopeConfiguration.domain": "Triggers/ScopeConfiguration/Domain",
+                "scopeConfiguration.name": "Triggers/ScopeConfiguration/Name",
+                "scopeConfiguration.scope": "Triggers/ScopeConfiguration/Scope"
+              },
               "unless": "false"
             }
           ]
@@ -7906,6 +7921,12 @@
               "call": "codebuild:CreateWebhook",
               "members": {
                 "projectName": "Name"
+              },
+              "changed": {
+                "buildType": "Triggers/BuildType",
+                "scopeConfiguration.domain": "Triggers/ScopeConfiguration/Domain",
+                "scopeConfiguration.name": "Triggers/ScopeConfiguration/Name",
+                "scopeConfiguration.scope": "Triggers/ScopeConfiguration/Scope"
               }
             },
             {
@@ -7913,6 +7934,9 @@
               "call": "codebuild:UpdateWebhook",
               "members": {
                 "projectName": "Name"
+              },
+              "changed": {
+                "buildType": "Triggers/BuildType"
               }
             }
           ],

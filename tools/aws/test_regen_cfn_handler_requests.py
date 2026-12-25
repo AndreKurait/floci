@@ -176,6 +176,8 @@ def test_a_request_has_the_member_whose_presence_a_condition_key_says_whenever_t
 
 
 @pytest.mark.parametrize("resource_type, property_name, member, given", [
+    ("AWS::CodeBuild::Project", "Triggers/Webhook", "buildType", "Triggers/BuildType"),
+    ("AWS::CodeBuild::Project", "Triggers/Webhook", "scopeConfiguration.scope", "Triggers/ScopeConfiguration/Scope"),
     ("AWS::CodeBuild::Project", "Visibility", "projectVisibility", "Visibility"),
     ("AWS::EC2::Subnet", "MapPublicIpOnLaunch", "MapPublicIpOnLaunch.Value", "MapPublicIpOnLaunch"),
     ("AWS::Events::Rule", "Targets", "Targets", "Targets"),
