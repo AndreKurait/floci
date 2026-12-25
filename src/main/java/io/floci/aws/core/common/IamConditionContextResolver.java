@@ -1527,6 +1527,9 @@ public class IamConditionContextResolver {
         Map<String, List<String>> conditions = base == null ? new LinkedHashMap<>() : new LinkedHashMap<>(base);
         conditions.keySet().removeIf(key -> key.startsWith(RESOURCE_TAG_PREFIX)
                 || key.startsWith("ssm:resourceTag/"));
+        if (!AwsArnUtils.isArn(resource)) {
+            return conditions; // "*", for an ID that names no node: SendCommand refuses it
+        }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
         String partition = requestContext.getPartition() == null
                 ? AwsRegions.partitionFor(region) : requestContext.getPartition();

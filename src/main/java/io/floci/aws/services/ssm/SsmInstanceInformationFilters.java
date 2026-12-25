@@ -129,7 +129,7 @@ record SsmInstanceInformationFilters(Map<String, List<String>> values, boolean m
             "AssociationStatus", List.of("Pending", "Success", "Failed"));
     private static final Pattern ACTIVATION_ID_PATTERN =
             Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
-    private static final Pattern INSTANCE_ID_PATTERN = Pattern.compile("(^i-(\\w{8}|\\w{17})$)|(^mi-\\w{17}$)");
+    static final Pattern INSTANCE_ID_PATTERN = Pattern.compile("(^i-(\\w{8}|\\w{17})$)|(^mi-\\w{17}$)");
 
     boolean matches(InstanceInformation info, String pingStatus) {
         Map<String, List<String>> filters = values;

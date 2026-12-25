@@ -219,6 +219,25 @@ class SsmCommandIamIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"not-an-instance-id", "i-not-an-instance-id"})
+    void anIdThatNamesNoNodeIsRefusedAsAwsRefusesIt(String id) throws Exception {
+        Fixture fixture = fixture();
+        register(id);
+        try (SignedIamUsers.User user = user(List.of(grant("Allow", "*"), grant("Deny", INSTANCE + "*")));
+             SsmClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
+            SsmException refused = assertThrows(SsmException.class, () -> send(fixture, actor, fixture.name(), id));
+            assertEquals("ValidationException", refused.awsErrorDetails().errorCode());
+            assertEquals("1 validation error detected: Value '[" + id + "]' at 'instanceIds' failed to satisfy"
+                    + " constraint: Member must satisfy constraint: [Member must have length less than or equal to 20,"
+                    + " Member must have length greater than or equal to 10, Member must satisfy regular expression"
+                    + " pattern: (^i-(\\w{8}|\\w{17})$)|(^mi-\\w{17}$), Member must not be null]",
+                    refused.awsErrorDetails().errorMessage());
+            assertEquals(List.of(), fixture.admin().listCommands().commands().stream()
+                    .filter(command -> command.instanceIds().contains(id)).toList());
+        }
+    }
+
     @Test
     void documentAndInstanceTagsEachAuthorizeTheirOwnResource() throws Exception {
         Fixture fixture = fixture();
@@ -252,14 +271,18 @@ class SsmCommandIamIntegrationTest {
                 .tagSpecifications(spec -> spec.resourceType("instance")
                         .tags(tag -> tag.key("workflow").value(name)))).instances().getFirst().instanceId();
         cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(instance)));
-        // The agent's heartbeat, which under enforcement only the instance's own IMDS session may send.
-        RequestScopes.runAs(regions.getDefaultAccountId(), "us-east-1", () -> commands.updateInstanceInformation(
-                MAPPER.createObjectNode().put("InstanceId", instance).put("AgentName", "amazon-ssm-agent")
-                        .put("AgentVersion", "3.3.5700.0").put("PlatformType", "Linux"), "us-east-1"));
+        register(instance);
         admin.createDocument(request -> request.name(name).documentType("Command").content(CONTENT)
                 .tags(tag -> tag.key("workflow").value(name)));
         cleanup.register(() -> admin.deleteDocument(request -> request.name(name)));
         return new Fixture(admin, name, instance);
+    }
+
+    /** The agent's heartbeat, which under enforcement only the instance's own IMDS session may send. */
+    private void register(String node) {
+        RequestScopes.runAs(regions.getDefaultAccountId(), "us-east-1", () -> commands.updateInstanceInformation(
+                MAPPER.createObjectNode().put("InstanceId", node).put("AgentName", "amazon-ssm-agent")
+                        .put("AgentVersion", "3.3.5700.0").put("PlatformType", "Linux"), "us-east-1"));
     }
 
     private String send(Fixture fixture, SsmClient actor, String document, String... instances) {

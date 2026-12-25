@@ -159,6 +159,8 @@ hybrid managed nodes use `ssm:...:managed-instance/<id>`. The two implemented
 AWS shell documents use AWS-owned document ARNs with an empty account field.
 A document grant alone cannot authorize an instance, and an explicit deny on
 either resource prevents submission.
+An ID that is neither an instance's (`i-`) nor a managed node's (`mi-`) names no node to check, so `SendCommand`
+refuses it with `ValidationException`, as AWS does. Without enforcement such an ID is taken.
 The same node checks apply to the node IDs `CreateAssociation` and `UpdateAssociation` name:
 an `InstanceId`, and each value of a `Targets` entry keyed `InstanceIds`, as for
 `SendCommand`'s `Targets` too. A `Targets` entry keyed by a tag (`tag:<key>`, `tag-key`) or a
