@@ -20,6 +20,8 @@ import io.floci.aws.services.iam.IssuedSessionController;
 import io.floci.aws.services.iam.LambdaIssuedIdentityController;
 import io.floci.aws.services.iam.RequestBodyReader;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.LambdaUrlInvocationController;
 import io.floci.aws.services.s3.S3ControlController;
 import io.floci.aws.services.s3.S3Controller;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -159,6 +161,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
     private final RequestContext verifiedRequest;
     private final ResolvedServiceCatalog catalog;
     private final CurrentVertxRequest currentVertxRequest;
+    private final jakarta.inject.Provider<LambdaService> lambda;
 
     @Context
     ResourceInfo resourceInfo;
@@ -166,18 +169,20 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
     @Inject
     public SigV4HeaderSignatureFilter(jakarta.inject.Provider<EmulatorConfig> configProvider,
                                       IamService iamService, ResolvedServiceCatalog catalog,
-                                      CurrentVertxRequest currentVertxRequest, RequestContext verifiedRequest) {
+                                      CurrentVertxRequest currentVertxRequest, RequestContext verifiedRequest,
+                                      jakarta.inject.Provider<LambdaService> lambda) {
         this.config = new MemoizedSupplier<>(configProvider::get);
         this.iamService = iamService;
         this.verifiedRequest = verifiedRequest;
         this.catalog = catalog;
         this.currentVertxRequest = currentVertxRequest;
+        this.lambda = lambda;
     }
 
     SigV4HeaderSignatureFilter(jakarta.inject.Provider<EmulatorConfig> configProvider,
                               IamService iamService, ResolvedServiceCatalog catalog,
                               CurrentVertxRequest currentVertxRequest) {
-        this(configProvider, iamService, catalog, currentVertxRequest, null);
+        this(configProvider, iamService, catalog, currentVertxRequest, null, null);
     }
 
     private EmulatorConfig config() {
@@ -495,11 +500,16 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
 
     /**
      * The service that gets the request, as its action, target, path or route says. A distribution is none: CloudFront
-     * evaluates no viewer signature and passes it on to the origin, which it is made for.
+     * evaluates no viewer signature and passes it on to the origin, which it is made for. A function URL is Lambda's
+     * only where it takes a signature: under the auth type {@code NONE} the header is the function's to read.
      */
     private ServiceDescriptor receivingService(ContainerRequestContext ctx, Class<?> resource, String authorization) {
         if (resource == CloudFrontServingController.class) {
             return null;
+        }
+        if (resource == LambdaUrlInvocationController.class) {
+            return lambda.get().functionUrlTakesSignature(ctx.getUriInfo().getPathParameters().getFirst("urlId"))
+                    ? catalog.byExternalKey("lambda").orElse(null) : null;
         }
         ServiceDescriptor descriptor;
         if (resource == AwsQueryController.class) {
