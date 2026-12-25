@@ -1361,6 +1361,10 @@ IAM_TAGGING_API_ACTIONS_PATHS := src/main/resources/aws/iam-tagging-api-actions.
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 DYNAMODB_CONDITION_KEYS_PATHS := src/main/resources/aws/dynamodb-condition-keys.json \
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/test_regen_dynamodb_condition_keys.py \
+	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \
+	tools/aws/test_fetch_dynamodb_request_keys.py tools/aws/fetch_ses_sending_conditions.py \
+	tools/aws/fetch_eks_conditions.py tools/aws/request_shapes.py tools/aws/vendored_sources.py \
+	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/test_vendored_sources.py tools/aws/requirements.txt \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 IAM_CONDITION_KEYS_PATHS := src/main/resources/aws/iam-condition-keys.json \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-tag-on-create.json \
@@ -2060,13 +2064,16 @@ cfn-handler-requests-verify: ## CI gate (online): the vendored handler calls and
 cfn-handler-requests-test: ## Run the unit tests of the handler call and action level fetchers and the handler request generator
 	$(PYTHON) -m pytest tools/aws/test_fetch_cloudcontrol_handler_calls.py tools/aws/test_fetch_iam_action_levels.py tools/aws/test_regen_cfn_handler_requests.py -q
 
-.PHONY: dynamodb-condition-keys-sync dynamodb-condition-keys-check dynamodb-condition-keys-verify
+.PHONY: dynamodb-condition-keys-sync dynamodb-condition-keys-check dynamodb-condition-keys-verify \
+	dynamodb-condition-keys-test
 dynamodb-condition-keys-sync: ## Regenerate DynamoDB IAM condition keys from AWS and botocore
 	$(PYTHON) tools/aws/regen_dynamodb_condition_keys.py
 dynamodb-condition-keys-check: ## Check DynamoDB condition request members against pinned botocore
 	$(PYTHON) tools/aws/regen_dynamodb_condition_keys.py --check
 dynamodb-condition-keys-verify: ## Check DynamoDB condition action keys against AWS
 	$(PYTHON) tools/aws/regen_dynamodb_condition_keys.py --verify
+dynamodb-condition-keys-test: ## Run the DynamoDB condition key generator's unit tests and those of the source it vendors
+	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(DYNAMODB_CONDITION_KEYS_PATHS)) -q
 
 .PHONY: iam-condition-keys-sync iam-condition-keys-check iam-condition-keys-verify
 iam-condition-keys-sync: ## Regenerate the IAM condition keys requests carry from AWS and botocore

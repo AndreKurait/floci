@@ -15,6 +15,7 @@ import fetch_bedrock_responses_routes
 import fetch_bedrock_scope_permissions
 import fetch_data_exports_tables
 import fetch_dynamodb_global_tables_permissions
+import fetch_dynamodb_request_keys
 import fetch_dynamodb_required_permissions
 import fetch_elbv2_cognito_permissions
 import fetch_glue_iceberg_rest_translations
@@ -36,8 +37,8 @@ import vendored_sources
 
 FETCHERS = (fetch_bedrock_guardrail_permissions, fetch_bedrock_managed_agents_routes, fetch_bedrock_prompt_permissions,
             fetch_bedrock_reranking_permissions, fetch_bedrock_responses_routes, fetch_bedrock_scope_permissions,
-            fetch_data_exports_tables, fetch_dynamodb_global_tables_permissions, fetch_dynamodb_required_permissions,
-            fetch_elbv2_cognito_permissions,
+            fetch_data_exports_tables, fetch_dynamodb_global_tables_permissions, fetch_dynamodb_request_keys,
+            fetch_dynamodb_required_permissions, fetch_elbv2_cognito_permissions,
             fetch_glue_iceberg_rest_translations, fetch_iam_access_denied_messages, fetch_iam_principal_types,
             fetch_iam_slr_refusals, fetch_instance_scheduler_permissions, fetch_lambda_permissions,
             fetch_lambda_source_refusals, fetch_redshift_data_credentials, fetch_resource_policy_requirements, fetch_s3tables_conditions, fetch_s3tables_iceberg_rest_members,

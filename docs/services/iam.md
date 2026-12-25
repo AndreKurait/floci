@@ -6105,13 +6105,10 @@ floci populates:
   `Null:false` when the policy must require a resolved key. Malformed requests that pass
   authorization are still checked by the DynamoDB handler.
 
-- `dynamodb:ReturnValues`: standalone `PutItem`, `UpdateItem` and `DeleteItem` authorize each
-  distinct non-`NONE` mode requested by `ReturnValues` and `ReturnValuesOnConditionCheckFailure`
-  before execution. When neither requests a non-`NONE` mode, authorization uses `NONE`.
-  Each mode is checked separately, so a grant must cover both `UPDATED_NEW` and `ALL_OLD`
-  when they are requested together; `NONE` plus `ALL_OLD` needs only `ALL_OLD`. Omitted or
-  null parameters use the execution default. Read and batch operations do not acquire this
-  key from unrelated fields. Transaction failure-image context is described below.
+- `dynamodb:ReturnValues` and `dynamodb:ReturnConsumedCapacity`: read from the request member of that name, for the
+  actions [DynamoDB's page](dynamodb.md) lists. A standalone `PutItem`, `UpdateItem` or `DeleteItem` that leaves out
+  `ReturnValues` gives `NONE`; its `ReturnValuesOnConditionCheckFailure` gives no key. A request that leaves out
+  `ReturnConsumedCapacity` gives no value for it. Transaction failure-image context is described below.
 - A service key named as a request member: for every namespace whose requests Floci reads the resources of, a key
   an action takes of its own namespace is read from the one member of the request named as the key is, letter case
   aside, at any depth, as the request gives it: `secretsmanager:Name` from a `CreateSecret`'s `Name`, `kms:KeySpec`
