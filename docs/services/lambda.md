@@ -1439,6 +1439,8 @@ Each entry is `NAME[:QUALIFIER][=COUNT]`:
 
 The first entry that matches counts. The environments start in the background when the function is created or
 updated, the version published or the alias pointed at it, and calls that are starting an environment go first.
+Few start at once, one for every eight processors. When more wait, those of an earlier entry go first, so begin the
+list with the functions that are called first.
 As many stay warm, also when no call comes for longer than `container-idle-timeout-seconds`. One that fails to
 initialize is started once more. If that fails too, the first call starts its own as usual.
 
