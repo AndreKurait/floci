@@ -539,10 +539,20 @@ class ElbV2ForwardedHeadersIntegrationTest {
         if (contentType != null) {
             options.addHeader("Content-Type", contentType);
         }
-        return client.request(options)
-                .compose(request -> body == null ? request.send() : request.send(body))
-                .compose(response -> response.body().map(bytes -> new Exchange(response, bytes)))
-                .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        // The whole exchange runs on one Vert.x context, and the answer's body is read in the same step that
+        // receives the response: a chunk that arrives before a handler is set is dropped by Vert.x.
+        CompletableFuture<Exchange> answer = new CompletableFuture<>();
+        vertx.getOrCreateContext().runOnContext(ignored -> client.request(options)
+                .compose(request -> (body == null ? request.send() : request.send(body))
+                        .compose(response -> response.body().map(bytes -> new Exchange(response, bytes))))
+                .onComplete(outcome -> {
+                    if (outcome.succeeded()) {
+                        answer.complete(outcome.result());
+                    } else {
+                        answer.completeExceptionally(outcome.cause());
+                    }
+                }));
+        return answer.get(10, TimeUnit.SECONDS);
     }
 
     private String createGrpcTargetGroup(String name, int port) {
