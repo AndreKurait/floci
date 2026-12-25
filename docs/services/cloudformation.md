@@ -930,9 +930,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   "varies by resource type". Nor do `aws:TagKeys` and the `aws:cloudformation:` tags.
 - What a create makes has those tags as its own `aws:ResourceTag/<key>` too, as for
   [the request made directly](iam.md): a `Deny` on `aws:ResourceTag/team` refuses a queue whose template gives it that
-  tag, and an `Allow` that requires the tag allows no queue without it. Where a type is made by one of several requests
-  and its properties don't tell which, as `AWS::EC2::KeyPair`, the condition holds for the create and decides nothing
-  for its tagging action.
+  tag, and an `Allow` that requires the tag allows no queue without it. What a create is checked on beside that and
+  takes no tags of the request, as the VPC of a subnet, has neither key, so an `Allow` with a condition on
+  `aws:RequestTag/team` needs a statement without it for the VPC. Where a type is made by one of several requests and
+  its properties don't tell which, as `AWS::EC2::KeyPair`, the condition holds for the create and decides nothing for
+  its tagging action.
 - `AWS::WAFv2::WebACLAssociation` needs `wafv2:AssociateWebACL` on the web ACL, which is all that
   [AWS WAF's policies](https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html) name
   for it. Deleting it needs `wafv2:DisassociateWebACL`, or for a REST API, a load balancer or a GraphQL API the

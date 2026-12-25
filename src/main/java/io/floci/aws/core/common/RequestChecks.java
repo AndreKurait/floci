@@ -691,6 +691,15 @@ public final class RequestChecks {
         return TagOnCreate.tagKeys(operation, tagging);
     }
 
+    /**
+     * The condition keys for the request's tags that {@code resource}, one of the {@code resources} the own action of
+     * {@code operation} is checked on, doesn't take, {@code aws:RequestTag/} as a prefix: the VPC a subnet is made in
+     * takes none. One set for each of the ways the resource is checked, every one of which must be allowed.
+     */
+    public static List<Set<String>> tagKeysNotTaken(String operation, String resource, List<String> resources) {
+        return TagOnCreate.tagKeysNotTaken(operation, resource, resources);
+    }
+
     /** Whether {@code stored} holds a resource already, unknown for a namespace without one. */
     private static Function<String, Optional<Boolean>> held(StoredResourceArns stored) {
         return resource -> stored == null ? Optional.empty() : stored.holds(resource);

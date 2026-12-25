@@ -28,6 +28,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -1389,12 +1390,8 @@ final class TagOnCreate {
      * makes), so every resource keeps them: a policy's condition on them holds somewhere.
      */
     private static List<OwnCheck> taken(String namespace, Map<String, Set<String>> types, List<OwnCheck> checks) {
-        Predicate<String> takesNone = resource -> {
-            String type = IamConditionContextResolver.resourceType(namespace, resource);
-            return type != null && types.containsKey(type) && types.get(type).isEmpty();
-        };
         if (checks.stream().filter(check -> !check.requestTags().isEmpty())
-                .allMatch(check -> check.resources().stream().allMatch(takesNone))) {
+                .allMatch(check -> noneTaken(namespace, types, check.resources()))) {
             return checks;
         }
         return byContexts(checks, (check, resource) -> {
@@ -1409,6 +1406,34 @@ final class TagOnCreate {
         Set<Map<String, List<String>>> contexts = new LinkedHashSet<>(keys == null ? requestTags : List.of());
         requestTags.forEach(tags -> contexts.add(onlyTaken(tags, keys == null ? Set.of() : keys)));
         return contexts.stream().allMatch(Map::isEmpty) ? List.of() : List.copyOf(contexts);
+    }
+
+    /** Whether every one of {@code resources} is of a type that takes no key for the request's tags. */
+    private static boolean noneTaken(String namespace, Map<String, Set<String>> types, List<String> resources) {
+        return resources.stream().allMatch(resource -> {
+            String type = IamConditionContextResolver.resourceType(namespace, resource);
+            return type != null && types.containsKey(type) && types.get(type).isEmpty();
+        });
+    }
+
+    /**
+     * The keys for the request's tags that {@code resource}, one of the {@code resources} the own action of
+     * {@code operation} is checked on, doesn't take, {@code aws:RequestTag/} as a prefix, for each of the ways it is
+     * checked: one, or two for a resource of no type the table knows ({@link #taken(String, Map, List)}).
+     */
+    static List<Set<String>> tagKeysNotTaken(String operation, String resource, List<String> resources) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        String namespace = operation.substring(0, operation.indexOf(':'));
+        if (entry == null || entry.requestTagTypes().isEmpty()
+                || noneTaken(namespace, entry.requestTagTypes(), resources)) {
+            return List.of(Set.of());
+        }
+        TagOnCreateMembers.RequestTagNames names = TagOnCreateMembers.RequestTagNames.AWS;
+        Set<String> all = Set.of(names.tag(), names.keys());
+        String type = IamConditionContextResolver.resourceType(namespace, resource);
+        Set<String> taken = type == null ? null : entry.requestTagTypes().get(type);
+        return taken == null ? List.of(Set.of(), all) : List.of(all.stream().filter(key -> !taken.contains(key))
+                .collect(Collectors.toUnmodifiableSet()));
     }
 
     /** {@code tags} without the keys for a request's tags that {@code keys} doesn't have. */

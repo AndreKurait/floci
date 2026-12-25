@@ -953,6 +953,35 @@ class CfnHandlerAccessTest {
         }
     }
 
+    /**
+     * The VPC a subnet is made in takes none of the request's tags, as the VPC User Guide's example has a statement
+     * without the condition for it: a condition on a tag holds for the subnet alone.
+     */
+    @Test
+    void whatTakesNoTagsOfTheRequestIsCheckedWithoutThem() {
+        String type = "AWS::EC2::Subnet";
+        String own = "arn:aws:ec2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";
+        String subnet = """
+                {"VpcId": "vpc-1", "CidrBlock": "10.0.0.0/24", "Tags": [{"Key": "team", "Value": "red"}]}""";
+        String condition = """
+                {"Effect": "%s", "Action": ["ec2:CreateSubnet", "ec2:CreateTags"], "Resource": "%s",
+                 "Condition": {"%s": {"aws:RequestTag/team": "%s"}}}""";
+        String tagged = condition.formatted("Allow", "*", "StringEquals", "red");
+        String onVpc = on("Allow", "ec2:CreateSubnet", own + "vpc/vpc-1");
+        String everything = statement("Allow", "*") + ",";
+
+        AwsException refused = assertRefused(() -> create(tagged, type, subnet, Set.of("team")));
+        assertTrue(refused.getMessage().contains("on resource: " + own + "vpc/vpc-1"), refused.getMessage());
+        assertDoesNotThrow(() -> create(tagged + "," + onVpc, type, subnet, Set.of()));
+        assertRefused(() -> create(tagged + "," + onVpc, type, subnet.replace("red", "blue"), Set.of()));
+        assertDoesNotThrow(() -> create(everything + condition.formatted("Deny", own + "vpc/*", "StringEquals", "red"),
+                type, subnet, Set.of()));
+        assertRefused(() -> create(everything + condition.formatted("Deny", own + "subnet/*", "StringEquals", "red"),
+                type, subnet, Set.of()));
+        assertRefused(() -> create(everything + condition.formatted("Deny", own + "vpc/*", "Null", "true"), type,
+                subnet, Set.of()));
+    }
+
     /** The tags of a new schema are not those of the registry it is made in, so what that has decides nothing here. */
     @Test
     void whatACreateIsCheckedOnBesideWhatItMakesHasNoneOfItsTags() {

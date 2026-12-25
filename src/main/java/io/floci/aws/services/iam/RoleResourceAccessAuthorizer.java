@@ -170,10 +170,11 @@ public class RoleResourceAccessAuthorizer {
      * makes ({@link RequestChecks#makes}) has the request's tags as its own: {@code aws:ResourceTag/<key>} is known,
      * open and absent where {@code aws:RequestTag/<key>} is, the service's own key for them too
      * ({@link RequestChecks#madeTagKeys}), and what may be there already is checked both ways, as for the request made
-     * directly. An operation AWS gives no resource type is checked on {@code *}, and one AWS is recorded to refuse on
-     * every resource of a type on those ({@link RequestResources#recordedOn}), as the request made directly is. What
-     * the request passes by its name, as a Glue connection, needs the action passing it too
-     * ({@link IamAuthorizedActions.Companion#named}).
+     * directly. A resource whose type doesn't take the request's tags has no {@code aws:RequestTag/<key>}
+     * ({@link RequestChecks#tagKeysNotTaken}). An operation AWS gives no resource type is checked on {@code *}, and
+     * one AWS is recorded to refuse on every resource of a type on those ({@link RequestResources#recordedOn}), as the
+     * request made directly is. What the request passes by its name, as a Glue connection, needs the action passing it
+     * too ({@link IamAuthorizedActions.Companion#named}).
      */
     public Optional<String> neededRefusal(Needed needed, SentRequest request, String partition, String region,
                                           String accountId, CheckDecision decision) {
@@ -212,6 +213,8 @@ public class RoleResourceAccessAuthorizer {
             if (makes.orElse(true)) {
                 ways.addAll(RequestChecks.madeTagKeys(operation, needed.tags() != null));
             }
+            List<Set<String>> notTaken = own && !passed.contains(check)
+                    ? RequestChecks.tagKeysNotTaken(operation, check.resource(), resources) : List.of(Set.of());
             for (Map<String, List<String>> keys : carried) {
                 Map<String, List<String>> known = action.startsWith("ec2:")
                         ? conditionContext.withEc2EntryContext(action, resource, region, accountId, keys) : keys;
@@ -235,26 +238,42 @@ public class RoleResourceAccessAuthorizer {
                     conditionContext.resourceTagPrefixes(resource)
                             .forEach(prefix -> open.add(IamPolicyEvaluator.NOT_OPEN + prefix + "*"));
                 }
-                for (List<String> given : ways) {
-                    Map<String, List<String>> each = new LinkedHashMap<>(context);
-                    List<String> openOfEach = new ArrayList<>(open);
-                    for (String prefix : given.isEmpty() ? given : ways.getLast()) {
-                        if (given.contains(prefix)) {
-                            asRequestTags(prefix, needed, each, openOfEach);
-                        } else {
-                            openOfEach.add(IamPolicyEvaluator.NOT_OPEN + prefix + "*");
+                for (Set<String> without : notTaken) {
+                    for (List<String> given : ways) {
+                        Optional<String> refused = decision.refusal(new RequestChecks.Check(action, resource,
+                                        check.context(), check.part()),
+                                withTagKeys(needed, context, open, without, given, ways.getLast()));
+                        if (refused.isPresent()) {
+                            return refused;
                         }
-                    }
-                    each.put(IamPolicyEvaluator.OPEN_KEYS, openOfEach);
-                    Optional<String> refused = decision.refusal(new RequestChecks.Check(action, resource,
-                            check.context(), check.part()), each);
-                    if (refused.isPresent()) {
-                        return refused;
                     }
                 }
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * {@code context} with its {@code open} keys, but for the keys of the request's tags that start with one of
+     * {@code without}, and with the request's tags as the resource's own under each of {@code given}, prefixes among
+     * {@code own}: where it has some, it has none under the others.
+     */
+    private static Map<String, List<String>> withTagKeys(Needed needed, Map<String, List<String>> context,
+                                                         List<String> open, Set<String> without, List<String> given,
+                                                         List<String> own) {
+        Map<String, List<String>> keys = new LinkedHashMap<>(context);
+        List<String> openKeys = new ArrayList<>(open);
+        keys.keySet().removeIf(key -> without.stream().anyMatch(key::startsWith));
+        openKeys.removeIf(key -> without.stream().anyMatch(key::startsWith));
+        for (String prefix : given.isEmpty() ? given : own) {
+            if (given.contains(prefix)) {
+                asRequestTags(prefix, needed, keys, openKeys);
+            } else {
+                openKeys.add(IamPolicyEvaluator.NOT_OPEN + prefix + "*");
+            }
+        }
+        keys.put(IamPolicyEvaluator.OPEN_KEYS, openKeys);
+        return keys;
     }
 
     /**
