@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
  * The table class, the on-demand maximums and Contributor Insights of a table and its global secondary indexes. The
@@ -42,7 +43,22 @@ final class DynamoDbCfnTableSettings {
 
     /** A null class, and a table or index the maps do not name, is left as it is. An update keeps the prior ones as JSON. */
     @RegisterForReflection
-    record Settings(String tableClass, Map<String, Maximum> maximums, Map<String, Insights> insights) { }
+    record Settings(String tableClass, Map<String, Maximum> maximums, Map<String, Insights> insights) {
+
+        /** These settings without those of the properties that {@code left} says an update leaves as they are. */
+        Settings without(Predicate<String> left) {
+            boolean leavesIndexes = left.test("GlobalSecondaryIndexes");
+            return new Settings(left.test("TableClass") ? null : tableClass,
+                    without(maximums, left.test("OnDemandThroughput"), leavesIndexes),
+                    without(insights, left.test("ContributorInsightsSpecification"), leavesIndexes));
+        }
+
+        private static <T> Map<String, T> without(Map<String, T> settings, boolean table, boolean indexes) {
+            Map<String, T> kept = new LinkedHashMap<>(settings);
+            kept.keySet().removeIf(target -> TABLE.equals(target) ? table : indexes);
+            return kept;
+        }
+    }
 
     /** Sends one request and waits until the table takes the next one. */
     @FunctionalInterface

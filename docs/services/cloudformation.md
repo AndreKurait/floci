@@ -1307,6 +1307,10 @@ and a failed update puts the earlier settings back. An update that drops only `M
 Local backend none of them is applied. A `GlobalTable` has them too, see
 [Settings of a DynamoDB global table](#settings-of-a-dynamodb-global-table).
 
+An update changes only the properties of the table that the template changed. A tag, a capacity, an index, the stream, the
+time to live or another setting that was changed outside the stack stays as it is until the template changes that
+property. A vector index that the table lacks is made again.
+
 ## A DynamoDB table imported from S3
 
 An `AWS::DynamoDB::Table` with an

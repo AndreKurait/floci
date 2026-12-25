@@ -49,7 +49,7 @@ final class DynamoDbCfnGlobalTable {
     }
 
     private final CloudFormationTemplateEngine engine;
-    /** The table before the update; null on a create and for the previous template. */
+    /** The table before the update, also for the previous template, as a capacity that scaled is no change; or null. */
     private final TableDefinition current;
 
     private DynamoDbCfnGlobalTable(CloudFormationTemplateEngine engine, TableDefinition current) {

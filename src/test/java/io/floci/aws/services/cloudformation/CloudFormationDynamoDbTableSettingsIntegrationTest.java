@@ -10,7 +10,13 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.ContributorInsightsAction;
 import software.amazon.awssdk.services.dynamodb.model.DescribeContributorInsightsResponse;
 import software.amazon.awssdk.services.dynamodb.model.OnDemandThroughput;
+import software.amazon.awssdk.services.dynamodb.model.TableClass;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
+import software.amazon.awssdk.services.dynamodb.model.Tag;
+
+import java.util.Arrays;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -75,6 +81,72 @@ class CloudFormationDynamoDbTableSettingsIntegrationTest {
         assertEquals("ENABLED", insights(null).contributorInsightsStatusAsString());
     }
 
+    /** CloudFormation changes what the template changed, so an update of the tags is none of the settings. */
+    @Test
+    void whatAnUpdateDoesNotChangeStaysAsItWasSetOutsideTheStack() {
+        String settings = ALL + "'DeletionProtectionEnabled':true,'StreamSpecification':{'StreamViewType':'KEYS_ONLY'},"
+                + "'TimeToLiveSpecification':{'AttributeName':'ttl','Enabled':true},"
+                + "'PointInTimeRecoverySpecification':{'PointInTimeRecoveryEnabled':true},'Tags':[{'Key':'team',"
+                + "'Value':'%s'}],";
+        stack.create(template(settings.formatted("red"), INDEX, ""));
+        String table = name();
+        dynamoDb().updateTable(request -> request.tableName(table).deletionProtectionEnabled(false));
+        dynamoDb().updateTable(request -> request.tableName(table).tableClass(TableClass.STANDARD));
+        dynamoDb().updateTable(request -> request.tableName(table)
+                .onDemandThroughput(OnDemandThroughput.builder().maxReadRequestUnits(12L).build()));
+        dynamoDb().updateTable(request -> request.tableName(table)
+                .streamSpecification(stream -> stream.streamEnabled(false)));
+        dynamoDb().updateTimeToLive(request -> request.tableName(table)
+                .timeToLiveSpecification(ttl -> ttl.attributeName("ttl").enabled(false)));
+        dynamoDb().updateContinuousBackups(request -> request.tableName(table)
+                .pointInTimeRecoverySpecification(recovery -> recovery.pointInTimeRecoveryEnabled(false)));
+        for (String index : Arrays.asList(null, "by-other")) {
+            dynamoDb().updateContributorInsights(request -> request.tableName(table).indexName(index)
+                    .contributorInsightsAction(ContributorInsightsAction.DISABLE));
+        }
+
+        stack.update(template(settings.formatted("blue"), INDEX, ""), "UPDATE_COMPLETE");
+
+        assertEquals(Map.of("team", "blue"), tags());
+        assertFalse(table().deletionProtectionEnabled());
+        assertEquals("STANDARD", table().tableClassSummary().tableClassAsString());
+        assertEquals(12, table().onDemandThroughput().maxReadRequestUnits());
+        assertNull(table().streamSpecification());
+        assertEquals("DISABLED", dynamoDb().describeTimeToLive(request -> request.tableName(table))
+                .timeToLiveDescription().timeToLiveStatusAsString());
+        assertEquals("DISABLED", dynamoDb().describeContinuousBackups(request -> request.tableName(table))
+                .continuousBackupsDescription().pointInTimeRecoveryDescription().pointInTimeRecoveryStatusAsString());
+        assertEquals("DISABLED", insights(null).contributorInsightsStatusAsString());
+        assertEquals("DISABLED", insights("by-other").contributorInsightsStatusAsString());
+
+        dynamoDb().tagResource(request -> request.resourceArn(table().tableArn())
+                .tags(tag -> tag.key("team").value("green")));
+        stack.update(template(settings.formatted("blue").replace("'MaxReadRequestUnits':50",
+                "'MaxReadRequestUnits':60"), INDEX, ""), "UPDATE_COMPLETE");
+
+        assertEquals(60, table().onDemandThroughput().maxReadRequestUnits());
+        assertEquals(Map.of("team", "green"), tags());
+    }
+
+    @Test
+    void aCapacityAndAnIndexAnUpdateDoesNotChangeStayAsTheyWereSetOutsideTheStack() {
+        String capacity = "'ProvisionedThroughput':{'ReadCapacityUnits':3,'WriteCapacityUnits':3}";
+        String tagged = capacity + ",'Tags':[{'Key':'team','Value':'%s'}],";
+        stack.create(provisioned(template(tagged.formatted("red"), "," + capacity, "")));
+        String table = name();
+        dynamoDb().updateTable(request -> request.tableName(table)
+                .provisionedThroughput(units -> units.readCapacityUnits(9L).writeCapacityUnits(8L)));
+        dynamoDb().updateTable(request -> request.tableName(table)
+                .globalSecondaryIndexUpdates(update -> update.delete(index -> index.indexName("by-other"))));
+
+        stack.update(provisioned(template(tagged.formatted("blue"), "," + capacity, "")), "UPDATE_COMPLETE");
+
+        assertEquals(Map.of("team", "blue"), tags());
+        assertEquals(9, table().provisionedThroughput().readCapacityUnits());
+        assertEquals(8, table().provisionedThroughput().writeCapacityUnits());
+        assertFalse(table().hasGlobalSecondaryIndexes());
+    }
+
     @Test
     void anUnknownTableClassFailsTheCreateAndLeavesNoTable() {
         String refused = stack.name() + "-refused";
@@ -123,6 +195,15 @@ class CloudFormationDynamoDbTableSettingsIntegrationTest {
                 + "'GlobalSecondaryIndexes':[{'IndexName':'by-other','KeySchema':[{'AttributeName':'other',"
                 + "'KeyType':'HASH'}],'Projection':{'ProjectionType':'ALL'}" + indexSettings + "}]}}" + more + "}}")
                 .replace('\'', '"');
+    }
+
+    private static String provisioned(String template) {
+        return template.replace("PAY_PER_REQUEST", "PROVISIONED");
+    }
+
+    private Map<String, String> tags() {
+        return dynamoDb().listTagsOfResource(request -> request.resourceArn(table().tableArn())).tags().stream()
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private TableDescription table() {

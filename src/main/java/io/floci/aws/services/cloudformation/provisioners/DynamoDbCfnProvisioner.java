@@ -51,6 +51,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -93,6 +94,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static final String REPLICA_REGION_ATTR = "__FlociDynamoDbReplicaRegion";
     private static final String REPLICA_SKIP_DELETION_ATTR = "__FlociDynamoDbReplicaSkipDeletion";
     private static final int TABLE_NAME_MAX_LENGTH = 255;
+    private static final String GLOBAL_SECONDARY_INDEXES = "GlobalSecondaryIndexes";
     private static final String KINESIS_STREAM_SPECIFICATION = "KinesisStreamSpecification";
     private static final String RESOURCE_POLICY = "ResourcePolicy";
     /** The document this resource last attached, so a reference that now resolves differently is written again. */
@@ -251,9 +253,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 : new DynamoDbCfnCapacityScaling.Declared(
                         DynamoDbCfnGlobalTable.scaling(props, replica, ctx.engine()),
                         DynamoDbCfnGlobalTable.scaling(prior, priorReplica, ctx.priorEngine()));
-        provisionTable(r, DynamoDbCfnGlobalTable.asTable(props, replica, ctx.engine(), current),
-                ctx.withPriorProperties(DynamoDbCfnGlobalTable.asTable(prior, priorReplica, ctx.priorEngine(), null)),
-                scaled);
+        JsonNode before = DynamoDbCfnGlobalTable.asTable(prior, priorReplica, ctx.priorEngine(), current);
+        JsonNode now = DynamoDbCfnGlobalTable.asTable(props, replica, ctx.engine(), current);
+        provisionTable(r, now, ctx.as(TABLE, before, now), scaled);
     }
 
     private TableDefinition describeOrNull(Scope scope, String tableName) {
@@ -377,9 +379,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
-        if (props != null && props.has("GlobalSecondaryIndexes")) {
+        if (props != null && props.has(GLOBAL_SECONDARY_INDEXES)) {
             int indexPosition = 0;
-            for (JsonNode gsiNode : props.get("GlobalSecondaryIndexes")) {
+            for (JsonNode gsiNode : props.get(GLOBAL_SECONDARY_INDEXES)) {
                 String indexName = engine.resolve(gsiNode.get("IndexName"));
                 List<KeySchemaElement> gsiKeySchema = new ArrayList<>();
                 if (gsiNode.has("KeySchema")) {
@@ -535,10 +537,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // enabled TTL attribute fails here, and the snapshot is taken here, before anything changes.
             // A table this attempt created has no prior state to snapshot; a failure deletes it instead.
             boolean inPlaceUpdate = !created && ctx.reusesPriorEntity(tableName);
+            // CloudFormation changes only what the template changed. Any other setting stays as it is on the table,
+            // though it was changed outside the stack: nobody was asked whether they may write that one.
+            Predicate<String> left = name -> inPlaceUpdate && ctx.leaves(TABLE, props, name);
+            boolean ttlApplies = ttlManaged && !left.test("TimeToLiveSpecification");
             TimeToLive currentTtl = null;
             if (ttlDeclared || inPlaceUpdate) {
                 currentTtl = dynamoDb.tables().timeToLive(scope, tableName);
-                requireTimeToLiveChangeAllowed(currentTtl, desiredTtl);
+                if (ttlApplies) {
+                    requireTimeToLiveChangeAllowed(currentTtl, desiredTtl);
+                }
             }
             PointInTimeRecovery currentPitr = pitrManaged || inPlaceUpdate
                     ? dynamoDb.tables().pointInTimeRecovery(scope, tableName) : null;
@@ -550,8 +558,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     && (created || !ctx.isUpdate() || policyEdited(ctx.changes(TABLE, props))
                     || !Objects.equals(desiredPolicy, r.getAttributes().get(APPLIED_POLICY_ATTR))
                     && (desiredPolicy != null || globalTable));
+            List<GlobalSecondaryIndex> declaredIndexes = left.test(GLOBAL_SECONDARY_INDEXES)
+                    ? standing(gsis, table) : gsis;
             if (inPlaceUpdate) {
-                DynamoDbCfnTableShape.requireIndexChangeAllowed(table, gsis, vectorIndexes, previousIndexes(ctx));
+                DynamoDbCfnTableShape.requireIndexChangeAllowed(table, declaredIndexes, vectorIndexes,
+                        previousIndexes(ctx));
             }
             if (inPlaceUpdate) {
                 String priorPolicy = policyApplies
@@ -565,8 +576,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
 
-            reconcileTags(scope, table.getTableArn(), currentTags,
-                    parseCfnTags(props != null ? props.get("Tags") : null, engine));
+            if (!left.test("Tags")) {
+                reconcileTags(scope, table.getTableArn(), currentTags,
+                        parseCfnTags(props != null ? props.get("Tags") : null, engine));
+            }
             // A new table gets its replicas once it is there, so what a policy says of its tags counts.
             if (asksForReplicas && standing == null) {
                 requireReplicaChanges(r, table, regions, ctx);
@@ -584,7 +597,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 Kind billingMode = ctx.changes(TABLE, props).kindOf("BillingMode");
                 table = tableShape.moveTo(scope, tableName, table, new DynamoDbCfnTableShape.Shape(
                         billingMode == null || billingMode == Kind.UNCHANGED ? null : onDemand,
-                        tableThroughput.capacity(), attrDefs, gsis, vectorIndexes), previousIndexes::contains);
+                        tableThroughput.capacity(), attrDefs, declaredIndexes, vectorIndexes),
+                        previousIndexes::contains);
                 Kind encryption = ctx.changes(TABLE, props).kindOf("SSESpecification");
                 if (encryption != null && encryption != Kind.UNCHANGED) {
                     boolean enabled = sseSpec != null
@@ -597,13 +611,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             if (inPlaceUpdate) {
                 JsonNode priorProperties = ctx.isUpdate() ? ctx.priorProperties() : null;
                 Map<String, ThroughputSpec> changedIndexes = new LinkedHashMap<>();
-                indexThroughput.forEach((indexName, spec) -> changedIndexes.put(indexName,
-                        withChangedWarm(spec, priorIndex(priorProperties, indexName, ctx), ctx)));
-                table = reconcileThroughput(scope, tableName, table,
-                        withChangedWarm(tableThroughput, priorProperties, ctx), changedIndexes);
+                if (!left.test(GLOBAL_SECONDARY_INDEXES)) {
+                    indexThroughput.forEach((indexName, spec) -> changedIndexes.put(indexName,
+                            withChangedWarm(spec, priorIndex(priorProperties, indexName, ctx), ctx)));
+                }
+                ThroughputSpec changed = withChangedWarm(tableThroughput, priorProperties, ctx);
+                table = reconcileThroughput(scope, tableName, table, left.test("ProvisionedThroughput")
+                        ? new ThroughputSpec(null, changed.warm()) : changed, changedIndexes);
             }
             if (settings != null) {
-                table = tableSettings.apply(scope, tableName, table, settings);
+                table = tableSettings.apply(scope, tableName, table, settings.without(left));
             }
 
             // A template that declares StreamSpecification wants a stream. Unlike the DynamoDB API,
@@ -615,13 +632,15 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // or a table updated out of streaming would keep emitting records to whatever still holds
             // its ARN.
             JsonNode streamSpec = props != null ? props.path(STREAM_SPECIFICATION) : null;
-            if (streamSpec != null && streamSpec.isObject()) {
-                String viewType = streamSpec.has("StreamViewType")
-                        ? engine.resolve(streamSpec.get("StreamViewType"))
-                        : null;
-                table = dynamoDb.tables().enableStream(scope, tableName, viewType);
-            } else if (table.isStreamEnabled()) {
-                table = dynamoDb.tables().disableStream(scope, tableName);
+            if (!left.test(STREAM_SPECIFICATION)) {
+                if (streamSpec != null && streamSpec.isObject()) {
+                    String viewType = streamSpec.has("StreamViewType")
+                            ? engine.resolve(streamSpec.get("StreamViewType"))
+                            : null;
+                    table = dynamoDb.tables().enableStream(scope, tableName, viewType);
+                } else if (table.isStreamEnabled()) {
+                    table = dynamoDb.tables().disableStream(scope, tableName);
+                }
             }
             if (streamPolicyManaged) {
                 reconcileStreamPolicy(r, scope, tableName, table, desiredStreamPolicy, created || !ctx.isUpdate(), ctx);
@@ -632,14 +651,14 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             if (inPlaceUpdate && DynamoDbCfnReplicas.endsStrongConsistency(table, regions)) {
                 replicas.reconcile(scope, tableName, regions);
             }
-            if (ttlManaged && currentTtl != null) {
+            if (ttlApplies && currentTtl != null) {
                 reconcileTimeToLive(scope, tableName, currentTtl, desiredTtl);
             }
-            if (pitrManaged && currentPitr != null) {
+            if (pitrManaged && currentPitr != null && !left.test("PointInTimeRecoverySpecification")) {
                 reconcilePointInTimeRecovery(scope, tableName, currentPitr, desiredPitr);
             }
 
-            if (kinesisManaged) {
+            if (kinesisManaged && !left.test(KINESIS_STREAM_SPECIFICATION)) {
                 table = reconcileKinesisDestinations(scope, tableName, table, desiredKinesis, true);
             }
 
@@ -653,7 +672,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 replicas.reconcile(scope, tableName, regions);
                 reportUnattachedReplicaPolicies(tableName, props, ctx);
             }
-            if (protectionManaged) {
+            if (protectionManaged && !left.test("DeletionProtectionEnabled")) {
                 reconcileDeletionProtection(scope, tableName, table, desiredProtection);
             }
             if (scaled != null) {
@@ -692,6 +711,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         return names;
     }
 
+    /** Those of {@code indexes} that {@code table} has. */
+    private static List<GlobalSecondaryIndex> standing(List<GlobalSecondaryIndex> indexes, TableDefinition table) {
+        return indexes.stream().filter(index -> table.findGsi(index.getIndexName()).isPresent()).toList();
+    }
+
     private static boolean declares(JsonNode property) {
         return property != null && property.isObject();
     }
@@ -699,7 +723,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     /** The global secondary and vector indexes the previous template declared; one made outside the stack stays. */
     private static Set<String> previousIndexes(ProvisionContext ctx) {
         Set<String> names = new HashSet<>();
-        for (String indexes : List.of("GlobalSecondaryIndexes", "VectorIndexes")) {
+        for (String indexes : List.of(GLOBAL_SECONDARY_INDEXES, "VectorIndexes")) {
             members(ctx.priorProperties(), indexes, "IndexName", ctx.priorEngine()::resolveNode).keySet()
                     .forEach(name -> names.add(JsonNodes.asText(name)));
         }
@@ -841,7 +865,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     private static JsonNode priorIndex(JsonNode priorProperties, String indexName, ProvisionContext ctx) {
         JsonNode indexes = priorProperties == null ? null
-                : ctx.priorEngine().resolveNode(priorProperties.get("GlobalSecondaryIndexes"));
+                : ctx.priorEngine().resolveNode(priorProperties.get(GLOBAL_SECONDARY_INDEXES));
         if (indexes == null || !indexes.isArray()) {
             return null;
         }
@@ -1695,7 +1719,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         .forEach((operation, body) -> ctx.requireUpdateCallIn(region, operation, body));
             }
         });
-        if (standing != null) {
+        if (standing != null && !ctx.leaves(TABLE, props, "Tags")) {
             String home = standing.getTableArn();
             Map<String, String> current = dynamoDb.tables().listTagsOfResource(scope, home);
             Map<String, String> desired = parseCfnTags(props != null ? props.get("Tags") : null, ctx.engine());

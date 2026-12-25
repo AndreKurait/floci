@@ -82,6 +82,32 @@ class CloudFormationDynamoDbGlobalTableSettingsIntegrationTest {
         assertEquals(Map.of(), tags(table()));
     }
 
+    /** The settings of the replica are compared one by one, by value: a parameter changes under its name. */
+    @Test
+    void theReplicaKeepsWhatWasSetOutsideTheStackUntilTheTemplateChangesIt() {
+        String protectedBy = "{'Parameters':{'Protect':{'Type':'String','Default':'%s'}},'Resources'";
+        String template = template(SETTINGS.formatted(INDEX), "").replace("\"DeletionProtectionEnabled\":true",
+                "\"DeletionProtectionEnabled\":{\"Ref\":\"Protect\"}");
+        String on = template.replace("{\"Resources\"", protectedBy.formatted("true").replace('\'', '"'));
+        stack.create(on);
+        dynamoDb().updateTable(request -> request.tableName(stack.name()).deletionProtectionEnabled(false));
+        dynamoDb().updateContinuousBackups(request -> request.tableName(stack.name())
+                .pointInTimeRecoverySpecification(recovery -> recovery.pointInTimeRecoveryEnabled(false)));
+
+        stack.update(on.replace("STANDARD_INFREQUENT_ACCESS", "STANDARD"), "UPDATE_COMPLETE");
+
+        assertEquals("STANDARD", table().tableClassSummary().tableClassAsString());
+        assertFalse(table().deletionProtectionEnabled());
+        assertEquals("DISABLED", recovery());
+
+        dynamoDb().updateTable(request -> request.tableName(stack.name()).deletionProtectionEnabled(true));
+        stack.update(template.replace("STANDARD_INFREQUENT_ACCESS", "STANDARD")
+                .replace("{\"Resources\"", protectedBy.formatted("false").replace('\'', '"')), "UPDATE_COMPLETE");
+
+        assertFalse(table().deletionProtectionEnabled());
+        assertEquals("DISABLED", recovery());
+    }
+
     @Test
     void aProvisionedTableGetsTheReadCapacityAndAWriteCapacityWithinItsLimits() {
         stack.create(template(SCALED.formatted(2, 10, 7), ""));

@@ -213,6 +213,20 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         deleteStack(root);
     }
 
+    /** An update of something else leaves tags given outside the stack as they are, so it needs no action on them. */
+    @Test
+    void tagsGivenOutsideTheStackStayWithoutTheirActionWhereTheUpdateLeavesThem() {
+        String red = tagged(globalTable("", HOME, WEST), HOME, "red");
+        deploy("CreateStack", root, red, "CREATE_COMPLETE");
+        dynamoDb.tagResource(request -> request.resourceArn(arn(HOME)).tags(tag -> tag.key("team").value("green")));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE)), red.replace("{\"Region\":\"" + HOME + "\"",
+                "{\"Region\":\"" + HOME + "\",\"TableClass\":\"STANDARD_INFREQUENT_ACCESS\""), "UPDATE_COMPLETE");
+
+        assertEquals(Map.of("team", "green"), tags());
+        deleteStack(root);
+    }
+
     /** A new table's replicas take the tags of their entries whether or not the update changes those. */
     @Test
     void theTagsOfANewTablesReplicaNeedTheirActionWithoutAChange() {

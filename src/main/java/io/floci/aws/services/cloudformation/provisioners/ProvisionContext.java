@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
@@ -17,6 +18,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -299,11 +301,41 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                 passedRoles, handlerWork, updateReplacePolicy);
     }
 
-    /** A copy of this context whose previous properties are {@code priorProperties}, read under other names. */
-    ProvisionContext withPriorProperties(JsonNode priorProperties) {
+    /**
+     * A copy of this context for a resource that is provisioned as one of {@code resourceType}, which its previous
+     * template gives {@code priorProperties} and this one {@code properties}. What the update changes is what differs
+     * between the values of those. The engine alone knows that an export or a dynamic reference moved under the same
+     * text, and says so of the resource's own properties: every value that is read from elsewhere then counts as changed.
+     */
+    ProvisionContext as(String resourceType, JsonNode priorProperties, JsonNode properties) {
+        PropertyChanges own = PropertyChanges.between(resourceType, isUpdate(), priorProperties, properties,
+                values(priorProperties, priorEngine), values(properties, engine));
+        if (changes != null && changes.byName().values().stream().anyMatch(change ->
+                change.kind() == PropertyChanges.Kind.CHANGED && Objects.equals(change.prior(), change.current()))) {
+            own = own.withMoved(change -> !change.current().equals(value(change.current(), engine)));
+        }
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
-                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
+                priorProperties, own, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
                 passedRoles, handlerWork, updateReplacePolicy);
+    }
+
+    private static JsonNode values(JsonNode properties, CloudFormationTemplateEngine engine) {
+        if (properties == null || !properties.isObject()) {
+            return null;
+        }
+        ObjectNode values = JsonNodeFactory.instance.objectNode();
+        properties.properties().forEach(property ->
+                values.set(property.getKey(), value(property.getValue(), engine)));
+        return values;
+    }
+
+    /** What {@code property} resolves to; one that cannot be resolved is compared as it is written. */
+    private static JsonNode value(JsonNode property, CloudFormationTemplateEngine engine) {
+        try {
+            return engine.resolveNodeOmittingNoValue(property);
+        } catch (RuntimeException unresolved) {
+            return property;
+        }
     }
 
     /** Intermediate resource events retain the stack pipeline's event IDs and metadata. */
