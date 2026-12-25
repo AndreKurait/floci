@@ -4,6 +4,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.testing.LastBytes;
 import io.floci.aws.testing.RdsMockProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -149,7 +150,8 @@ class ElbV2WebSocketIntegrationTest {
         Instance instance = new Instance();
         instance.setInstanceId(INSTANCE_ID);
         instance.setContainerBridgeIp("127.0.0.1");
-        doReturn(instance).when(ec2Service).findInstanceById(anyString(), eq(INSTANCE_ID));
+        ec2Service = StubbedMocks.installSpy(Ec2Service.class, ec2Service,
+                spy -> doReturn(instance).when(spy).findInstanceById(anyString(), eq(INSTANCE_ID)));
         String instanceTargetGroupArn = createTargetGroup("websocket-instance-tg", "instance", backend.actualPort());
         try {
             registerTarget(instanceTargetGroupArn, INSTANCE_ID, backend.actualPort());

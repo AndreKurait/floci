@@ -2,11 +2,11 @@ package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -34,21 +34,18 @@ class CloudWatchLogsMetricFilterRetryIntegrationTest {
     @BeforeAll
     static void contentTypes() { RestAssuredJsonUtils.configureAwsContentTypes(); }
 
-    @AfterEach
-    void removeFault() { reset(metrics); }
-
     @Test
     void managedWorkerSurvivesFailedRetryAndPublishesWithoutFurtherIngestion() throws Exception {
         String group = "/it/publication/automatic-" + System.nanoTime();
         create(group);
         AtomicInteger attempts = new AtomicInteger();
         CountDownLatch published = new CountDownLatch(1);
-        doAnswer(call -> {
+        metrics = StubbedMocks.installSpy(CloudWatchMetricsService.class, metrics, spy -> doAnswer(call -> {
             if (attempts.incrementAndGet() <= 2) { throw new IllegalStateException("temporary metric sink failure"); }
             Object result = call.callRealMethod();
             published.countDown();
             return result;
-        }).when(metrics).publishMetricForAccount(anyString(), eq(group), any(), eq("eu-west-1"), anyString());
+        }).when(spy).publishMetricForAccount(anyString(), eq(group), any(), eq("eu-west-1"), anyString()));
         ingest(group);
         assertTrue(published.await(10, TimeUnit.SECONDS), "no reads, ingestion or manual retry drive the worker");
         assertTrue(attempts.get() >= 3, "a failed retry must not suppress future scheduled ticks");
@@ -63,8 +60,9 @@ class CloudWatchLogsMetricFilterRetryIntegrationTest {
     void httpResetCancelsQueuedWorkOnTheLiveCdiInstance() {
         String group = "/it/publication/reset-" + System.nanoTime();
         create(group);
-        doThrow(new IllegalStateException("outage through reset")).when(metrics)
-                .publishMetricForAccount(anyString(), eq(group), any(), eq("eu-west-1"), anyString());
+        metrics = StubbedMocks.installSpy(CloudWatchMetricsService.class, metrics, spy ->
+                doThrow(new IllegalStateException("outage through reset")).when(spy)
+                        .publishMetricForAccount(anyString(), eq(group), any(), eq("eu-west-1"), anyString()));
         ingest(group);
         await().atMost(Duration.ofSeconds(10)).until(() -> publications.pendingSamples() > 0);
         given().post("/_floci/state/reset").then().statusCode(200).body("status", equalTo("OK"));

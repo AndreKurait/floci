@@ -9,6 +9,7 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.StubbedMocks;
 import io.floci.aws.testutil.LogCapture;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -127,7 +128,8 @@ class EventSourceMappingRoleReadIntegrationTest {
 
     @BeforeEach
     void createFunction() {
-        doReturn(new InvokeResult()).when(executor).invoke(any(), any(byte[].class), any(InvocationType.class));
+        executor = StubbedMocks.installSpy(LambdaExecutorService.class, executor, spy ->
+                doReturn(new InvokeResult()).when(spy).invoke(any(), any(byte[].class), any(InvocationType.class)));
         role = EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", name,
                 IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT);
         iam = client(IamClient.builder(), ACCOUNT);
@@ -224,8 +226,9 @@ class EventSourceMappingRoleReadIntegrationTest {
         String arn = sourceIn(ACCOUNT, source, "own");
         allow(arn, source.actions.stream());
         EventSourceMapping mapping = map(arn);
-        doThrow(new IllegalStateException("the roles cannot be read")).doCallRealMethod()
-                .when(access).readRefusal(any(), any());
+        access = StubbedMocks.installSpy(EventSourceReadAccess.class, access, spy ->
+                doThrow(new IllegalStateException("the roles cannot be read")).doCallRealMethod()
+                        .when(spy).readRefusal(any(), any()));
 
         poll(source, mapping);
         assertEquals(List.of(), delivered());

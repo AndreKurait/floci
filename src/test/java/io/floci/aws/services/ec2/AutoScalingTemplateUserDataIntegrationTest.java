@@ -4,11 +4,11 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.autoscaling.AutoScalingReconciler;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -34,12 +34,8 @@ class AutoScalingTemplateUserDataIntegrationTest {
     @BeforeEach
     void isolateDirectReconciliation() {
         // The custom background executor lists every group with null region and names.
-        doReturn(List.of()).when(asg).describeAutoScalingGroups(isNull(), isNull());
-    }
-
-    @AfterEach
-    void restoreBackgroundEnumeration() {
-        reset(asg);
+        asg = StubbedMocks.installSpy(AutoScalingService.class, asg,
+                spy -> doReturn(List.of()).when(spy).describeAutoScalingGroups(isNull(), isNull()));
     }
 
     static Stream<Arguments> launchSources() {

@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.swf.SwfService;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -176,14 +177,14 @@ class AwsJsonVirtualThreadIntegrationTest {
                     String queueUrl = xml(created).getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
                     queues.put(scope, queueUrl);
                 }
-                doAnswer(call -> {
+                sqs = StubbedMocks.installSpy(SqsService.class, sqs, spy -> doAnswer(call -> {
                     String queueUrl = call.getArgument(0);
                     Scope current = new Scope(context.getAccountId(), context.getRegion());
                     if (observed.putIfAbsent(queueUrl, current) == null) {
                         waiting.countDown();
                     }
                     return call.callRealMethod();
-                }).when(sqs).receiveMessage(anyString(), anyInt(), anyInt(), nullable(Integer.class), anyString());
+                }).when(spy).receiveMessage(anyString(), anyInt(), anyInt(), nullable(Integer.class), anyString()));
                 try {
                     for (Scope scope : SCOPES) {
                         polls.add(sqsRequest(client, scope, protocol, "ReceiveMessage",

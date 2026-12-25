@@ -18,6 +18,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
@@ -329,25 +330,30 @@ class PipesRoleEnforcementIntegrationTest {
 
     private void stub(Call call) {
         switch (call) {
-            case FUNCTION, ENRICHMENT -> doReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8),
-                    null, "request")).when(lambda).invokeArn(eq(call.resource), any(), any());
+            case FUNCTION, ENRICHMENT -> lambda = StubbedMocks.installSpy(LambdaService.class, lambda, spy ->
+                    doReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8), null, "request"))
+                            .when(spy).invokeArn(eq(call.resource), any(), any()));
             case QUEUE -> {
                 sqs.createQueue("pipe-role", Map.of(), REGION);
-                doReturn(null).when(sqs)
-                        .sendMessage(endsWith(ACCOUNT + "/pipe-role"), anyString(), any(), any(), any(), anyString());
+                sqs = StubbedMocks.installSpy(SqsService.class, sqs, spy -> doReturn(null).when(spy)
+                        .sendMessage(endsWith(ACCOUNT + "/pipe-role"), anyString(), any(), any(), any(), anyString()));
             }
-            case TOPIC -> doReturn(null).when(sns)
-                    .publish(eq(call.resource), isNull(), anyString(), any(), anyString());
-            case STREAM -> doReturn(null).when(kinesis)
-                    .putRecordForAccount(eq(ACCOUNT), eq("pipe-role"), any(), anyString(), eq(REGION));
-            case BUS -> doReturn(new EventBridgeService.PutEventsResult(0, List.of())).when(events)
-                    .putEvents(any(), eq(REGION));
+            case TOPIC -> sns = StubbedMocks.installSpy(SnsService.class, sns, spy -> doReturn(null).when(spy)
+                    .publish(eq(call.resource), isNull(), anyString(), any(), anyString()));
+            case STREAM -> kinesis = StubbedMocks.installSpy(KinesisService.class, kinesis, spy ->
+                    doReturn(null).when(spy)
+                            .putRecordForAccount(eq(ACCOUNT), eq("pipe-role"), any(), anyString(), eq(REGION)));
+            case BUS -> events = StubbedMocks.installSpy(EventBridgeService.class, events, spy ->
+                    doReturn(new EventBridgeService.PutEventsResult(0, List.of())).when(spy)
+                            .putEvents(any(), eq(REGION)));
             case STANDARD_WORKFLOW, EXPRESS_WORKFLOW, EXPRESS_WORKFLOW_FIRED -> {
                 StateMachine machine = new StateMachine();
                 machine.setType(call == Call.STANDARD_WORKFLOW ? "STANDARD" : "EXPRESS");
-                doReturn(machine).when(stepFunctions).describeStateMachine(call.resource);
-                doReturn(null).when(stepFunctions)
-                        .startExecution(eq(call.resource), anyString(), anyString(), anyString());
+                stepFunctions = StubbedMocks.installSpy(StepFunctionsService.class, stepFunctions, spy -> {
+                    doReturn(machine).when(spy).describeStateMachine(call.resource);
+                    doReturn(null).when(spy)
+                            .startExecution(eq(call.resource), anyString(), anyString(), anyString());
+                });
             }
         }
     }

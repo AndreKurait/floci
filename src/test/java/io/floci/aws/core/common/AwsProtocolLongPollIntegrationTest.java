@@ -5,6 +5,7 @@ import io.floci.aws.testing.FourWorkerThreadsProfile;
 import io.floci.aws.testing.HeldWorkerProbes;
 import io.floci.aws.testing.HeldWorkerProbes.Probe;
 import io.floci.aws.testing.HeldWorkerProbes.Scope;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -85,14 +86,14 @@ class AwsProtocolLongPollIntegrationTest {
                     assertEquals(200, created.statusCode());
                     queues.put(scope, xml(created).getString("CreateQueueResponse.CreateQueueResult.QueueUrl"));
                 }
-                doAnswer(call -> {
+                sqsService = StubbedMocks.installSpy(SqsService.class, sqsService, spy -> doAnswer(call -> {
                     Scope current = new Scope(context.getAccountId(), context.getRegion());
                     if (receiveScopes.putIfAbsent(call.getArgument(0), current) == null) {
                         receiving.countDown();
                     }
                     return call.callRealMethod();
-                }).when(sqsService).receiveMessage(anyString(), anyInt(), anyInt(), nullable(Integer.class),
-                        anyString());
+                }).when(spy).receiveMessage(anyString(), anyInt(), anyInt(), nullable(Integer.class),
+                        anyString()));
 
                 List<CompletableFuture<HttpResponse<byte[]>>> receives = new ArrayList<>();
                 for (Scope scope : SCOPES) {

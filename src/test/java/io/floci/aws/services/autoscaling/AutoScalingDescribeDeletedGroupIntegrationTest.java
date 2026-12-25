@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.AfterEach;
@@ -52,11 +53,11 @@ class AutoScalingDescribeDeletedGroupIntegrationTest {
             createGroup(DELETED);
             createGroup(KEPT);
             client.putWarmPool(r -> r.autoScalingGroupName(KEPT).minSize(2).poolState(WarmPoolState.STOPPED));
-            doAnswer(invocation -> {
+            service = StubbedMocks.installSpy(AutoScalingService.class, service, spy -> doAnswer(invocation -> {
                 Object page = invocation.callRealMethod();
                 client.deleteAutoScalingGroup(r -> r.autoScalingGroupName(DELETED));
                 return page;
-            }).doCallRealMethod().when(service).describeAutoScalingGroups(any(), any(), any(), any(), any());
+            }).doCallRealMethod().when(spy).describeAutoScalingGroups(any(), any(), any(), any(), any()));
 
             List<AutoScalingGroup> listed = client.describeAutoScalingGroups().autoScalingGroups();
 

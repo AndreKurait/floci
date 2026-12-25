@@ -3,6 +3,7 @@ package io.floci.aws.testing;
 import io.quarkus.test.junit.QuarkusMock;
 import org.mockito.Mockito;
 
+import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
@@ -32,6 +33,26 @@ public final class StubbedMocks {
         stubbing.accept(mock);
         QuarkusMock.installMockForType(mock, type);
         return mock;
+    }
+
+    /**
+     * As {@link #install}, for a bean the test spies on with {@code @InjectSpy}. The spy behind the field is
+     * live the whole time the test sets itself up, so stubbing it has the same race. Here a second spy is built
+     * from the bean that {@code current} spies on, stubbed before anything else can see it, and installed for
+     * the bean in the place of the first; the real methods still run on it. It copies the fields of that bean
+     * when it is built, as the spy behind {@code @InjectSpy} did, so a field that a method replaces after that
+     * is the new spy's own. Assign the result to the test field, which then verifies and calls the spy that is
+     * live. Stub with {@code doReturn(...).when(spy)}, never {@code when(spy.call(...))}, which would run the
+     * real method while the spy is stubbed.
+     */
+    @SuppressWarnings("unchecked")
+    public static <T> T installSpy(Class<T> type, T current, Consumer<T> stubbing) {
+        T bean = (T) Objects.requireNonNull(Mockito.mockingDetails(current).getMockCreationSettings()
+                .getSpiedInstance(), "the field is not an @InjectSpy spy");
+        T spy = Mockito.spy(bean);
+        stubbing.accept(spy);
+        QuarkusMock.installMockForType(spy, type);
+        return spy;
     }
 
     /**

@@ -2,6 +2,7 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.testing.StubbedMocks;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
@@ -151,18 +152,20 @@ class ElbV2SubnetDependencyIntegrationTest {
         CountDownLatch publish = new CountDownLatch(1);
         CountDownLatch deleting = new CountDownLatch(1);
         AtomicBoolean pauseOnce = new AtomicBoolean(true);
-        doAnswer(invocation -> {
-            List<Subnet> found = (List<Subnet>) invocation.callRealMethod();
-            if (((List<?>) invocation.getArgument(1)).contains(replacement) && pauseOnce.getAndSet(false)) {
-                validated.countDown();
-                assertTrue(publish.await(10, TimeUnit.SECONDS));
-            }
-            return found;
-        }).when(ec2Service).describeSubnets(eq(REGION), anyList(), anyMap());
-        doAnswer(invocation -> {
-            deleting.countDown();
-            return invocation.callRealMethod();
-        }).when(ec2Service).deleteSubnet(REGION, replacement, false);
+        ec2Service = StubbedMocks.installSpy(Ec2Service.class, ec2Service, spy -> {
+            doAnswer(invocation -> {
+                List<Subnet> found = (List<Subnet>) invocation.callRealMethod();
+                if (((List<?>) invocation.getArgument(1)).contains(replacement) && pauseOnce.getAndSet(false)) {
+                    validated.countDown();
+                    assertTrue(publish.await(10, TimeUnit.SECONDS));
+                }
+                return found;
+            }).when(spy).describeSubnets(eq(REGION), anyList(), anyMap());
+            doAnswer(invocation -> {
+                deleting.countDown();
+                return invocation.callRealMethod();
+            }).when(spy).deleteSubnet(REGION, replacement, false);
+        });
         String arn = existing;
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             Future<String> attach = executor.submit(() -> {
