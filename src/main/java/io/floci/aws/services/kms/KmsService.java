@@ -76,6 +76,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -120,6 +121,11 @@ public class KmsService implements ResourceProvider {
     // Guards the scan-and-mint sequence in ensureAwsManagedKeys so two concurrent first reads of
     // a region's alias namespace cannot each mint a key for the same alias/aws/* name.
     private final Object awsManagedKeyLock = new Object();
+    /**
+     * The key policies of AWS managed keys, by alias, account and Region, which are all that each depends on. Every
+     * request of a service with such a key asks for one.
+     */
+    private final Map<List<String>, String> awsManagedKeyPolicies = new ConcurrentHashMap<>();
     // Guards each alias write from reading the alias through storing it, so an UpdateAlias or DeleteAlias finds the
     // alias where its check found it when it writes, and CreateAlias finds no alias of the name.
     private final Object aliasWriteLock = new Object();
@@ -1118,6 +1124,11 @@ public class KmsService implements ResourceProvider {
      * {@code kms:CreateGrant}, as the key policy AWS writes for it does not.
      */
     String awsManagedKeyPolicy(String aliasName, String account, String region) {
+        return awsManagedKeyPolicies.computeIfAbsent(List.of(aliasName, account, region),
+                key -> writeAwsManagedKeyPolicy(aliasName, account, region));
+    }
+
+    private String writeAwsManagedKeyPolicy(String aliasName, String account, String region) {
         KmsRequestShapes.ManagedKeyPolicy managed = KmsRequestShapes.managedKeyPolicy();
         String named = aliasName.startsWith("alias/") ? aliasName.substring("alias/".length()) : aliasName;
         String service = named.startsWith(managed.aliasPrefix())
