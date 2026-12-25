@@ -61,6 +61,19 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                     "OpenTableFormat": "ICEBERG"%s}}}}""".formatted(stack, name, more);
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::WAFv2::IPSet | "IPAddressVersion": "IPV4", "Addresses": []
+            AWS::WAFv2::RegexPatternSet | "RegularExpressionList": ["a"]
+            AWS::WAFv2::RuleGroup | "Capacity": 1, "VisibilityConfig": {"CloudWatchMetricsEnabled": false, "MetricName": "m", "SampledRequestsEnabled": false}
+            AWS::WAFv2::WebACL | "DefaultAction": {"Allow": {}}, "VisibilityConfig": {"CloudWatchMetricsEnabled": false, "MetricName": "m", "SampledRequestsEnabled": false}
+            """)
+    void theTagsOfAWafResourceArePutBackOnlyByWhoMay(String type, String properties) {
+        String set = "\"Name\": \"" + stack + "\", \"Scope\": \"REGIONAL\", " + properties;
+        assertUndoneOnlyByWhoMay("wafv2:TagResource", "wafv2:UntagResource", resource(type, set),
+                resource(type, set + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"));
+    }
+
     private void assertUndoneOnlyByWhoMay(String give, String take, String without, String with) {
         deploy("CreateStack", root, without, "CREATE_COMPLETE");
         assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", take, "*")), with, take);

@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.UnaryOperator;
 
 @ApplicationScoped
@@ -404,15 +405,22 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
     /** Asks for the requests that take the tags of a web ACL, set or group from {@code current} to {@code desired}. */
     static void requireTags(StackResource resource, String resourceArn, Map<String, String> current,
                             Map<String, String> desired, ProvisionContext ctx) {
+        tagging(resourceArn, current, desired,
+                (operation, request) -> ctx.requireUpdateCall(resource, operation, request));
+        tagging(resourceArn, desired, current, (operation, request) -> ctx.undoneBy(resource, operation, request));
+    }
+
+    private static void tagging(String resourceArn, Map<String, String> current, Map<String, String> desired,
+                                BiConsumer<String, JsonNode> requests) {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         CfnRollback.reconcileTags(current, current.keySet(), desired,
-                removed -> ctx.requireCall(resource, "wafv2:UntagResource", mapper.createObjectNode()
+                removed -> requests.accept("wafv2:UntagResource", mapper.createObjectNode()
                         .put("ResourceARN", resourceArn).set("TagKeys", mapper.valueToTree(removed))),
                 changed -> {
                     ObjectNode request = mapper.createObjectNode().put("ResourceARN", resourceArn);
                     ArrayNode tags = request.putArray("Tags");
                     changed.forEach((key, value) -> tags.addObject().put("Key", key).put("Value", value));
-                    ctx.requireCall(resource, "wafv2:TagResource", request);
+                    requests.accept("wafv2:TagResource", request);
                 });
     }
 

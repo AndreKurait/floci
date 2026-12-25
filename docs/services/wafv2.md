@@ -62,9 +62,10 @@ regex pattern set and rule group whose ARN the rules give, in nested statements 
 the action on these as well as on the web ACL or rule group. A web ACL with a
 `ManagedRuleGroupStatement` needs it on `<scope>/managedruleset/*/*`: the customers of a vendor see
 [its managed rule sets as managed rule groups](https://docs.aws.amazon.com/waf/latest/APIReference/API_PutManagedRuleSetVersions.html),
-and the request gives no ID of one. A stack's `AWS::WAFv2::WebACL` and `AWS::WAFv2::RuleGroup` need the
-same. An `aws:ResourceTag` condition reads the tags Floci keeps on the web ACL, IP set, regex pattern
-set or rule group.
+and the request gives no ID of one. A stack's `AWS::WAFv2::WebACL` and `AWS::WAFv2::RuleGroup` need
+the same. The rollback of a stack's update needs `wafv2:UntagResource` for a tag the update added
+and `wafv2:TagResource` for one it changed or removed. An `aws:ResourceTag` condition reads the tags
+Floci keeps on the web ACL, IP set, regex pattern set or rule group.
 
 ## Scope
 
