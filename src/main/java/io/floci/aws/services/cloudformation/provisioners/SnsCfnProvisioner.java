@@ -185,7 +185,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     /** Whether this literal, same-topic update recorded the DisplayName undo that rolls it back. */
     private boolean rememberDisplayName(StackResource resource, JsonNode properties, ProvisionContext ctx,
                                         SnsService.TopicCreation creation) {
-        if (creation.created() || !ctx.priorPhysicalId().equals(creation.topic().getTopicArn())
+        if (creation.created()
                 || !literalTopicProperties(properties) || !literalTopicProperties(ctx.priorProperties())
                 || topicNameChanged(properties, ctx)) {
             return false;
@@ -414,6 +414,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 topicName, attributes, Map.of(), ctx.region());
         Topic topic = creation.topic();
         boolean created = creation.created();
+        // CreateTopic answers with the topic that has the name. One this resource does not have stays as it is.
+        if (!created && !ctx.reusesPriorEntity(topic.getTopicArn())) {
+            throw new AwsException("AlreadyExists", "Topic creation failed because the topic already exists", 400);
+        }
         if (ctx.isUpdate() && !created) {
             requireSubscribing(r, topic.getTopicArn(), desiredSubscriptions, ctx);
         }
@@ -461,13 +465,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> liveTags = ctx.isUpdate() && !created
                 ? snsService.listTagsForResource(topic.getTopicArn(), ctx.region()) : Map.of();
-        // Keep the live values, including an absent key, for adoption and for every in-place update:
-        // an attribute, a tag or an inline subscription the update changed is put back by the rollback.
+        // Keep the live values, including an absent key, for every in-place update: an attribute, a tag
+        // or an inline subscription the update changed is put back by the rollback.
         // Only the update the DisplayName undo covers alone goes without, unless it also reaches a key
         // or the tags.
         boolean snapshotTopic = ctx.isUpdate() && !created
                 && (!displayNameUndo
-                || !ctx.priorPhysicalId().equals(topic.getTopicArn())
                 || desired.keySet().stream().anyMatch(SNAPSHOT_ATTRIBUTES::contains)
                 || !liveTags.equals(tags));
         Map<String, String> priorAttributes = new HashMap<>();
@@ -558,8 +561,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
         }
-        // A topic the update only adopted, because its name already existed, is not deleted by a rollback.
-        ReplacementCleanup.record(r, ctx, attributesBefore, replaced, created);
+        ReplacementCleanup.record(r, ctx, attributesBefore, replaced);
     }
 
     private boolean restoreTopic(StackResource resource, String topicArn, String region,
@@ -583,7 +585,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
      * Drives the topic's tags to the template's desired set, which is what CloudFormation does on
      * update: a key the template drops is untagged, and a template with no {@code Tags} leaves the
      * topic untagged. TagResource alone never removes a tag, so the removal is computed. A create only
-     * tags: a topic it finds already standing keeps the tags it has.
+     * tags.
      */
     private void reconcileTags(String topicArn, String region, Map<String, String> desired) {
         List<String> stale = ProvisionContext.staleTagKeys(snsService.listTagsForResource(topicArn, region), desired);

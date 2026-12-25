@@ -81,6 +81,8 @@ class SnsCfnProvisionerTest {
     private SnsCfnProvisioner provisioner;
     private CloudFormationTemplateEngine engine;
     private ProvisionContext ctx;
+    /** Whether CreateTopic makes the topic; an update finds the one it has. */
+    private boolean creating;
 
     @BeforeEach
     void setUp() {
@@ -113,7 +115,7 @@ class SnsCfnProvisionerTest {
         when(sns.createTopicWithStatus(anyString(), anyMap(), anyMap(), eq(REGION)))
                 .thenAnswer(i -> new SnsService.TopicCreation(
                         sns.createTopic(i.getArgument(0), i.getArgument(1), i.getArgument(2), i.getArgument(3)),
-                        false));
+                        creating));
         when(sns.listSubscriptionsByTopic(TOPIC_ARN, REGION)).thenReturn(List.of());
         when(sns.subscribeWithStatus(anyString(), anyString(), anyString(), eq(REGION), anyMap()))
                 .thenAnswer(i -> new SnsService.SubscriptionCreation(
@@ -129,7 +131,12 @@ class SnsCfnProvisionerTest {
         r.setLogicalId(type.endsWith("Topic") ? "Topic" : "Sub");
         r.setResourceType(type);
         r.setAttributes(new HashMap<>());
-        provisioner.provision(r, props(json), ctx);
+        creating = true;
+        try {
+            provisioner.provision(r, props(json), ctx);
+        } finally {
+            creating = false;
+        }
         return r;
     }
 
@@ -185,6 +192,7 @@ class SnsCfnProvisionerTest {
         r.setResourceType("AWS::SNS::Topic");
         r.setAttributes(new HashMap<>());
 
+        creating = true;
         provisioner.provision(r, null, ctx);
 
         assertEquals(TOPIC_ARN, r.getPhysicalId());
@@ -263,48 +271,50 @@ class SnsCfnProvisionerTest {
         verify(sns).deleteTopic(TOPIC_ARN, REGION);
     }
 
+    // Catches: a create that goes on with the topic CreateTopic answered, which somebody else made.
     @Test
-    void failedInlineSubscriptionKeepsPreexistingTopic() {
-        Topic preexisting = topic(TOPIC_ARN);
-        preexisting.setName("events");
-        when(sns.listTopics(REGION)).thenReturn(List.of(preexisting));
-        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION)))
-                .thenReturn(preexisting);
-        when(sns.subscribe(eq(TOPIC_ARN), eq("sqs"), eq("arn:queue"), eq(REGION), anyMap()))
-                .thenReturn(subscription("arn:first"));
-        when(sns.subscribe(eq(TOPIC_ARN), eq("https"), eq("http://wrong"), eq(REGION), anyMap()))
-                .thenThrow(new AwsException("InvalidParameter", "Endpoint scheme mismatch", 400));
+    void aTopicSomebodyElseMadeIsNotTakenOver() {
+        doReturn(new SnsService.TopicCreation(topic(TOPIC_ARN), false))
+                .when(sns).createTopicWithStatus(eq("events"), anyMap(), anyMap(), eq(REGION));
 
-        assertThrows(AwsException.class, () -> provision("AWS::SNS::Topic", """
-                {"TopicName":"events","Subscription":[
-                  {"Protocol":"sqs","Endpoint":"arn:queue"},
-                  {"Protocol":"https","Endpoint":"http://wrong"}]}
+        AwsException refused = assertThrows(AwsException.class, () -> provision("AWS::SNS::Topic", """
+                {"TopicName":"events","DisplayName":"mine","Tags":[{"Key":"team","Value":"a"}],
+                 "Subscription":[{"Protocol":"sqs","Endpoint":"arn:queue"}]}
                 """));
 
-        verify(sns).unsubscribe("arn:first", REGION);
-        verify(sns, never()).deleteTopic(TOPIC_ARN, REGION);
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("Topic creation failed because the topic already exists", refused.getMessage());
+        verifyTopicLeftAlone(TOPIC_ARN);
     }
 
+    // Catches: an update that gives the topic a name somebody else's topic has and moves onto that topic.
     @Test
-    void topicCreationStatusAvoidsListThenCreateRace() {
-        Topic createdByAnotherCaller = topic(TOPIC_ARN);
-        createdByAnotherCaller.setName("events");
-        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION)))
-                .thenReturn(createdByAnotherCaller);
-        when(sns.createTopicWithStatus(eq("events"), anyMap(), anyMap(), eq(REGION)))
-                .thenReturn(new SnsService.TopicCreation(createdByAnotherCaller, false));
-        when(sns.subscribe(eq(TOPIC_ARN), eq("https"), eq("http://wrong"), eq(REGION), anyMap()))
-                .thenThrow(new AwsException("InvalidParameter", "Endpoint scheme mismatch", 400));
-        when(sns.subscribeWithStatus(eq(TOPIC_ARN), eq("https"), eq("http://wrong"), eq(REGION), anyMap()))
-                .thenThrow(new AwsException("InvalidParameter", "Endpoint scheme mismatch", 400));
+    void aRenameOntoATopicSomebodyElseMadeIsRefused() {
+        String oldArn = "arn:aws:sns:us-east-1:000000000000:old";
+        doReturn(new SnsService.TopicCreation(topic(TOPIC_ARN), false))
+                .when(sns).createTopicWithStatus(eq("events"), anyMap(), anyMap(), eq(REGION));
+        StackResource r = new StackResource();
+        r.setLogicalId("Topic");
+        r.setResourceType("AWS::SNS::Topic");
+        r.setPhysicalId(oldArn);
+        r.setAttributes(new HashMap<>(Map.of("TopicName", "old", "TopicArn", oldArn)));
 
-        assertThrows(AwsException.class, () -> provision("AWS::SNS::Topic", """
-                {"TopicName":"events","Subscription":[
-                  {"Protocol":"https","Endpoint":"http://wrong"}]}
-                """));
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"TopicName":"events","DisplayName":"mine"}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", oldArn, e -> { },
+                props("{\"TopicName\":\"old\"}"))));
 
-        verify(sns, never()).deleteTopic(TOPIC_ARN, REGION);
-        verify(sns, never()).listTopics(REGION);
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals(oldArn, r.getPhysicalId());
+        verifyTopicLeftAlone(TOPIC_ARN);
+        verify(sns, never()).deleteTopic(oldArn, REGION);
+    }
+
+    private void verifyTopicLeftAlone(String topicArn) {
+        verify(sns, never()).setTopicAttributes(eq(topicArn), anyString(), any(), anyString());
+        verify(sns, never()).tagResource(eq(topicArn), anyMap(), anyString());
+        verify(sns, never()).subscribeWithStatus(eq(topicArn), anyString(), anyString(), anyString(), anyMap());
+        verify(sns, never()).deleteTopic(topicArn, REGION);
     }
 
     @Test
@@ -322,7 +332,7 @@ class SnsCfnProvisionerTest {
         when(sns.subscribeWithStatus(eq(TOPIC_ARN), eq("https"), eq("http://wrong"), eq(REGION), anyMap()))
                 .thenThrow(new AwsException("InvalidParameter", "Endpoint scheme mismatch", 400));
 
-        assertThrows(AwsException.class, () -> provision("AWS::SNS::Topic", """
+        assertThrows(AwsException.class, () -> provisionUpdate("""
                 {"TopicName":"events","Subscription":[
                   {"Protocol":"sqs","Endpoint":"arn:queue"},
                   {"Protocol":"https","Endpoint":"http://wrong"}]}
@@ -2435,11 +2445,11 @@ class SnsCfnProvisionerTest {
      */
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', textBlock = """
-            unnamed topic turning FIFO | my-stack-Topic-abc123 | {"FifoTopic": false, "Subscription": [SUB]} | {"FifoTopic": true, "Subscription": [SUB]} | true | 1
-            rename onto a topic outside the stack | old | {"TopicName": "old", "Subscription": [SUB]} | {"TopicName": "taken", "Subscription": [SUB]} | false | 0
+            unnamed topic turning FIFO | my-stack-Topic-abc123 | {"FifoTopic": false, "Subscription": [SUB]} | {"FifoTopic": true, "Subscription": [SUB]}
+            another name | old | {"TopicName": "old", "Subscription": [SUB]} | {"TopicName": "new", "Subscription": [SUB]}
             """)
     void aRolledBackTopicReplacementRestoresTheOldTopicAndDeletesOnlyWhatItCreated(
-            String label, String priorName, String priorJson, String newJson, boolean created, int deletes) {
+            String label, String priorName, String priorJson, String newJson) {
         String oldArn = "arn:aws:sns:us-east-1:000000000000:" + priorName;
         String newArn = "arn:aws:sns:us-east-1:000000000000:replacement";
         String marker = "__FlociInlineSubscription:arn:old-sub";
@@ -2450,7 +2460,7 @@ class SnsCfnProvisionerTest {
         r.setPhysicalId(oldArn);
         r.setAttributes(new HashMap<>(Map.of("TopicName", priorName, "TopicArn", oldArn, "Arn", oldArn,
                 marker, "true")));
-        doReturn(new SnsService.TopicCreation(topic(newArn), created))
+        doReturn(new SnsService.TopicCreation(topic(newArn), true))
                 .when(sns).createTopicWithStatus(anyString(), anyMap(), anyMap(), eq(REGION));
         doReturn(subscription("arn:new-sub")).when(sns).subscribe(eq(newArn), anyString(), anyString(),
                 eq(REGION), anyMap());
@@ -2464,7 +2474,7 @@ class SnsCfnProvisionerTest {
         assertEquals(oldArn, r.getPhysicalId(), label);
         assertEquals(priorName, r.getAttributes().get("TopicName"), label);
         assertEquals("true", r.getAttributes().get(marker), label);
-        verify(sns, times(deletes)).deleteTopic(newArn, REGION);
-        verify(sns, times(deletes)).deleteTopic(anyString(), eq(REGION));
+        verify(sns).deleteTopic(newArn, REGION);
+        verify(sns).deleteTopic(anyString(), eq(REGION));
     }
 }
