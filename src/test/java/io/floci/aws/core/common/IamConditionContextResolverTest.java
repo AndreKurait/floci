@@ -4894,4 +4894,44 @@ class IamConditionContextResolverTest {
         assertNull(reading.resourceTags("ec2-instance-connect:SendSSHPublicKey",
                 "arn:aws:ec2:eu-west-1:111111111111:instance/i-0123456789"));
     }
+
+    /** A string a request gives a comma-separated member is read as its parts, each stripped, no empty one kept. */
+    @Test
+    void aCommaSeparatedMemberIsReadAsItsParts() {
+        assertEquals(List.of("subnet-a", "subnet-b"), IamConditionContextResolver.separated(
+                "autoscaling:CreateAutoScalingGroup", "VPCZoneIdentifier", List.of("subnet-a, subnet-b,,"), true));
+        assertEquals(List.of("subnet-a"), IamConditionContextResolver.separated(
+                "autoscaling:UpdateAutoScalingGroup", "VPCZoneIdentifier", List.of("subnet-a"), true));
+        assertEquals(List.of("x,y"), IamConditionContextResolver.separated(
+                "autoscaling:CreateAutoScalingGroup", "LaunchConfigurationName", List.of("x,y"), true));
+        assertEquals(List.of("subnet-a,subnet-b"), IamConditionContextResolver.separated(
+                "autoscaling:CreateAutoScalingGroup", "VPCZoneIdentifier", List.of("subnet-a,subnet-b"), false));
+    }
+
+    /**
+     * A stack's create or update sends its subnets as a list, which the stack joins into the one string the API takes:
+     * an entry naming two subnets names both, and a list within the list (an {@code Fn::Split}) names each of its
+     * entries.
+     * The keys are read from the body the stack's request is checked on.
+     */
+    @Test
+    void aSubnetListInTheBodyIsSplitOnEachEntry() {
+        Map<String, List<String>> asList = IamConditionContextResolver.requestConditionsOfBody(
+                "autoscaling:CreateAutoScalingGroup",
+                json("{\"AutoScalingGroupName\":\"g\",\"VPCZoneIdentifier\":[\"subnet-a\",\"subnet-b,subnet-c\"]}"),
+                null);
+        assertEquals(List.of("subnet-a", "subnet-b", "subnet-c"), asList.get("autoscaling:VPCZoneIdentifiers"));
+
+        Map<String, List<String>> nested = IamConditionContextResolver.requestConditionsOfBody(
+                "autoscaling:UpdateAutoScalingGroup",
+                json("{\"AutoScalingGroupName\":\"g\",\"VPCZoneIdentifier\""
+                        + ":[[\"subnet-a\",\"subnet-b\"],[\"subnet-c, \"]]}"), null);
+        assertEquals(List.of("subnet-a", "subnet-b", "subnet-c"), nested.get("autoscaling:VPCZoneIdentifiers"));
+
+        Map<String, List<String>> asString = IamConditionContextResolver.requestConditionsOfBody(
+                "autoscaling:UpdateAutoScalingGroup",
+                json("{\"AutoScalingGroupName\":\"g\",\"VPCZoneIdentifier\":\"subnet-a, subnet-b\"}"), null);
+        assertEquals(List.of("subnet-a", "subnet-b"), asString.get("autoscaling:VPCZoneIdentifiers"));
+    }
 }
+

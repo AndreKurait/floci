@@ -1,0 +1,34 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_autoscaling.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_CreateAutoScalingGroup.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_UpdateAutoScalingGroup.html"
+    ],
+    "fetcher": "tools/aws/fetch_autoscaling_subnet_conditions.py",
+    "retrieved": "2026-12-24",
+    "note": "The Auto Scaling condition key the Service Authorization Reference gives the subnets of CreateAutoScalingGroup and UpdateAutoScalingGroup, with the string request member it is read from and the separator that member's documented value is a list on, the key's row of the reference's table of condition keys and the operations' sentences that give the member, each copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "autoscaling:VPCZoneIdentifiers",
+      "request": {
+        "CreateAutoScalingGroup": {
+          "paths": [
+            "VPCZoneIdentifier"
+          ],
+          "separator": ","
+        },
+        "UpdateAutoScalingGroup": {
+          "paths": [
+            "VPCZoneIdentifier"
+          ],
+          "separator": ","
+        }
+      },
+      "row": "Filters access based on the identifier of a VPC zone",
+      "member": "VPCZoneIdentifier",
+      "sentence": "A comma-separated list of subnet IDs"
+    }
+  ]
+}

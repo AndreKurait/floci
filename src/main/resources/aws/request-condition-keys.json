@@ -126,7 +126,8 @@
       "autoscaling:MaxSize",
       "autoscaling:MinSize",
       "autoscaling:TargetGroupARNs",
-      "autoscaling:TrafficSourceIdentifiers"
+      "autoscaling:TrafficSourceIdentifiers",
+      "autoscaling:VPCZoneIdentifiers"
     ],
     "autoscaling:CreateLaunchConfiguration": [
       "autoscaling:ImageId",
@@ -152,7 +153,8 @@
     "autoscaling:UpdateAutoScalingGroup": [
       "autoscaling:LaunchConfigurationName",
       "autoscaling:MaxSize",
-      "autoscaling:MinSize"
+      "autoscaling:MinSize",
+      "autoscaling:VPCZoneIdentifiers"
     ],
     "aws-marketplace:ListAgreementCancellationRequests": [
       "aws-marketplace:AgreementType",
@@ -3921,6 +3923,9 @@
     "autoscaling:TrafficSourceIdentifiers": [
       "ArrayOfString"
     ],
+    "autoscaling:VPCZoneIdentifiers": [
+      "ArrayOfString"
+    ],
     "aws-marketplace:AgreementType": [
       "ArrayOfString"
     ],
@@ -7095,6 +7100,9 @@
       ],
       "autoscaling:TrafficSourceIdentifiers": [
         "TrafficSources.member.*.Identifier"
+      ],
+      "autoscaling:VPCZoneIdentifiers": [
+        "VPCZoneIdentifier"
       ]
     },
     "autoscaling:CreateLaunchConfiguration": {
@@ -7149,6 +7157,9 @@
       ],
       "autoscaling:MinSize": [
         "MinSize"
+      ],
+      "autoscaling:VPCZoneIdentifiers": [
+        "VPCZoneIdentifier"
       ]
     },
     "aws-marketplace:ListAgreementCancellationRequests": {
@@ -13005,6 +13016,14 @@
       ]
     }
   },
+  "memberSeparators": {
+    "autoscaling:CreateAutoScalingGroup": {
+      "VPCZoneIdentifier": ","
+    },
+    "autoscaling:UpdateAutoScalingGroup": {
+      "VPCZoneIdentifier": ","
+    }
+  },
   "memberShapes": {
     "account:DisableRegion": {
       "RegionName": "RegionName"
@@ -13129,7 +13148,8 @@
       "MaxSize": "AutoScalingGroupMaxSize",
       "MinSize": "AutoScalingGroupMinSize",
       "TargetGroupARNs.member.*": "XmlStringMaxLen511",
-      "TrafficSources.member.*.Identifier": "XmlStringMaxLen511"
+      "TrafficSources.member.*.Identifier": "XmlStringMaxLen511",
+      "VPCZoneIdentifier": "XmlStringMaxLen5000"
     },
     "autoscaling:CreateLaunchConfiguration": {
       "ImageId": "XmlStringMaxLen255",
@@ -13155,7 +13175,8 @@
     "autoscaling:UpdateAutoScalingGroup": {
       "LaunchConfigurationName": "XmlStringMaxLen255",
       "MaxSize": "AutoScalingGroupMaxSize",
-      "MinSize": "AutoScalingGroupMinSize"
+      "MinSize": "AutoScalingGroupMinSize",
+      "VPCZoneIdentifier": "XmlStringMaxLen5000"
     },
     "aws-marketplace:ListAgreementCancellationRequests": {
       "agreementType": "AgreementType",
@@ -15938,7 +15959,8 @@
       "MaxSize": "integer",
       "MinSize": "integer",
       "TargetGroupARNs.member.*": "string",
-      "TrafficSources.member.*.Identifier": "string"
+      "TrafficSources.member.*.Identifier": "string",
+      "VPCZoneIdentifier": "string"
     },
     "autoscaling:CreateLaunchConfiguration": {
       "ImageId": "string",
@@ -15964,7 +15986,8 @@
     "autoscaling:UpdateAutoScalingGroup": {
       "LaunchConfigurationName": "string",
       "MaxSize": "integer",
-      "MinSize": "integer"
+      "MinSize": "integer",
+      "VPCZoneIdentifier": "string"
     },
     "aws-marketplace:ListAgreementCancellationRequests": {
       "agreementType": "string",
