@@ -22,6 +22,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -929,6 +930,43 @@ class CfnHandlerAccessTest {
 
         assertDoesNotThrow(() -> create(deny.formatted(own + "registry/main"), "AWS::Glue::Schema", schema, Set.of()));
         assertRefused(() -> create(deny.formatted(own + "schema/*"), "AWS::Glue::Schema", schema, Set.of()));
+    }
+
+    /**
+     * Every type of the table whose create gives what it makes the request's tags: a Deny on them as those of the
+     * resource refuses it, whatever else the template says. API Gateway checks its creates on the collection they add
+     * to ({@code /restapis}), which has no tags.
+     */
+    @Test
+    void everyCreateIsCheckedWithTheRequestsTagsAsThoseOfWhatItMakes() throws Exception {
+        CfnResourceAccess access = CfnResourceAccesses.enforcing(policy(statement("Allow", "*") + """
+                , {"Effect": "Deny", "Action": "*", "Resource": "*",
+                 "Condition": {"StringEquals": {"aws:ResourceTag/team": "red"}}}"""));
+        JsonNode types = JacksonConfig.jsonMapper().readTree(
+                CfnHandlerAccessTest.class.getResourceAsStream("/aws/cfn-handler-requests.json")).path("types");
+        JsonNode operations = JacksonConfig.jsonMapper().readTree(
+                CfnHandlerAccessTest.class.getResourceAsStream("/aws/iam-tag-on-create.json")).path("operations");
+        List<String> unchecked = new ArrayList<>();
+        int asked = 0;
+        for (String type : new TreeSet<>(types.propertyNames())) {
+            for (Need need : CfnHandlerRequests.needs(type, Work.CREATE)) {
+                if (need.call() == null || operations.path(need.call()).path("made").path("own").isEmpty()) {
+                    continue;
+                }
+                asked++;
+                ObjectNode named = CfnHandlerRequests.body(need.members(), property -> JsonNodeFactory.instance
+                        .stringNode("orders"));
+                if (access.neededRefusal(new Needed(need.action(), need.call(), null, null, List.of(),
+                        Map.of("aws:RequestTag/team", List.of("red")), List.of("aws:TagKeys")),
+                        named, REGION).isEmpty()) {
+                    unchecked.add(type);
+                }
+            }
+        }
+
+        assertEquals(List.of("AWS::ApiGateway::DomainName", "AWS::ApiGateway::RestApi",
+                "AWS::ApiGatewayV2::DomainName"), unchecked);
+        assertTrue(asked > 100, asked + " creates");
     }
 
     @Test

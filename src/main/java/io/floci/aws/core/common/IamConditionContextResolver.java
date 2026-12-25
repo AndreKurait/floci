@@ -110,6 +110,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -1184,8 +1185,32 @@ public class IamConditionContextResolver {
                 RequestResourceMembers.table().formats().getOrDefault(namespace, Map.of()).keySet());
     }
 
+    /**
+     * The resource type of {@code resource}, which a request for {@code operation} acts on or makes: that of its
+     * namespace ({@link #resourceType(String, String)}) where that is one of {@code made}. Otherwise the one it fits
+     * among these and those the operation is checked on, that with the most of its ARN fixed, or null. An ARN can fit
+     * the format of another type of its namespace too: a backup vault's that of a recovery point, which leaves all but
+     * the Region and the account open, and a thing group's that of a dynamic thing group, which is the same.
+     */
+    static String resourceType(String operation, Collection<String> made, String resource) {
+        String namespace = operation.substring(0, operation.indexOf(':'));
+        String type = resourceType(namespace, resource);
+        if (type == null || made.contains(type)) {
+            return type;
+        }
+        Set<String> types = new LinkedHashSet<>(made);
+        types.addAll(RequestResourceMembers.table().types().getOrDefault(operation, List.of()));
+        return fittedType(namespace, resource, types, RequestResourceMembers.ArnFormat::fixedLength);
+    }
+
     /** The type among {@code types} of {@code namespace} whose ARN format {@code resource} fits, the longest. */
     private static String fittedType(String namespace, String resource, Collection<String> types) {
+        return fittedType(namespace, resource, types, format -> format.format().length());
+    }
+
+    /** The type among {@code types} whose ARN format {@code resource} fits, the first of the most {@code length}. */
+    private static String fittedType(String namespace, String resource, Collection<String> types,
+                                     ToIntFunction<RequestResourceMembers.ArnFormat> length) {
         Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats()
                 .getOrDefault(namespace, Map.of());
         RequestResourceMembers.ArnFormat fitted = null;
@@ -1193,7 +1218,7 @@ public class IamConditionContextResolver {
         for (String type : types) {
             RequestResourceMembers.ArnFormat format = formats.get(type);
             if (format != null && format.pattern().matcher(resource).matches()
-                    && (fitted == null || format.format().length() > fitted.format().length())) {
+                    && (fitted == null || length.applyAsInt(format) > length.applyAsInt(fitted))) {
                 fitted = format;
                 fittedType = type;
             }

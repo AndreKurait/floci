@@ -19,6 +19,7 @@ import tools.jackson.databind.JsonNode;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -1012,6 +1013,60 @@ class TagOnCreateTest {
                     tagChecks("kms:CreateKey", "kms:TagResource", List.of("*"), "*".equals(tagged) ? List.of()
                             : List.of(tagged)));
         }
+    }
+
+    /**
+     * What a create makes is told by its ARN from the resources its operation is for, though that fits another type of
+     * its namespace as well: a backup vault's fits the format of a recovery point, which a service's own ARN has, and
+     * a thing group's is of the same format as a dynamic thing group's.
+     */
+    @ParameterizedTest
+    @CsvSource({"backup:CreateBackupVault, backup:TagResource, arn:aws:backup:us-east-1:123456789012:backup-vault:v",
+            "backup:CreateBackupPlan, backup:TagResource, arn:aws:backup:us-east-1:123456789012:backup-plan:*",
+            "iot:CreateThingGroup, iot:TagResource, arn:aws:iot:us-east-1:123456789012:thinggroup/g",
+            "iot:CreateDynamicThingGroup, iot:TagResource, arn:aws:iot:us-east-1:123456789012:thinggroup/g"})
+    void whatACreateMakesIsToldAmongTheTypesOfItsOperation(String operation, String tagging, String resource) {
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(resource), List.of(OWN_TAGS))),
+                ownChecks(operation, List.of(resource), List.of()));
+        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(resource), OWN_TAGS)),
+                tagChecks(operation, tagging, List.of(resource), List.of()));
+    }
+
+    /**
+     * Every type the table says an operation makes is told by the ARN the Service Reference gives it, and none of the
+     * others the operation is checked on is taken for one.
+     */
+    @Test
+    void everyMadeTypeIsToldByItsArn() {
+        List<String> wrong = new ArrayList<>();
+        int asked = 0;
+        for (Map.Entry<String, TagOnCreateMembers.Entry> each : TagOnCreateMembers.table().entries().entrySet()) {
+            String operation = each.getKey();
+            Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats()
+                    .getOrDefault(operation.substring(0, operation.indexOf(':')), Map.of());
+            for (boolean tagging : List.of(false, true)) {
+                TagOnCreateMembers.Made made = each.getValue().made();
+                Set<String> types = tagging ? made.tagged() : made.own();
+                if (types.isEmpty()) {
+                    continue;
+                }
+                Set<String> all = new TreeSet<>(types);
+                all.addAll(RequestResourceMembers.table().types().getOrDefault(operation, List.of()));
+                all.retainAll(formats.keySet());
+                for (String type : all) {
+                    asked++;
+                    String arn = RequestResources.openArn(formats.get(type).format(), "aws", "us-east-1",
+                            "123456789012");
+                    boolean told = !Optional.of(false).equals(TagOnCreate.makes(operation, tagging, arn, List.of(arn),
+                            List.of(), NEW));
+                    if (told != types.contains(type)) {
+                        wrong.add(operation + " " + type);
+                    }
+                }
+            }
+        }
+        assertEquals(List.of(), wrong);
+        assertTrue(asked > 1000, asked + " types");
     }
 
     /**

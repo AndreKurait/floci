@@ -253,6 +253,11 @@ final class RequestResourceMembers {
             this(format, pattern, unqualified, false);
         }
 
+        /** The characters of the format that no variable stands for. */
+        int fixedLength() {
+            return VARIABLE.matcher(format).replaceAll("").length();
+        }
+
         /** Normalize modeled integer variables and drop a qualifier only for an unqualified type. */
         String checked(String arn) {
             return unqualified ? withoutQualifier(arn) : normalizeIntegers(arn);

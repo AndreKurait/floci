@@ -1234,7 +1234,7 @@ final class TagOnCreate {
             checks = taken(namespace, entry.requestTagTypes(), checks);
         }
         // What an action is checked on as * may be what it makes or what it makes it in.
-        return entry.made().own().isEmpty() ? checks : byContexts(checks, (check, resource) -> asMade(namespace,
+        return entry.made().own().isEmpty() ? checks : byContexts(checks, (check, resource) -> asMade(operation,
                 entry.made().own(), entry.made(), "*".equals(resource), resource, resources, created,
                 check.requestTags(), held));
     }
@@ -1257,12 +1257,12 @@ final class TagOnCreate {
      * {@code aws:ResourceTag/<key>}: the IAM User Guide has that key in the context of "requests that create a resource
      * with an attached tag" too. One that may be there already is checked both ways.
      */
-    private static List<Map<String, List<String>>> asMade(String namespace, Set<String> types,
+    private static List<Map<String, List<String>>> asMade(String operation, Set<String> types,
                                                           TagOnCreateMembers.Made made, boolean any, String resource,
                                                           List<String> resources, List<String> created,
                                                           List<Map<String, List<String>>> contexts,
                                                           Function<String, Optional<Boolean>> held) {
-        Optional<Boolean> makes = makes(namespace, types, made, any, resource, resources, created, held);
+        Optional<Boolean> makes = makes(operation, types, made, any, resource, resources, created, held);
         if (!makes.orElse(true)) {
             return contexts;
         }
@@ -1280,11 +1280,11 @@ final class TagOnCreate {
      * {@code held} can't tell, and so may one of several of those types, {@code *} with {@code any}, and what an
      * operation may be checked on that is there already ({@link TagOnCreateMembers.Made}).
      */
-    private static Optional<Boolean> makes(String namespace, Set<String> types, TagOnCreateMembers.Made made,
+    private static Optional<Boolean> makes(String operation, Set<String> types, TagOnCreateMembers.Made made,
                                            boolean any, String resource, List<String> resources, List<String> created,
                                            Function<String, Optional<Boolean>> held) {
         Predicate<String> ofTypes = each -> {
-            String type = IamConditionContextResolver.resourceType(namespace, each);
+            String type = IamConditionContextResolver.resourceType(operation, types, each);
             return type == null ? "*".equals(each) : types.contains(type);
         };
         if (!ofTypes.test(resource) || !created.isEmpty() && !created.contains(resource)) {
@@ -1313,8 +1313,8 @@ final class TagOnCreate {
                                    List<String> created, Function<String, Optional<Boolean>> held) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         Set<String> types = entry == null ? Set.of() : tagging ? entry.made().tagged() : entry.made().own();
-        return types.isEmpty() ? Optional.of(false) : makes(operation.substring(0, operation.indexOf(':')), types,
-                entry.made(), !tagging && "*".equals(resource), resource, resources, created, held);
+        return types.isEmpty() ? Optional.of(false) : makes(operation, types, entry.made(),
+                !tagging && "*".equals(resource), resource, resources, created, held);
     }
 
     /**
@@ -1325,12 +1325,12 @@ final class TagOnCreate {
     static Map<String, List<String>> ofMade(String operation, String action, String made,
                                             Map<String, List<String>> context) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        String type = IamConditionContextResolver.resourceType(operation.substring(0, operation.indexOf(':')), made);
-        if (entry == null || type == null) {
+        if (entry == null) {
             return context;
         }
         Set<String> types = action.equals(operation) ? entry.made().own() : entry.made().tagged();
-        return types.contains(type) ? withTagsAsOwn(context) : context;
+        String type = IamConditionContextResolver.resourceType(operation, types, made);
+        return type != null && types.contains(type) ? withTagsAsOwn(context) : context;
     }
 
     /** {@code context} with each of the request's tags in it also as one of the resource's own. */
@@ -1534,7 +1534,6 @@ final class TagOnCreate {
                                  String partition, String region, String accountId,
                                  Function<String, Optional<Boolean>> held) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        String namespace = operation.substring(0, operation.indexOf(':'));
         TagOnCreateMembers.TaggedOn on = TagOnCreateMembers.taggedOn(operation).orElse(null);
         List<String> targets = on != null ? List.of(on.in(partition, region, accountId))
                 : tagging.onOperation() || created.isEmpty() ? resources : created;
@@ -1561,7 +1560,7 @@ final class TagOnCreate {
                 checks.add(new TagCheck(tagged, context));
                 continue;
             }
-            byContexts(List.of(new OwnCheck(tagged, List.of(context))), (check, resource) -> asMade(namespace,
+            byContexts(List.of(new OwnCheck(tagged, List.of(context))), (check, resource) -> asMade(operation,
                     entry.made().tagged(), entry.made(), false, resource, tagged, created, check.requestTags(), held))
                     .forEach(check -> check.requestTags().forEach(each ->
                             checks.add(new TagCheck(check.resources(), each))));
