@@ -113,11 +113,16 @@ public final class AwsArnUtils {
         if (arn == null || arn.isBlank()) {
             throw new IllegalArgumentException("ARN must not be null or blank");
         }
-        String[] parts = arn.split(":", 6); // partition-literal: the one ARN parser
-        if (parts.length < 6 || !"arn".equals(parts[0])) {
+        if (!isArn(arn)) {
             throw new IllegalArgumentException("Invalid ARN: " + arn);
         }
-        return new Arn(parts[1], parts[2], parts[3], parts[4], parts[5]);
+        int partition = arn.indexOf(':') + 1;
+        int service = arn.indexOf(':', partition) + 1;
+        int region = arn.indexOf(':', service) + 1;
+        int account = arn.indexOf(':', region) + 1;
+        int resource = arn.indexOf(':', account) + 1;
+        return new Arn(arn.substring(partition, service - 1), arn.substring(service, region - 1),
+                arn.substring(region, account - 1), arn.substring(account, resource - 1), arn.substring(resource));
     }
 
     /**
@@ -226,14 +231,23 @@ public final class AwsArnUtils {
      * of which is {@code arn}. Says nothing about whether the resource part is well formed for
      * its service, which only that service can decide.
      *
-     * <p>The partition-tolerant replacement for a {@code startsWith("arn:aws:")} probe.
+     * <p>The partition-tolerant replacement for a {@code startsWith("arn:aws:")} probe. A request asks this many
+     * times over, so it makes nothing of the value.
      */
     public static boolean isArn(String value) {
-        if (value == null || value.isBlank()) {
-            return false;
+        return looksLikeArn(value) && afterColon(value, 5) > 0;
+    }
+
+    /** Where the text after the {@code count}th colon of {@code value} begins; 0 when it has fewer. */
+    private static int afterColon(String value, int count) {
+        int at = 0;
+        for (int colon = 0; colon < count; colon++) {
+            at = value.indexOf(':', at) + 1;
+            if (at == 0) {
+                return 0;
+            }
         }
-        String[] parts = value.split(":", 6); // partition-literal[arn-split]: the one ARN parser
-        return parts.length == 6 && "arn".equals(parts[0]);
+        return at;
     }
 
     /**
@@ -253,7 +267,11 @@ public final class AwsArnUtils {
      * DynamoDB {@code TableName} that clients are allowed to give either way.
      */
     public static boolean isArnFor(String value, String service) {
-        return isArn(value) && value.split(":", 6)[2].equals(service); // partition-literal[arn-split]: the one ARN parser
+        if (service == null || !isArn(value)) {
+            return false;
+        }
+        int start = afterColon(value, 2);
+        return value.indexOf(':', start) - start == service.length() && value.startsWith(service, start);
     }
 
     /**
@@ -275,7 +293,7 @@ public final class AwsArnUtils {
         if (!isArnFor(value, service)) {
             return Optional.empty();
         }
-        return Optional.of(value.split(":", 6)[5]); // partition-literal[arn-split]: the one ARN parser
+        return Optional.of(value.substring(afterColon(value, 5)));
     }
 
     /**
