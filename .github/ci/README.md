@@ -1,7 +1,8 @@
 # CI test partitioning
 
 `partition.sh` assigns every discovered test class to one of eight shards.
-Classes using the same `@TestProfile` stay together to share Quarkus startup.
+Classes using the same `@TestProfile` stay together to share Quarkus startup,
+unless they take longer than seven minutes: then they are divided evenly.
 Groups and ordinary classes are placed in the least loaded shard, with long
 suites placed first.
 
@@ -19,7 +20,7 @@ durations retain the default weight.
 
 The compiled-class comparison and disjoint-union gate still check the complete
 test manifest. Each shard runs plain JUnit classes concurrently with a five-minute fork limit,
-then Quarkus classes sequentially with a 25-minute fork limit, within a 35-minute job limit. The partitioner tests run on shard 1; run them
+then Quarkus classes sequentially with a 25-minute fork limit, within a 45-minute job limit. The partitioner tests run on shard 1; run them
 locally with `python3 -m unittest discover -s .github/ci -p 'test_partition.py'`.
 
 ## Runner capacity
@@ -39,7 +40,7 @@ cancels superseded revisions of the same pull request. Small checks and result
 aggregation do not take these slots.
 
 The JVM suite uses eight shards, with four ordinary shards running concurrently.
-The partitioner keeps each test profile together and balances recorded suite
+The partitioner keeps a test profile together, or divides one that is too long for a shard, and balances recorded suite
 seconds from `test-durations.json`; new classes receive a nonzero default weight.
 Those historical weights are scheduling estimates, not current runtime guarantees.
 
