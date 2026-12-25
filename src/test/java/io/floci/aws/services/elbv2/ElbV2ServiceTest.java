@@ -168,8 +168,10 @@ class ElbV2ServiceTest {
     @Test
     void aLoadBalancerOfAnotherAccountPinsASubnetOnlyThatAccountDoesNotHoldItself() {
         ElbV2Service stored = serviceWithStorage(sharedStorageFactory(), dataPlane, healthChecker);
+        stored.regionResolver = new RegionResolver(REGION, "111111111111");
         RequestScopes.runAs("111111111111", () -> stored.createLoadBalancer(REGION, "pinning", "internal",
                 "application", "ipv4", ALB_SUBNETS, List.of(), Map.of()));
+        stored.regionResolver = new RegionResolver(REGION, "000000000000");
 
         assertTrue(stored.hasSubnetDependencyOfOtherAccounts(REGION, "subnet-a", account -> false));
         assertFalse(stored.hasSubnetDependencyOfOtherAccounts(REGION, "subnet-a", "111111111111"::equals));
