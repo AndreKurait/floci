@@ -1,18 +1,25 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codebuild.CodeBuildJsonHandler;
+import io.floci.aws.services.codebuild.CodeBuildRunner;
+import io.floci.aws.services.codebuild.CodeBuildService;
+import io.floci.aws.services.codebuild.model.Project;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -22,18 +29,26 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** The CodeBuild CFN provisioner in isolation, with the handler mocked. */
+/** The CodeBuild CFN provisioner in isolation, with the handler mocked but for what an update leaves to roll back. */
 class CodeBuildCfnProvisionerTest {
 
     private final CodeBuildJsonHandler handler = mock(CodeBuildJsonHandler.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final CodeBuildService service =
+            new CodeBuildService(mock(CodeBuildRunner.class), mock(EmulatorConfig.class), null);
     private final CodeBuildCfnProvisioner provisioner =
-            new CodeBuildCfnProvisioner(handler, mock(RegionResolver.class), mapper);
+            new CodeBuildCfnProvisioner(handler, service, mock(RegionResolver.class), mapper);
+    private final CodeBuildCfnProvisioner stored = new CodeBuildCfnProvisioner(
+            new CodeBuildJsonHandler(service, mapper, null), service, mock(RegionResolver.class), mapper);
 
     private ProvisionContext ctx() {
+        return update(null, null);
+    }
+
+    private static ProvisionContext update(String physicalId, JsonNode prior) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "cfn-stack");
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "cfn-stack", physicalId, event -> { }, prior);
     }
 
     @Test
@@ -88,9 +103,9 @@ class CodeBuildCfnProvisionerTest {
         r.setAttributes(new HashMap<>());
         r.setPhysicalId("installer");
 
-        ObjectNode props = mapper.createObjectNode();
-        props.put("Name", "installer");
-        provisioner.provision(r, props, ctx());
+        ObjectNode props = properties("installer", "one");
+        stored.provision(resource(), props, ctx());
+        provisioner.provision(r, props, update("installer", props));
 
         verify(handler).handle(eq("UpdateProject"), any(), eq("us-east-1"), eq("000000000000"));
     }
@@ -116,5 +131,56 @@ class CodeBuildCfnProvisionerTest {
 
         assertEquals("arn:aws:codebuild:us-east-1:000000000000:project/from-handler",
                 r.getAttributes().get("Arn"));
+    }
+
+    /** The rollback deletes the project a replacement made, and not one made since under its name. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aReplacementIsRolledBackOnTheProjectItMadeOnly(boolean another) {
+        StackResource r = resource();
+        stored.provision(r, properties("first", "one"), ctx());
+        Map<String, String> before = new HashMap<>(r.getAttributes());
+        ProvisionContext ctx = update("first", properties("first", "one"));
+        stored.provision(r, properties("second", "two"), ctx);
+        ReplacementCleanup.record(r, ctx, before);
+        if (another) {
+            service.deleteProject("us-east-1", "second");
+            madeOutside("second");
+        }
+
+        stored.rollbackUpdate(r);
+
+        assertEquals("first", r.getPhysicalId());
+        assertEquals("one", project("first").getDescription());
+        assertEquals(another ? 2 : 1, service.listProjects("us-east-1").size());
+    }
+
+    private Project madeOutside(String name) {
+        stored.provision(resource(), properties(name, "three"), ctx());
+        Project project = project(name);
+        project.setCreated(1.0);
+        return project;
+    }
+
+    private Project project(String name) {
+        return service.batchGetProjects("us-east-1", List.of(name)).getFirst();
+    }
+
+    private static StackResource resource() {
+        StackResource r = new StackResource();
+        r.setLogicalId("Installer");
+        r.setResourceType("AWS::CodeBuild::Project");
+        r.setAttributes(new HashMap<>());
+        return r;
+    }
+
+    private ObjectNode properties(String name, String description) {
+        ObjectNode props = mapper.createObjectNode().put("Name", name).put("Description", description)
+                .put("ServiceRole", "arn:aws:iam::000000000000:role/build");
+        props.putObject("Source").put("Type", "NO_SOURCE").put("BuildSpec", "version: 0.2");
+        props.putObject("Artifacts").put("Type", "NO_ARTIFACTS");
+        props.putObject("Environment").put("Type", "LINUX_CONTAINER").put("Image", "busybox")
+                .put("ComputeType", "BUILD_GENERAL1_SMALL");
+        return props;
     }
 }

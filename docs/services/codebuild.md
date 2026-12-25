@@ -60,6 +60,11 @@ A stack makes [`AWS::CodeBuild::ReportGroup`](https://docs.aws.amazon.com/AWSClo
 A credential fails when the account has one for its `ServerType` and `AuthType`, so a stack never takes the place of one
 it did not make; another `AuthType` makes another credential. `DeleteReports` and `Username` are ignored.
 
+Another `Name` [replaces](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codebuild-project.html)
+an `AWS::CodeBuild::Project`: the new project is made first, and the former one is deleted once the update is done. The
+update fails when a project has that name, and leaves that one as it is. A rollback deletes only the project the update
+made.
+
 ### Images
 
 | Operation | Notes |
