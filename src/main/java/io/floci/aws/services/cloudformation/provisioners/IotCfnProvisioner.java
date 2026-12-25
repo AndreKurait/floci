@@ -154,10 +154,12 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
         String region = ctx.region();
         if (ctx.isUpdate() && !change.replaces()) {
             IotPolicy policy = iotService.getPolicy(name, region);
-            if (!document.equals(policy.getPolicyDocument())) {
+            if (!ctx.leaves(POLICY, props, "PolicyDocument") && !document.equals(policy.getPolicyDocument())) {
                 createDefaultVersion(name, document, region);
             }
-            reconcileTags(policy.getPolicyArn(), tags);
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(policy.getPolicyArn(), tags);
+            }
             recordPolicy(r, name, policy.getPolicyArn());
             return new ProvisionResult(false, false);
         }
@@ -213,8 +215,11 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String region = ctx.region();
         if (ctx.isUpdate() && !change.replaces()) {
-            IotTopicRule rule = iotService.replaceTopicRule(name, payload, region);
-            reconcileTags(rule.getRuleArn(), tags);
+            IotTopicRule rule = ctx.changesTagsAlone(r) ? iotService.getTopicRule(name, region)
+                    : iotService.replaceTopicRule(name, payload, region);
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(rule.getRuleArn(), tags);
+            }
             recordTopicRule(r, name, rule.getRuleArn());
             return new ProvisionResult(false, false);
         }

@@ -116,9 +116,12 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
         if (inPlace) {
             IotAuthorizer prior = authorizerService.describeAuthorizer(ctx.priorPhysicalId(), ctx.region());
             snapshotBeforeUpdate(r, prior, ctx.region());
-            authorizer = authorizerService.updateAuthorizer(name, declared, ctx.region());
+            authorizer = ctx.changesTagsAlone(r) ? prior
+                    : authorizerService.updateAuthorizer(name, declared, ctx.region());
             try {
-                reconcileTags(prior, tags);
+                if (!ctx.leavesTags(r)) {
+                    reconcileTags(prior, tags);
+                }
             } catch (RuntimeException failure) {
                 unwind(r, name, failure);
                 throw failure;

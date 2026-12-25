@@ -69,9 +69,12 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
         IotDomainConfiguration prior = ctx.isUpdate() ? findExisting(ctx.priorPhysicalId(), region) : null;
         boolean sameConfiguration = prior != null && name.equals(prior.getDomainConfigurationName());
         if (sameConfiguration && sameCreateOnlyProperties(prior, request)) {
-            IotDomainConfiguration updated = domainConfigurationService.updateDomainConfiguration(
-                    name, updateBody(request, status, prior), region);
-            reconcileTags(updated.getDomainConfigurationArn(), prior.getTags(), tags);
+            IotDomainConfiguration updated = ctx.changesTagsAlone(r) ? prior
+                    : domainConfigurationService.updateDomainConfiguration(
+                            name, updateBody(request, status, prior), region);
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(updated.getDomainConfigurationArn(), prior.getTags(), tags);
+            }
             record(r, name, updated);
             return;
         }

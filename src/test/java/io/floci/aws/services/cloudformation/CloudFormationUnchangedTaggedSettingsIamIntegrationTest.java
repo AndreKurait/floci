@@ -174,7 +174,34 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 'Operation':'INCREASE_DATA_RETENTION'}"""))
                         .read(rest("kinesisvideo", "POST", "/describeStream", "{'StreamName':'{name}'}"),
                                 "\"DataRetentionInHours\":7")
-                        .then("'first'", "'second'", "kinesisvideo:UpdateStream"));
+                        .then("'first'", "'second'", "kinesisvideo:UpdateStream"),
+                kept("AWS::IoT::Authorizer", """
+                        'AuthorizerName':'{name}','Status':'ACTIVE','SigningDisabled':true,
+                        'AuthorizerFunctionArn':'arn:aws:lambda:us-east-1:{account}:function:f'""" + LIST)
+                        .tags("iot:TagResource")
+                        .change(rest("iot", "PUT", "/authorizer/{name}", "{'status':'INACTIVE'}"))
+                        .read(rest("iot", "GET", "/authorizer/{name}", null), "INACTIVE"),
+                kept("AWS::IoT::DomainConfiguration", """
+                        'DomainConfigurationName':'{name}','DomainConfigurationStatus':'ENABLED'""" + LIST)
+                        .tags("iot:TagResource")
+                        .change(rest("iot", "PUT", "/domainConfigurations/{name}",
+                                "{'domainConfigurationStatus':'DISABLED'}"))
+                        .read(rest("iot", "GET", "/domainConfigurations/{name}", null), "DISABLED"),
+                kept("AWS::IoT::TopicRule", """
+                        'RuleName':'kept','TopicRulePayload':{'Sql':'SELECT * FROM a','RuleDisabled':false,
+                        'Actions':[{'Republish':{'Topic':'b','RoleArn':'{role}'}}]}""" + LIST)
+                        .tags("iot:TagResource")
+                        .change(rest("iot", "POST", "/rules/kept/disable", null))
+                        .read(rest("iot", "GET", "/rules/kept", null), "\"ruleDisabled\":true"),
+                kept("AWS::IoT::Policy", """
+                        'PolicyName':'{name}','PolicyDocument':{'Version':'2012-10-17','Statement':[
+                        {'Effect':'Allow','Action':'iot:Connect','Resource':'*'}]}""" + LIST)
+                        .tags("iot:TagResource")
+                        .change(rest("iot", "POST", "/policies/{name}/version?setAsDefault=true", """
+                                {'policyDocument':'{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[{
+                                \\"Effect\\":\\"Deny\\",
+                                \\"Action\\":\\"iot:Publish\\",\\"Resource\\":\\"*\\"}]}'}""".replace("\n", "")))
+                        .read(rest("iot", "GET", "/policies/{name}", null), "iot:Publish"));
     }
 
     static Stream<Kept> deployments() {
