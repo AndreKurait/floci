@@ -85,12 +85,14 @@ class CloudFormationSnapshotIamIntegrationTest extends CloudFormationEnforcement
         deleteStack(root);
         assertCreateRefused(caller(STACKS_ONLY, allow("redshift:*")), action(role, "Pause"), "iam:PassRole", role);
         deleteStack(root);
-        deploy("CreateStack", caller(STACKS_ONLY, pass, allow("redshift:CreateScheduledAction")),
-                action(role, "Pause"), "CREATE_COMPLETE");
+        deploy("CreateStack", caller(STACKS_ONLY, pass, allow("redshift:CreateScheduledAction",
+                "redshift:PauseCluster")), action(role, "Pause"), "CREATE_COMPLETE");
         updateRefused(caller(STACKS_ONLY, pass, allow("redshift:PauseCluster", "redshift:ResumeCluster")),
                 action(role, "Resume"), "redshift:ModifyScheduledAction");
-        deploy("UpdateStack", caller(STACKS_ONLY, pass, allow("redshift:ModifyScheduledAction")),
-                action(role, "Resume"), "UPDATE_COMPLETE");
+        updateRefused(caller(STACKS_ONLY, pass, allow("redshift:ModifyScheduledAction")), action(role, "Resume"),
+                "redshift:ResumeCluster");
+        deploy("UpdateStack", caller(STACKS_ONLY, pass, allow("redshift:ModifyScheduledAction",
+                "redshift:ResumeCluster")), action(role, "Resume"), "UPDATE_COMPLETE");
         deleteRefused(caller(STACKS_ONLY, allow("redshift:CreateScheduledAction")), "redshift:DeleteScheduledAction");
         deleteStack(caller(STACKS_ONLY, allow("redshift:DeleteScheduledAction")));
     }

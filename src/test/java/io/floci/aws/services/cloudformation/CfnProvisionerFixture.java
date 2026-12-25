@@ -1284,7 +1284,7 @@ final class CfnProvisionerFixture {
                         mock(RedshiftResourcePolicies.class)));
                 discovered.add(new RedshiftEventSubscriptionCfnProvisioner(redshiftService));
                 discovered.add(new RedshiftSnapshotCfnProvisioner(redshiftService,
-                        mock(RedshiftScheduledActionService.class)));
+                        mock(RedshiftScheduledActionService.class), CfnResourceAccesses.unchecked()));
             }
             if (redshiftServerlessService != null) {
                 discovered.add(new RedshiftServerlessSnapshotCfnProvisioner(redshiftServerlessService));

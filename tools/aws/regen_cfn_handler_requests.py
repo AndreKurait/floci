@@ -720,7 +720,7 @@ PAGES = {
         "page": TEMPLATE.format("glue-database"),
         "members": {"DatabaseInput.Name": "DatabaseInput/Name|DatabaseName"}},
     # "Creates a scheduled action", "Modifies a scheduled action"; the schema also lists what the action does later,
-    # with its own role.
+    # which its provisioner asks for on the cluster of the one it runs.
     ("AWS::Redshift::ScheduledAction", CREATE): {
         "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_CreateScheduledAction.html",
         "needs": "redshift:CreateScheduledAction"},

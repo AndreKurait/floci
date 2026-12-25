@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftScheduledActionService;
@@ -11,6 +12,7 @@ import io.floci.aws.services.redshift.model.Snapshot;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -34,11 +36,14 @@ public class RedshiftSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
 
     private final RedshiftService redshift;
     private final RedshiftScheduledActionService actions;
+    private final CfnResourceAccess access;
 
     @Inject
-    public RedshiftSnapshotCfnProvisioner(RedshiftService redshift, RedshiftScheduledActionService actions) {
+    public RedshiftSnapshotCfnProvisioner(RedshiftService redshift, RedshiftScheduledActionService actions,
+                                          CfnResourceAccess access) {
         this.redshift = redshift;
         this.actions = actions;
+        this.access = access;
     }
 
     @Override
@@ -89,6 +94,7 @@ public class RedshiftSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
         action.setStartTime(time(values, "StartTime"));
         action.setEndTime(time(values, "EndTime"));
         target(action, values.path("TargetAction"));
+        requireTarget(action, creates ? null : actions.getScheduledAction(r.getPhysicalId()), ctx.region());
         Boolean enable = flag(values, "Enable");
         if (creates) {
             action.setEnabled(!Boolean.FALSE.equals(enable));
@@ -119,6 +125,23 @@ public class RedshiftSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
         }
         action.setTargetActionType(type);
         action.setClusterIdentifier(text(target.path(type), "ClusterIdentifier"));
+    }
+
+    /**
+     * Requires the operation that {@code action} runs on its cluster, as CreateScheduledAction and
+     * ModifyScheduledAction need it of their caller. An update that leaves both as {@code held} has them needs none.
+     */
+    private void requireTarget(ScheduledAction action, ScheduledAction held, String region) {
+        if (action.getTargetActionType() == null || held != null
+                && action.getTargetActionType().equals(held.getTargetActionType())
+                && Objects.equals(action.getClusterIdentifier(), held.getClusterIdentifier())) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putObject("TargetAction").putObject(action.getTargetActionType())
+                .put("ClusterIdentifier", action.getClusterIdentifier());
+        access.requireAction("redshift:" + action.getTargetActionType(), held == null
+                ? "redshift:CreateScheduledAction" : "redshift:ModifyScheduledAction", request, region);
     }
 
     private static Instant time(JsonNode values, String name) {
@@ -218,7 +241,11 @@ public class RedshiftSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         switch (resourceType) {
-            case ACTION -> actions.restoreScheduledAction(MAPPER.convertValue(held, ScheduledAction.class));
+            case ACTION -> {
+                ScheduledAction action = MAPPER.convertValue(held, ScheduledAction.class);
+                requireTarget(action, actions.getScheduledAction(physicalId), region);
+                actions.restoreScheduledAction(action);
+            }
             case SNAPSHOT -> redshift.modifyClusterSnapshot(name(resourceType, physicalId), number(held, "retention"));
             case SCHEDULE -> redshift.modifySnapshotSchedule(name(resourceType, physicalId),
                     texts(held, "definitions"));
