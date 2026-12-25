@@ -71,6 +71,8 @@ class CfnFailedUpdateUndoTest {
     /** Whether the provisioner leaves the undo to the rollback of the stack. */
     private boolean leaves;
     private int failingUndos;
+    /** Whether the provisioner notes what its update changes. */
+    private boolean records;
     private AwsException failure;
     /** What the updates of a type came to that do not reach the undo. */
     private final Set<String> others = new TreeSet<>();
@@ -85,6 +87,7 @@ class CfnFailedUpdateUndoTest {
         afterTheWrite = null;
         leaves = false;
         failingUndos = 0;
+        records = true;
         failure = new AwsException("InternalFailure", "Half way", 500);
         done.clear();
     }
@@ -174,6 +177,27 @@ class CfnFailedUpdateUndoTest {
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
         assertEquals(List.of("write", "undo"), done);
         assertFalse(dispatcher.requiresUpdateRecovery(stack(stack).getResources().get("One")));
+    }
+
+    /** Its provisioner finds nothing to put back and says that it is done. */
+    @Test
+    void anUndoWithoutARecordOfTheUpdateIsNotDone() throws Exception {
+        String type = "AWS::SQS::Queue";
+        records = false;
+        run("unrecorded", "CREATE", type, "{\"VisibilityTimeout\": \"1\"}");
+
+        afterTheWrite = allow();
+        run("unrecorded", "UPDATE", type, "{\"VisibilityTimeout\": \"2\"}");
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack("unrecorded").getStatus());
+
+        policy = allow("*");
+        service.continueUpdateRollback("unrecorded", List.of(), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack("unrecorded").getStatus());
+        assertEquals(List.of("write"), done);
+        assertTrue(dispatcher.requiresUpdateRecovery(stack("unrecorded").getResources().get("One")));
+
+        service.continueUpdateRollback("unrecorded", List.of("One"), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("unrecorded").getStatus());
     }
 
     /** Such a type asks before it writes, so there is nothing to undo, and nobody is asked for the right to. */
@@ -334,6 +358,7 @@ class CfnFailedUpdateUndoTest {
             if (!ctx.isUpdate()) {
                 resource.setPhysicalId("one");
                 resource.getAttributes().put("Arn", "one");
+                SettledValues.record(resource, "digest");
                 return;
             }
             if (ctx.restoresPrevious()) {
@@ -349,7 +374,9 @@ class CfnFailedUpdateUndoTest {
                         : "write RetentionInDays");
                 return;
             }
-            resource.getAttributes().put(SNAPSHOT, "before");
+            if (records) {
+                resource.getAttributes().put(SNAPSHOT, "before");
+            }
             if (leaves) {
                 writeAndFail();
             }
@@ -358,6 +385,7 @@ class CfnFailedUpdateUndoTest {
 
         /** As the provisioners do, which have nothing to undo without the snapshot. */
         private void undo(StackResource resource) {
+            SettledValues.forget(resource);
             if (resource.getAttributes().remove(SNAPSHOT) == null) {
                 return;
             }

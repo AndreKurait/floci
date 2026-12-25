@@ -941,6 +941,7 @@ public class CfnResourceDispatcher {
      * standing, reported {@code DELETE_FAILED} and owed to the next cleanup, with the resource put back: CloudFormation
      * removes new resources once the rollback is complete, so that failing to does not fail it.
      *
+     * @return whether the update is undone: not where the resource owes that and its provisioner had no record of it
      * @throws AwsException {@code AccessDenied} when undoing the update is not allowed
      */
     public boolean rollbackUpdate(StackResource resource, String region, Consumer<StackEvent> progress) {
@@ -964,8 +965,15 @@ public class CfnResourceDispatcher {
         if (refused.isPresent()) {
             ReplacementCleanup.keepReplacement(resource);
         }
+        String physicalId = resource.getPhysicalId();
+        Map<String, String> attributes = SettledValues.without(resource);
         boolean rolledBack = CfnRollback.keepingRecords(resource, () -> peers == null
                 ? owner.rollbackUpdate(resource, progress) : owner.rollbackUpdate(resource, progress, peers));
+        if (rolledBack && CfnHandlerWork.owesUndo(resource) && Objects.equals(physicalId, resource.getPhysicalId())
+                && attributes.equals(SettledValues.without(resource))) {
+            // An undo ends the record it was done from. Where there was none, the failed update is still in place.
+            rolledBack = false;
+        }
         if (refused.isPresent()) {
             ProvisionContext.report(progress, replacement, "DELETE_FAILED", refused.get());
         }
