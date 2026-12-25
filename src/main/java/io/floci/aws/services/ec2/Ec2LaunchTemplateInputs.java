@@ -1,15 +1,20 @@
 package io.floci.aws.services.ec2;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.ToDoubleFunction;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.anyParamStartsWith;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.boolParam;
@@ -250,16 +255,35 @@ public final class Ec2LaunchTemplateInputs {
 
     /**
      * One override of a fleet's config: the parameters the fleet's launch reads from it in place of its launch
-     * template's, its block device mappings merged over the template's ({@link #launchMappings}).
+     * template's, its block device mappings merged over the template's ({@link #launchMappings}), and what the fleet
+     * chooses its launches by: the units an instance of it counts for, its priority and its price limit, each null
+     * where it gives none.
      */
+    @RegisterForReflection
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     record FleetOverride(String instanceType, String imageId, String subnetId, String availabilityZone,
-                         List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings) {
+                         List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings, Double weightedCapacity,
+                         Double priority, String maxPrice) {
 
         /** The override of a config giving none, whose launch takes its template's parameters alone. */
         static final FleetOverride NONE = new FleetOverride(null, null, null, null);
 
+        FleetOverride {
+            blockDeviceMappings = blockDeviceMappings == null ? List.of() : List.copyOf(blockDeviceMappings);
+        }
+
         FleetOverride(String instanceType, String imageId, String subnetId, String availabilityZone) {
             this(instanceType, imageId, subnetId, availabilityZone, List.of());
+        }
+
+        FleetOverride(String instanceType, String imageId, String subnetId, String availabilityZone,
+                      List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings) {
+            this(instanceType, imageId, subnetId, availabilityZone, blockDeviceMappings, null, null, null);
+        }
+
+        /** The units of the target capacity an instance of this launch fills. */
+        double units() {
+            return weightedCapacity == null ? 1 : weightedCapacity;
         }
     }
 
@@ -267,8 +291,14 @@ public final class Ec2LaunchTemplateInputs {
      * A config of a fleet: the launch template it names, by its id, its name and the version, as the request sends
      * them, and its overrides, each launching apart; none where it gives none.
      */
+    @RegisterForReflection
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     record FleetConfig(String launchTemplateId, String launchTemplateName, String version,
                        List<FleetOverride> overrides) {
+
+        FleetConfig {
+            overrides = overrides == null ? List.of() : List.copyOf(overrides);
+        }
 
         /** The overrides the config launches with: its own, else one giving nothing. */
         List<FleetOverride> launches() {
@@ -279,8 +309,10 @@ public final class Ec2LaunchTemplateInputs {
     /**
      * The configs of a CreateFleet request, under the wire name the generated IAM table reads them by, as the fleet
      * launches them: numbered from 1 to the first the request sends nothing of, each with its overrides numbered from
-     * 1 to the first giving none of an instance type, an image, a subnet, an availability zone and a block device
-     * mapping.
+     * 1 to the first giving none of an instance type, an image, a subnet, an availability zone, a block device mapping,
+     * a weight, a priority and a price.
+     *
+     * @throws AwsException for a weight or priority that is no number, or none AWS takes
      */
     static List<FleetConfig> fleetConfigs(MultivaluedMap<String, String> p) {
         String configs = RequestResources.ec2WireName("ec2:CreateFleet", "LaunchTemplateConfigs")
@@ -295,7 +327,9 @@ public final class Ec2LaunchTemplateInputs {
                 FleetOverride override = new FleetOverride(p.getFirst(overrideBase + ".InstanceType"),
                         p.getFirst(overrideBase + ".ImageId"), p.getFirst(overrideBase + ".SubnetId"),
                         p.getFirst(overrideBase + ".AvailabilityZone"),
-                        List.copyOf(blockDeviceMappings(p, overrideBase)));
+                        blockDeviceMappings(p, overrideBase),
+                        fleetNumber(p, overrideBase + ".WeightedCapacity", false),
+                        fleetNumber(p, overrideBase + ".Priority", true), blankAsNull(p.getFirst(overrideBase + ".MaxPrice")));
                 if (override.equals(FleetOverride.NONE)) {
                     break;
                 }
@@ -306,6 +340,28 @@ public final class Ec2LaunchTemplateInputs {
                     p.getFirst(base + ".LaunchTemplateSpecification.Version"), List.copyOf(overrides)));
         }
         return List.copyOf(found);
+    }
+
+    /** The number {@code name} gives, null for none: above 0, or from 0 where {@code zero} is one too. */
+    private static Double fleetNumber(MultivaluedMap<String, String> p, String name, boolean zero) {
+        String value = blankAsNull(p.getFirst(name));
+        if (value == null) {
+            return null;
+        }
+        try {
+            double number = Double.parseDouble(value);
+            if (Double.isFinite(number) && (number > 0 || zero && number == 0)) {
+                return number;
+            }
+        } catch (NumberFormatException refused) {
+            // answered below
+        }
+        throw new AwsException("InvalidParameterValue", "Value (" + value + ") for parameter " + name
+                + " is invalid.", 400);
+    }
+
+    private static String blankAsNull(String value) {
+        return isSet(value) ? value : null;
     }
 
     /**
@@ -322,6 +378,43 @@ public final class Ec2LaunchTemplateInputs {
      */
     static <T> T fleetLaunchAt(List<T> launches, int instance) {
         return launches.get(instance % launches.size());
+    }
+
+    /**
+     * The order, as positions in {@code launches}, a fleet tries its launches in for the instance numbered
+     * {@code instance}: in turn from the one {@link #fleetLaunchAt} gives, or, {@code byPriority}, those of the
+     * highest priority in turn and then the others by theirs. AWS: "The lower the number, the higher the priority. If
+     * no number is set, the launch template override has the lowest priority."
+     */
+    static List<Integer> fleetLaunchOrder(List<FleetOverride> launches, boolean byPriority, int instance) {
+        ToDoubleFunction<Integer> priority = position -> {
+            Double given = launches.get(position).priority();
+            return !byPriority ? 0 : given == null ? Double.MAX_VALUE : given;
+        };
+        List<Integer> ranked = IntStream.range(0, launches.size()).boxed()
+                .sorted(Comparator.comparingDouble(priority)).toList();
+        List<Integer> first = ranked.stream().filter(position -> priority.applyAsDouble(position)
+                == priority.applyAsDouble(ranked.getFirst())).toList();
+        List<Integer> order = new ArrayList<>();
+        for (int next = 0; next < first.size(); next++) {
+            order.add(fleetLaunchAt(first, instance + next));
+        }
+        order.addAll(ranked.subList(first.size(), ranked.size()));
+        return order;
+    }
+
+    /**
+     * The launches, as positions in {@code launches}, that fill {@code capacity} units at once, each filling its own
+     * ({@link FleetOverride#units}), so that the last may go past it, but no more than {@code limit} of them.
+     */
+    static List<Integer> fleetLaunches(List<FleetOverride> launches, double capacity, boolean byPriority, int limit) {
+        List<Integer> made = new ArrayList<>();
+        for (double units = 0; units < capacity && made.size() < limit; ) {
+            int next = fleetLaunchOrder(launches, byPriority, made.size()).getFirst();
+            made.add(next);
+            units += launches.get(next).units();
+        }
+        return made;
     }
 
     /**

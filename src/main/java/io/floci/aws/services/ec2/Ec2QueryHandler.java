@@ -12,6 +12,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
 import io.floci.aws.services.ec2.Ec2IpamService.PoolSettings;
 import io.floci.aws.services.ec2.model.Address;
@@ -105,6 +106,7 @@ import io.floci.aws.services.ec2.model.VpcEndpointSubnetConfiguration;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -113,6 +115,7 @@ import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -184,6 +187,7 @@ public class Ec2QueryHandler {
     private final Ec2CustomerGatewayHandler customerGatewayHandler;
     private final Ec2VpnGatewayService vpnGateways;
     private final Ec2VpnHandler vpnHandler;
+    private final Ec2FleetHandler fleetHandler;
 
     @Inject
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -194,7 +198,8 @@ public class Ec2QueryHandler {
                            Ec2PlacementGroupService placementGroupService,
                            Ec2PrivateLinkService privateLinkService,
                            Ec2CustomerGatewayService customerGateways, Ec2VpnGatewayService vpnGateways,
-                           Ec2VpnConnectionService vpnConnections) {
+                           Ec2VpnConnectionService vpnConnections, Ec2FleetService fleets,
+                           ForwardedRequestAuthorizer forwardedRequests) {
         this.service = service;
         this.config = config;
         this.flowLogService = flowLogService;
@@ -211,6 +216,24 @@ public class Ec2QueryHandler {
         this.vpnGateways = vpnGateways;
         this.vpnHandler = vpnGateways == null ? null
                 : new Ec2VpnHandler(vpnGateways, vpnConnections, customerGateways, service);
+        this.fleetHandler = new Ec2FleetHandler(fleets, service, forwardedRequests, regionResolver,
+                ISO_FMT::format);
+    }
+
+    /** For tests, whose fleets this handler keeps in memory and nobody is refused. */
+    public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
+                           Ec2EbsEncryptionService ebsEncryptionService,
+                           Ec2BlockPublicAccessService blockPublicAccessService,
+                           Ec2IpamService ipamService, RegionResolver regionResolver,
+                           Ec2ClientVpnService clientVpnService,
+                           Ec2PlacementGroupService placementGroupService,
+                           Ec2PrivateLinkService privateLinkService,
+                           Ec2CustomerGatewayService customerGateways, Ec2VpnGatewayService vpnGateways,
+                           Ec2VpnConnectionService vpnConnections) {
+        this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
+                regionResolver, clientVpnService, placementGroupService, privateLinkService, customerGateways,
+                vpnGateways, vpnConnections, new Ec2FleetService(AccountAwareStorageBackend.inMemory("000000000000"),
+                        service, regionResolver, Clock.systemUTC()), null);
     }
 
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -283,11 +306,12 @@ public class Ec2QueryHandler {
      */
     public Response handle(String action, MultivaluedMap<String, String> params, String region, String authorization) {
         try (EbsKeyUser.Scope signer = EbsKeyUser.of(Caller.signer(authorization)).enter()) {
-            return dispatch(action, params, region);
+            return dispatch(action, params, region, authorization);
         }
     }
 
-    private Response dispatch(String action, MultivaluedMap<String, String> params, String region) {
+    private Response dispatch(String action, MultivaluedMap<String, String> params, String region,
+                              String authorization) {
         LOG.debugv("EC2 action: {0}", action);
         try {
             return switch (action) {
@@ -298,6 +322,11 @@ public class Ec2QueryHandler {
                 // Instances
                 case "RunInstances" -> handleRunInstances(params, region);
                 case "CreateFleet" -> handleCreateFleet(params, region);
+                case "DescribeFleets" -> fleetHandler.describe(params, region);
+                case "DescribeFleetInstances" -> fleetHandler.describeInstances(params, region);
+                case "DescribeFleetHistory" -> fleetHandler.describeHistory(params, region);
+                case "ModifyFleet" -> fleetHandler.modify(params, region);
+                case "DeleteFleets" -> fleetHandler.delete(params, region, authorization);
                 case "DescribeInstances" -> handleDescribeInstances(params, region);
                 case "DescribeIamInstanceProfileAssociations" ->
                         handleDescribeIamInstanceProfileAssociations(params, region);
@@ -963,7 +992,7 @@ public class Ec2QueryHandler {
      * both, and a request tag replaces the template's tag of the same key. The two together count toward the
      * resource's tag limit, so the merged list is checked here, before the launch creates anything.
      */
-    private static List<Tag> withTemplateTags(List<Tag> templateTags, List<Tag> requestTags) {
+    static List<Tag> withTemplateTags(List<Tag> templateTags, List<Tag> requestTags) {
         if (templateTags.isEmpty()) {
             return requestTags;
         }
@@ -1574,257 +1603,18 @@ public class Ec2QueryHandler {
     }
 
     /**
-     * Handles the synchronous EC2 Fleet form used by Karpenter for node launches and
-     * authorization dry-runs. Floci does not model fleet requests as a separate long-lived
-     * resource: an instant fleet is represented by the instances it launches, which keeps
-     * DescribeInstances and termination behavior consistent with RunInstances.
-     *
-     * <p>Its configs are read under the wire name botocore gives the operation's
-     * {@code LaunchTemplateConfigs}, as the generated IAM table reads them, and each launch takes
-     * from its config's template what its authorization checks as {@code ec2:RunInstances}
-     * ({@link Ec2LaunchTemplateInputs#fleetConfigs}, {@link Ec2LaunchTemplateInputs#fleetTaken}),
-     * so a fleet launches from no template, and takes nothing from one, its authorization has
-     * not read.</p>
+     * Its configs are read under the wire name botocore gives the operation's {@code LaunchTemplateConfigs}, as the
+     * generated IAM table reads them, and each launch takes from its config's template what its authorization checks as
+     * {@code ec2:RunInstances} ({@link Ec2LaunchTemplateInputs#fleetConfigs},
+     * {@link Ec2LaunchTemplateInputs#fleetTaken}), so a fleet launches from no template, and takes nothing from one,
+     * its authorization has not read.
      */
     private Response handleCreateFleet(MultivaluedMap<String, String> p, String region) {
-        String fleetType = firstNonBlank(p.getFirst("Type"), "instant");
-        if (!"instant".equals(fleetType)) {
-            throw new AwsException("InvalidParameterValue",
-                    "Only instant fleets are supported for local EC2 launches.", 400);
-        }
-        String capacityType = firstNonBlank(
-                p.getFirst("TargetCapacitySpecification.DefaultTargetCapacityType"), "on-demand");
-        if (!Set.of("on-demand", "spot").contains(capacityType)) {
-            throw new AwsException("InvalidParameterValue",
-                    "DefaultTargetCapacityType must be on-demand or spot.", 400);
-        }
-
-        int targetCapacity = parseIntParam(p, "TargetCapacitySpecification.TotalTargetCapacity", 0);
-        if (targetCapacity <= 0) {
-            throw new AwsException("MissingParameter",
-                    "The request must contain the parameter TargetCapacitySpecification.TotalTargetCapacity.", 400);
-        }
-
-        List<FleetLaunch> launches = parseFleetLaunches(p, region);
-        if (launches.isEmpty()) {
-            throw new AwsException("MissingParameter",
-                    "The request must contain the parameter LaunchTemplateConfigs.", 400);
-        }
-
-        // Resolve and validate every launch template before honoring DryRun. AWS returns
-        // DryRunOperation only after it has established that the request could succeed.
-        for (FleetLaunch launch : launches) {
-            if (launch.imageId() == null || launch.imageId().isBlank()) {
-                throw new AwsException("MissingParameter",
-                        "Each fleet launch must specify an ImageId in the launch template or override.", 400);
-            }
-            if (launch.instanceType() == null || launch.instanceType().isBlank()) {
-                throw new AwsException("MissingParameter",
-                        "Each fleet launch must specify an InstanceType in the launch template or override.", 400);
-            }
-            // The template stored them unchecked; the launch would refuse them, so the dry run does.
-            Ec2Service.validateMetadataOptions(launch.metadataOptions());
-            Ec2Service.requireValidLaunchDevices(launch.blockDeviceMappings());
-        }
-        checkDryRun(p);
-
-        List<FleetLaunchResult> results = new ArrayList<>(targetCapacity);
-        List<Reservation> launched = new ArrayList<>(targetCapacity);
-        try {
-            for (int i = 0; i < targetCapacity; i++) {
-                FleetLaunch launch = Ec2LaunchTemplateInputs.fleetLaunchAt(launches, i);
-                Reservation reservation = service.runInstances(
-                        region,
-                        launch.imageId(),
-                        launch.instanceType(),
-                        1,
-                        1,
-                        launch.keyName(),
-                        launch.securityGroupIds(),
-                        launch.subnetId(),
-                        null, // A fleet token identifies the fleet request, not each member launch.
-                        launch.instanceTags(),
-                        launch.userData(),
-                        launch.iamInstanceProfileArn(),
-                        launch.associatePublicIpAddress(),
-                        null,
-                        0,
-                        launch.availabilityZone(), launch.metadataOptions(), null, launch.encodedUserData(), false,
-                        null, null, launch.blockDeviceMappings(), "spot".equals(capacityType), null,
-                        launch.capacityReservationSpecification());
-                Instance instance = reservation.getInstances().get(0);
-                launched.add(reservation);
-                results.add(new FleetLaunchResult(instance, launch));
-            }
-        } catch (RuntimeException e) {
-            if (!launched.isEmpty()) {
-                LOG.warnv("CreateFleet failed after launching instances {0}; rolling them back: {1}",
-                        launched.stream().map(r -> r.getInstances().get(0).getInstanceId()).toList(), e.getMessage());
-                List<String> rollbackFailureInstanceIds = new ArrayList<>();
-                List<RuntimeException> rollbackFailures = new ArrayList<>();
-                for (Reservation reservation : launched) {
-                    String instanceId = reservation.getInstances().get(0).getInstanceId();
-                    try {
-                        service.rollBackLaunch(region, reservation);
-                    } catch (RuntimeException cleanupFailure) {
-                        rollbackFailureInstanceIds.add(instanceId);
-                        rollbackFailures.add(cleanupFailure);
-                        LOG.errorv(cleanupFailure, "CreateFleet rollback failed for instance {0}: {1}",
-                                instanceId, cleanupFailure.getMessage());
-                    }
-                }
-                if (!rollbackFailures.isEmpty()) {
-                    String rollbackMessage = "CreateFleet rollback incomplete for instance(s): "
-                            + String.join(", ", rollbackFailureInstanceIds);
-                    if (e instanceof AwsException awsFailure) {
-                        AwsException enrichedFailure = new AwsException(
-                                awsFailure.getErrorCode(),
-                                awsFailure.getMessage() + " " + rollbackMessage,
-                                awsFailure.getHttpStatus());
-                        enrichedFailure.addSuppressed(e);
-                        rollbackFailures.forEach(enrichedFailure::addSuppressed);
-                        throw enrichedFailure;
-                    }
-                    rollbackFailures.forEach(e::addSuppressed);
-                }
-            }
-            throw e;
-        }
-
-        XmlBuilder xml = new XmlBuilder()
-                .start("CreateFleetResponse", AwsNamespaces.EC2)
-                .elem("requestId", UUID.randomUUID().toString())
-                .elem("fleetId", "fleet-" + UUID.randomUUID().toString().replace("-", ""))
-                .start("fleetInstanceSet");
-        // AWS groups instances that share a launch template and overrides into one fleet
-        // instance entry. Keep the first-seen order stable while collecting all instance IDs.
-        Map<FleetLaunchKey, List<FleetLaunchResult>> groupedResults = new LinkedHashMap<>();
-        for (FleetLaunchResult result : results) {
-            groupedResults.computeIfAbsent(FleetLaunchKey.from(result.launch()), ignored -> new ArrayList<>())
-                    .add(result);
-        }
-        for (List<FleetLaunchResult> group : groupedResults.values()) {
-            FleetLaunchResult first = group.getFirst();
-            Instance instance = first.instance();
-            FleetLaunch launch = first.launch();
-            xml.start("item")
-                    .start("instanceIds");
-            for (FleetLaunchResult result : group) {
-                xml.elem("item", result.instance().getInstanceId());
-            }
-            xml.end("instanceIds")
-                    .elem("instanceType", instance.getInstanceType())
-                    .elem("availabilityZone", instance.getPlacement() != null
-                            ? instance.getPlacement().getAvailabilityZone() : null)
-                    .elem("subnetId", instance.getSubnetId())
-                    .elem("lifecycle", capacityType)
-                    .start("launchTemplateAndOverrides")
-                    .start("launchTemplateSpecification")
-                    .elem("launchTemplateId", launch.launchTemplateId())
-                    .elem("launchTemplateName", launch.launchTemplateName())
-                    .elem("version", launch.launchTemplateVersion())
-                    .end("launchTemplateSpecification")
-                    .start("overrides")
-                    .elem("instanceType", launch.instanceType())
-                    .elem("imageId", launch.imageId())
-                    .elem("subnetId", launch.subnetId())
-                    .elem("availabilityZone", launch.availabilityZone())
-                    .end("overrides")
-                    .end("launchTemplateAndOverrides")
-                    .end("item");
-        }
-        xml.end("fleetInstanceSet")
-                .end("CreateFleetResponse");
-        return xmlResponse(xml.build());
+        // AWS: "If the fleet type is maintain or request, specify a resource type of fleet to tag the fleet".
+        Set<String> taggable = Ec2FleetRequest.INSTANT.equals(Ec2FleetRequest.type(p)) ? Set.of() : Set.of("fleet");
+        return fleetHandler.create(p, region, parseTagsForResource(p, "fleet", taggable),
+                parseTagsForResource(p, "instance", taggable));
     }
-
-    private List<FleetLaunch> parseFleetLaunches(MultivaluedMap<String, String> p, String region) {
-        List<FleetLaunch> launches = new ArrayList<>();
-        List<Tag> fleetInstanceTags = parseTagsForResource(p, "instance");
-        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(p)) {
-            LaunchTemplateData template = service.resolveLaunchTemplateData(
-                    region, config.launchTemplateId(), config.launchTemplateName(), config.version());
-            for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
-                launches.add(fleetLaunch(region, template, config, override, fleetInstanceTags));
-            }
-        }
-        return launches;
-    }
-
-    /**
-     * A launch of a fleet's config with one of its overrides: the override's parameters, its block device mappings
-     * merged over its template's, and of its template's, those the launch takes
-     * ({@link Ec2LaunchTemplateInputs#fleetTaken}), which its authorization reads too.
-     */
-    private FleetLaunch fleetLaunch(String region, LaunchTemplateData template,
-                                    Ec2LaunchTemplateInputs.FleetConfig config,
-                                    Ec2LaunchTemplateInputs.FleetOverride override, List<Tag> fleetInstanceTags) {
-        List<Tag> tags = withTemplateTags(template.getInstanceTags(), fleetInstanceTags);
-        LaunchTemplateData taken = Ec2LaunchTemplateInputs.fleetTaken(template, override);
-        String takenSubnetId = taken.getNetworkInterfaces().isEmpty() ? null
-                : taken.getNetworkInterfaces().getFirst().getSubnetId();
-        String subnetId = firstNonBlank(override.subnetId(), takenSubnetId);
-        String availabilityZone = resolveFleetAvailabilityZone(region,
-                Ec2LaunchTemplateInputs.fleetPlacement(template, override));
-        return new FleetLaunch(
-                config.launchTemplateId(),
-                config.launchTemplateName(),
-                config.version(),
-                Ec2LaunchTemplateInputs.fleetInstanceType(template, override),
-                firstNonBlank(override.imageId(), taken.getImageId()),
-                subnetId,
-                availabilityZone,
-                taken.getKeyName(),
-                template.getUserData(),
-                template.getEncodedUserData(),
-                service.iamInstanceProfileArn(template),
-                template.effectiveAssociatePublicIpAddress(),
-                template.getMetadataOptions(),
-                taken.getSecurityGroupIds(),
-                new ArrayList<>(tags),
-                override.blockDeviceMappings().isEmpty() ? template.getBlockDeviceMappings()
-                        : Ec2LaunchTemplateInputs.launchMappings(template, override.blockDeviceMappings()),
-                taken.getCapacityReservationSpecification());
-    }
-
-    /**
-     * Resolves the placement represented by one CreateFleet launch override.
-     *
-     * <p>A subnet supplied by an override replaces the subnet inherited from the launch template.
-     * Its availability zone therefore also replaces a template placement zone when the override
-     * does not carry an explicit zone. Passing the template zone through in that case creates a
-     * valid subnet-only AWS override that is incorrectly rejected as a subnet/AZ mismatch. Resolve
-     * the subnet here so both the launch request and the response describe the same placement. Which zone and subnet
-     * a launch takes is {@link Ec2LaunchTemplateInputs#fleetPlacement}'s, which IAM's check of its instances reads
-     * too.</p>
-     */
-    private String resolveFleetAvailabilityZone(String region, Ec2LaunchTemplateInputs.FleetPlacement placement) {
-        if (placement.availabilityZone() != null) {
-            return placement.availabilityZone();
-        }
-        return isSet(placement.subnetId())
-                ? service.requireSubnet(region, placement.subnetId()).getAvailabilityZone() : null;
-    }
-
-    private record FleetLaunch(String launchTemplateId, String launchTemplateName, String launchTemplateVersion,
-                               String instanceType, String imageId, String subnetId, String availabilityZone,
-                               String keyName, String userData, String encodedUserData, String iamInstanceProfileArn,
-                               Boolean associatePublicIpAddress,
-                               LaunchTemplateData.MetadataOptions metadataOptions,
-                               List<String> securityGroupIds, List<Tag> instanceTags,
-                               List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings,
-                               LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification) {}
-
-    private record FleetLaunchKey(String launchTemplateId, String launchTemplateName, String launchTemplateVersion,
-                                  String instanceType, String imageId, String subnetId, String availabilityZone) {
-        private static FleetLaunchKey from(FleetLaunch launch) {
-            return new FleetLaunchKey(launch.launchTemplateId(), launch.launchTemplateName(),
-                    launch.launchTemplateVersion(), launch.instanceType(), launch.imageId(), launch.subnetId(),
-                    launch.availabilityZone());
-        }
-    }
-
-    private record FleetLaunchResult(Instance instance, FleetLaunch launch) {}
 
     private static String firstNonBlank(String first, String fallback) {
         return first != null && !first.isBlank() ? first : fallback;
@@ -1884,7 +1674,7 @@ public class Ec2QueryHandler {
                 service.disassociateIamInstanceProfile(region, associationId));
     }
 
-    private static String requiredParam(MultivaluedMap<String, String> p, String name) {
+    static String requiredParam(MultivaluedMap<String, String> p, String name) {
         String value = p.getFirst(name);
         if (value == null || value.isBlank()) {
             throw new AwsException("MissingParameter", "The request must contain the parameter " + name, 400);
@@ -3115,7 +2905,7 @@ public class Ec2QueryHandler {
     }
 
     /** An optional boolean parameter, false when absent; a blank value, or one that isn't a boolean, is refused. */
-    private static boolean flag(MultivaluedMap<String, String> params, String name) {
+    static boolean flag(MultivaluedMap<String, String> params, String name) {
         String value = params.getFirst(name);
         if (value != null && value.isBlank()) {
             throw new AwsException("InvalidParameterValue", name + " is not a valid boolean.", 400);
@@ -7747,6 +7537,34 @@ public class Ec2QueryHandler {
         return xml.build();
     }
 
+    /** The mappings of a launch template or of a fleet's override; nothing for none. */
+    static void blockDeviceMappings(XmlBuilder xml, List<LaunchTemplateData.BlockDeviceMapping> mappings) {
+        if (!mappings.isEmpty()) {
+            xml.start("blockDeviceMappingSet");
+            for (LaunchTemplateData.BlockDeviceMapping mapping : mappings) {
+                xml.start("item")
+                        .elem("deviceName", mapping.getDeviceName())
+                        .elem("virtualName", mapping.getVirtualName())
+                        .elem("noDevice", mapping.getNoDevice());
+                LaunchTemplateData.Ebs ebs = mapping.getEbs();
+                if (ebs != null) {
+                    xml.start("ebs")
+                            .elem("encrypted", str(ebs.getEncrypted()))
+                            .elem("deleteOnTermination", str(ebs.getDeleteOnTermination()))
+                            .elem("iops", str(ebs.getIops()))
+                            .elem("kmsKeyId", ebs.getKmsKeyId())
+                            .elem("snapshotId", ebs.getSnapshotId())
+                            .elem("volumeSize", str(ebs.getVolumeSize()))
+                            .elem("volumeType", ebs.getVolumeType())
+                            .elem("throughput", str(ebs.getThroughput()))
+                            .end("ebs");
+                }
+                xml.end("item");
+            }
+            xml.end("blockDeviceMappingSet");
+        }
+    }
+
     /**
      * Renders {@code ResponseLaunchTemplateData}. Element names are the {@code locationName}s the
      * EC2 service model declares, so what the provider reads back matches what it submitted.
@@ -7772,30 +7590,7 @@ public class Ec2QueryHandler {
                     .end("iamInstanceProfile");
         }
 
-        if (!data.getBlockDeviceMappings().isEmpty()) {
-            xml.start("blockDeviceMappingSet");
-            for (LaunchTemplateData.BlockDeviceMapping mapping : data.getBlockDeviceMappings()) {
-                xml.start("item")
-                        .elem("deviceName", mapping.getDeviceName())
-                        .elem("virtualName", mapping.getVirtualName())
-                        .elem("noDevice", mapping.getNoDevice());
-                LaunchTemplateData.Ebs ebs = mapping.getEbs();
-                if (ebs != null) {
-                    xml.start("ebs")
-                            .elem("encrypted", str(ebs.getEncrypted()))
-                            .elem("deleteOnTermination", str(ebs.getDeleteOnTermination()))
-                            .elem("iops", str(ebs.getIops()))
-                            .elem("kmsKeyId", ebs.getKmsKeyId())
-                            .elem("snapshotId", ebs.getSnapshotId())
-                            .elem("volumeSize", str(ebs.getVolumeSize()))
-                            .elem("volumeType", ebs.getVolumeType())
-                            .elem("throughput", str(ebs.getThroughput()))
-                            .end("ebs");
-                }
-                xml.end("item");
-            }
-            xml.end("blockDeviceMappingSet");
-        }
+        blockDeviceMappings(xml, data.getBlockDeviceMappings());
 
         if (!data.getNetworkInterfaces().isEmpty()) {
             xml.start("networkInterfaceSet");

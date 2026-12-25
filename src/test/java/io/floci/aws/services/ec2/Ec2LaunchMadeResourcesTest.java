@@ -190,6 +190,13 @@ class Ec2LaunchMadeResourcesTest {
         assertEquals(List.of(List.of("c5.large", false, "ebs"), List.of("m5.large", false, "ebs")),
                 fleetInstances(fleet, "2"));
         assertEquals(List.of(List.of("c5.large", false, "ebs")), fleetInstances(fleet, "1"));
+        // A fleet that launches later may come to every launch.
+        Map<String, String> lasting = new HashMap<>(fleet);
+        for (String type : List.of("maintain", "request", "")) {
+            lasting.put("Type", type);
+            assertEquals(List.of(List.of("c5.large", false, "ebs"), List.of("m5.large", false, "ebs")),
+                    fleetInstances(lasting, "1"));
+        }
         assertEquals(List.of(List.of("c5.large", false, "ebs"), List.of("m5.large", false, "ebs")),
                 fleetInstances(fleet, "5"));
         // Read before the fleet's own checks, a capacity past any it launches still reads one round of its launches.
@@ -248,7 +255,7 @@ class Ec2LaunchMadeResourcesTest {
         data.setInstanceType("m5.large");
         String template = service.createLaunchTemplate(REGION, "made-fleet-placed", data, List.of())
                 .getLaunchTemplateId();
-        Map<String, String> fleet = new HashMap<>(Map.of(
+        Map<String, String> fleet = new HashMap<>(Map.of("Type", "instant",
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template,
                 "LaunchTemplateConfigs.1.Overrides.1.SubnetId", Ec2Service.defaultSubnetId(REGION, "b", ACCOUNT),
                 "LaunchTemplateConfigs.1.Overrides.2.AvailabilityZone", REGION + "c",
@@ -358,6 +365,7 @@ class Ec2LaunchMadeResourcesTest {
 
     private List<List<Object>> fleetInstances(Map<String, String> configs, String capacity) {
         Map<String, String> request = new HashMap<>(configs);
+        request.putIfAbsent("Type", "instant");
         request.put("TargetCapacitySpecification.TotalTargetCapacity", capacity);
         return reader.made("ec2:CreateFleet", "instance", request, REGION).stream()
                 .map(made -> {

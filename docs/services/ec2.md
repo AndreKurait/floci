@@ -215,8 +215,8 @@ Compensation preserves supplied interfaces and generated interfaces subsequently
 Startup logs failed recovery attempts and continues recovering other pending requests and zones.
 Memory mode remains volatile. This is request replay, separate from Capacity Reservation
 membership recovery. Tokens and protected instance tombstones currently have no automatic
-expiry. CreateFleet does not pass its token to independent member launches.
-CreateFleet request replay remains unsupported.
+expiry. CreateFleet does not pass its token to independent member launches; its own replay is described under
+[EC2 Fleet](#ec2-fleet).
 
 ## Native peer dependencies
 
@@ -1386,7 +1386,6 @@ naming different VPCs find nothing.
 | Action | Description |
 |--------|-------------|
 | RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. A retry with the same `ClientToken` and the same request returns the first call's reservation, its instances as they are now, and launches nothing; the same token with any other parameter, compared as sent (a launch template by name and version, not its contents), fails with `IdempotentParameterMismatch`. `Placement.AvailabilityZone` without a subnet launches in that zone's default subnet. With a `SubnetId` or `Placement.AvailabilityZone` the token is zonal, so another Availability Zone launches there. `DryRun` does not use a token up, and a call that fails does not record it. An implicit primary interface in an IPv6-enabled subnet receives an allocated IPv6 address, as described below. |
-| CreateFleet | Creates an instant local fleet from launch-template configurations and on-demand or spot overrides. DryRun returns the AWS-compatible `DryRunOperation` error without launching instances. |
 | DescribeInstances | Lists or returns stored EC2 instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name the API reference does not list for DescribeInstances (`tag:<key>` is listed, and `tag-value` is taken too, as AWS takes it) is `InvalidParameterValue` ("The filter '<name>' is invalid"), and that is reported after the `InstanceId` and `MaxResults` combination but before a `MaxResults` below 5. |
 | TerminateInstances | Terminates instances and updates their stored lifecycle state. An instance whose `DisableApiTermination` attribute is set answers `OperationNotPermitted` and none of the request's instances is terminated; an instance-initiated shutdown set to terminate and the Auto Scaling teardown still end it, as on AWS. |
 | StartInstances | Starts stopped instances and their local runtime when applicable. |
@@ -2975,6 +2974,52 @@ original encoding return base64 derived from their saved UTF-8 text.
 
 Spot prices returned by `DescribeSpotPriceHistory` are synthetic and derived deterministically from instance type specifications: `((vcpu * 0.0016) + (memoryGiB * 0.0012)) * (1.0 + (azOffset * 0.03))`, formatted to six decimal places. They bear no relation to real AWS spot prices and are intended for testing cost-aware schedulers rather than spend estimation. Supported filters are `availability-zone`, `availability-zone-id`, `instance-type`, `product-description`, `spot-price`, and `timestamp`. Pagination is supported via `MaxResults` and `NextToken`.
 
+### EC2 Fleet
+
+| Action | Description |
+|--------|-------------|
+| CreateFleet | Creates a fleet of type `instant`, `request` or `maintain` (the default) from up to 50 launch template configurations and their overrides. An `instant` fleet launches its whole target capacity while the request waits and answers its instances; if one launch fails, the others are taken back and the request fails. The other types answer only `fleetId` and launch in the background. `DryRun` is answered once every launch has been resolved. |
+| DescribeFleets | Lists fleets, by `FleetId` or filtered by `activity-status`, `excess-capacity-termination-policy`, `fleet-state`, `replace-unhealthy-instances` and `type`. As on AWS, an `instant` fleet is returned only when its ID is given. |
+| DescribeFleetInstances | Lists the running instances of a `request` or `maintain` fleet, optionally filtered by `instance-type`. An `instant` fleet is refused; its instances are in `DescribeFleets`. |
+| DescribeFleetHistory | Lists what happened to a fleet since `StartTime`, optionally by `EventType`: at most its last 1000 events of the last 48 hours. |
+| ModifyFleet | Changes the target capacity and the excess capacity termination policy of a `maintain` fleet that is `submitted` or `active`. `LaunchTemplateConfig` is refused with `UnsupportedOperation`. |
+| DeleteFleets | Deletes fleets, each answered by itself, at most 25 `instant` and 100 other fleets in a request; of more than that none is deleted. `TerminateInstances` says whether their instances end; for an `instant` fleet it must be `true`. |
+
+A `maintain` fleet replaces Spot Instances that end, not On-Demand Instances, and a `request` fleet replaces nothing
+([types of EC2 Fleet](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/create-ec2-fleet.html)). Floci looks at each
+fleet every ten seconds and after each request that changes it. A launch that fails goes to the next override, and one
+no override can serve is tried again later: the fleet's activity status is `error` meanwhile, and its history says why.
+
+- **Order of launches.** The launches of all overrides take turns. With the allocation strategy `prioritized`
+  (On-Demand) or `capacity-optimized-prioritized` (Spot), the overrides with the lowest `Priority` number come first.
+  The strategies on price and capacity take turns as well, as Floci has no market. `WeightedCapacity` counts towards the
+  target capacity.
+- **Capacity.** What `OnDemandTargetCapacity` and `SpotTargetCapacity` leave of the total is of
+  `DefaultTargetCapacityType`, or On-Demand when that is not given. A smaller capacity ends the newest Spot Instances
+  that are too many, unless `ExcessCapacityTerminationPolicy` is `no-termination`; On-Demand Instances stay.
+- **Validity.** `ValidFrom` delays the first launch. After `ValidUntil` nothing is launched, and the fleet is deleted,
+  with its instances if `TerminateInstancesWithExpiration` is `true`.
+- **Client token.** A request repeated with its `ClientToken` answers the fleet it made. Other parameters under the same
+  token are refused with `IdempotentParameterMismatch`.
+- **After the end.** A deleted fleet can be described for two days. An `instant` fleet is gone once none of its
+  instances runs.
+- **Overrides.** A `request` or `maintain` fleet takes `InstanceType`, `SubnetId` (one subnet), `AvailabilityZone`,
+  `WeightedCapacity`, `Priority` and `MaxPrice`. An `instant` fleet also takes `ImageId` and `BlockDeviceMappings`, and
+  `Placement`, which has no effect. Other override parameters, such as `InstanceRequirements`, are refused with
+  `UnsupportedOperation`.
+- **Tags.** `TagSpecification` may tag the `fleet`, and with type `instant` also each `instance`. The instances of the
+  other types get their tags from the launch template.
+
+Who may launch is checked when the fleet is created. For a `request` or `maintain` fleet that is every launch it can
+make, as nobody is asked later. Its On-Demand Instances use a KMS key as the service-linked role
+`AWSServiceRoleForEC2Fleet` of `ec2fleet.amazonaws.com`, which also ends its instances. Deleting an `instant` fleet
+needs `ec2:TerminateInstances` on each of its instances.
+
+These are accepted and shown, but have no effect: `MaxPrice`, `MaxTotalPrice`, `MinTargetCapacity`,
+`InstancePoolsToUseCount`, `SingleInstanceType`, `SingleAvailabilityZone`, `MaintenanceStrategies`,
+`CapacityReservationOptions` and `ReplaceUnhealthyInstances` (every instance is reported as `healthy`). No events are
+sent to EventBridge.
+
 ### Site-to-Site VPN
 
 | Action | Description |
@@ -3149,7 +3194,8 @@ the [EBS](https://docs.aws.amazon.com/ebs/latest/userguide/how-ebs-encryption-wo
   applies and an `Allow` conditioned on it does not: a `Deny` on `kms:CreateGrant` for one `kms:GranteePrincipal` also
   refuses every encrypted volume made from an unencrypted snapshot.
 - The permissions are the caller's, for an instant fleet too. A Spot Instance needs them as the
-  `AWSServiceRoleForEC2Spot` role, an Auto Scaling group's instance as the group's service-linked role, and an EKS Auto
+  `AWSServiceRoleForEC2Spot` role, an On-Demand Instance of a `request` or `maintain` fleet as the
+  [fleet's service-linked role](#ec2-fleet), an Auto Scaling group's instance as the group's, and an EKS Auto
   Mode node as the cluster's role, by the key's policy or a grant. An `AWS::EC2::Volume`,
   `AWS::EC2::VolumeAttachment` or `AWS::EC2::Instance` of a CloudFormation stack needs them as the stack's service role,
   else as the caller of the stack operation.

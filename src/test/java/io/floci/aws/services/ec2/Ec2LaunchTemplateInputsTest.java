@@ -220,14 +220,15 @@ class Ec2LaunchTemplateInputsTest {
                 "LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro",
                 "LaunchTemplateConfigs.1.Overrides.2.SubnetId", "subnet-2",
                 "LaunchTemplateConfigs.1.Overrides.3.MaxPrice", "0.1",
-                "LaunchTemplateConfigs.1.Overrides.4.ImageId", "ami-past-a-gap",
+                "LaunchTemplateConfigs.1.Overrides.5.ImageId", "ami-past-a-gap",
                 "LaunchTemplateConfigs.2.LaunchTemplateSpecification.LaunchTemplateName", "web",
                 "LaunchTemplateConfigs.4.LaunchTemplateSpecification.LaunchTemplateId", "lt-past-a-gap"));
         assertEquals(2, configs.size());
         assertEquals("lt-1", configs.getFirst().launchTemplateId());
         assertEquals("2", configs.getFirst().version());
         assertEquals(List.of(new Ec2LaunchTemplateInputs.FleetOverride("t3.micro", null, null, null),
-                new Ec2LaunchTemplateInputs.FleetOverride(null, null, "subnet-2", null)),
+                new Ec2LaunchTemplateInputs.FleetOverride(null, null, "subnet-2", null),
+                new Ec2LaunchTemplateInputs.FleetOverride(null, null, null, null, List.of(), null, null, "0.1")),
                 configs.getFirst().launches());
         assertEquals("web", configs.getLast().launchTemplateName());
         assertEquals(List.of(Ec2LaunchTemplateInputs.FleetOverride.NONE), configs.getLast().launches());

@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -23,7 +24,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.stream.IntStream;
 
 /**
  * Resolves EC2 names, key pair ids, attachments, and IAM instance profile and network ACL associations, the VPC a
@@ -238,10 +238,10 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         }
         MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
         request.forEach(sent::putSingle);
-        // Launched only where every config's template is held, so the launches line up with these.
-        List<FleetLaunch> reached = fleetLaunches(request, region);
+        // Launched only where every config's template is held, so the launches line up with these positions.
+        Map<Integer, FleetLaunch> reached = fleetLaunches(request, region);
         List<StoredResourceArns.Launch> launches = new ArrayList<>();
-        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(sent)) {
+        for (Ec2LaunchTemplateInputs.FleetConfig config : fleetConfigs(sent)) {
             Optional<LaunchTemplateData> data = ec2.heldLaunchTemplateData(region, config.launchTemplateId(),
                     config.launchTemplateName(), config.version());
             if (data.isEmpty()) {
@@ -253,7 +253,7 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
             putIfSent(names, "Version", config.version());
             for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
                 JsonNode parameters = MAPPER.valueToTree(Ec2LaunchTemplateInputs.fleetTaken(data.get(), override));
-                launches.add(launches.size() < reached.size()
+                launches.add(reached.containsKey(launches.size())
                         ? using(Map.copyOf(names), parameters, reached.get(launches.size()), region)
                         : new StoredResourceArns.Launch(Map.copyOf(names), parameters));
             }
@@ -446,7 +446,7 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
      * template's metadata options. None where the fleet launches nothing.
      */
     private List<Object> fleetInstances(Map<String, String> request, String region) {
-        return fleetLaunches(request, region).stream().<Object>map(launch -> Ec2Service.launchInstance(
+        return fleetLaunches(request, region).values().stream().<Object>map(launch -> Ec2Service.launchInstance(
                 Ec2LaunchTemplateInputs.fleetInstanceType(launch.template(), launch.override()), false,
                 Ec2Service.instancePlacement(region, fleetZone(launch, region), null, null),
                 launch.template().getMetadataOptions())).toList();
@@ -461,7 +461,7 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
      */
     private List<Object> fleetVolumes(Map<String, String> request, String region) {
         List<Object> volumes = new ArrayList<>();
-        for (FleetLaunch launch : fleetLaunches(request, region)) {
+        for (FleetLaunch launch : fleetLaunches(request, region).values()) {
             Ec2LaunchTemplateInputs.FleetOverride override = launch.override();
             if (override.blockDeviceMappings().isEmpty()) {
                 continue;
@@ -498,39 +498,48 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The launches a CreateFleet request makes, as its handler makes them: in turn until its target capacity
-     * ({@link Ec2LaunchTemplateInputs#fleetLaunchAt}). Past one round they only repeat, so one round at most says what
-     * they make, whatever capacity the request asks for. None where the fleet launches nothing: a target capacity that
-     * is no integer, a config naming no launch template the caller holds, or a launch of no type, past its capacity
-     * too.
+     * The launches a CreateFleet request may make, by their position among its configs' launches: those of an instant
+     * fleet until its target capacity, and every one of another, which launches as its instances end and its capacity
+     * changes ({@link Ec2FleetRequest#reached}). None where the request is refused: a target capacity that is none, a
+     * config naming no launch template the caller holds, or a launch of no type, past its capacity too.
      */
-    private List<FleetLaunch> fleetLaunches(Map<String, String> request, String region) {
-        int capacity;
-        try {
-            capacity = Integer.parseInt(request.getOrDefault("TargetCapacitySpecification.TotalTargetCapacity", "0"));
-        } catch (NumberFormatException expected) {
-            // The fleet refuses a capacity that is no integer, launching nothing.
-            return List.of();
-        }
+    private Map<Integer, FleetLaunch> fleetLaunches(Map<String, String> request, String region) {
         MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
         request.forEach(sent::putSingle);
         List<FleetLaunch> launches = new ArrayList<>();
-        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(sent)) {
+        for (Ec2LaunchTemplateInputs.FleetConfig config : fleetConfigs(sent)) {
             Optional<LaunchTemplateData> data = ec2.heldLaunchTemplateData(region, config.launchTemplateId(),
                     config.launchTemplateName(), config.version());
             if (data.isEmpty()) {
-                return List.of();
+                return Map.of();
             }
             for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
                 launches.add(new FleetLaunch(data.get(), override));
             }
         }
-        if (launches.stream().map(launch -> Ec2LaunchTemplateInputs.fleetInstanceType(launch.template(),
-                launch.override())).anyMatch(kind -> kind == null || kind.isBlank())) {
+        if (launches.isEmpty() || launches.stream().map(launch -> Ec2LaunchTemplateInputs.fleetInstanceType(
+                launch.template(), launch.override())).anyMatch(kind -> kind == null || kind.isBlank())) {
+            return Map.of();
+        }
+        Map<Integer, FleetLaunch> reached = new LinkedHashMap<>();
+        try {
+            for (int position : Ec2FleetRequest.reached(sent, launches.stream().map(FleetLaunch::override).toList())) {
+                reached.put(position, launches.get(position));
+            }
+        } catch (AwsException refused) {
+            // The fleet refuses the request the same, launching nothing.
+            return Map.of();
+        }
+        return reached;
+    }
+
+    /** The configs of a CreateFleet request, none where the fleet refuses one, launching nothing. */
+    private static List<Ec2LaunchTemplateInputs.FleetConfig> fleetConfigs(MultivaluedMap<String, String> sent) {
+        try {
+            return Ec2LaunchTemplateInputs.fleetConfigs(sent);
+        } catch (AwsException refused) {
             return List.of();
         }
-        return IntStream.range(0, Math.min(capacity, launches.size()))
-                .mapToObj(launch -> Ec2LaunchTemplateInputs.fleetLaunchAt(launches, launch)).toList();
     }
 
     /**
