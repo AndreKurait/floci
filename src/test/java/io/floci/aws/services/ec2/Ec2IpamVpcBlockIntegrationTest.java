@@ -169,6 +169,10 @@ class Ec2IpamVpcBlockIntegrationTest {
         Consumer<CreateVpcRequest.Builder> wanted = request -> request.ipv4IpamPoolId(pool.ipamPoolId())
                 .ipv4NetmaskLength(24);
         assertAwsError("InvalidIpamPoolId.NotFound", 400, () -> other.createVpc(wanted));
+        assertAwsError("InvalidIpamPoolId.NotFound", 400, () -> other.allocateIpamPoolCidr(request -> request
+                .ipamPoolId(pool.ipamPoolId()).netmaskLength(24)));
+        assertAwsError("InvalidIpamPoolId.NotFound", 400, () -> other.getIpamPoolAllocations(request -> request
+                .ipamPoolId(pool.ipamPoolId())));
 
         try (RamClient ownerRam = AwsTestClients.create(RamClient.builder(), OWNER, Region.US_EAST_1, endpoint);
                 RamClient otherRam = AwsTestClients.create(RamClient.builder(), OTHER, Region.US_EAST_1, endpoint)) {
@@ -191,6 +195,10 @@ class Ec2IpamVpcBlockIntegrationTest {
         IpamPoolAllocation allocation = allocations(pool.ipamPoolId()).getFirst();
         assertEquals(OTHER, allocation.resourceOwner());
         assertEquals(vpc.vpcId(), allocation.resourceId());
+        assertEquals("10.47.1.0/24", other.allocateIpamPoolCidr(request -> request.ipamPoolId(pool.ipamPoolId())
+                .netmaskLength(24)).ipamPoolAllocation().cidr());
+        assertEquals(2, other.getIpamPoolAllocations(request -> request.ipamPoolId(pool.ipamPoolId()))
+                .ipamPoolAllocations().size());
     }
 
     private void refused(Consumer<CreateVpcRequest.Builder> request) {

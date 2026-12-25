@@ -11,6 +11,7 @@ import io.floci.aws.services.ec2.model.IpamPool;
 import io.floci.aws.services.ec2.model.IpamPoolAllocation;
 import io.floci.aws.services.ec2.model.IpamPoolCidr;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ram.RamService;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
@@ -826,6 +827,7 @@ class Ec2IpamServiceTest {
                 REGION, null, "ipv4", "shared pool", ownerAccount);
         accountAwareService.provisionIpamPoolCidr(REGION, pool.getIpamPoolId(), "10.0.0.0/16");
 
+        accountAwareService.ramServices = sharingEverything();
         caller.set(workloadAccount);
         IpamPoolAllocation allocation = accountAwareService.allocateIpamPoolCidr(
                 REGION, pool.getIpamPoolId(), 24, null, "shared-services subnet");
@@ -836,6 +838,16 @@ class Ec2IpamServiceTest {
                 .getAllocations().size());
         assertTrue(pools.getForAccount(workloadAccount, poolKey).isEmpty(),
                 "cross-account allocation must not fork the pool into the caller account");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Instance<RamService> sharingEverything() {
+        RamService ram = mock(RamService.class);
+        when(ram.canUseResource(any(), any(), any(), any())).thenReturn(true);
+        Instance<RamService> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(ram);
+        return instance;
     }
 
     /**
@@ -877,6 +889,7 @@ class Ec2IpamServiceTest {
                 REGION, null, "ipv4", "shared pool", ownerAccount);
         service.provisionIpamPoolCidr(REGION, pool.getIpamPoolId(), "10.0.0.0/16");
 
+        service.ramServices = sharingEverything();
         caller.set(workloadAccount);
         return new SharedPoolFixture(service, pools, ipams, caller, ipam, pool, ec2, tags);
     }
@@ -1005,6 +1018,36 @@ class Ec2IpamServiceTest {
         assertEquals(1, fixture.pools()
                 .getForAccount("111111111111", REGION + "|" + fixture.pool().getIpamPoolId())
                 .orElseThrow().getProvisionedCidrs().size());
+    }
+
+    @Test
+    void anotherAccountsPoolThatIsNotSharedIsNotFound() {
+        SharedPoolFixture fixture = sharedPoolOwnedByAnotherAccount();
+        String pool = fixture.pool().getIpamPoolId();
+        String allocation = fixture.service().allocateIpamPoolCidr(REGION, pool, 24, null, null)
+                .getIpamPoolAllocationId();
+        fixture.service().ramServices = null;
+        List<Executable> uses = List.of(
+                () -> fixture.service().allocateIpamPoolCidr(REGION, pool, 24, null, null),
+                () -> fixture.service().releaseIpamPoolAllocation(REGION, pool, allocation, null),
+                () -> fixture.service().getIpamPoolCidrs(REGION, pool),
+                () -> fixture.service().getIpamPoolAllocations(REGION, pool),
+                () -> fixture.service().describeIpamPools(REGION, List.of(pool), List.of()));
+        for (Executable use : uses) {
+            assertEquals("InvalidIpamPoolId.NotFound", assertThrows(AwsException.class, use).getErrorCode());
+        }
+        assertEquals(1, fixture.pools().getForAccount("111111111111", REGION + "|" + pool).orElseThrow()
+                .getAllocations().size());
+    }
+
+    @Test
+    void aPoolIsNotMadeWithinAnotherAccountsPoolThoughItIsShared() {
+        SharedPoolFixture fixture = sharedPoolOwnedByAnotherAccount();
+        String scope = fixture.service().createIpam(REGION, null, List.of(REGION), "222222222222")
+                .getPrivateDefaultScopeId();
+        assertEquals("InvalidIpamPoolId.NotFound", assertThrows(AwsException.class, () -> fixture.service()
+                .createIpamPool(REGION, scope, REGION, fixture.pool().getIpamPoolId(), "ipv4", null, "222222222222"))
+                .getErrorCode());
     }
 
     @Test
