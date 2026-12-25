@@ -38,6 +38,7 @@ import static org.mockito.Mockito.when;
 class SecurityGroupFirewallEmulatorOriginTest extends SecurityGroupFirewallPeerFixture {
 
     private static final String FLOCI = "172.18.0.1";
+    private static final String CALLER = "203.0.113.9";
     private static final String ACCEPT_FLOCI = "add rule inet floci_sg ingress ip saddr " + FLOCI
             + " tcp dport 8080 accept";
 
@@ -143,9 +144,45 @@ class SecurityGroupFirewallEmulatorOriginTest extends SecurityGroupFirewallPeerF
                 freshHelper("helper-node"), Map.of());
 
         assertEquals(Optional.of(new CallerTarget(new SecurityGroupFirewallManager.Namespace("helper-target",
-                "172.18.0.50"), reachable, admitsNode)), manager.callerTarget("eni-node", "10.0.1.50", 8080));
-        assertEquals(Optional.empty(), manager.callerTarget("eni-node", "10.0.1.51", 8080), "nobody is there");
-        assertEquals(Optional.empty(), manager.callerTarget("eni-gone", "10.0.1.50", 8080), "no such node");
+                "172.18.0.50"), reachable, admitsNode, admitsNode)),
+                manager.callerTarget("eni-node", CALLER, "10.0.1.50", 8080));
+        assertEquals(Optional.empty(), manager.callerTarget("eni-node", CALLER, "10.0.1.51", 8080), "nobody is there");
+        assertEquals(Optional.empty(), manager.callerTarget("eni-gone", CALLER, "10.0.1.50", 8080), "no such node");
+    }
+
+    /** The rules of a target decide on the caller itself; that they admit the node's address is not enough. */
+    @ParameterizedTest
+    @CsvSource({"203.0.113.0/24,8080,true", "10.0.1.0/24,8080,false", "203.0.113.0/24,9090,false"})
+    void aTargetAdmitsACallerByItsOwnAddress(String cidr, int port, boolean admitted) {
+        SecurityGroupFirewallManager manager = managerWithLoadBalancers();
+        manager.register(cidrTarget("eni-target", "172.18.0.50", "10.0.1.50", cidr), freshHelper("target"), Map.of());
+        manager.register(member("eni-node", "172.18.0.60", "10.0.1.60", "sg-nlb"), freshHelper("node"), Map.of());
+
+        assertEquals(admitted,
+                manager.callerTarget("eni-node", CALLER, "10.0.1.50", port).orElseThrow().admitsCaller());
+    }
+
+    @Test
+    void aTargetAdmitsACallerOfItsVpcByItsGroups() {
+        SecurityGroupFirewallManager manager = managerWithLoadBalancers();
+        manager.register(attachedTarget("eni-target", "172.18.0.50", "10.0.1.50"), freshHelper("target"), Map.of());
+        manager.register(member("eni-node", "172.18.0.60", "10.0.1.60", "sg-none"), freshHelper("node"), Map.of());
+        assertFalse(manager.callerTarget("eni-node", "10.0.1.70", "10.0.1.50", 8080).orElseThrow().admitsCaller());
+
+        manager.register(member("eni-caller", "172.18.0.70", "10.0.1.70", "sg-nlb"), freshHelper("caller"), Map.of());
+        assertTrue(manager.callerTarget("eni-node", "10.0.1.70", "10.0.1.50", 8080).orElseThrow().admitsCaller());
+        assertFalse(manager.callerTarget("eni-node", "10.0.1.60", "10.0.1.50", 8080).orElseThrow().admitsCaller());
+    }
+
+    /** An endpoint of the VPC in {@code groupId}, a group without rules. */
+    private static SecurityGroupNftCompiler.Endpoint member(String eni, String transport, String vpcAddress,
+                                                            String groupId) {
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId(groupId);
+        group.setVpcId("vpc-a");
+        group.setOwnerId("111111111111");
+        return new SecurityGroupNftCompiler.Endpoint("111111111111", "us-east-1", "vpc-a", eni,
+                vpcAddress, transport, Set.of(groupId), List.of(group), Set.of(vpcAddress));
     }
 
     /** Without a VPC network the private address exists only on paper; another host may own it. */

@@ -2000,14 +2000,18 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                                 : new ConnectOptions().setHost(address).setPort(port)))
                 .compose(upstream -> header == null ? Future.succeededFuture(upstream)
                         : introduced(upstream, header, encryptsAgain));
-        kept.map(protectedTarget -> connectForCaller(protectedTarget)
-                        .compose(relay -> introduced(relay, opening(caller, host, port, protectedTarget, header),
-                                encryptsAgain))
-                        .recover(failure -> {
-                            // The target then sees the load balancer's address, which is better than no connection.
-                            targetConnectFailed(listener.arn(), host, port, "caller's address", failure);
-                            return fromNode.get();
-                        }))
+        kept.map(protectedTarget -> connectForCaller(protectedTarget).transform(relay -> {
+                    if (relay.succeeded()) {
+                        // What fails from here on may be the answer of the target's security groups.
+                        return introduced(relay.result(), opening(caller, host, port, protectedTarget, header),
+                                encryptsAgain);
+                    }
+                    targetConnectFailed(listener.arn(), host, port, "caller's address", relay.cause());
+                    // The target then sees the load balancer's address, which is better than no connection. Its groups
+                    // would decide on that address, so they have to admit the caller here.
+                    return protectedTarget.admitsCaller() ? fromNode.get()
+                            : Future.<NetSocket>failedFuture("The target's security groups do not admit the caller");
+                }))
                 .orElseGet(fromNode)
                 .onSuccess(upstream -> {
                     if (disconnected.get()) {

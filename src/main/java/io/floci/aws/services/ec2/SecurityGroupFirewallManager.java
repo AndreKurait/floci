@@ -668,28 +668,41 @@ public class SecurityGroupFirewallManager
 
     /**
      * A target that a load balancer's node hands a caller's connection to: its namespace, whether the node's own security
-     * groups let it connect there, and whether a rule of the target names one of them, which admits every caller.
+     * groups let it connect there, whether a rule of the target names one of them, which admits every caller, and
+     * whether its rules admit this caller, for that reason or by its address or groups.
      */
-    public record CallerTarget(Namespace namespace, boolean reachable, boolean admitsNode) {}
+    public record CallerTarget(Namespace namespace, boolean reachable, boolean admitsNode, boolean admitsCaller) {}
 
-    /** The protected endpoint at {@code address} in the VPC of the node {@code nodeEni}, for its TCP {@code port}. */
-    public Optional<CallerTarget> callerTarget(String nodeEni, String address, int port) {
+    /**
+     * The protected endpoint at {@code address} in the VPC of the node {@code nodeEni}, for its TCP {@code port} and a
+     * connection from {@code caller}.
+     */
+    public Optional<CallerTarget> callerTarget(String nodeEni, String caller, String address, int port) {
         ProtectedEndpoint node = endpoints.get(nodeEni);
         if (node == null) {
             return Optional.empty();
         }
         SecurityGroupNftCompiler.Endpoint from = node.endpoint();
         ClientVpc vpc = new ClientVpc(from.accountId(), from.region(), from.vpcId());
+        return protectedAt(vpc, address).map(target -> {
+            boolean admitsNode = SecurityGroupPolicy.allows(target.endpoint().groups(), false, "tcp", port, -1,
+                    new SecurityGroupPolicy.Peer(null, from.accountId(), from.vpcId(), from.groupIds()), Map.of());
+            Set<String> callerGroups = protectedAt(vpc, caller).map(held -> held.endpoint().groupIds())
+                    .orElse(Set.of());
+            return new CallerTarget(new Namespace(target.helperId(), target.endpoint().transportAddress()),
+                    SecurityGroupPolicy.allows(from.groups(), true, "tcp", port, -1, target.endpoint().peer(),
+                            node.prefixLists()),
+                    admitsNode,
+                    admitsNode || SecurityGroupPolicy.allows(target.endpoint().groups(), false, "tcp", port, -1,
+                            new SecurityGroupPolicy.Peer(caller, from.accountId(), from.vpcId(), callerGroups),
+                            target.prefixLists()));
+        });
+    }
+
+    private Optional<ProtectedEndpoint> protectedAt(ClientVpc vpc, String address) {
         return routeOrigins.getOrDefault(canonicalAddress(address), Set.of()).stream()
                 .filter(holder -> holder.vpc().equals(vpc)).map(holder -> endpoints.get(holder.eniId()))
-                .filter(Objects::nonNull).findFirst()
-                .map(target -> new CallerTarget(
-                        new Namespace(target.helperId(), target.endpoint().transportAddress()),
-                        SecurityGroupPolicy.allows(from.groups(), true, "tcp", port, -1, target.endpoint().peer(),
-                                node.prefixLists()),
-                        SecurityGroupPolicy.allows(target.endpoint().groups(), false, "tcp", port, -1,
-                                new SecurityGroupPolicy.Peer(null, from.accountId(), from.vpcId(), from.groupIds()),
-                                Map.of())));
+                .filter(Objects::nonNull).findFirst();
     }
 
     /** One spelling per address, so an IPv4-mapped or expanded IPv6 form finds the same endpoint. */

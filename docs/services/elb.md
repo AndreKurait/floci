@@ -144,7 +144,8 @@ in another VPC that comes to a node of an internet-facing load balancer from its
 connections through PrivateLink, on Floci's own address and over IPv6, and wherever one of these settings is off, the
 target sees the load balancer's address, as it does for health checks. The port is another one where the target has the
 client's port in use itself. So a target that reaches itself through the load balancer is served; on AWS that connection
-times out.
+times out. Where Floci cannot open a connection with the client's address in the target's network, it opens one with the
+load balancer's address, for clients that the target's security groups admit.
 
 With the attribute `proxy_protocol_v2.enabled` on its target group each connection begins with a
 proxy protocol header, version 2, that has the client's address and port and those of the listener, as on AWS. On a health
