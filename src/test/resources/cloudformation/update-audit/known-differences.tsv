@@ -121,7 +121,6 @@ Table	ba	dynamodb-tables.kinesisStreamingDestinations	a disabled destination sta
 Table	ba	dynamodb-tables.stream	a stream that is switched off keeps its ARN
 Table	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of its attribute
 TargetGroup	ba	elbv2-target-groups.<R>.attributes	open: no AWS page says what dropping it does
-TaskDefinition	both	ecs-task-definitions	an update makes a new revision
 Trail	ba	cloudtrail-trails.trail.IncludeGlobalServiceEvents	open: no AWS page says what dropping it does
 Trail	ba	cloudtrail-trails.trail.SnsTopicARN	open: no AWS page says what dropping it does
 UsagePlan	ba	apigateway-usageplans.description	a dropped description is empty instead of absent

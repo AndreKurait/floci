@@ -2353,6 +2353,7 @@ class EcsCfnProvisionerTest {
         existing.setTags(new LinkedHashMap<>(Map.of("keep", "1", "change", "old", "gone", "x",
                 "aws:cloudformation:stack-name", "my-stack")));
         when(ecs.createCluster(eq("web"), any(), anyList(), eq(REGION))).thenReturn(existing);
+        when(ecs.storedTags(CLUSTER_ARN)).thenReturn(existing.getTags());
         ObjectNode props = withTag(withTag(withTag(clusterProps(), "keep", "1"), "change", "new"), "added", "y");
 
         ProvisionContexts.provisionUpdate(provisioner, existingCluster(), props, ctx("web", clusterProps()));
@@ -2366,6 +2367,7 @@ class EcsCfnProvisionerTest {
         EcsCluster existing = cluster("web");
         existing.setTags(new LinkedHashMap<>(Map.of("env", "dev")));
         when(ecs.createCluster(eq("web"), any(), anyList(), eq(REGION))).thenReturn(existing);
+        when(ecs.storedTags(CLUSTER_ARN)).thenReturn(existing.getTags());
 
         ProvisionContexts.provisionUpdate(provisioner, existingCluster(), clusterProps(),
                 ctx("web", withTag(clusterProps(), "env", "dev")));

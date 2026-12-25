@@ -151,8 +151,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * A replacement is undone through the cleanup record. Without one, a cluster puts back the
-     * settings snapshot its update took; with no snapshot the update changed no settings, and the
-     * name is create-only, so the idempotent create changed nothing. A service without a record was
+     * settings and the tags its update took a snapshot of; with no snapshot the update changed none of
+     * them, and the name is create-only, so the idempotent create changed nothing. A service without a record was
      * updated in place, and putting that back needs a snapshot this provisioner does not keep, so the
      * engine reports it as not rolled back, as it did for the switch.
      */
@@ -162,7 +162,13 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         restoreSettingsSnapshot(resource);
-        return CLUSTER.equals(resource.getResourceType());
+        boolean retagged = MovedTags.restore(resource, this::tagCalls);
+        return retagged || CLUSTER.equals(resource.getResourceType());
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> ecsService.storedTags(arn), keys -> ecsService.untagResource(arn, keys),
+                tags -> ecsService.tagResource(arn, tags));
     }
 
     private void restoreSettingsSnapshot(StackResource resource) {
@@ -240,28 +246,28 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 throw failure;
             }
         }
-        applyClusterMembers(cluster, tags, inPlace, props, ctx);
+        applyClusterMembers(cluster, inPlace, props, ctx);
+        if (inPlace) {
+            MovedTags.moveAll(r, props, ctx, cluster.getClusterArn(), this::tagCalls);
+        } else {
+            applyTags(cluster.getClusterArn(), cluster.getTags(), tags, false);
+        }
         r.setPhysicalId(cluster.getClusterName());
         r.getAttributes().put("Arn", cluster.getClusterArn());
     }
 
     /**
      * What a new cluster takes beyond its name and settings, and what an existing one is brought to:
-     * its tags, its {@code Configuration} and {@code ServiceConnectDefaults}, and its capacity providers
-     * with their default strategy. A cluster the stack updates in place also loses the tags, capacity
-     * providers and default strategy the template no longer declares, which is how AWS clears them: tags
-     * through UntagResource and the providers through PutClusterCapacityProviders. UpdateCluster cannot
+     * its {@code Configuration} and {@code ServiceConnectDefaults}, and its capacity providers with their
+     * default strategy. A cluster the stack updates in place also loses the capacity providers and default
+     * strategy the template no longer declares, which is how AWS clears them. UpdateCluster cannot
      * put back a missing configuration, so a dropped one stays. A cluster the idempotent create
      * returned, which the stack did not make, only gets what the template declares.
      */
-    private void applyClusterMembers(EcsCluster cluster, Map<String, String> tags, boolean inPlace,
-                                     JsonNode props, ProvisionContext ctx) {
+    private void applyClusterMembers(EcsCluster cluster, boolean inPlace, JsonNode props, ProvisionContext ctx) {
         String clusterName = cluster.getClusterName();
         // Each action takes settings of its own, so what the update does not change stays as the cluster has it.
         Predicate<String> left = property -> inPlace && ctx.leaves(CLUSTER, props, property);
-        if (!left.test("Tags")) {
-            applyTags(cluster.getClusterArn(), cluster.getTags(), tags, inPlace);
-        }
         Map<String, Object> configuration = objectMember(props, "Configuration", ctx);
         Map<String, Object> serviceConnectDefaults = objectMember(props, "ServiceConnectDefaults", ctx);
         boolean configurationChanged = configuration != null && !left.test("Configuration")
@@ -351,7 +357,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Every property of a task definition is create-only, so an update registers a fresh revision
+     * Every property of a task definition but its tags is create-only, so an update registers a fresh revision
      * under the same family, as CloudFormation does on AWS; the physical id is the new revision's
      * ARN, and the displaced revision is deregistered once the stack update commits. CloudFormation
      * hands the properties to the ECS handler without template validation, and they are read as it
@@ -360,6 +366,10 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * checked and applied as one the API is given.
      */
     private void provisionTaskDefinition(StackResource r, JsonNode template, ProvisionContext ctx) {
+        if (ctx.changesTagsAlone(r)) {
+            MovedTags.move(r, template, ctx, ctx.priorPhysicalId(), this::tagCalls);
+            return;
+        }
         JsonNode props = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(TASK_DEFINITION, template);
         String family = ctx.resolveOptional(props, "Family");
         if (family == null || family.isBlank()) {

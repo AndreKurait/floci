@@ -56,7 +56,7 @@ public final class CfnHandlerWork {
     /** The digest of the definition the resource was last imported from, with how it was. */
     private static final String DEFINITION_ATTR = "__FlociHandlerDefinition";
     private static final List<String> NEEDED_ATTRS = List.of(WORK_ATTR, WRITTEN_ATTR, GRANTS_ATTR, VALUES_ATTR,
-            CALLS_ATTR);
+            CALLS_ATTR, MovedTags.SNAPSHOT_ATTR);
     /** The update left the resource as it was. */
     static final String NONE = "NONE";
     /** The create failed after it made the resource, which a stack kept with {@code DisableRollback} still holds. */
