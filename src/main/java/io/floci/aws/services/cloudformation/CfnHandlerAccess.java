@@ -331,8 +331,13 @@ public final class CfnHandlerAccess {
                     .flatMap(body -> updated.requests(body, resourceType, need)), region);
         }
         return refusal(new Needed(need.action(), need.call(), null, on, need.apart() ? List.of() : arns, Map.of(),
-                ANY_TAGS), bodiesOfHeld(need, known).stream()
+                leftOpen(need, updated)), bodiesOfHeld(need, known).stream()
                 .flatMap(body -> updated.requests(body, resourceType, need)), region);
+    }
+
+    /** The keys the request of an update may have beside those it is known to. */
+    private static List<String> leftOpen(Need need, CfnUpdatedValues updated) {
+        return Stream.concat(ANY_TAGS.stream(), updated.unchangedDefaults(need).stream()).toList();
     }
 
     private Optional<String> refusal(Needed needed, Stream<CfnUpdatedValues.Request> requests, String region) {

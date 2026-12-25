@@ -13,6 +13,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -131,6 +133,41 @@ class CloudFormationApiGatewayRestApiPolicyIamIntegrationTest {
         allow(STACKS);
         CfnStackWaits.updateStack(caller, name, template("v2", false), "UPDATE_COMPLETE");
         assertEquals("v2", description(apiId));
+    }
+
+    /** Without its AuthorizationType a method, and a route of an HTTP API, is open to anyone. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"Type": "AWS::ApiGateway::RestApi", "Properties": {"Name": "%s"}} \
+            | {"Type": "AWS::ApiGateway::Method", "Properties": {"RestApiId": {"Ref": "Api"}, "HttpMethod": "GET", \
+               "ResourceId": {"Fn::GetAtt": ["Api", "RootResourceId"]}%s}}
+            {"Type": "AWS::ApiGatewayV2::Api", "Properties": {"Name": "%s", "ProtocolType": "HTTP"}} \
+            | {"Type": "AWS::ApiGatewayV2::Route", "Properties": {"ApiId": {"Ref": "Api"}, "RouteKey": "GET /"%s}}
+            """)
+    void anAuthorizationTypeIsTakenAwayOnlyByWhoMayMakeOneOpen(String api, String route) {
+        String signed = openOrSigned(api, route, ", \"AuthorizationType\": \"AWS_IAM\"");
+        String allowed = STACKS + "," + statement("Allow", "apigateway:PUT", "*");
+        String denied = allowed + """
+                ,{"Effect": "Deny", "Action": "apigateway:*", "Resource": "*",
+                 "Condition": {"StringEquals": {"apigateway:Request/RouteAuthorizationType": "NONE"}}}""";
+        allow(denied);
+        caller.createStack(request -> request.stackName(name).templateBody(signed));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(caller, name, openOrSigned(api, route, ""), "UPDATE_ROLLBACK_COMPLETE");
+
+        allow(allowed);
+        CfnStackWaits.updateStack(caller, name, openOrSigned(api, route, ""), "UPDATE_COMPLETE");
+        // One that is open and stays so may be changed, and one made open may be signed again.
+        allow(denied);
+        CfnStackWaits.updateStack(caller, name, openOrSigned(api, route, ", \"OperationName\": \"get\""),
+                "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(caller, name, signed, "UPDATE_COMPLETE");
+    }
+
+    private String openOrSigned(String api, String route, String properties) {
+        return "{\"Resources\": {\"Api\": %s, \"Route\": %s}}".formatted(api.formatted(name),
+                route.formatted(properties));
     }
 
     private void allow(String statements) {

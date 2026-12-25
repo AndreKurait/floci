@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
@@ -63,7 +64,8 @@ public final class CfnUpdatedValues {
 
     /**
      * What {@link #undoing} needs of a resource of {@code resourceType} to put its values back, or null for nothing. A
-     * secret is not kept, so putting one back is asked for without its value.
+     * secret is not kept, so putting one back is asked for without its value. A property that had none is kept where
+     * the request that takes it away again gives a condition key the value it has without one.
      */
     public String undo(String resourceType) {
         ObjectNode kept = JacksonConfig.jsonMapper().createObjectNode();
@@ -72,7 +74,9 @@ public final class CfnUpdatedValues {
                 .filter(property -> !CfnHandlerRequests.secret(resourceType, property)).forEach(property -> {
                     JsonNode prior = before.apply(property);
                     JsonNode current = again ? null : after.apply(property);
-                    if (isValue(prior) && !prior.equals(current)) {
+                    if (!isValue(prior) && isValue(current) && isDefaulted(resourceType, property)) {
+                        kept.putObject(property).set(BEFORE, current);
+                    } else if (isValue(prior) && !prior.equals(current)) {
                         ObjectNode undone = kept.putObject(property).set(AFTER, prior);
                         if (isValue(current)) {
                             undone.set(BEFORE, current);
@@ -80,6 +84,24 @@ public final class CfnUpdatedValues {
                     }
                 });
         return kept.isEmpty() ? null : kept.toString();
+    }
+
+    private static boolean isDefaulted(String resourceType, String property) {
+        return CfnHandlerRequests.changing(resourceType).stream().anyMatch(need -> !IamConditionContextResolver
+                .defaultedKeys(need.call(), need.changed().entrySet().stream()
+                        .filter(read -> CfnHandlerRequests.whole(read.getValue()).equals(property))
+                        .map(Map.Entry::getKey).toList()).isEmpty());
+    }
+
+    /**
+     * The condition keys that have a value of their own on the request of {@code need} without their member, where the
+     * update leaves the property that gives it as it is: the request may have it. One taken away has that value.
+     */
+    List<String> unchangedDefaults(Need need) {
+        return IamConditionContextResolver.defaultedKeys(need.call(), need.changed().entrySet().stream()
+                .filter(read -> same(read(before, read.getKey(), CfnHandlerRequests.whole(read.getValue())),
+                        read(after, read.getKey(), CfnHandlerRequests.whole(read.getValue()))))
+                .map(Map.Entry::getKey).toList());
     }
 
     /** Whether a request gives {@code property}, or the part of one, a value that a condition key reads. */

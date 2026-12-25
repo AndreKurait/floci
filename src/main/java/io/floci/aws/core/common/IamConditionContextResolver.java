@@ -2828,9 +2828,21 @@ public class IamConditionContextResolver {
         return conditions.isEmpty() ? null : conditions;
     }
 
-    /** The value each condition key of the request {@code operation} has where the request gives it none. */
-    public static Map<String, String> requestConditionDefaults(String operation) {
-        return operation == null ? Map.of() : RequestConditionKeys.defaults(operation);
+    /** The condition keys that have a value of their own where a request for {@code operation} leaves out a member. */
+    public static List<String> defaultedKeys(String operation, Collection<String> members) {
+        return operation == null ? List.of() : RequestConditionKeys.defaults(operation).keySet().stream()
+                .filter(key -> inputs(operation, key).anyMatch(members::contains)).toList();
+    }
+
+    /** Whether {@code key} has only that value, as {@code body}, the request's, gives it none. */
+    public static boolean isDefaulted(String operation, String key, JsonNode body) {
+        return operation != null && RequestConditionKeys.defaults(operation).containsKey(key)
+                && inputs(operation, key).allMatch(member -> bodyValues(member, body).isEmpty());
+    }
+
+    private static Stream<String> inputs(String operation, String key) {
+        return RequestConditionKeys.members(operation, key).stream()
+                .map(member -> RequestConditionKeys.inputMember(operation, member));
     }
 
     /**

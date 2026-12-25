@@ -257,6 +257,30 @@ class CfnUpdatedValuesTest {
                 new CfnUpdatedValues(only("Principals", text("1")), only("Principals", text("2")), false).undo(SHARE));
     }
 
+    /** PutMethod without an authorizationType makes a method open; one an update leaves as it is may have any. */
+    @Test
+    void aTypeThatIsTakenAwayIsTheDefaultOne() {
+        String deny = allowed() + """
+                ,{"Effect": "Deny", "Action": "apigateway:*", "Resource": "*",
+                 "Condition": {"StringEquals": {"apigateway:Request/RouteAuthorizationType": "NONE"}}}""";
+        String type = "AWS::ApiGateway::Method";
+        String property = "AuthorizationType";
+        Function<String, JsonNode> signed = only(property, text("AWS_IAM"));
+        Function<String, JsonNode> none = name -> null;
+
+        assertThrows(AwsException.class, () -> update(deny, type, property, Grant.TAKE, signed, none));
+        assertDoesNotThrow(() -> update(deny, type, property, Grant.GIVE, none, signed));
+        assertDoesNotThrow(() -> update(deny, type, "ApiKeyRequired", Grant.GIVE, signed, signed));
+        assertDoesNotThrow(() -> update(deny, type, "ApiKeyRequired", Grant.GIVE, none, none));
+
+        CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(
+                "{\"Version\": \"2012-10-17\", \"Statement\": [" + deny + "]}"));
+        Map<String, List<Grant>> written = Map.of(property, List.of(Grant.TAKE));
+        CfnUpdatedValues undone = CfnUpdatedValues.undoing(new CfnUpdatedValues(none, signed, false).undo(type));
+        assertThrows(AwsException.class, () -> access.requireWritten(type, written, null, UnaryOperator.identity(), "a",
+                Map.of(), undone, REGION));
+    }
+
     @Test
     void aSecretIsCheckedAndNotKept() {
         String type = "AWS::CodeBuild::SourceCredential";
@@ -278,7 +302,7 @@ class CfnUpdatedValuesTest {
                 "{\"Version\": \"2012-10-17\", \"Statement\": [" + statements + "]}"));
         CfnUpdatedValues updated = new CfnUpdatedValues(before, after, false);
         Map<String, List<Grant>> written = Map.of(property, List.of(grant));
-        if (CfnHandlerRequests.granting(type).contains(property)) {
+        if (!CfnHandlerRequests.needs(type, property, grant).isEmpty()) {
             access.requireGrants(type, written, null, UnaryOperator.identity(), "a", Map.of(), updated, REGION);
         } else {
             access.requireWritten(type, written, null, UnaryOperator.identity(), "a", Map.of(), updated, REGION);

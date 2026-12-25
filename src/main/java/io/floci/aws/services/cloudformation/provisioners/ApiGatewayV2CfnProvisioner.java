@@ -38,6 +38,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -58,6 +59,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String API = "AWS::ApiGatewayV2::Api";
     private static final String AUTHORIZER = "AWS::ApiGatewayV2::Authorizer";
     private static final String ROUTE = "AWS::ApiGatewayV2::Route";
+    /** What a route is made with whose template has no AuthorizationType. */
+    private static final String NO_AUTHORIZATION = "NONE";
     private static final String INTEGRATION = "AWS::ApiGatewayV2::Integration";
     private static final String STAGE = "AWS::ApiGatewayV2::Stage";
     private static final String DEPLOYMENT = "AWS::ApiGatewayV2::Deployment";
@@ -1350,7 +1353,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         String apiId = ctx.resolveOptional(props, "ApiId");
         Map<String, Object> req = new HashMap<>();
         req.put("routeKey", ctx.resolveOptional(props, "RouteKey"));
-        req.put("authorizationType", ctx.resolveOrDefault(props, "AuthorizationType", "NONE"));
+        req.put("authorizationType", ctx.resolveOrDefault(props, "AuthorizationType", NO_AUTHORIZATION));
         req.put("authorizerId", ctx.resolveOptional(props, "AuthorizerId"));
         // Always present (empty when the property is absent) so an UpdateStack that removes
         // AuthorizationScopes from the template clears the route's scopes instead of keeping them.
@@ -1375,6 +1378,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         } else {
             routeId = r.getPhysicalId();
             Set<String> dropped = ctx.changes(ROUTE, props).dropped();
+            checkDefaultAuthorization(r, region, apiId, routeId, (String) req.get("authorizationType"), dropped, ctx);
             rememberRoute(r, region, apiId, routeId);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackRouteUpdate(r),
                     () -> updateRoute(region, apiId, routeId, req, dropped));
@@ -1382,6 +1386,23 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(routeId);
         r.getAttributes().put("RouteId", routeId);
         r.getAttributes().put("ApiId", apiId);
+    }
+
+    /**
+     * UpdateRoute is given NONE where the template no longer has an AuthorizationType, and so is the one that undoes an
+     * update giving a route its first.
+     */
+    private void checkDefaultAuthorization(StackResource r, String region, String apiId, String routeId, String type,
+                                           Set<String> dropped, ProvisionContext ctx) {
+        boolean open = NO_AUTHORIZATION.equals(Objects.requireNonNullElse(
+                apiGatewayV2Service.getRoute(region, apiId, routeId).getAuthorizationType(), NO_AUTHORIZATION));
+        ObjectNode request = objectMapper.createObjectNode().put("ApiId", apiId).put("RouteId", routeId)
+                .put("authorizationType", NO_AUTHORIZATION);
+        if (!open && dropped.contains("AuthorizationType")) {
+            ctx.requireUpdateCall(r, "apigateway:UpdateRoute", request);
+        } else if (open && !NO_AUTHORIZATION.equals(type)) {
+            ctx.undoneBy(r, "apigateway:UpdateRoute", request);
+        }
     }
 
     private void updateRoute(String region, String apiId, String routeId, Map<String, Object> req,
