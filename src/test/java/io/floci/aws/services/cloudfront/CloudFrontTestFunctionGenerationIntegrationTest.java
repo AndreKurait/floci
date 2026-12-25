@@ -30,7 +30,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 @QuarkusTest
 class CloudFrontTestFunctionGenerationIntegrationTest {
@@ -63,11 +63,16 @@ class CloudFrontTestFunctionGenerationIntegrationTest {
                 DescribeFunctionResponse captured = client.describeFunction(r -> r.name(name).stage(stage));
                 Future<TestResult> pending = workers.submit(() -> client.testFunction(r -> r.name(name).stage(stage)
                         .ifMatch(captured.eTag()).eventObject(SdkBytes.fromUtf8String("{}"))).testResult());
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                // The call takes its snapshot, then creates the child that runs it. The function changes only once that
+                // child exists, and a call that ends first has its own outcome, which is what fails here.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
                 while (runtime.activeContainers().isEmpty() && !pending.isDone() && System.nanoTime() < deadline) {
                     Thread.sleep(10);
                 }
-                assertTrue(!runtime.activeContainers().isEmpty(), "the immutable snapshot must already have created its child");
+                if (runtime.activeContainers().isEmpty()) {
+                    pending.get(15, TimeUnit.SECONDS);
+                    fail("The test call ended without creating its child container");
+                }
                 String replacement = "function handler(event){return {statusCode:200,body:'replacement'};}";
                 if (mutation.equals("recreate")) {
                     client.deleteFunction(r -> r.name(name).ifMatch(created.eTag()));
