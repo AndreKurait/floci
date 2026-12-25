@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrockruntime;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.bedrock.BedrockService;
@@ -23,7 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ApplyGuardrailServiceTest {
@@ -41,6 +45,8 @@ class ApplyGuardrailServiceTest {
         service = new ApplyGuardrailService(bedrock, new GuardrailSemanticChecks(null, (model, request) -> {
             throw new AssertionError("The classifier must not be called");
         }));
+        // The stored guardrail's ARN is one of the caller's, in its Region; BedrockServiceTest decides which are.
+        when(bedrock.namesCallersGuardrail(AwsArnUtils.parse(GUARDRAIL_ARN), REGION)).thenReturn(true);
     }
 
     /** A service whose semantic checks are on, the classifier answering with {@code classify}. */
@@ -464,11 +470,14 @@ class ApplyGuardrailServiceTest {
 
         assertEquals("NONE", service.apply(REGION, GUARDRAIL_ARN, "DRAFT", request("INPUT", "hi"))
                 .path("action").stringValue());
+        clearInvocations(bedrock);
         AwsException error = assertThrows(AwsException.class, () -> service.apply(REGION,
                 GUARDRAIL_ARN.replace(":000000000000:", ":111111111111:"), "DRAFT", request("INPUT", "hi")));
         assertEquals("The guardrail identifier or version provided in the request does not exist.",
                 error.getMessage());
         assertEquals("gr0000000001", id);
+        // Refused before any guardrail is read: not the caller's of the same ID.
+        verify(bedrock, never()).getGuardrail(any(), any(), any());
     }
 
     @Test

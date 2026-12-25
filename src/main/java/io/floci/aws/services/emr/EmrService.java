@@ -1,12 +1,14 @@
 package io.floci.aws.services.emr;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.HttpProbes;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MemoizedSupplier;
@@ -20,8 +22,12 @@ import io.floci.aws.core.common.SparkConnectProxy;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
+import io.floci.aws.core.common.docker.SubnetVpcs;
+import io.floci.aws.core.common.docker.WorkloadGroups;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.Placement;
@@ -34,11 +40,13 @@ import io.floci.aws.services.emr.model.EmrSession;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.emr.model.SecurityConfiguration;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkConnectSession;
 import io.floci.aws.services.emrserverless.SparkConnectSessionOwner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
@@ -56,6 +64,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
@@ -88,6 +97,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -118,7 +128,8 @@ import java.util.regex.Pattern;
  * BOOTSTRAPPING, and leave the image its steps then run in.
  */
 @ApplicationScoped
-public class EmrService implements Resettable, StoredResourceArns, ContainerTeardown, SparkConnectTargets {
+public class EmrService implements Resettable, StoredResourceArns, ContainerTeardown, SparkConnectTargets,
+        ContainerVpcSource, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(EmrService.class);
     private static final String UPPER_ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -149,13 +160,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             "A job flow that is shutting down, terminated, or finished may not be modified.";
     // Copies a stored resource for a call to answer from; the Studios' service copies its own with it too.
     static final ObjectMapper SNAPSHOT_MAPPER = JacksonConfig.jsonMapper();
+    private static final String NOT_A_JOB_FLOW = "Specified job flow ID not valid.";
+
     private static final String RUNNER_DOCKER = "docker";
     // The service a step's driver belongs to, which names it and labels it.
     private static final String SERVICE = "emr";
     // The resource of a cluster's ARN, before its id.
-    static final String CLUSTER_RESOURCE = "cluster/";
+    static final String CLUSTER_RESOURCE = EmrResourceType.CLUSTER.prefix();
     /** What follows a cluster's ARN in the ARN of one of its sessions, the session's id following. */
-    static final String SESSION_SEGMENT = "/session/";
+    static final String SESSION_SEGMENT = EmrResourceType.SESSION.prefix();
     // The reason of a cluster a failed bootstrap action ended, as Terraform reported a real one's
     // (hashicorp/terraform-provider-aws#4378) and the Management Guide's VPC errors page quotes it.
     private static final String BOOTSTRAP_ACTION_FAILED =
@@ -201,7 +214,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final ReleaseImages releaseImages;
     private final Executor stepExecutor;
     // The commands other EMR services run on a cluster ({@link #runOnCluster}), by run id, with their cluster's id.
-    private final Map<String, String> clusterRuns = new HashMap<>();
+    private final Map<String, String> clusterRuns = new ConcurrentHashMap<>();
     // The clusters whose primary node an application UI link is starting, by account and id, and how many it has.
     private final Set<String> primaryNodeStarts = ConcurrentHashMap.newKeySet();
     private final AtomicLong primaryNodeStartCount = new AtomicLong();
@@ -209,6 +222,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final SessionServers sessionServers;
     private final SessionOwner sessionOwner = new SessionOwner();
     private final IamService iamService;
+    // Whether a cluster may have a session of what runs on it; required where a container runs on one.
+    private final EmrRoleTrust roleTrust;
     // Attaches the instance groups' automatic scaling policies through Application Auto Scaling and CloudWatch, and
     // whose to put in line. Attaching one takes Application Auto Scaling's lock of the group's target, which its alarm
     // actions hold as they call this service, so it runs only where events are delivered: never in a call, nor
@@ -306,6 +321,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // From a teardown until its reset is over, no step or bootstrap is handed to a thread: a cluster a wakeup moves on
     // meanwhile would start containers after the teardowns that remove them. After a shutdown's, never again.
     private volatile boolean tornDown;
+    // The accounts purged since the last reset, for which nothing is handed to a thread or stored any more; and how
+    // often each was, which stops what a thread had in hand for it as a reset does, and never goes down.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
+    private final Map<String, Long> purges = new ConcurrentHashMap<>();
+    // How many threads work on each account's clusters, which may still make a container or a volume: a purge is over
+    // only once none does.
+    private final Map<String, Integer> threadsWorking = new ConcurrentHashMap<>();
 
     private static final Set<String> COMPUTE_LIMITS_UNIT_TYPES = Set.of("InstanceFleetUnits", "Instances", "VCPU");
     private static final Set<String> SCALING_STRATEGIES = Set.of("DEFAULT", "ADVANCED");
@@ -409,16 +431,24 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     @Inject
     Provider<EmrStudioService> studios;
 
+    // The persistent application UIs, whose clusters this service answers for too; looked up as they are needed.
+    @Inject
+    Provider<EmrAppUiService> persistentAppUis;
+
     // The notebook executions, whose tags this service answers for too; looked up as they are needed.
     @Inject
     Provider<EmrNotebookExecutionService> notebookExecutions;
+
+    /** Finds the VPC of the subnets its containers' requests name; set by CDI. */
+    @Inject
+    SubnetVpcs subnetVpcs;
 
     @Inject
     public EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                       EmrEventPublisher eventPublisher, EmrServerlessSparkRunner sparkRunner,
                       EmrBootstrapRunner bootstrapRunner, EmrClusterStorage clusterStorage,
-                      EmrReleaseImages releaseImages, IamService iamService, SparkConnectProxy proxy,
-                      EmrAutomaticScaling automaticScaling) {
+                      EmrReleaseImages releaseImages, IamService iamService, EmrRoleTrust roleTrust,
+                      SparkConnectProxy proxy, EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, Clock.systemUTC(),
                 Wakeups.timer(Clock.systemUTC()),
                 RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? sparkRunner : null,
@@ -426,7 +456,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? clusterStorage : null,
                 RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? releaseImages : null,
                 Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-step-", 0).factory()),
-                iamService,
+                iamService, roleTrust,
                 new SessionServers(SessionServers.Kind.SPARK_CONNECT,
                         RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? sparkRunner : null,
                         Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-session-", 0).factory()),
@@ -437,15 +467,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, clock, wakeups, null, null, null, null,
-                Runnable::run, null, automaticScaling);
+                Runnable::run, null, null, automaticScaling);
     }
 
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, SparkJobRunner sparkRunner,
                BootstrapRunner bootstrapRunner, ClusterStorage clusterStorage, ReleaseImages releaseImages,
-               Executor stepExecutor, IamService iamService, EmrAutomaticScaling automaticScaling) {
+               Executor stepExecutor, IamService iamService, EmrRoleTrust roleTrust,
+               EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, clock, wakeups, sparkRunner, bootstrapRunner,
-                clusterStorage, releaseImages, stepExecutor, iamService,
+                clusterStorage, releaseImages, stepExecutor, iamService, roleTrust,
                 new SessionServers(SessionServers.Kind.SPARK_CONNECT, sparkRunner, stepExecutor, null,
                         (host, port) -> "not probed", clock), automaticScaling);
     }
@@ -453,7 +484,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, SparkJobRunner sparkRunner,
                BootstrapRunner bootstrapRunner, ClusterStorage clusterStorage, ReleaseImages releaseImages,
-               Executor stepExecutor, IamService iamService, SessionServers sessionServers,
+               Executor stepExecutor, IamService iamService, EmrRoleTrust roleTrust, SessionServers sessionServers,
                EmrAutomaticScaling automaticScaling) {
         this.sessionServers = sessionServers;
         this.automaticScaling = Objects.requireNonNull(automaticScaling, "automaticScaling");
@@ -479,6 +510,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.releaseImages = releaseImages;
         this.stepExecutor = stepExecutor;
         this.iamService = iamService;
+        this.roleTrust = roleTrust;
         this.imageTemplate = config.services().emr().imageTemplate().orElse(null);
         this.hiveImageTemplate = config.services().emr().hiveImageTemplate().orElse(null);
         this.dockerNetwork = config.services().emr().dockerNetwork().orElse(null);
@@ -650,6 +682,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     @Override
     public synchronized void beforeReset() {
         generation++;
+        purgedAccounts.clear();
         looksDue.clear();
         lastLooks.clear();
         idleLooks.clear();
@@ -675,6 +708,79 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     @Override
     public void clear() {
         // The clusters live in storage, which the reset has already wiped.
+    }
+
+    /**
+     * Stops the work on the account's clusters: their steps, bootstraps, commands and resizes end as at a reset, no
+     * timer moves a cluster on, and their sessions' servers go. Throws while a thread still works on one, as it may yet
+     * leave a container or a volume, which the next purge then finds.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (this) {
+            purgedAccounts.add(accountId);
+            purges.merge(accountId, 1L, Long::sum);
+            forgetKeysOf(accountId, List.of(looksDue.keySet(), lastLooks.keySet(), idleLooks.keySet(), unansweredLooks,
+                    interfacesUsed.keySet(), lastResizes.keySet(), wakeupsDue.keySet()));
+            livyServers.purgeAccount(accountId);
+            zeppelinServers.purgeAccount(accountId);
+            scalingChecks.removeIf(check -> check.accountId().equals(accountId));
+            eventPublisher.discardQueued(accountId);
+        }
+        sessionServers.purgeAccount(accountId);
+        synchronized (this) {
+            if (threadsWorking.containsKey(accountId)) {
+                throw new IllegalStateException("Work on the EMR clusters of account " + accountId
+                        + " is still ending");
+            }
+            // Counted as running until then, so nothing takes them for steps and bootstraps a restart left.
+            forgetKeysOf(accountId, List.of(executing, bootstrapping, nodeBootstrapLocks.keySet()));
+        }
+    }
+
+    // Forgets what is kept by account and id for the account.
+    private static void forgetKeysOf(String accountId, List<Set<String>> kept) {
+        kept.forEach(keys -> keys.removeIf(key -> key.startsWith(accountId + "/")));
+    }
+
+    // Whether nothing may be handed to a thread for the account: since a teardown, or its purge.
+    private boolean startsNothing(String accountId) {
+        return tornDown || purgedAccounts.contains(accountId);
+    }
+
+    // How many teardowns have begun that stop the account's containers: every one, and its own purges.
+    private long teardownsOf(String accountId) {
+        return teardowns.get() + purges.getOrDefault(accountId, 0L);
+    }
+
+    // How many resets and purges have removed the account's clusters, read under the service's lock.
+    private long generationOf(String accountId) {
+        return generation + purges.getOrDefault(accountId, 0L);
+    }
+
+    // Hands work on an account's clusters to a thread, which counts as working until it ends.
+    private void onThread(String accountId, Runnable work) {
+        threadStarts(accountId);
+        try {
+            stepExecutor.execute(() -> {
+                try {
+                    work.run();
+                } finally {
+                    threadEnds(accountId);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            threadEnds(accountId);
+            throw e;
+        }
+    }
+
+    private void threadStarts(String accountId) {
+        threadsWorking.merge(accountId, 1, Integer::sum);
+    }
+
+    private void threadEnds(String accountId) {
+        threadsWorking.computeIfPresent(accountId, (id, count) -> count == 1 ? null : count - 1);
     }
 
     // ──────────────────────────── Cluster lifecycle ────────────────────────────
@@ -716,7 +822,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             String id = "j-" + randomId(13);
             cluster.setId(id);
             cluster.setRegion(region);
-            cluster.setClusterArn(regionResolver.buildArn("elasticmapreduce", region, "cluster/" + id));
+            cluster.setClusterArn(regionResolver.buildArn("elasticmapreduce", region, EmrResourceType.CLUSTER.prefix() + id));
             if (cluster.getReleaseLabel() == null) {
                 cluster.setReleaseLabel(defaultReleaseLabel);
             }
@@ -799,12 +905,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     public void terminateJobFlows(List<String> ids) {
         // A request naming a protected cluster still terminates the others before it fails.
         run(() -> {
+            if (!ids.stream().allMatch(id -> findCluster(id).isPresent())) {
+                throw new AwsException("ValidationException", NOT_A_JOB_FLOW, 400);
+            }
             // AWS terminates the unprotected clusters in the request and then fails it with a
             // ValidationException if any were termination protected.
             boolean anyProtected = false;
             for (String id : ids) {
-                EmrCluster cluster = findCluster(id).orElse(null);
-                if (cluster == null || isShutDown(cluster)) {
+                EmrCluster cluster = requireCluster(id);
+                if (isShutDown(cluster)) {
                     continue;
                 }
                 if (cluster.isTerminationProtected()) {
@@ -823,22 +932,23 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     public void setTerminationProtection(List<String> ids, boolean value) {
-        run(() -> mutateClusters(ids, c -> c.setTerminationProtected(value)));
+        run(() -> mutateClusters(ids, NOT_A_JOB_FLOW, c -> c.setTerminationProtected(value)));
     }
 
     public void setVisibleToAllUsers(List<String> ids, boolean value) {
-        run(() -> mutateClusters(ids, c -> c.setVisibleToAllUsers(value)));
+        run(() -> mutateClusters(ids, "Job flow id '%s' is not valid.", c -> c.setVisibleToAllUsers(value)));
     }
 
     public void setKeepJobFlowAliveWhenNoSteps(List<String> ids, boolean value) {
-        run(() -> mutateClusters(ids, c -> {
+        run(() -> mutateClusters(ids, NOT_A_JOB_FLOW, c -> {
             c.setKeepJobFlowAliveWhenNoSteps(value);
             c.setAutoTerminate(!value);
         }));
     }
 
     public void setUnhealthyNodeReplacement(List<String> ids, boolean value) {
-        run(() -> mutateClusters(ids, c -> c.setUnhealthyNodeReplacement(value)));
+        run(() -> mutateClusters(ids, "Cluster id '%s' is not valid.",
+                c -> c.setUnhealthyNodeReplacement(value)));
     }
 
     public int modifyCluster(String id, Integer stepConcurrencyLevel) {
@@ -1170,7 +1280,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             return;
         }
         try {
-            stepExecutor.execute(() -> runCommand(launch, run));
+            onThread(launch.job().accountId(), () -> runCommand(launch, run));
         } catch (RuntimeException e) {
             run.ended(SparkJobRunner.Outcome.couldNotStart(reasonOf(e)));
             forgetCommand(runId);
@@ -1181,7 +1291,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private void forgetCommand(String runId) {
         run(() -> {
             String clusterId = clusterRuns.remove(runId);
-            if (clusterId != null) {
+            if (clusterId != null && !purgedAccounts.contains(regionResolver.getAccountId())) {
                 clusterStore.get(clusterId).ifPresent(cluster -> {
                     if (cluster.getWorkRunning().remove(runId)) {
                         cluster.setWorkEndedAt(now());
@@ -1208,10 +1318,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                                         Map<String, String> environment, Duration limit, int listenPort,
                                         boolean work) {
         EmrCluster cluster = requireCluster(clusterId);
-        if (tornDown || shutDownAt(cluster, now()) != null) {
+        String accountId = regionResolver.getAccountId();
+        if (startsNothing(accountId) || shutDownAt(cluster, now()) != null) {
             return null;
         }
-        String accountId = regionResolver.getAccountId();
         String region = regionOf(cluster);
         OnCluster onCluster = onCluster(cluster, accountId, region, true);
         if (work) {
@@ -1233,9 +1343,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             job = job.onPrimaryNode();
         }
         ClusterPreparation preparation = new ClusterPreparation(cluster.getId(), accountId, region,
-                onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary());
+                onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary(), onCluster.instanceRole());
         clusterRuns.put(runId, cluster.getId());
-        return new CommandLaunch(job, preparation, cluster.getId(), generation, teardowns.get());
+        return new CommandLaunch(job, preparation, cluster.getId(), generationOf(accountId), teardownsOf(accountId));
     }
 
     private static String reasonOf(RuntimeException e) {
@@ -1681,6 +1791,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             servers.clear();
             ends.clear();
         }
+
+        void purgeAccount(String accountId) {
+            forgetKeysOf(accountId, List.of(servers.keySet(), ends.keySet()));
+        }
     }
 
     // A cluster with the account and Region that hold it.
@@ -1863,7 +1977,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             // or its caller has stopped it.
             @Override
             public boolean cancelled() {
-                return teardowns.get() != launch.teardownsBefore()
+                return teardownsOf(job.accountId()) != launch.teardownsBefore()
                         || !RequestScopes.callAs(job.accountId(), job.region(), () -> commandGoing(launch))
                         || RequestScopes.callAs(job.accountId(), job.region(), run::cancelled);
             }
@@ -1916,7 +2030,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null)
                 .listeningOn(EmrSessions.SPARK_CONNECT_PORT);
         sessionServers.launch(job, new ClusterPreparation(cluster.getId(), accountId, region,
-                onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary()), sessionOwner);
+                onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary(), onCluster.instanceRole()),
+                sessionOwner);
     }
 
     /**
@@ -2553,7 +2668,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     /**
      * The cluster an instance group a {@code ModifyInstanceGroups} names by its id alone is in, the one
      * {@link #modifyInstanceGroups} finds it in and changes it there, read under the service's lock, as
-     * {@code addInstanceGroups} adds to a cluster's groups; and the cluster a tag call's {@code ResourceId} names.
+     * {@code addInstanceGroups} adds to a cluster's groups; the cluster a tag call's {@code ResourceId} names; and the
+     * one a persistent application UI a {@code PersistentAppUIId} names was made for.
      */
     @Override
     public List<String> through(String member, String value, String region) {
@@ -2568,6 +2684,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     : call(() -> clusterStore.get(value)
                             .filter(cluster -> cluster.getRegion() == null || cluster.getRegion().equals(region))
                             .map(EmrCluster::getClusterArn).stream().toList());
+            case "PersistentAppUIId" -> persistentAppUis == null ? List.of()
+                    : persistentAppUis.get().clusterArn(value, region).stream().toList();
             default -> List.of();
         };
     }
@@ -2717,7 +2835,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         SecurityConfiguration sc = new SecurityConfiguration();
         sc.setName(name);
         sc.setSecurityConfiguration(json);
-        sc.setCreationDateTime(Instant.now());
+        sc.setCreationDateTime(now());
         secConfigStore.put(key, sc);
         return sc;
     }
@@ -2967,10 +3085,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         run(() -> {
             EmrCluster cluster = requireCluster(resourceId);
             rejectTerminatedTagging(cluster);
-            Map<String, String> updated = new LinkedHashMap<>(cluster.getTags());
-            updated.putAll(tags);
-            cluster.setTags(updated);
-            clusterStore.put(resourceId, cluster);
+            Map<String, String> previous = cluster.getTags();
+            cluster.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(clusterStore, resourceId, cluster, previous, cluster::setTags);
         });
     }
 
@@ -2979,10 +3096,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         run(() -> {
             EmrCluster cluster = requireCluster(resourceId);
             rejectTerminatedTagging(cluster);
-            Map<String, String> updated = new LinkedHashMap<>(cluster.getTags());
-            keys.forEach(updated::remove);
-            cluster.setTags(updated);
-            clusterStore.put(resourceId, cluster);
+            Map<String, String> previous = cluster.getTags();
+            cluster.setTags(TagCommits.without(previous, keys));
+            TagCommits.put(clusterStore, resourceId, cluster, previous, cluster::setTags);
         });
     }
 
@@ -3163,8 +3279,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return blockPublicAccessStore.get(region).orElseGet(() -> {
             EmrBlockPublicAccess setting = new EmrBlockPublicAccess();
             setting.setConfiguration(DEFAULT_BLOCK_PUBLIC_ACCESS);
-            setting.setCreationDateTime(Instant.now());
-            setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", "root"));
+            setting.setCreationDateTime(now());
+            setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
             blockPublicAccessStore.put(region, setting);
             return setting;
         });
@@ -3174,8 +3290,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         validateBlockPublicAccess(configuration);
         EmrBlockPublicAccess setting = new EmrBlockPublicAccess();
         setting.setConfiguration(configuration.toString());
-        setting.setCreationDateTime(Instant.now());
-        setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", "root"));
+        setting.setCreationDateTime(now());
+        setting.setCreatedByArn(regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
         blockPublicAccessStore.put(region, setting);
     }
 
@@ -3344,10 +3460,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             throw invalid("Scaling rule " + name + " needs an Action.SimpleScalingPolicyConfiguration with a"
                     + " ScalingAdjustment.");
         }
-        if (action.has("CoolDown") && !(action.path("CoolDown").isInt() && action.path("CoolDown").intValue() >= 0)) {
+        if (action.hasNonNull("CoolDown") && !(action.path("CoolDown").isInt() && action.path("CoolDown").intValue() >= 0)) {
             throw invalid("Scaling rule " + name + " has a CoolDown that is not a whole number of seconds from 0.");
         }
-        if (action.has("AdjustmentType")
+        if (action.hasNonNull("AdjustmentType")
                 && !EmrAutomaticScaling.isAdjustmentType(JsonNodes.asText(action.path("AdjustmentType"), ""))) {
             throw invalid("Scaling rule " + name + " has an AdjustmentType that is not CHANGE_IN_CAPACITY,"
                     + " PERCENT_CHANGE_IN_CAPACITY or EXACT_CAPACITY.");
@@ -3360,16 +3476,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     + " ComparisonOperator, a MetricName, a Period and a Threshold.");
         }
         if (alarm.path("Period").intValue() < 1
-                || alarm.has("EvaluationPeriods") && !(alarm.path("EvaluationPeriods").isInt()
+                || alarm.hasNonNull("EvaluationPeriods") && !(alarm.path("EvaluationPeriods").isInt()
                         && alarm.path("EvaluationPeriods").intValue() >= 1)) {
             throw invalid("Scaling rule " + name + " has a Period or EvaluationPeriods that is not a whole number"
                     + " from 1.");
         }
-        if (alarm.has("Statistic") && !EmrAutomaticScaling.isStatistic(JsonNodes.asText(alarm.path("Statistic"), ""))) {
+        if (alarm.hasNonNull("Statistic") && !EmrAutomaticScaling.isStatistic(JsonNodes.asText(alarm.path("Statistic"), ""))) {
             throw invalid("Scaling rule " + name + " has a Statistic that is not SAMPLE_COUNT, AVERAGE, SUM, MINIMUM"
                     + " or MAXIMUM.");
         }
-        if (alarm.has("Unit") && !EmrAutomaticScaling.UNITS.contains(JsonNodes.asText(alarm.path("Unit"), ""))) {
+        if (alarm.hasNonNull("Unit") && !EmrAutomaticScaling.UNITS.contains(JsonNodes.asText(alarm.path("Unit"), ""))) {
             throw invalid("Scaling rule " + name + " has a Unit that is not one of the CloudWatch units.");
         }
     }
@@ -3571,11 +3687,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
-     * The Set* setters: an unknown id is passed over, and one cluster shutting down or ended refuses the
-     * request before any of the clusters it names is changed.
+     * The Set* setters: an ID that names no cluster refuses the request with the text {@code unknown}, and so does
+     * one cluster shutting down or ended, before any of the clusters it names is changed.
      */
-    private void mutateClusters(List<String> ids, Consumer<EmrCluster> mutation) {
-        List<EmrCluster> clusters = ids.stream().map(this::findCluster).flatMap(Optional::stream).toList();
+    private void mutateClusters(List<String> ids, String unknown, Consumer<EmrCluster> mutation) {
+        List<EmrCluster> clusters = ids.stream().map(id -> findCluster(id).orElseThrow(
+                () -> new AwsException("ValidationException", unknown.formatted(id), 400))).toList();
         clusters.forEach(c -> rejectShutDownCluster(c, EmrService::jobFlowShutDownValidation));
         for (EmrCluster c : clusters) {
             mutation.accept(c);
@@ -3822,7 +3939,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String region = regionOf(cluster);
         for (String image : images) {
             if (imagesBeingRemoved.add(image)) {
-                stepExecutor.execute(() -> {
+                onThread(accountId, () -> {
                     boolean gone = bootstrapRunner.removeImage(image);
                     RequestScopes.runAs(accountId, region,
                             () -> run(() -> bootstrapImageRemoved(clusterId, image, gone)));
@@ -3871,7 +3988,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         // Its kept history goes once its 30 days have passed, whether or not a link ever asked for it.
         Instant ended = cluster.getEndDateTime() != null ? cluster.getEndDateTime() : now();
         wakeups.at(ended.plus(HISTORY_KEPT).plus(HISTORY_SWEEP_MARGIN), this::removeExpiredHistories);
-        stepExecutor.execute(() -> {
+        onThread(accountId, () -> {
             // What its history interfaces show goes into its kept history first, which outlives the rest; a copy that
             // failed keeps the storage that holds it, which the cluster's next release, or a restart, tries again.
             boolean gone = clusterStorage.keepHistory(clusterId) && clusterStorage.remove(clusterId);
@@ -3945,18 +4062,30 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * The role of the cluster's EC2 instance profile, its {@code JobFlowRole}, given by name or by the profile's own
-     * ARN, as IAM's passed-role check finds it ({@link IamService#instanceProfileNamed}), or null.
+     * ARN, as IAM's passed-role check finds it ({@link IamService#instanceProfileNamed}), or null for a cluster with
+     * no {@code JobFlowRole}. With IAM enforcement off a profile IAM does not hold, one holding no role or several,
+     * and one whose role is gone are null too. Under enforcement each of those is the profile's name instead, which
+     * names no role a session can be minted for, so each workload of the cluster is refused as one naming a role IAM
+     * does not hold is ({@code LambdaExecutionRoleCredentials.forRole}), rather than given the account's fallback
+     * credentials, which IAM enforcement reads as the account's root. The bare name is deliberate: it is a value
+     * forRole refuses under enforcement, never an ARN that could name another role, so null here would be the bug.
+     * It only reaches the workloads this cluster starts, never a step's own {@code ExecutionRoleArn}, so no
+     * DescribeStep or ListSteps answer shows it.
      */
     private String instanceProfileRole(EmrCluster cluster, String accountId) {
         String profile = cluster.getJobFlowRole();
         if (profile == null || iamService == null) {
             return null;
         }
-        return IamService.instanceProfileNamed(iamService, accountId, profile)
+        String role = IamService.instanceProfileNamed(iamService, accountId, profile)
                 .filter(found -> found.getRoleNames() != null && found.getRoleNames().size() == 1)
                 .flatMap(found -> iamService.findRole(accountId, found.getRoleNames().getFirst()))
                 .map(IamRole::getArn)
                 .orElse(null);
+        if (role != null || !iamEnforced) {
+            return role;
+        }
+        return AwsArnUtils.isArn(profile) ? AwsArnUtils.parse(profile).resourceId() : profile;
     }
 
     /**
@@ -3965,7 +4094,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * cancelled, or on a cluster that ended.
      */
     private void stepEnded(StepLaunch launch, String failure) {
-        if (launch.launchedIn() != generation) {
+        if (launch.launchedIn() != generationOf(launch.accountId())) {
             return;
         }
         // Read while the step still counts as running, so it is not taken for one a restart left.
@@ -3991,17 +4120,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * next step after the teardown has passed, does not happen now.
      */
     private void driverStopped(StepLaunch launch) {
-        if (stillRunning(launch)) {
+        if (stillRunning(launch) || purgedAccounts.contains(launch.accountId())) {
             return;
         }
         Optional<EmrCluster> found = clusterStore.get(launch.clusterId());
         Optional<EmrStep> cancelPending = found.flatMap(cluster -> stepOf(cluster, launch.stepId()))
                 .filter(step -> EmrClusterLifecycle.CANCEL_PENDING.equals(step.getState()));
-        if (cancelPending.isPresent() && teardowns.get() != launch.teardownsBefore()) {
+        if (cancelPending.isPresent() && teardownsOf(launch.accountId()) != launch.teardownsBefore()) {
             return;
         }
         executing.remove(stepKey(launch.accountId(), launch.stepId()));
-        if (cancelPending.isPresent() && launch.launchedIn() == generation) {
+        if (cancelPending.isPresent() && launch.launchedIn() == generationOf(launch.accountId())) {
             EmrCluster cluster = found.get();
             lifecycle.stepEnded(cluster, cancelPending.get(), null, now(), regionOf(cluster));
             store(cluster);
@@ -4025,7 +4154,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // Whether a step's driver may still start, or go on: one cancelled, on a cluster that ended, or a reset
     // removed, is past it.
     private synchronized boolean stillRunning(StepLaunch launch) {
-        return launch.launchedIn() == generation && clusterStore.get(launch.clusterId())
+        return launch.launchedIn() == generationOf(launch.accountId()) && clusterStore.get(launch.clusterId())
                 .flatMap(cluster -> stepOf(cluster, launch.stepId()))
                 .filter(step -> EmrClusterLifecycle.RUNNING.equals(step.getState())).isPresent();
     }
@@ -4035,7 +4164,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * on its own. One interrupted before its driver started has no process to signal, so it does not start.
      */
     private synchronized boolean mayGoOn(StepLaunch launch, boolean driverStarted) {
-        return launch.launchedIn() == generation && clusterStore.get(launch.clusterId())
+        return launch.launchedIn() == generationOf(launch.accountId()) && clusterStore.get(launch.clusterId())
                 .flatMap(cluster -> stepOf(cluster, launch.stepId()))
                 .filter(step -> EmrClusterLifecycle.RUNNING.equals(step.getState()) || (driverStarted
                         && EmrClusterLifecycle.CANCEL_PENDING.equals(step.getState()) && step.isInterrupted()))
@@ -4044,22 +4173,23 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     // Whether a command's cluster still runs, in the reset it was handed off in.
     private synchronized boolean commandGoing(CommandLaunch launch) {
-        return launch.launchedIn() == generation && clusterStore.get(launch.clusterId())
+        return launch.launchedIn() == generationOf(launch.job().accountId()) && clusterStore.get(launch.clusterId())
                 .filter(cluster -> shutDownAt(cluster, now()) == null).isPresent();
     }
 
     private synchronized boolean resetSince(StepLaunch launch) {
-        return launch.launchedIn() != generation;
+        return launch.launchedIn() != generationOf(launch.accountId());
     }
 
     /**
      * Where a container runs on the cluster, a step's or a session's server's: the cluster's storage, where it is made
      * (null for none); the image, the one its bootstrap left, which holds what its release's does, else the template's;
      * the release's image, resolved on the container's thread, for a cluster whose bootstrap left none; what starts
-     * the cluster's HDFS on its primary node; and that node.
+     * the cluster's HDFS on its primary node; that node; and the role of its EC2 instance profile, null for none.
      */
     private record OnCluster(SparkJobRunner.Storage storage, String image, Supplier<String> releaseImage,
-                             BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
+                             BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs,
+                             Instance primary, String instanceRole) {
     }
 
     /**
@@ -4115,9 +4245,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                             stopped);
                     return flinkRole == null || !flinkRole.equals(job.executionRole()) ? onNodes
                             : onNodes.withInstanceSession(
-                                    clusterStorage.instanceSession(clusterId, flinkRole, accountId).orElse(null));
+                                    clusterStorage.instanceSession(clusterId, flinkRole, accountId, region)
+                                            .orElse(null));
                 };
-        return new OnCluster(volumes, image, releaseImage, hdfs, nodeInstance(cluster, accountId, 0, 1));
+        return new OnCluster(volumes, image, releaseImage, hdfs, nodeInstance(cluster, accountId, 0, 1),
+                instanceProfileRole(cluster, accountId));
     }
 
     /** A step handed to a thread: whose it is, where, and under which reset. */
@@ -4130,7 +4262,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         @Override
         public void start(EmrCluster cluster, EmrStep step, String region) {
             String accountId = regionResolver.getAccountId();
-            if (tornDown) {
+            if (startsNothing(accountId)) {
                 // Left RUNNING and counted as running, as a step whose driver the teardown stopped: the reset wipes it,
                 // a restart fails it.
                 executing.add(stepKey(accountId, step.getId()));
@@ -4191,14 +4323,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null)
                         .asInterruptible();
             }
-            StepLaunch launch = new StepLaunch(accountId, region, cluster.getId(), step.getId(), generation,
-                    teardowns.get());
+            StepLaunch launch = new StepLaunch(accountId, region, cluster.getId(), step.getId(),
+                    generationOf(accountId), teardownsOf(accountId));
             executing.add(stepKey(accountId, step.getId()));
-            String containerLogs = yarn ? EmrSparkSteps.containerLogFolder(cluster, step) : null;
+            LogFolder containerLogs = yarn ? EmrSparkSteps.containerLogFolder(cluster, step) : null;
             String refusal = flinkMissing ? EmrSparkSteps.FLINK_NOT_RUN
                     : sqoopMissing ? EmrSparkSteps.SQOOP_NOT_RUN : EmrSparkSteps.NOT_RUN;
-            stepExecutor.execute(() -> runStep(job, refusal, launch, onCluster.releaseImage(), onCluster.hdfs(),
-                    containerLogs, onCluster.primary()));
+            onThread(accountId, () -> runStep(job, refusal, launch, onCluster.releaseImage(), onCluster.hdfs(),
+                    containerLogs, onCluster.primary(), onCluster.instanceRole()));
         }
 
         @Override
@@ -4215,10 +4347,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         // Oozie its Oozie server.
         @Override
         public void ready(EmrCluster cluster, String region) {
-            if (tornDown) {
+            String accountId = regionResolver.getAccountId();
+            if (startsNothing(accountId)) {
                 return;
             }
-            String accountId = regionResolver.getAccountId();
             String clusterId = cluster.getId();
             if (withLivy(cluster) && !iamEnforced) {
                 startServerOf(clusterId, accountId, region, EmrLivy.APPLICATION, EmrLivy.HOST_LABEL,
@@ -4251,7 +4383,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
             try {
                 // On a thread of its own, which reads the cluster under the service's lock, so once this is stored.
-                stepExecutor.execute(() -> RequestScopes.runAs(accountId, region, () -> startPrimaryNode(clusterId)));
+                onThread(accountId, () -> RequestScopes.runAs(accountId, region, () -> startPrimaryNode(clusterId)));
             } catch (RuntimeException e) {
                 LOG.warnv(e, "Could not start the primary node of EMR cluster {0} for its {1}: {2}", clusterId,
                         application, e.getMessage());
@@ -4263,7 +4395,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * What a step's thread, or a session's server's, does on the cluster before its driver runs: the release's image
      * resolved, where the cluster names none of its own; and, for a job on the cluster's storage, that storage made,
      * the primary node's instance metadata placed, the actions of nodes a resize added run, and its HDFS running, which
-     * the job then runs on. A job a cancel, its cluster's end or a reset has passed makes none of it. Afterwards the
+     * the job then runs on; and, under IAM enforcement, its role refused where the cluster may not have it
+     * ({@link EmrRoleTrust}). A job a cancel, its cluster's end or a reset has passed makes none of it. Afterwards the
      * image may go once a newer one of its kind is made, and the metadata address to another.
      */
     private final class ClusterPreparation implements SessionServers.Preparation {
@@ -4274,21 +4407,28 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         private final Supplier<String> releaseImage;
         private final BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs;
         private final Instance primary;
+        private final String instanceRole;
         private String image;
         private String address;
+        private boolean counted;
 
         ClusterPreparation(String clusterId, String accountId, String region, Supplier<String> releaseImage,
-                           BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
+                           BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs,
+                           Instance primary, String instanceRole) {
             this.clusterId = clusterId;
             this.accountId = accountId;
             this.region = region;
             this.releaseImage = releaseImage;
             this.hdfs = hdfs;
             this.primary = primary;
+            this.instanceRole = instanceRole;
         }
 
         @Override
         public SparkJobRunner.Job prepare(SparkJobRunner.Job job, BooleanSupplier cancelled) {
+            // A session's server prepares on a thread of its own.
+            threadStarts(accountId);
+            counted = true;
             image = releaseImage != null && !cancelled.getAsBoolean() ? releaseImage.get() : null;
             SparkJobRunner.Job running = image != null ? job.inImage(image) : job;
             // The cluster's storage is there, its HDFS running, before its first container mounts it. That container
@@ -4309,16 +4449,26 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 // On the network the address is on, which a cluster that runs no HDFS gives its storage alone.
                 running = running.onStorage(place != null ? storage.withMetadata(place.network(), address) : storage);
             }
+            // Last, so that nothing of the preparation is between it and the session the runner makes of the role.
+            RequestScopes.runAs(accountId, region, () -> Objects.requireNonNull(roleTrust, "roleTrust")
+                    .requireAssumable(job.executionRole(), instanceRole, accountId, region));
             return running;
         }
 
         @Override
         public void release() {
-            if (image != null) {
-                releaseImages.released(image);
-            }
-            if (address != null) {
-                clusterStorage.releaseMetadataAddress(address);
+            try {
+                if (image != null) {
+                    releaseImages.released(image);
+                }
+                if (address != null) {
+                    clusterStorage.releaseMetadataAddress(address);
+                }
+            } finally {
+                if (counted) {
+                    counted = false;
+                    threadEnds(accountId);
+                }
             }
         }
     }
@@ -4327,16 +4477,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // does not run its kind. A cluster with Hive's or YARN's image is made first, when it is not there yet, so a
     // failure to make it fails the step.
     private void runStep(SparkJobRunner.Job job, String refusal, StepLaunch launch, Supplier<String> releaseImage,
-                         BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, String containerLogs,
-                         Instance primary) {
+                         BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs,
+                         LogFolder containerLogs,
+                         Instance primary, String instanceRole) {
         String failure;
         if (job == null) {
             failure = refusal;
         } else {
             SparkJobRunner.Outcome outcome;
-            StepProgress progress = new StepProgress(launch);
+            StepProgress progress = new StepProgress(launch, instanceRole);
             ClusterPreparation preparation = new ClusterPreparation(launch.clusterId(), launch.accountId(),
-                    launch.region(), releaseImage, hdfs, primary);
+                    launch.region(), releaseImage, hdfs, primary, instanceRole);
             try {
                 outcome = sparkRunner.run(preparation.prepare(job, progress::cancelled), progress);
             } catch (ClusterStorage.Stopped e) {
@@ -4364,9 +4515,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 // A cancelled step's cluster-mode driver wrote only to its application's logs, which go in S3 before
                 // its cluster's storage can; one that never ran has none, and Floci's own teardown leaves them on the
                 // node.
-                if (containerLogs != null && progress.driverStarted && teardowns.get() == launch.teardownsBefore()) {
-                    clusterStorage.archiveContainerLogs(launch.clusterId(), launch.accountId(), launch.region(),
-                            containerLogs);
+                if (containerLogs != null && progress.driverStarted
+                        && teardownsOf(launch.accountId()) == launch.teardownsBefore()) {
+                    clusterStorage.archiveContainerLogs(launch.clusterId(), instanceRole, launch.accountId(),
+                            launch.region(), containerLogs);
                 }
                 RequestScopes.runAs(launch.accountId(), launch.region(), () -> run(() -> driverStopped(launch)));
                 return;
@@ -4374,15 +4526,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             // Before the step ends, so its cluster-mode driver's output is there once it has: only the client's is in
             // its own stdout and stderr, as on EMR.
             if (containerLogs != null && outcome.failure() == null) {
-                clusterStorage.archiveContainerLogs(launch.clusterId(), launch.accountId(), launch.region(),
-                        containerLogs);
+                clusterStorage.archiveContainerLogs(launch.clusterId(), instanceRole, launch.accountId(),
+                        launch.region(), containerLogs);
             }
             failure = failureOf(job, outcome);
         }
         // A teardown since the step was handed off ends it as it does a driver, whatever it ran to: ending it now
         // could start the next step after the teardown has passed. The service's lock orders the two.
         RequestScopes.runAs(launch.accountId(), launch.region(), () -> run(() -> {
-            if (teardowns.get() != launch.teardownsBefore()) {
+            if (teardownsOf(launch.accountId()) != launch.teardownsBefore()) {
                 driverStopped(launch);
             } else {
                 stepEnded(launch, failure);
@@ -4400,24 +4552,24 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         @Override
         public void start(EmrCluster cluster, String region) {
             String accountId = regionResolver.getAccountId();
-            if (tornDown) {
+            if (startsNothing(accountId)) {
                 // Left BOOTSTRAPPING and counted as bootstrapping, as one the teardown stopped: the reset wipes it, a
                 // restart ends it.
                 bootstrapping.add(clusterKey(accountId, cluster.getId()));
                 return;
             }
-            String logFolder = bootstrapLogFolder(cluster, masterInstanceId(cluster));
+            LogFolder logFolder = bootstrapLogFolder(cluster, masterInstanceId(cluster));
             BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap(cluster.getId(), accountId, region,
                     cluster.getReleaseLabel(), imageTemplate, dockerNetwork, instanceProfileRole(cluster, accountId),
                     bootstrapActions(cluster), logFolder);
-            BootstrapLaunch launch = new BootstrapLaunch(accountId, region, cluster.getId(), generation,
-                    teardowns.get());
+            BootstrapLaunch launch = new BootstrapLaunch(accountId, region, cluster.getId(),
+                    generationOf(accountId), teardownsOf(accountId));
             Supplier<String> releaseImage = releaseImage(cluster);
             bootstrapping.add(clusterKey(accountId, cluster.getId()));
             Instance primary = nodeInstance(cluster, accountId, 0, 1);
             // Its core and task nodes run them too, each as itself, where they run in containers of their own.
             List<BootstrapNode> nodes = nodesToBootstrap(cluster, accountId);
-            stepExecutor.execute(() -> runBootstrap(bootstrap, launch, releaseImage, primary, nodes));
+            onThread(accountId, () -> runBootstrap(bootstrap, launch, releaseImage, primary, nodes));
         }
 
         @Override
@@ -4631,7 +4783,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         LOG.infov("EMR cluster {0} starts its {1} server, which clients outside the cluster reach at {2}", clusterId,
                 application, EmrClusterHostRoutes.address(hostLabel, baseUrl, clusterId));
         try {
-            stepExecutor.execute(() -> RequestScopes.runAs(accountId, region, start));
+            onThread(accountId, () -> RequestScopes.runAs(accountId, region, start));
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not start the {0} server of EMR cluster {1}: {2}", application, clusterId,
                     e.getMessage());
@@ -4752,6 +4904,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return nodeManager.withHadoopFolder(EmrReleaseImages.hadoopFolder(cluster.getReleaseLabel()))
                 .onNodes(nodes, (int) Math.max(1, Math.min(replication(cluster), coreNodes)),
                         EmrSparkSteps.nodeLogFolder(cluster))
+                .withLogRole(instanceProfileRole(cluster, regionResolver.getAccountId()))
                 .withPrimaryWorking(primaryWorks(cluster, coreNodes))
                 .withSparkHistory(EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Spark"))
                 .withHistories(timeline, timeline && tezImage
@@ -4858,7 +5011,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             String clusterId = cluster.getId();
             long resize = resizesAsked.incrementAndGet();
             lastResizes.put(clusterKey(accountId, clusterId), resize);
-            stepExecutor.execute(() -> {
+            onThread(accountId, () -> {
                 // One whose nodes could not follow it is tried again, unless a resize asked since takes it up.
                 if ((!nodesFollowed(clusterId, accountId, region, yarn)
                         || !resized(clusterId, accountId, region, sizes, resize))
@@ -5120,7 +5273,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private void runBootstrap(BootstrapRunner.Bootstrap bootstrap, BootstrapLaunch launch,
                               Supplier<String> releaseImage, Instance primary, List<BootstrapNode> nodes) {
         // A teardown since the bootstrap was handed off stops it as it does a step, before it runs or as it goes.
-        BooleanSupplier cancelled = () -> teardowns.get() != launch.teardownsBefore()
+        BooleanSupplier cancelled = () -> teardownsOf(launch.accountId()) != launch.teardownsBefore()
                 || !RequestScopes.callAs(launch.accountId(), launch.region(), () -> stillBootstrapping(launch));
         BootstrapRunner.Outcome outcome;
         String image = null;
@@ -5175,7 +5328,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         // service's lock orders the two.
         AtomicBoolean tornDownSince = new AtomicBoolean();
         RequestScopes.runAs(launch.accountId(), launch.region(), () -> run(() -> {
-            tornDownSince.set(teardowns.get() != launch.teardownsBefore());
+            tornDownSince.set(teardownsOf(launch.accountId()) != launch.teardownsBefore());
             bootstrapEnded(bootstrap, launch, tornDownSince.get() ? BootstrapRunner.Outcome.halted() : ended,
                     storageMade, tornDownSince.get() ? List.of() : runs);
         }));
@@ -5208,7 +5361,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /** A core or task node a cluster's bootstrap actions run on: the node, the EC2 instance it is, its log folder. */
-    private record BootstrapNode(ClusterStorage.Node node, Instance instance, String logFolder) {}
+    private record BootstrapNode(ClusterStorage.Node node, Instance instance, LogFolder logFolder) {}
 
     /** How a core or task node's bootstrap ended. */
     private record NodeRun(BootstrapNode node, BootstrapRunner.Outcome outcome) {}
@@ -5218,9 +5371,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     // "logs/<cluster-id>/node/<instance-id>/bootstrap-actions/<action-number>/stdout.gz", each node's under its own
     // instance.
-    private static String bootstrapLogFolder(EmrCluster cluster, String instanceId) {
-        return EmrServerlessSparkRunner.logFolder(cluster.getLogUri(),
-                cluster.getId() + "/node/" + instanceId + "/bootstrap-actions/");
+    private static LogFolder bootstrapLogFolder(EmrCluster cluster, String instanceId) {
+        return LogFolder.under(cluster.getLogUri(), cluster.getId() + "/node/" + instanceId + "/bootstrap-actions/",
+                EmrSparkSteps.logKey(cluster));
     }
 
     // A cluster's core and task nodes that run its bootstrap actions and have no image of their own yet: those it runs
@@ -5332,8 +5485,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (added.nodes().isEmpty()) {
                 return;
             }
-            long teardown = teardowns.get();
-            BooleanSupplier cancelled = () -> teardowns.get() != teardown
+            long teardown = teardownsOf(accountId);
+            BooleanSupplier cancelled = () -> teardownsOf(accountId) != teardown
                     || !RequestScopes.callAs(accountId, region, () -> call(() -> clusterStore.get(clusterId)
                             .filter(EmrService::nodesMayStart).isPresent()));
             String image = null;
@@ -5412,7 +5565,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
         }
         Optional<EmrCluster> found = clusterStore.get(clusterId);
-        if (found.isEmpty()) {
+        if (found.isEmpty() || purgedAccounts.contains(bootstrap.accountId())) {
             dropImages(null, images.values());
             return;
         }
@@ -5427,7 +5580,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     // Whether a cluster's bootstrap may still start, or go on: one that ended, or a reset removed, is past it.
     private synchronized boolean stillBootstrapping(BootstrapLaunch launch) {
-        return launch.launchedIn() == generation
+        return launch.launchedIn() == generationOf(launch.accountId())
                 && clusterStore.get(launch.clusterId()).filter(EmrService::bootstrapsInContainer).isPresent();
     }
 
@@ -5440,7 +5593,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      */
     private void bootstrapEnded(BootstrapRunner.Bootstrap bootstrap, BootstrapLaunch launch,
                                 BootstrapRunner.Outcome outcome, boolean storageMade, List<NodeRun> nodeRuns) {
-        Optional<EmrCluster> current = launch.launchedIn() == generation
+        Optional<EmrCluster> current = launch.launchedIn() == generationOf(launch.accountId())
                 ? findCluster(launch.clusterId()) : Optional.empty();
         Optional<EmrCluster> found = current.filter(EmrService::bootstrapsInContainer);
         if (storageMade && current.isPresent() && !current.get().isStorageCreated()) {
@@ -5710,7 +5863,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (profile != null && !profile.isBlank()) {
             instance.setIamInstanceProfileArn(AwsArnUtils.looksLikeArn(profile) ? profile
                     : AwsArnUtils.Arn.global(regionResolver.partitionForRegion(cluster.getRegion()), "iam", accountId,
-                            "instance-profile/" + profile).toString());
+                            IamResourceType.INSTANCE_PROFILE.prefix() + profile).toString());
             // As IAM shapes a profile's id, which the metadata reports where IAM holds no such profile.
             instance.setIamInstanceProfileId("AIPA" + instance.getInstanceId().substring(2));
         }
@@ -5728,18 +5881,64 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
+     * The VPC of a cluster's subnet, for the containers of its nodes, steps, sessions and commands: the default one for
+     * a cluster that names no subnet, as EMR launches it. One container does the work of the primary and the core
+     * nodes, so it is in the groups of both, as far as the cluster names them.
+     */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, SERVICE).map(named -> {
+            String session = AccountAwareStorageBackend.readInAccount(sessionStore, named.accountId(),
+                    named.resourceId()).map(EmrSession::getClusterId).orElse(null);
+            // A command that is no work of the cluster's, such as its Livy server, is in no record.
+            String command = clusterRuns.get(named.resourceId());
+            return AccountAwareStorageBackend.readAllInAccount(clusterStore, named.accountId(), key -> true).stream()
+                    .filter(cluster -> cluster.getId().equals(named.resourceId()) || cluster.getId().equals(session)
+                            || cluster.getId().equals(command)
+                            || cluster.getWorkRunning().contains(named.resourceId())
+                            || cluster.getSteps().stream().anyMatch(step -> named.resourceId().equals(step.getId())))
+                    .findFirst().map(cluster -> {
+                        String subnetId = ec2Attribute(cluster, "Ec2SubnetId");
+                        return new Told(subnetVpcs.vpcOf(named.accountId(), named.region(), null,
+                                subnetId == null || subnetId.isBlank() ? List.of() : List.of(subnetId)),
+                                WorkloadGroups.of(named.accountId(), nodeSecurityGroups(cluster)));
+                    }).orElse(Told.UNKNOWN);
+        });
+    }
+
+    /** The security groups a cluster's nodes were launched with; none of those EMR would have made for it. */
+    private static List<String> nodeSecurityGroups(EmrCluster cluster) {
+        JsonNode attributes = ec2Attributes(cluster);
+        List<String> groups = new ArrayList<>();
+        for (String member : List.of("EmrManagedMasterSecurityGroup", "EmrManagedSlaveSecurityGroup")) {
+            groups.add(JsonNodes.asText(attributes.path(member), null));
+        }
+        for (String member : List.of("AdditionalMasterSecurityGroups", "AdditionalSlaveSecurityGroups")) {
+            attributes.path(member).forEach(group -> groups.add(JsonNodes.asText(group, null)));
+        }
+        return groups;
+    }
+
+    private static String ec2Attribute(EmrCluster cluster, String name) {
+        return JsonNodes.asText(ec2Attributes(cluster).path(name), null);
+    }
+
+    // RunJobFlow stored them as an object; one an earlier Floci stored may lack an attribute.
+    private static JsonNode ec2Attributes(EmrCluster cluster) {
+        try {
+            return cluster.getEc2Attributes() == null ? MissingNode.getInstance()
+                    : SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes());
+        } catch (JacksonException ignored) {
+            return MissingNode.getInstance();
+        }
+    }
+
+    /**
      * The availability zone a cluster's instances are in: the one DescribeCluster's {@code Ec2InstanceAttributes}
      * gives, else its Region's first.
      */
     static String availabilityZone(EmrCluster cluster) {
-        String recorded = null;
-        if (cluster.getEc2Attributes() != null) {
-            try {
-                recorded = JsonNodes.asText(SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes()).path("Ec2AvailabilityZone"), null);
-            } catch (JacksonException ignored) {
-                // RunJobFlow stored them as an object; one an earlier Floci stored without a zone gets the Region's.
-            }
-        }
+        String recorded = ec2Attribute(cluster, "Ec2AvailabilityZone");
         return recorded != null && !recorded.isBlank() ? recorded : AvailabilityZones.first(cluster.getRegion());
     }
 
@@ -5766,11 +5965,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final class StepProgress implements SparkJobRunner.Progress {
 
         private final StepLaunch launch;
+        private final String instanceRole;
         // Whether the step's driver has started, so it may have left an application's logs on the cluster's nodes.
         private volatile boolean driverStarted;
 
-        StepProgress(StepLaunch launch) {
+        StepProgress(StepLaunch launch, String instanceRole) {
             this.launch = launch;
+            this.instanceRole = instanceRole;
+        }
+
+        @Override
+        public ServiceRole logRole() {
+            return EmrRoleTrust.instanceRole(instanceRole, launch.accountId(), launch.region());
         }
 
         @Override
@@ -5786,7 +5992,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
         @Override
         public boolean cancelled() {
-            return teardowns.get() != launch.teardownsBefore()
+            return teardownsOf(launch.accountId()) != launch.teardownsBefore()
                     || !RequestScopes.callAs(launch.accountId(), launch.region(),
                             () -> mayGoOn(launch, driverStarted));
         }
@@ -5980,6 +6186,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         for (AccountAwareStorageBackend.AccountEntry<EmrCluster> entry : stored) {
             String accountId = entry.accountId();
             String region = regionOf(entry.value());
+            if (purgedAccounts.contains(accountId)) {
+                continue;
+            }
             if (EmrClusterLifecycle.isTerminated(entry.value().getState()) || !all
                     && entry.value().getAutoTerminationPolicy() == null
                     && entry.value().getManagedScalingPolicy() == null) {
@@ -6186,7 +6395,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             try {
                 RequestScopes.runAs(accountId, region, () -> {
                     synchronized (this) {
-                        findCluster(id);
+                        if (!purgedAccounts.contains(accountId)) {
+                            findCluster(id);
+                        }
                     }
                 });
             } catch (RuntimeException e) {
@@ -6226,7 +6437,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             try {
                 RequestScopes.runAs(accountId, region, () -> {
                     synchronized (this) {
-                        clusterStore.get(clusterId).filter(EmrClusterLifecycle::resizes).ifPresent(this::resizeNodes);
+                        if (!purgedAccounts.contains(accountId)) {
+                            clusterStore.get(clusterId).filter(EmrClusterLifecycle::resizes)
+                                    .ifPresent(this::resizeNodes);
+                        }
                     }
                 });
             } catch (RuntimeException e) {
@@ -6237,7 +6451,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         });
     }
 
-    private Instant now() {
+    /** The instant on the service's clock, which the handler measures a terminated cluster's retention against. */
+    Instant now() {
+
         return clock.instant().truncatedTo(ChronoUnit.MILLIS);
     }
 

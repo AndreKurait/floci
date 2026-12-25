@@ -7,6 +7,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectProxy;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emr.model.EmrCluster;
@@ -15,12 +17,17 @@ import io.floci.aws.services.emr.model.EmrInstanceFleet;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
+import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
+import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerTeardown;
 import org.junit.jupiter.api.Test;
@@ -28,6 +35,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -55,14 +63,18 @@ import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
+import static io.floci.aws.core.common.docker.ContainerStorageHelper.resourceIdentityLabels;
 import static io.floci.aws.services.emr.EmrServiceFixture.ACCOUNT;
 import static io.floci.aws.services.emr.EmrServiceFixture.REGION;
 import static io.floci.aws.services.emr.EmrServiceFixture.cluster;
 import static io.floci.aws.services.emr.EmrServiceFixture.group;
 import static io.floci.aws.services.emr.EmrServiceFixture.stepStates;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -70,6 +82,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -208,7 +221,7 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
 
         assertEquals("s3n://aws-logs-" + ACCOUNT + "-" + REGION + "/elasticmapreduce/" + cluster.getId() + "/steps/"
-                + cluster.getSteps().get(0).getId() + "/", runner.jobs.get(0).logFolder());
+                + cluster.getSteps().get(0).getId() + "/", runner.jobs.get(0).logFolder().uri());
     }
 
     @Test
@@ -1770,6 +1783,46 @@ class EmrServiceContainerStepsTest {
         assertNull(runner.jobs.get(2).storage().instanceSession());
     }
 
+    /**
+     * Under IAM enforcement a JobFlowRole naming a profile IAM does not hold, one holding no role, or one whose role is
+     * gone is no "no role": the bootstrap actions, a step without a runtime role and the cluster's instance session
+     * each get the profile's name, which names no role, so no session is minted for any of them and none falls back to
+     * the account's credentials.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "roleless", "role-deleted"})
+    void anUnresolvedJobFlowRoleIsRefusedForEveryWorkloadUnderEnforcement(String kind) {
+        IamService iam = mock(IamService.class);
+        if (!"missing".equals(kind)) {
+            InstanceProfile profile = new InstanceProfile();
+            profile.setRoleNames("roleless".equals(kind) ? List.of() : List.of("emr-ec2"));
+            when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        }
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, bootstrap, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrStep job = sparkStep("job", "CONTINUE");
+        job.setArgs(List.of("flink", "run", "-m", "yarn-cluster", "/usr/lib/flink/examples/streaming/WordCount.jar"));
+        EmrCluster requested = bootstrapped(cluster("unresolved", true, job));
+        requested.setApplications(FLINK);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        EmrCluster cluster = withIam.withFlink(true).runJobFlow(requested, REGION);
+
+        withIam.runStepThread();
+        withIam.runStepThread();
+
+        assertEquals("EMR_EC2_DefaultRole", bootstrap.bootstraps.get(0).role());
+        assertEquals("EMR_EC2_DefaultRole", runner.jobs.get(0).executionRole());
+        assertEquals(List.of(List.of(cluster.getId(), "EMR_EC2_DefaultRole", ACCOUNT)),
+                withIam.clusterStorage.instanceSessions);
+        EmulatorConfig enforcing = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(enforcing.services().iam().enforcementEnabled()).thenReturn(true);
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class),
+                        enforcing).forRole("EMR_EC2_DefaultRole", ACCOUNT,
+                        "workload"));
+        assertEquals("The role EMR_EC2_DefaultRole does not exist.", refused.getMessage());
+    }
+
     @Test
     void aClusterWithoutFlocisFlinkAsksForNoSessionOfItsInstanceProfilesRole() {
         IamService iam = mock(IamService.class);
@@ -2457,6 +2510,29 @@ class EmrServiceContainerStepsTest {
         assertEquals(List.of(Optional.empty()), reachedWhileRunning);
         assertEquals(List.of(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, id, "WAITING", 8999,
                 null))), hostedWhileRunning);
+    }
+
+    // Catches: a running server that no record of its cluster names taken for a container left of a cluster long gone.
+    @Test
+    void aLivyServersContainerIsInItsClustersVpcWhileItRuns() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        withLivy.subnetVpcs = new NamedVpcs();
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}]");
+        requested.setEc2Attributes("{\"Ec2SubnetId\":\"subnet-1\"}");
+        withLivy.runJobFlow(requested, REGION);
+        Supplier<Optional<Told>> vpc = () -> withLivy.vpcOfContainer("c",
+                resourceIdentityLabels("emr", runner.jobs.getFirst().runId(), ACCOUNT, REGION));
+        List<Optional<Told>> whileRunning = new ArrayList<>();
+        runner.whileRunning = () -> whileRunning.add(vpc.get());
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        assertEquals(List.of(Optional.of(new Told(new VpcNetworkOwner(ACCOUNT, REGION, "of subnet-1")))),
+                whileRunning);
+        assertEquals(Optional.of(Told.UNKNOWN), vpc.get());
     }
 
     @Test
@@ -3284,6 +3360,102 @@ class EmrServiceContainerStepsTest {
         assertEquals(List.of(false, true), runner.cancelledAsRunning);
     }
 
+    // Catches: a closed account's step runs on, starts the next one, or leaves the storage its thread was still making.
+    @Test
+    void aPurgeStopsTheAccountsRunningStepAndIsOverOnceTheStepsThreadIs() {
+        EmrCluster cluster = service.runJobFlow(
+                cluster("closed", true, sparkStep("cut", "CONTINUE"), sparkStep("next", "CONTINUE")), REGION);
+        runner.whileRunning = () -> assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+
+        fixture.runStepThread();
+
+        assertEquals(List.of(false, true), runner.cancelledAsRunning);
+        assertEquals(List.of("STARTING", "PENDING cut", "PENDING next", "RUNNING cut"), fixture.states());
+        assertEquals(List.of(cluster.getId()), fixture.clusterStorage.removed);
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertDoesNotThrow(() -> service.purgeAccount(ACCOUNT));
+    }
+
+    // Catches: the purge of one account stops another account's steps.
+    @Test
+    void theStepsOfAnAccountGoOnAsAnotherIsPurged() {
+        EmrCluster cluster = service.runJobFlow(
+                cluster("open", true, sparkStep("report", "CONTINUE"), sparkStep("next", "CONTINUE")), REGION);
+        runner.whileRunning = () -> service.purgeAccount("111111111111");
+
+        fixture.runStepThread();
+
+        assertEquals("COMPLETED",
+                service.describeStep(cluster.getId(), cluster.getSteps().get(0).getId()).getState());
+        assertEquals(1, fixture.stepThreadsWaiting());
+    }
+
+    // Catches: a step or a bootstrap handed to its thread before the purge starts a container after it.
+    @Test
+    void whatWasHandedToAThreadBeforeAPurgeStartsNothingAfterIt() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.service.runJobFlow(
+                bootstrapped(cluster("closed", true, sparkStep("report", "CONTINUE"))), REGION);
+        service.runJobFlow(cluster("closed", true, sparkStep("cut", "CONTINUE")), REGION);
+        List<String> ran = new ArrayList<>();
+        bootstrap.whileRunning = () -> ran.add("actions");
+
+        assertThrows(IllegalStateException.class, () -> bootstrapping.service.purgeAccount(ACCOUNT));
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+        bootstrapping.runStepThread();
+        fixture.runStepThread();
+
+        assertEquals(List.of(), ran);
+        assertEquals(List.of(), runner.driversStarted);
+        assertEquals(List.of(), fixture.clusterStorage.hdfs);
+        assertEquals(0, bootstrapping.stepThreadsWaiting());
+        assertDoesNotThrow(() -> bootstrapping.service.purgeAccount(ACCOUNT));
+        assertDoesNotThrow(() -> service.purgeAccount(ACCOUNT));
+    }
+
+    // Catches: a purge ends while a server is about to start, or how the account's servers ended outlives the account.
+    @Test
+    void aPurgeWaitsForTheAccountsServersAndForgetsHowTheyEnded() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService both = fixture.withZeppelin(true, false);
+        EmrCluster requested = cluster("closed", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}, {\"Name\": \"Zeppelin\"}]");
+        String id = both.runJobFlow(requested, REGION).getId();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+        for (int thread = 0; thread < 4; thread++) {
+            fixture.runStepThread();
+        }
+        assertNotNull(both.livyCluster(id).orElseThrow().refusal());
+        assertNotNull(both.zeppelinCluster(id).orElseThrow().refusal());
+
+        EmrCluster next = cluster("closing", true);
+        next.setApplications(requested.getApplications());
+        both.runJobFlow(next, REGION);
+        assertEquals(2, fixture.stepThreadsWaiting());
+        assertThrows(IllegalStateException.class, () -> both.purgeAccount(ACCOUNT));
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertDoesNotThrow(() -> both.purgeAccount(ACCOUNT));
+        assertNull(both.livyCluster(id).orElseThrow().refusal());
+        assertNull(both.zeppelinCluster(id).orElseThrow().refusal());
+        assertEquals(2, runner.jobs.size());
+    }
+
+    // Catches: an account purged before a reset can run no step after it.
+    @Test
+    void anAccountPurgedBeforeAResetRunsStepsAfterIt() {
+        service.purgeAccount(ACCOUNT);
+        service.beforeReset();
+        EmrCluster cluster = service.runJobFlow(cluster("again", true, sparkStep("report", "CONTINUE")), REGION);
+
+        fixture.runStepThread();
+
+        assertEquals("COMPLETED",
+                service.describeStep(cluster.getId(), cluster.getSteps().get(0).getId()).getState());
+    }
+
     @Test
     void aDriverFlociStoppedLeavesItsStepForTheResetOrTheRestartToEnd() {
         EmrCluster cluster = service.runJobFlow(
@@ -3357,6 +3529,82 @@ class EmrServiceContainerStepsTest {
         assertEquals("arn:aws:iam::" + ACCOUNT + ":role/step", runner.jobs.get(1).executionRole());
     }
 
+    // The cluster's instances archive its logs, so a step's are not written as the runtime role it runs as.
+    @Test
+    void aStepsLogsAreWrittenAsTheInstanceProfilesRoleWhateverTheStepRunsAs() {
+        String instanceRole = "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2";
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn(instanceRole);
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrStep runtime = sparkStep("runtime", "CONTINUE");
+        runtime.setExecutionRoleArn("arn:aws:iam::" + ACCOUNT + ":role/step");
+        EmrCluster requested = cluster("log-roles", true, sparkStep("profile", "CONTINUE"), runtime);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        requested.setLogUri("s3://logs/emr/");
+
+        withIam.service.runJobFlow(requested, REGION);
+        withIam.runStepThread();
+        withIam.runStepThread();
+
+        ServiceRole archives = new ServiceRole(instanceRole, ACCOUNT, "ec2.amazonaws.com",
+                "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/" + EmrService.ec2InstanceId(1));
+        assertEquals(List.of(archives, archives), runner.logRoles);
+        assertEquals(List.of(instanceRole, instanceRole), withIam.clusterStorage.containerLogRoles);
+        // And those of a node a resize removes.
+        assertEquals(instanceRole, withIam.clusterStorage.yarns.getFirst().logRole());
+    }
+
+    @Test
+    void aStepOfAClusterWithoutAnInstanceProfileHasNoRoleToWriteItsLogsAs() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("no-profile", true, sparkStep("report", "CONTINUE"));
+        requested.setLogUri("s3://logs/emr/");
+        service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // Not the run's own session, and refused where IAM is enforced.
+        assertNull(runner.logRoles.getFirst().arn());
+        assertNull(fixture.clusterStorage.containerLogRoles.getFirst());
+    }
+
+    @Test
+    void aStepWhoseRoleTheClusterMayNotHaveFailsWithoutRunning() {
+        String instanceRole = "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2";
+        String runtimeRole = "arn:aws:iam::" + ACCOUNT + ":role/step";
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn(instanceRole);
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        doThrow(new IllegalArgumentException("not trusted"))
+                .when(withIam.roleTrust).requireAssumable(runtimeRole, instanceRole, ACCOUNT, REGION);
+        EmrStep runtime = sparkStep("runtime", "CONTINUE");
+        runtime.setExecutionRoleArn(runtimeRole);
+        EmrCluster requested = cluster("untrusted", true, runtime, sparkStep("profile", "CONTINUE"));
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+
+        String clusterId = withIam.service.runJobFlow(requested, REGION).getId();
+        withIam.runStepThread();
+        withIam.runStepThread();
+
+        EmrStep failed = withIam.service.describeStep(clusterId, runtime.getId());
+        assertEquals("FAILED", failed.getState());
+        assertTrue(failed.getFailureMessage().contains("not trusted"), failed.getFailureMessage());
+        // The next one, which runs as the instance profile's role, is asked for as that.
+        assertEquals(List.of(instanceRole), runner.jobs.stream().map(SparkJobRunner.Job::executionRole).toList());
+        verify(withIam.roleTrust).requireAssumable(instanceRole, instanceRole, ACCOUNT, REGION);
+    }
+
     @Test
     void aJobFlowRoleArnOfAnotherAccountOrPathNamesNoProfile() {
         // The instance profile is read as IAM's passed-role check reads it: by its name or by its own ARN, so an ARN
@@ -3407,7 +3655,7 @@ class EmrServiceContainerStepsTest {
             new EmrService(new InMemoryStorageFactory(ACCOUNT), config, regionResolver,
                     new EmrEventPublisher(mock(EventBridgeService.class), JacksonConfig.jsonMapper(), regionResolver),
                     sparkRunner, bootstrapRunner, clusterStorage, mock(EmrReleaseImages.class), mock(IamService.class),
-                    mock(SparkConnectProxy.class), mock(EmrAutomaticScaling.class))
+                    mock(EmrRoleTrust.class), mock(SparkConnectProxy.class), mock(EmrAutomaticScaling.class))
                     .shutdown();
 
             verify(sparkRunner, times(reconcile ? 1 : 0)).removeLeftoverDrivers("emr");
@@ -3443,7 +3691,8 @@ class EmrServiceContainerStepsTest {
                 "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", List.of(
                         new BootstrapRunner.Action("pandas", INSTALL, List.of("pandas", "2.2")),
                         new BootstrapRunner.Action("jars", "s3://bucket/bootstrap/jars.sh", List.of())),
-                "s3://logs/emr/" + cluster.getId() + "/node/i-00000000000000001/bootstrap-actions/"),
+                new LogFolder("s3://logs/emr/" + cluster.getId() + "/node/i-00000000000000001/bootstrap-actions/",
+                        null)),
                 bootstrap.bootstraps.get(0));
         assertEquals("RUNNING", bootstrapping.service.describeCluster(cluster.getId()).getState());
         assertEquals("RUNNING", bootstrapping.service.describeStep(cluster.getId(), stepId).getState());
@@ -3506,7 +3755,7 @@ class EmrServiceContainerStepsTest {
         assertEquals("true", fixture.clusterStorage.hdfs.get(0).get(4));
         assertEquals(Map.of("hive.exec.reducers.max", "8"), fixture.clusterStorage.metastores.get(0).settings());
         assertEquals(hdfsStorage(cluster).withHiveMetastore("thrift://ip-10-0-0-1.ec2.internal:9083"), job.storage());
-        assertEquals("s3://logs/emr/" + cluster.getId() + "/steps/" + stepId + "/", job.logFolder());
+        assertEquals("s3://logs/emr/" + cluster.getId() + "/steps/" + stepId + "/", job.logFolder().uri());
         assertEquals(List.of(cluster.getId()), fixture.clusterStorage.created);
         assertEquals("COMPLETED", service.describeStep(cluster.getId(), stepId).getState());
         // Held from when the step got it until it ended, so no newer image of its kind removed it under the step.
@@ -3632,9 +3881,9 @@ class EmrServiceContainerStepsTest {
         assertEquals("CORE", byNode.get("1-2").instanceRole());
         assertEquals("TASK", byNode.get("2-1").instanceRole());
         assertEquals("s3://logs/emr/" + id + "/node/i-00000000000000001/bootstrap-actions/",
-                byNode.get("null").logFolder());
+                byNode.get("null").logFolder().uri());
         assertEquals("s3://logs/emr/" + id + "/node/i-00000000000000004/bootstrap-actions/",
-                byNode.get("2-1").logFolder());
+                byNode.get("2-1").logFolder().uri());
         assertEquals(byNode.get("null").imageTemplate(), byNode.get("2-1").imageTemplate());
         assertEquals(byNode.get("null").actions(), byNode.get("1-2").actions());
         EmrCluster ready = bootstrapping.service.describeCluster(id);
@@ -4386,6 +4635,8 @@ class EmrServiceContainerStepsTest {
 
     private static final class FakeRunner implements SparkJobRunner {
         final List<Job> jobs = new ArrayList<>();
+        // The role each run's logs are written as, null for the run's own.
+        final List<ServiceRole> logRoles = new ArrayList<>();
         final Set<String> stopped = new HashSet<>();
         // Runs sent SIGTERM: a driver that ignores it runs on.
         final Set<String> interrupted = new HashSet<>();
@@ -4398,6 +4649,7 @@ class EmrServiceContainerStepsTest {
         @Override
         public Outcome run(Job job, Progress progress) {
             jobs.add(job);
+            logRoles.add(progress.logRole());
             // As the Docker runner, a stop counts only for a run in progress, so a cancel before then is read here.
             if (progress.cancelled() || stopped.contains(job.runId())) {
                 return Outcome.halted();

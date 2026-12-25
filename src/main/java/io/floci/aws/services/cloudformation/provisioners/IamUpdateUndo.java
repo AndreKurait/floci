@@ -2,82 +2,70 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.services.iam.IamQuotas;
-import io.floci.aws.services.iam.IamService;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 /**
  * The part of undoing a failed stack update that an {@code AWS::IAM::Role} and an {@code AWS::IAM::User}
  * have in common. It undoes the {@code changes} an update recorded back to the {@code prior} values,
  * comparing each with the live principal, so a retry continues where an earlier rollback stopped. A
- * step that is refused does not keep the others from running.
+ * step that is refused does not keep the others of its stage from running, and each method says whether
+ * all of its steps worked, so the caller can hold the next stage back.
  */
 final class IamUpdateUndo {
 
-    private final IamService iamService;
+    private final CfnIam iam;
     private final String kind;
     private final String principal;
     private final JsonNode prior;
     private final JsonNode changes;
     private final JsonNode policyIds;
-    private final List<RuntimeException> failures = new ArrayList<>();
+    private final IllegalStateException failure;
 
     /** {@code kind} is {@code role} or {@code user}, and {@code policyIds} what {@link #putPolicyIds} stored. */
-    IamUpdateUndo(IamService iamService, String kind, String principal, JsonNode prior, JsonNode changes,
-                  JsonNode policyIds) {
-        this.iamService = iamService;
+    IamUpdateUndo(CfnIam iam, String kind, String principal, JsonNode prior, JsonNode changes, JsonNode policyIds) {
+        this.iam = iam;
         this.kind = kind;
         this.principal = principal;
         this.prior = prior;
         this.changes = changes;
         this.policyIds = policyIds;
+        this.failure = new IllegalStateException("Could not restore " + kind + " " + principal
+                + " to the state before the update");
     }
 
     /** Stores the IDs of the customer managed policies a principal has before an update, by ARN. */
-    static void putPolicyIds(ObjectNode policyIds, IamService iamService, Collection<String> attachedArns,
-                             String boundaryArn) {
+    static void putPolicyIds(ObjectNode policyIds, CfnIam iam, Collection<String> attachedArns, String boundaryArn) {
         Set<String> policyArns = new TreeSet<>(attachedArns);
         if (boundaryArn != null) {
             policyArns.add(boundaryArn);
         }
-        policyArns.forEach(arn -> iamService.customerPolicyId(arn).ifPresent(id -> policyIds.put(arn, id)));
+        policyArns.forEach(arn -> iam.getCustomerPolicyId(arn).ifPresent(id -> policyIds.put(arn, id)));
     }
 
-    void attempt(Runnable step) {
-        try {
-            step.run();
-        } catch (RuntimeException e) {
-            failures.add(e);
-        }
+    /** Runs one step and keeps its failure for {@link #throwFirstFailure}. {@code what} completes the log line. */
+    boolean attempt(String what, Runnable step) {
+        return CfnRollback.attemptIamCleanup(failure, what + " of " + kind + " " + principal, step);
     }
 
     /** Throws the first failure, with the others suppressed, once every step was tried. */
     void throwFirstFailure() {
-        if (failures.isEmpty()) {
-            return;
+        if (failure.getSuppressed().length > 0) {
+            throw CfnRollback.firstFailure(failure);
         }
-        RuntimeException first = failures.removeFirst();
-        failures.forEach(first::addSuppressed);
-        throw first;
     }
 
     /** Puts {@code field} back through {@code restore}, which gets null when there was no value. */
-    void restoreValue(String field, String what, String live, Consumer<String> restore) {
-        if (!changes.has(field)) {
-            return;
-        }
-        attempt(() -> {
+    boolean restoreValue(String field, String what, String live, Consumer<String> restore) {
+        return !changes.has(field) || attempt("restore the " + what, () -> {
             String before = CfnRollback.snapshotText(prior, field);
             if (needsRestore(what, before, CfnRollback.snapshotText(changes, field), live)) {
                 restore.accept(before);
@@ -85,43 +73,36 @@ final class IamUpdateUndo {
         });
     }
 
-    /**
-     * Puts the boundary back, but keeps one the update set while the principal still has a grant of the
-     * update ({@code grantLeft}). Returns whether what the update removed or replaced can return: only
-     * once the boundary that limited it is back. {@code boundaryIds} holds the ID of the boundary policy
-     * from before the update, by ARN.
-     */
-    boolean restoreBoundary(boolean grantLeft, Supplier<String> live, JsonNode boundaryIds, Consumer<String> restore) {
-        if (!grantLeft || CfnRollback.snapshotText(changes, "boundary") == null) {
-            restoreValue("boundary", "permissions boundary", live.get(), before -> {
-                requireSamePolicy(boundaryIds, before, "restore it on");
-                restore.accept(before);
-            });
-        }
-        String before = changes.has("boundary") ? CfnRollback.snapshotText(prior, "boundary") : null;
-        return before == null || before.equals(live.get());
+    /** {@code boundaryIds} holds the ID of the boundary policy from before the update, by ARN. */
+    boolean restoreBoundary(String live, JsonNode boundaryIds, Consumer<String> restore) {
+        return restoreValue("boundary", "permissions boundary", live, before -> {
+            requireSamePolicy(boundaryIds, before, "restore it on");
+            restore.accept(before);
+        });
     }
 
     /** Takes out what the update added to the set {@code field} and is still there. */
-    void removeAdded(String field, Collection<String> live, Consumer<String> remove) {
-        added(field, live).forEach(member -> attempt(() -> remove.accept(member)));
-    }
-
-    /** What the update added to the set {@code field} and is in {@code live}. */
-    List<String> added(String field, Collection<String> live) {
-        Set<String> before = new HashSet<>(texts(prior.path(field)));
-        return texts(changes.path(field)).stream()
-                .filter(member -> live.contains(member) && !before.contains(member)).toList();
+    boolean removeAdded(String field, Collection<String> live, Consumer<String> remove) {
+        Set<String> before = texts(prior.path(field));
+        boolean removed = true;
+        for (String member : texts(changes.path(field))) {
+            if (live.contains(member) && !before.contains(member)) {
+                removed &= attempt("take " + member + " of the update off the " + field, () -> remove.accept(member));
+            }
+        }
+        return removed;
     }
 
     /** Puts back what the update took out of the set {@code field} and is still missing. */
-    void addRemoved(String field, Collection<String> live, Consumer<String> add) {
-        Set<String> before = new HashSet<>(texts(prior.path(field)));
+    boolean addRemoved(String field, Collection<String> live, Consumer<String> add) {
+        Set<String> before = texts(prior.path(field));
+        boolean added = true;
         for (String member : texts(changes.path(field))) {
             if (!live.contains(member) && before.contains(member)) {
-                attempt(() -> add.accept(member));
+                added &= attempt("put " + member + " back to the " + field, () -> add.accept(member));
             }
         }
+        return added;
     }
 
     /**
@@ -159,28 +140,23 @@ final class IamUpdateUndo {
         if (priorId == null) {
             return;
         }
-        iamService.customerPolicyId(policyArn).filter(id -> !id.equals(priorId)).ifPresent(id -> {
+        iam.getCustomerPolicyId(policyArn).filter(id -> !id.equals(priorId)).ifPresent(id -> {
             throw new AwsException("EntityAlreadyExists", "Policy " + policyArn
                     + " was replaced by a different policy of the same ARN; refusing to " + action + " " + kind
                     + " " + principal + ".", 409);
         });
     }
 
-    /**
-     * How much putting {@code before} back over {@code live} adds to the inline policy quota. The
-     * documents that shrink go first, so the principal stays within it.
-     */
-    static long growth(String before, String live) {
-        return documentSize(before) - documentSize(live);
-    }
-
-    private static long documentSize(String document) {
-        return document == null ? 0 : IamQuotas.policySize(document);
-    }
-
-    private static List<String> texts(JsonNode array) {
-        List<String> texts = new ArrayList<>();
+    static Set<String> texts(JsonNode array) {
+        Set<String> texts = new LinkedHashSet<>();
         array.forEach(text -> texts.add(JsonNodes.asText(text)));
         return texts;
+    }
+
+    /** {@code first} and what {@code second} has besides, in that order. */
+    static List<String> union(Collection<String> first, Collection<String> second) {
+        Set<String> union = new LinkedHashSet<>(first);
+        union.addAll(second);
+        return List.copyOf(union);
     }
 }

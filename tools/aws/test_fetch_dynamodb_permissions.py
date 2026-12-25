@@ -32,6 +32,15 @@ TRANSACTIONS = ('<html><body><p>You can use AWS Identity and Access Management (
                 '"Effect": "Allow", "Action": "dynamodb:ConditionCheckItem", "Resource": "arn:aws:dynamodb:*:*:'
                 'table/t", "Condition": { "ForAnyValue:StringEquals": { "dynamodb:EnclosingOperation": '
                 '[ "TransactWriteItems" ] } } } ] }</code></pre></body></html>')
+CONDITIONS = ('<html><body><p>The following permissions policy limits access.</p><pre class="programlisting">'
+              '<code class="json "><span>{</span>"Statement":[<span>{</span>"Action":["dynamodb:GetItem"],'
+              '"Resource":["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores"]}]}</code></pre>'
+              '<p>The following permissions policy allows queries on a secondary index (<code class="code">TopIndex'
+              '</code>) by using a key.</p><p>To require it, the policy also has a condition.</p><dl><dd>'
+              '<pre class="programlisting"><div class="code-btn-container"></div><!--DEBUG: cli (json)-->'
+              '<code class="json "><span>{</span>\n   "Statement":[\n      <span>{</span>"Action":["dynamodb:Query"],'
+              '"Resource":["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopIndex"]}\n   ]\n}</code>'
+              '</pre></dd></dl></body></html>')
 BULK = ('<html><body><h2 id="BulkPutItems.Considerations.IAM">IAM permissions</h2> <p>Bulk put items requires the '
         'following IAM actions. A minimum policy must include all five. The following table lists these actions.</p> '
         '<div class="table-container"><div class="table-contents"><table id="d0e1"><thead> <tr> <th>Action</th> '
@@ -79,6 +88,12 @@ def test_the_transactions_page_gives_each_sentence_with_its_kinds_and_actions():
          "code": ["Put", "Update", "Get", "PutItem", "UpdateItem", "GetItem"]},
         {"text": "For the ConditionCheck action, you can use the dynamodb:ConditionCheckItem permission in IAM "
                  "policies.", "code": ["ConditionCheck", "dynamodb:ConditionCheckItem"]}]
+
+
+def test_the_conditions_page_gives_the_actions_and_resources_of_its_index_policy():
+    read = f.read_index(CONDITIONS)
+    assert read["actions"] == ["dynamodb:Query"]
+    assert read["resources"] == ["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopIndex"]
 
 
 def test_the_bulk_page_gives_each_action_with_its_scope_and_description():
@@ -158,12 +173,20 @@ def test_a_page_whose_layout_changed_is_refused():
         f.read_partiql(PARTIQL.replace('<code class="code">dynamodb:PartiQLDelete</code>', "dynamodb:PartiQLDelete"))
     with pytest.raises(ValueError, match="no paragraph"):
         f.read_transactions("<html><body><p>Nothing here.</p></body></html>")
+    with pytest.raises(ValueError, match="no policy"):
+        f.read_index("<html><body><p>Nothing here.</p></body></html>")
+    with pytest.raises(ValueError, match="2 statements"):
+        f.read_index(CONDITIONS.replace("TopIndex\"]}", "TopIndex\"]}, <span>{</span>}"))
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():
-    vendored = f.build(PARTIQL, TRANSACTIONS, BULK, BACKUP)
-    assert not f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP)
-    assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), BULK, BACKUP)
-    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK.replace("The target table", "The table"), BACKUP)
-    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP.replace('"dynamodb:GetItem"', '"dynamodb:Query"'))
-    assert f.stale(vendored, PARTIQL.replace('"Effect": "Deny"', '"Effect": "Allow"'), TRANSACTIONS, BULK, BACKUP)
+    vendored = f.build(PARTIQL, TRANSACTIONS, BULK, BACKUP, CONDITIONS)
+    assert not f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP, CONDITIONS)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), BULK, BACKUP,
+                   CONDITIONS)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK.replace("The target table", "The table"), BACKUP, CONDITIONS)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP.replace('"dynamodb:GetItem"', '"dynamodb:Query"'),
+                   CONDITIONS)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP, CONDITIONS.replace("/index/TopIndex", ""))
+    assert f.stale(vendored, PARTIQL.replace('"Effect": "Deny"', '"Effect": "Allow"'), TRANSACTIONS, BULK, BACKUP,
+                   CONDITIONS)

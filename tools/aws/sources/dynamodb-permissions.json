@@ -4,11 +4,12 @@
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html",
-      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html"
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_permissions.py",
     "retrieved": "2026-12-25",
-    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions, the backup page's example policies with an important note under them, and the PartiQL and transactions pages' example policies with each statement's condition, copied as they stand."
+    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions, the backup page's example policies with an important note under them, the PartiQL and transactions pages' example policies with each statement's condition, and the actions and resources of the conditions page's policy for queries on an index, copied as they stand."
   },
   "partiql": {
     "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
@@ -223,6 +224,16 @@
           }
         ]
       }
+    ]
+  },
+  "index": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html",
+    "lead": "The following permissions policy allows queries on a secondary index",
+    "actions": [
+      "dynamodb:Query"
+    ],
+    "resources": [
+      "arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopScoreDateTimeIndex"
     ]
   },
   "examplePolicies": [

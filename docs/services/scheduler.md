@@ -20,6 +20,8 @@
 | `UntagResource` | `DELETE` | `/tags/{ResourceArn}?TagKeys=...` | Remove tags from a schedule group |
 | `ListTagsForResource` | `GET` | `/tags/{ResourceArn}` | List tags on a schedule group |
 
+The ARN of a tag call has to name a schedule group of the request's own account and Region; any other finds no group.
+
 ## Schedule Invocation
 
 When `floci.services.scheduler.invocation-enabled` is `true` (the default), a
@@ -54,7 +56,7 @@ fires again at that time. Past dates, post-dispatch updates and re-enable timing
 have not been verified against live AWS. Fixed-anchor recurrence is not implemented.
 
 Supported target types: SQS, Lambda, SNS, ECS `RunTask`, EventBridge
-`PutEvents`, and unqualified Step Functions state machine ARNs. Templated
+`PutEvents`, and Step Functions state machines, their versions and aliases. Templated
 targets receive the schedule target's `Input`. When `Input` is absent, Floci
 delivers the default notification AWS sends: an EventBridge-style event with
 `detail-type` `Scheduled Event`, `source` `aws.scheduler`, the schedule's
@@ -62,21 +64,34 @@ account, region, and ARN (in `resources`), the occurrence time, and `detail`
 set to the string `"{}"`. The event `id` is stable per occurrence, so retries
 and the dead-letter body carry the same event. An EventBridge target without
 `Input` gets the detail `{}` instead, and an ECS target runs its task without
-overrides. An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
+overrides. An EventBridge target's event goes to the bus its ARN names, in another account too when the
+schedule's role and that bus's policy allow it. A bus of another Region fails the delivery, since
+Scheduler reaches a bus of another account "only if the event bus is in the same AWS Region as the
+schedule" ([user guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html)).
+An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
 camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, cut
-to its first 36 characters, in the configured `Group`. With IAM enforcement on, every templated target is called
-as the schedule's `RoleArn`, which must be allowed the operation the
-[Scheduler guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html) says the
-target calls, as the same request made directly would be: `sqs:SendMessage`, `lambda:InvokeFunction` (on the
+to its first 36 characters, in the configured `Group`. With IAM enforcement on, every target is called as the
+schedule's `RoleArn`, which must be allowed the target's request as the same request made directly would be. A
+templated target calls the operation the
+[Scheduler guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html) gives it:
+`sqs:SendMessage`, `lambda:InvokeFunction` (on the
 function its ARN names, qualified by the version or alias it names), `sns:Publish`,
 `states:StartExecution` or `events:PutEvents` (each entry with its own `events:source` and `events:detail-type`) on
 the target. `tools/aws/fetch_scheduler_templated_targets.py` vendors those operations from the guide, with the
 `Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
-among the templated targets of the `events` namespace. An ECS target
+among the templated targets of the `events` namespace. A universal target needs its `sns:Publish`,
+`sqs:SendMessage`, `lambda:InvokeFunction`, `states:StartExecution`, `cloudwatch:PutMetricData`,
+`sns:TagResource`, `batch:TagResource` or `fis:TagResource` (on the resource it tags, with the tags it sets),
+`fis:StartExperiment` (on the experiment template and the experiment), `cloudfront:CreateInvalidation` (on the
+distribution), `redshift-data:ExecuteStatement` or `redshift-data:BatchExecuteStatement` request. An ECS target
 needs `ecs:RunTask` and `iam:PassRole` on the roles the task runs with. A refusal carries the target service's access
-denied code, as a universal target's does, and is not retried. A role that does not trust
-`scheduler.amazonaws.com`, with the schedule group's ARN as `aws:SourceArn`,
-delivers nothing and leaves nothing in the dead-letter queue. A Step Functions target starts
+denied code, as a universal target's does (below), and is
+not retried. `CreateSchedule`, and `UpdateSchedule` when it names another role than the schedule has, refuse
+a role that does not exist or does not trust `scheduler.amazonaws.com`, with the schedule group's ARN as
+`aws:SourceArn`, with a `ValidationException` and store nothing. An update that keeps the role is not asked
+about it, so a schedule whose role was deleted can still be updated. A role that stops trusting it after that
+delivers nothing and leaves nothing in the
+dead-letter queue. A Step Functions target starts
 an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
 trigger Scheduler retries.
@@ -113,7 +128,9 @@ Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sn
 `cloudfront:createInvalidation`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement` with
 code of their own. Any other action of a service that speaks an AWS JSON protocol, such as `dynamodb:putItem`,
 `kinesis:putRecord` or `ecs:runTask`, is sent to Floci's own endpoint as that service's request, signed by a
-session of the schedule's `RoleArn`. `Input` names the members as the AWS SDK for Java does, so
+session of the schedule's `RoleArn`. It counts as sent over TLS, as Scheduler's calls are on AWS, so a policy sees
+`aws:SecureTransport` as `true`, and it runs in the schedule's account, as the calls with code of their own do. A role
+of another account can't be passed to a schedule on AWS; Floci refuses one only with IAM enforcement on. `Input` names the members as the AWS SDK for Java does, so
 `SseSpecification` for DynamoDB's `SSESpecification`, and writes a timestamp as ISO-8601 text. An action of a
 service with another protocol, such as S3, fails when the schedule fires. `lambda:invoke` invokes the function asynchronously with
 `Payload` as the event. A `Payload` that is not JSON fails with the same `InvalidRequestContentException` as a
@@ -123,7 +140,7 @@ or a UUID when `Name` is absent.
 target service's error code and message. With IAM enforcement on, each call must be allowed to the
 schedule's `RoleArn` as the same request made directly would be. A refusal carries the target service's
 access denied code (`AuthorizationError` for SNS, `AccessDenied` for SQS, CloudWatch and CloudFront,
-`AccessDeniedException` for the others) and is not retried. A role that does not trust
+`AccessDeniedException` for the others) and is not retried. A role that no longer trusts
 `scheduler.amazonaws.com` makes no call and leaves nothing in the dead-letter queue.
 `sns:tagResource`, `batch:tagResource` and `fis:tagResource` tag the resource named by `ResourceArn` with `Tags`. `fis:startExperiment` starts an experiment from
 `ExperimentTemplateId`. `cloudfront:createInvalidation` creates the `InvalidationBatch` on `DistributionId`.
@@ -132,7 +149,8 @@ request, so SQS checks it as it checks any `SendMessage` request. A refused requ
 carries the SQS error code and message. The Redshift Data targets take the Data API request
 as `Input` (PascalCase) and run the SQL against a provisioned cluster (`ClusterIdentifier`) or a
 Serverless workgroup (`WorkgroupName`), as the target's role: without `SecretArn`, on a workgroup or on a
-cluster without `DbUser`, the database user is `IAMR:<role name>`. The SQL runs on the shared bounded Data API worker pool, so a slow statement does not
+cluster without `DbUser`, the database user is `IAMR:<role name>`. With IAM enforcement on, the role needs the
+action that issues the [temporary credentials](redshift-data.md#authentication-modes) it then connects with. The SQL runs on the shared bounded Data API worker pool, so a slow statement does not
 delay other schedules. Pool saturation rejects admission and follows Scheduler retries.
 `WithEvent=true` emits a terminal EventBridge event in the schedule account and region,
 with the target role ARN as `principal`. Delivery succeeds once the Data API accepts the request;

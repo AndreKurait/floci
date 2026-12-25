@@ -2,6 +2,8 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -9,6 +11,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
@@ -21,7 +24,6 @@ import tools.jackson.core.type.TypeReference;
 import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -36,10 +38,16 @@ public class SchedulerService implements StoredResourceArns {
     // AWS EventBridge Scheduler name constraints: [0-9a-zA-Z-_.]+, 1-64 chars.
     private static final Pattern NAME_PATTERN = Pattern.compile("[0-9a-zA-Z\\-_.]{1,64}");
     private static final Pattern ROLE_ARN_PATTERN = Pattern.compile(
-            "arn:(?:" + AwsArnUtils.PARTITION_REGEX + "):iam::\\d{12}:role/[\\w+=,.@/-]+");
-    private static final String ROLE_ARN_MODEL_PATTERN = "^arn:aws(-[a-z]+)?:iam::\\d{12}:role\\/[\\w+=,.@\\/-]+$"; // partition-literal: the Scheduler model's RoleArn pattern, quoted verbatim in the error message
+            "arn:(?:" + AwsArnUtils.PARTITION_REGEX + "):iam::\\d{12}:"
+                    + IamResourceType.ROLE.prefix() + "[\\w+=,.@/-]+");
+    private static final String ROLE_ARN_MODEL_PATTERN =
+            "^arn:aws(-[a-z]+)?:iam::\\d{12}:" // partition-literal: the Scheduler model's RoleArn pattern, quoted verbatim in the error message
+                    + IamResourceType.ROLE.stem() + "\\/[\\w+=,.@\\/-]+$";
+    /** What Scheduler answers for a role it cannot assume; AWS names neither the role nor the reason. */
+    private static final String ROLE_NOT_ASSUMABLE =
+            "The execution role you provide must allow AWS EventBridge Scheduler to assume the role.";
     private static final String DEFAULT_GROUP = "default";
-    private static final String GROUP_RESOURCE = "schedule-group/";
+    private static final String GROUP_RESOURCE = SchedulerResourceType.SCHEDULE_GROUP.prefix();
     // ListScheduleGroups and ListSchedules model MaxResults as 1-100 and NextToken as 1-2048 chars.
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_TOKEN_LENGTH = 2048;
@@ -48,32 +56,39 @@ public class SchedulerService implements StoredResourceArns {
     private final StorageBackend<String, Schedule> scheduleStore;
     private final RegionResolver regionResolver;
     private final Clock clock;
+    private final SchedulerExecutionRole executionRole;
 
     @Inject
-    public SchedulerService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public SchedulerService(StorageFactory storageFactory, RegionResolver regionResolver,
+                            SchedulerExecutionRole executionRole) {
         this(
                 storageFactory.create("scheduler", "scheduler-groups.json",
                         new TypeReference<Map<String, ScheduleGroup>>() {}),
                 storageFactory.create("scheduler", "scheduler-schedules.json",
                         new TypeReference<Map<String, Schedule>>() {}),
-                regionResolver
+                regionResolver,
+                executionRole
         );
     }
 
     SchedulerService(StorageBackend<String, ScheduleGroup> groupStore,
                      StorageBackend<String, Schedule> scheduleStore,
-                     RegionResolver regionResolver) {
-        this(groupStore, scheduleStore, regionResolver, Clock.systemUTC());
+                     RegionResolver regionResolver,
+                     SchedulerExecutionRole executionRole) {
+        this(groupStore, scheduleStore, regionResolver, Clock.systemUTC(), executionRole);
     }
 
+    /** Package-private so tests can stamp groups and schedules on a clock they control. */
     SchedulerService(StorageBackend<String, ScheduleGroup> groupStore,
                      StorageBackend<String, Schedule> scheduleStore,
                      RegionResolver regionResolver,
-                     Clock clock) {
-        this.clock = clock;
+                     Clock clock,
+                     SchedulerExecutionRole executionRole) {
         this.groupStore = groupStore;
         this.scheduleStore = scheduleStore;
         this.regionResolver = regionResolver;
+        this.clock = clock;
+        this.executionRole = Objects.requireNonNull(executionRole, "executionRole");
     }
 
     // ──────────────────────────── IAM lookups ────────────────────────────
@@ -95,7 +110,7 @@ public class SchedulerService implements StoredResourceArns {
      */
     @Override
     public Optional<String> findDefault(String type, String region) {
-        return "schedule-group".equals(type) ? Optional.of(buildGroupArn(region, DEFAULT_GROUP)) : Optional.empty();
+        return SchedulerResourceType.SCHEDULE_GROUP.stem().equals(type) ? Optional.of(buildGroupArn(region, DEFAULT_GROUP)) : Optional.empty();
     }
 
     /**
@@ -208,34 +223,34 @@ public class SchedulerService implements StoredResourceArns {
         return Map.copyOf(group.getTags());
     }
 
-    public void tagScheduleGroup(String name, String region, Map<String, String> tags) {
+    public synchronized void tagScheduleGroup(String name, String region, Map<String, String> tags) {
         if (tags == null || tags.isEmpty()) {
             return;
         }
+        // The service monitor, which the group's delete, the schedules' writes and recordFire take: the group is read
+        // and stored under it, so a delete cannot fall between the read and the store and have the group put back, and
+        // a store that refuses the write gives the group its old tags and modification date back.
         ScheduleGroup group = getScheduleGroup(name, region);
-        // A new map in place of the old, never a change to the one a tag lookup may be copying (storedTags, the tag
-        // listing), so each reads one whole set; writers of the group take turns.
-        synchronized (group) {
-            Map<String, String> updated = new HashMap<>(group.getTags());
-            updated.putAll(tags);
-            group.setTags(updated);
-            group.setLastModificationDate(clock.instant());
-        }
-        groupStore.put(groupKey(region, group.getName()), group);
+        retag(group, region, TagCommits.with(group.getTags(), tags));
     }
 
-    public void untagScheduleGroup(String name, String region, List<String> tagKeys) {
+    public synchronized void untagScheduleGroup(String name, String region, List<String> tagKeys) {
         if (tagKeys == null || tagKeys.isEmpty()) {
             return;
         }
         ScheduleGroup group = getScheduleGroup(name, region);
-        synchronized (group) {
-            Map<String, String> updated = new HashMap<>(group.getTags());
-            tagKeys.forEach(updated::remove);
-            group.setTags(updated);
-            group.setLastModificationDate(clock.instant());
-        }
-        groupStore.put(groupKey(region, group.getName()), group);
+        retag(group, region, TagCommits.without(group.getTags(), tagKeys));
+    }
+
+    private void retag(ScheduleGroup group, String region, Map<String, String> updated) {
+        Map<String, String> previous = group.getTags();
+        Instant previousModification = group.getLastModificationDate();
+        group.setTags(updated);
+        group.setLastModificationDate(clock.instant());
+        TagCommits.put(groupStore, groupKey(region, group.getName()), group, previous, restored -> {
+            group.setTags(restored);
+            group.setLastModificationDate(previousModification);
+        });
     }
 
     public List<ScheduleGroup> listScheduleGroups(String namePrefix, String region) {
@@ -265,7 +280,7 @@ public class SchedulerService implements StoredResourceArns {
     public Schedule createSchedule(ScheduleRequest req, String region) {
         validateName(req.getName());
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
-        validateScheduleRequest(req);
+        validateScheduleRequest(req, true);
         getScheduleGroup(effectiveGroup, region); // verify group exists
 
         String key = scheduleKey(region, effectiveGroup, req.getName());
@@ -293,6 +308,7 @@ public class SchedulerService implements StoredResourceArns {
         schedule.setLastModificationDate(now);
         schedule.setAccountId(regionResolver.getAccountId());
 
+        requireAssumableRole(schedule);
         scheduleStore.put(key, schedule);
         LOG.infov("Created schedule: {0} in group {1}, region {2}", req.getName(), effectiveGroup, region);
         return schedule;
@@ -307,9 +323,23 @@ public class SchedulerService implements StoredResourceArns {
     }
 
     public synchronized Schedule updateSchedule(ScheduleRequest req, String region) {
+        return update(req, region, true);
+    }
+
+    /**
+     * Updates a schedule without asking whether its role is of this account and can still be assumed. Only the
+     * CloudFormation provisioner uses it, to pause a schedule it holds or to put back what it held: the role there
+     * is the one the schedule already had, and a role that is not accepted any more, or whose trust changed since,
+     * must not keep a stack from pausing or rolling back.
+     */
+    public synchronized Schedule updateScheduleWithoutRoleCheck(ScheduleRequest req, String region) {
+        return update(req, region, false);
+    }
+
+    private Schedule update(ScheduleRequest req, String region, boolean checkRole) {
         validateName(req.getName());
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
-        validateScheduleRequest(req);
+        validateScheduleRequest(req, checkRole);
         String key = scheduleKey(region, effectiveGroup, req.getName());
         Schedule existing = scheduleStore.get(key)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
@@ -335,6 +365,9 @@ public class SchedulerService implements StoredResourceArns {
         updated.setLastModificationDate(now);
         updated.setLastFiredAt(existing.getLastFiredAt());
 
+        if (checkRole && changesRole(existing, updated)) {
+            requireAssumableRole(updated);
+        }
         scheduleStore.put(key, updated);
         LOG.infov("Updated schedule: {0} in group {1}", req.getName(), effectiveGroup);
         return updated;
@@ -445,6 +478,31 @@ public class SchedulerService implements StoredResourceArns {
         }
     }
 
+    /**
+     * Refuses a schedule whose execution role Scheduler could not assume for it, before anything is stored or
+     * changed: the role is missing, or its trust policy does not let Scheduler in for the schedule's group
+     * ({@link SchedulerExecutionRole#assumeRefusal}, the question each delivery asks again). With IAM enforcement off
+     * nothing is asked, as many local setups name roles that do not exist.
+     */
+    private void requireAssumableRole(Schedule schedule) {
+        Optional<String> refusal = executionRole.assumeRefusal(schedule);
+        if (refusal.isPresent()) {
+            LOG.debugv("Refused schedule {0} in group {1}: {2}", schedule.getName(), schedule.getGroupName(),
+                    refusal.get());
+            throw new AwsException("ValidationException", ROLE_NOT_ASSUMABLE, 400);
+        }
+    }
+
+    /**
+     * Whether an update names another role than the schedule has. Only then is the role asked about: AWS accepts an
+     * update that keeps the role even after the role was deleted, and asks again when a delivery is made. A stored
+     * schedule that has no target holds no role, so an update that names one is asked about it.
+     */
+    private static boolean changesRole(Schedule existing, Schedule updated) {
+        return existing.getTarget() == null
+                || !Objects.equals(existing.getTarget().getRoleArn(), updated.getTarget().getRoleArn());
+    }
+
     private String resolveAndValidateGroup(String groupName) {
         if (groupName == null || groupName.isBlank()) {
             return DEFAULT_GROUP;
@@ -453,7 +511,7 @@ public class SchedulerService implements StoredResourceArns {
         return groupName;
     }
 
-    private void validateScheduleRequest(ScheduleRequest req) {
+    private void validateScheduleRequest(ScheduleRequest req, boolean checkRole) {
         if (req.getScheduleExpression() == null || req.getScheduleExpression().isBlank()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("scheduleExpression"));
@@ -511,7 +569,8 @@ public class SchedulerService implements StoredResourceArns {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.lengthTooShort("target.input", input, 1));
         }
-        if (!regionResolver.getAccountId().equals(AwsArnUtils.parse(req.getTarget().getRoleArn()).accountId())) {
+        if (checkRole
+                && !regionResolver.getAccountId().equals(AwsArnUtils.parse(req.getTarget().getRoleArn()).accountId())) {
             throw new AwsException("AccessDeniedException", "Cross-account pass role is not allowed.", 403);
         }
         String targetArn = req.getTarget().getArn();
@@ -547,7 +606,7 @@ public class SchedulerService implements StoredResourceArns {
     }
 
     private String buildScheduleArn(String region, String groupName, String name) {
-        return regionResolver.buildArn("scheduler", region, "schedule/" + groupName + "/" + name);
+        return regionResolver.buildArn("scheduler", region, SchedulerResourceType.SCHEDULE.prefix() + groupName + "/" + name);
     }
 
     private static String scheduleKey(String region, String groupName, String name) {

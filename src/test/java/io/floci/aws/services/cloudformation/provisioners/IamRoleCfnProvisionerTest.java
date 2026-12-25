@@ -3,6 +3,8 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -12,6 +14,7 @@ import io.floci.aws.testutil.IamServiceTestHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -20,8 +23,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -31,12 +36,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.returnsFirstArg;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -59,11 +68,12 @@ class IamRoleCfnProvisionerTest {
             + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";
 
     private final IamService iam = mock(IamService.class);
-    private final IamRoleCfnProvisioner provisioner = new IamRoleCfnProvisioner(iam);
+    private final IamRoleCfnProvisioner provisioner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void configureManagedPolicyLookup() {
+        IamInlinePolicyMock.configure(iam);
         IamInlinePolicyMock.runVerifiedRoleChanges(iam);
         when(iam.canonicalPolicyArn(anyString())).thenAnswer(returnsFirstArg());
     }
@@ -77,6 +87,7 @@ class IamRoleCfnProvisionerTest {
         });
 
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
 
         // resolveStringList delegates to the real engine method; for the literal arrays these
         // tests use it just walks the array and calls resolve(...) per element, stubbed above.
@@ -114,7 +125,7 @@ class IamRoleCfnProvisionerTest {
     private IamRole stubCreate(String roleName) {
         IamRole role = new IamRole("AROA" + roleName, roleName, "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/" + roleName, EMPTY_TRUST);
-        when(iam.createRole(eq(roleName), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq(roleName), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenReturn(role);
         return role;
     }
@@ -161,7 +172,7 @@ class IamRoleCfnProvisionerTest {
     void rollbackDoesNotChangeAReplacementRoleWithTheSameName() {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy(
                 "test", "secret", "user", EMPTY_TRUST));
-        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         realProvisioner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         String originalId = realIam.getRole("app-role").getRoleId();
@@ -184,10 +195,36 @@ class IamRoleCfnProvisionerTest {
         assertEquals("new owner", realIam.getRole("app-role").getDescription());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"AROASTALE", "arn:aws:iam::000000000000:role/deleted"})
+    void failedAdoptionRestoresHistoricalTrustWithoutRebinding(String principal) {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
+        String roleId = realIam.getRole("app-role").getRoleId();
+        String historical = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"sts:AssumeRole\",\"Principal\":{\"AWS\":\"" + principal + "\"}}]}";
+        realIam.restoreAssumeRolePolicy("app-role", historical, roleId);
+        String policyArn = "arn:aws:iam::" + ACCOUNT_ID + ":policy/missing";
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
+                props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400,"
+                        + "\"AssumeRolePolicyDocument\":" + EMPTY_TRUST + ","
+                        + "\"ManagedPolicyArns\":[\"" + policyArn + "\"]}"), ctx()));
+
+        assertEquals("NoSuchEntity", failure.getErrorCode());
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals(roleId, realIam.getRole("app-role").getRoleId());
+        assertEquals(historical, realIam.getRole("app-role").getAssumeRolePolicyDocument());
+        assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
+        assertTrue(realIam.getRole("app-role").getAttachedPolicyArns().isEmpty());
+    }
+
     @Test
     void stackRollbackRestoresDurationFromSerializedResource() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         Map<String, String> originalAttributes = new HashMap<>(r.getAttributes());
@@ -204,10 +241,241 @@ class IamRoleCfnProvisionerTest {
         assertFalse(owner.rollbackUpdate(restored));
     }
 
+    /** A context of an update whose previous template declared {@code prior}. */
+    private ProvisionContext update(String prior) {
+        return new ProvisionContext(ctx().engine(), "us-east-1", ACCOUNT_ID, "test-stack", "app-role", event -> {},
+                props(prior));
+    }
+
+    @Test
+    void updateChangesTheDescriptionAndEmptiesOneTheTemplateDropped() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
+        String second = "{\"RoleName\":\"app-role\",\"Description\":\"second\"}";
+        owner.provision(r, props(first), ctx());
+        String roleId = realIam.getRole("app-role").getRoleId();
+
+        owner.provision(r, props(second), update(first));
+        assertEquals("second", realIam.getRole("app-role").getDescription());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\"}"), update(second));
+        assertEquals("", realIam.getRole("app-role").getDescription());
+        assertEquals(roleId, realIam.getRole("app-role").getRoleId());
+        assertEquals(3600, realIam.getRole("app-role").getMaxSessionDuration());
+    }
+
+    @Test
+    void updateLeavesADescriptionTheStackNeverDeclared() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String undescribed = "{\"RoleName\":\"app-role\"}";
+        owner.provision(r, props(undescribed), ctx());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), update(undescribed));
+        assertNull(realIam.getRole("app-role").getDescription());
+        assertTrue(owner.rollbackUpdate(r));
+        assertNull(realIam.getRole("app-role").getDescription(), "a role without one is not given an empty one");
+
+        realIam.updateRoleDescription("app-role", "set by hand");
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), update(undescribed));
+        assertEquals("set by hand", realIam.getRole("app-role").getDescription());
+        assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
+    }
+
+    @Test
+    void failedUpdateRestoresThePriorDescription() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
+        owner.provision(r, props(first), ctx());
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
+                props("{\"RoleName\":\"app-role\",\"Description\":\"second\","
+                        + "\"ManagedPolicyArns\":[\"arn:aws:iam::" + ACCOUNT_ID + ":policy/missing\"]}"), update(first)));
+
+        assertEquals("NoSuchEntity", failure.getErrorCode());
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals("first", realIam.getRole("app-role").getDescription());
+    }
+
+    @Test
+    void createStoresTheSigninLimitAndALaterUpdateChangesAndTakesItOff() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":7200}";
+        String second = "{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":14400}";
+        owner.provision(r, props(first), ctx());
+        String roleId = realIam.getRole("app-role").getRoleId();
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+        assertEquals(3600, realIam.getRole("app-role").getMaxSessionDuration());
+
+        owner.provision(r, props(second), update(first));
+        assertEquals(14400, realIam.getRole("app-role").getMaxSigninSessionDuration());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\"}"), update(second));
+        assertNull(realIam.getRole("app-role").getMaxSigninSessionDuration());
+        assertEquals(roleId, realIam.getRole("app-role").getRoleId());
+    }
+
+    @Test
+    void updateTakesOffASigninLimitTheStackNeverDeclared() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String undeclared = "{\"RoleName\":\"app-role\"}";
+        owner.provision(r, props(undeclared), ctx());
+        realIam.updateRole("app-role", null, 0, 5400, false, null);
+
+        owner.provision(r, props(undeclared), update(undeclared));
+
+        assertNull(realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    private IamRoleCfnProvisioner provisionerRefusing(IamService realIam, String action) {
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        when(access.enforces()).thenReturn(true);
+        doThrow(new AwsException("AccessDenied", "The caller may not " + action + ".", 403))
+                .when(access).requireIam(eq(action), anyMap());
+        return new IamRoleCfnProvisioner(new CfnIam(realIam, access));
+    }
+
+    @Test
+    void aCallerRefusedCreateRoleCreatesNoRoleWithTheSigninLimit() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner refusing = provisionerRefusing(realIam, "iam:CreateRole");
+
+        AwsException refused = assertThrows(AwsException.class, () -> refusing.provision(resource(),
+                props("{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":7200}"), ctx()));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertEquals("NoSuchEntity", assertThrows(AwsException.class, () -> realIam.getRole("app-role"))
+                .getErrorCode());
+    }
+
+    @Test
+    void aCallerRefusedUpdateRoleLeavesTheSigninLimitAsItWas() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":7200}";
+        owner.provision(r, props(first), ctx());
+        IamRoleCfnProvisioner refusing = provisionerRefusing(realIam, "iam:UpdateRole");
+
+        AwsException raised = assertThrows(AwsException.class, () -> refusing.provision(r,
+                props("{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":14400}"), update(first)));
+        AwsException removed = assertThrows(AwsException.class,
+                () -> refusing.provision(r, props("{\"RoleName\":\"app-role\"}"), update(first)));
+
+        assertEquals("AccessDenied", raised.getErrorCode());
+        assertEquals("AccessDenied", removed.getErrorCode());
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "3599", "7776001", "7200.5", "\"invalid\""})
+    void signinLimitOutsideTheIamRangeIsRejectedBeforeTouchingIam(String limit) {
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
+                props("{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":" + limit + "}"), ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verifyNoInteractions(iam);
+    }
+
+    @Test
+    void failedUpdateRestoresThePriorSigninLimit() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":7200}";
+        String missing = "\"ManagedPolicyArns\":[\"arn:aws:iam::" + ACCOUNT_ID + ":policy/missing\"]";
+        owner.provision(r, props(first), ctx());
+
+        assertThrows(AwsException.class, () -> owner.provision(r, props("{\"RoleName\":\"app-role\","
+                + "\"MaxSigninSessionDuration\":14400," + missing + "}"), update(first)));
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+
+        assertThrows(AwsException.class, () -> owner.provision(r,
+                props("{\"RoleName\":\"app-role\"," + missing + "}"), update(first)));
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void failedUpdateThatAddedASigninLimitLeavesTheRoleWithoutOne() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String undeclared = "{\"RoleName\":\"app-role\"}";
+        owner.provision(r, props(undeclared), ctx());
+
+        assertThrows(AwsException.class, () -> owner.provision(r, props("{\"RoleName\":\"app-role\","
+                + "\"MaxSigninSessionDuration\":10800,\"ManagedPolicyArns\":[\"arn:aws:iam::" + ACCOUNT_ID
+                + ":policy/missing\"]}"), update(undeclared)));
+
+        assertNull(realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void stackRollbackRestoresTheSigninLimitTheRoleHad() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":7200}";
+        owner.provision(r, props(first), ctx());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":14400}"), update(first));
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\"}"), update(first));
+        assertNull(realIam.getRole("app-role").getMaxSigninSessionDuration());
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void stackRollbackTakesOffASigninLimitTheUpdateGaveARoleWithoutOne() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String undeclared = "{\"RoleName\":\"app-role\"}";
+        owner.provision(r, props(undeclared), ctx());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSigninSessionDuration\":10800}"),
+                update(undeclared));
+        assertEquals(10800, realIam.getRole("app-role").getMaxSigninSessionDuration());
+        assertTrue(owner.rollbackUpdate(r));
+        assertNull(realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void stackRollbackRestoresTheDescriptionUnlessTheSnapshotHasNone() throws Exception {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = "{\"RoleName\":\"app-role\",\"Description\":\"first\"}";
+        owner.provision(r, props(first), ctx());
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"Description\":\"second\"}"), update(first));
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("first", realIam.getRole("app-role").getDescription());
+
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"Description\":\"third\"}"), update(first));
+        String attribute = "__FlociRoleDurationSnapshot";
+        ObjectNode older = (ObjectNode) mapper.readTree(r.getAttributes().get(attribute));
+        older.remove("description");
+        r.getAttributes().put(attribute, older.toString());
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("third", realIam.getRole("app-role").getDescription());
+    }
+
     @Test
     void stackRollbackRejectsReplacementAndKeepsRecoverySnapshot() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String policyArn = realIam.createPolicy("app-policy", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200,"
@@ -215,7 +483,8 @@ class IamRoleCfnProvisionerTest {
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
         realIam.deleteRole("app-role");
         realIam.createRole("app-role", "/", EMPTY_TRUST, null, 21600, Map.of());
-        assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
+        AwsException refused = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
+        assertTrue(refused.getMessage().contains("was replaced by a different role of the same name"));
         assertEquals(21600, realIam.getRole("app-role").getMaxSessionDuration());
         assertEquals(List.of(), realIam.getRole("app-role").getAttachedPolicyArns());
         assertTrue(owner.requiresUpdateRecovery(r));
@@ -224,7 +493,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void successfulCommitDiscardsOnlyTheCompletedDurationSnapshot() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
@@ -239,7 +508,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void durationRestoreFromAnOlderSnapshotDoesNotClaimOtherPolicyChangesWereRolledBack() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
@@ -258,7 +527,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void retriedRollbackFinishesRestoringTheManagedPolicies() {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String before = realIam.createPolicy("before", "/", null, MANAGED_POLICY, Map.of()).getArn();
         String after = realIam.createPolicy("after", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
@@ -282,7 +551,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackRemovesThePoliciesAFailedUpdateCouldNotUndo() {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String added = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
         owner.provision(r, managedPolicies(), ctx());
@@ -310,7 +579,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackRestoresInlinePoliciesWithinTheQuota() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String large = MANAGED_POLICY.replace("\"Effect\"", "\"Sid\":\"" + "x".repeat(8_000) + "\",\"Effect\"");
         String template = "{\"RoleName\":\"app-role\",\"Policies\":["
                 + "{\"PolicyName\":\"a\",\"PolicyDocument\":%s},{\"PolicyName\":\"b\",\"PolicyDocument\":%s}]}";
@@ -323,36 +592,40 @@ class IamRoleCfnProvisionerTest {
         assertEquals(Map.of("a", large, "b", MANAGED_POLICY), realIam.getRole("app-role").getInlinePolicies());
     }
 
-    /** The policy the update detached is deleted, and another one takes its ARN before the rollback. */
-    /** The failed update removes what it wrote first, so a refused restore leaves the role without the policy. */
+    /**
+     * The failed update removes what it changed first, so a refused restore leaves the role without the
+     * policy. One it wrote as it was before is not taken off at all.
+     */
     @ParameterizedTest
-    @ValueSource(strings = {"s3:PutObject", "s3:GetObject"})
-    void rollbackRestoresAnInlinePolicyTheFailedUpdateCouldNotPutBack(String action) {
+    @CsvSource({"s3:PutObject, false", "s3:GetObject, true"})
+    void rollbackRestoresAnInlinePolicyTheFailedUpdateCouldNotPutBack(String action, boolean stays) {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String template = """
                 {"RoleName": "app-role", "Policies": [{"PolicyName": "app", "PolicyDocument": %s}%s]}
                 """;
         StackResource r = resource();
         owner.provision(r, props(template.formatted(MANAGED_POLICY, "")), ctx());
         String original = realIam.getRolePolicy("app-role", "app");
-        doThrow(new AwsException("LimitExceeded", "update refused", 409)).when(realIam).putRolePolicy(eq("app-role"), eq("second"), any());
+        doThrow(new AwsException("LimitExceeded", "update refused", 409))
+                .when(realIam).putRolePolicy(eq("app-role"), eq("second"), any());
         doThrow(new AwsException("LimitExceeded", "restore refused", 409)).doCallRealMethod()
                 .when(realIam).restoreRolePolicy("app-role", "app", original);
         assertThrows(AwsException.class, () -> owner.provision(r, props(template.formatted(
                 MANAGED_POLICY.replace("s3:GetObject", action),
                 ", {\"PolicyName\": \"second\", \"PolicyDocument\": " + MANAGED_POLICY + "}")), ctx()));
-        assertEquals(List.of(), realIam.listRolePolicies("app-role"));
+        assertEquals(stays ? List.of("app") : List.of(), realIam.listRolePolicies("app-role"));
 
         assertTrue(owner.rollbackUpdate(r));
 
         assertEquals(original, realIam.getRolePolicy("app-role", "app"));
     }
 
+    /** The policy the update detached is deleted, and another one takes its ARN before the rollback. */
     @Test
     void rollbackDoesNotAttachAPolicyRecreatedUnderTheSameArn() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String arn = realIam.createPolicy("app-policy", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
         owner.provision(r, managedPolicies(arn), ctx());
@@ -372,7 +645,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackKeepsAPolicyRecreatedAndAttachedAfterTheUpdate() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String arn = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
         owner.provision(r, described("before", 7200), ctx());
@@ -395,14 +668,15 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackKeepsAPolicyAttachedByAnotherCallerWhileTheUpdateRan() {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String arn = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
         owner.provision(r, described("same", 7200), ctx());
         doAnswer(call -> {
             realIam.attachRolePolicy("app-role", arn);
             return call.callRealMethod();
-        }).doCallRealMethod().when(realIam).updateRole(eq("app-role"), isNull(), eq(14400), any());
+        }).doCallRealMethod().when(realIam)
+                .updateRole(eq("app-role"), isNull(), eq(14400), isNull(), eq(false), any());
         owner.provision(r, described("same", 14400, arn), ctx());
 
         assertTrue(owner.rollbackUpdate(r));
@@ -423,7 +697,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackFromASnapshotWithoutAttachedPolicyIdsDetachesThePolicy() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String arn = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
         owner.provision(r, managedPolicies(), ctx());
@@ -444,7 +718,7 @@ class IamRoleCfnProvisionerTest {
     @ValueSource(booleans = {true, false})
     void rollbackKeepsTheBoundaryOfTheUpdateWhileARecreatedPolicyIsAttached(boolean hadBoundary) {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String removed = realIam.createPolicy("removed", "/", null, MANAGED_POLICY, Map.of()).getArn();
         String added = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
         String before = hadBoundary
@@ -459,9 +733,9 @@ class IamRoleCfnProvisionerTest {
 
         IamRole role = realIam.getRole("app-role");
         assertEquals(after, role.getPermissionsBoundaryArn());
-        // What had no boundary before the update does not have to wait for one.
-        assertEquals(hadBoundary ? List.of(added) : List.of(added, removed), role.getAttachedPolicyArns());
-        assertEquals(hadBoundary ? List.of() : List.of("old"), realIam.listRolePolicies("app-role"));
+        // Nothing the role had returns before all the update added is off, also without a boundary to wait for.
+        assertEquals(List.of(added), role.getAttachedPolicyArns());
+        assertEquals(List.of(), realIam.listRolePolicies("app-role"));
 
         realIam.detachRolePolicy("app-role", added);
         assertTrue(owner.rollbackUpdate(r));
@@ -473,7 +747,7 @@ class IamRoleCfnProvisionerTest {
     @ValueSource(booleans = {true, false})
     void rollbackHoldsRemovedPoliciesBackUntilTheirBoundaryIsRestored(boolean replacedBoundary) {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String removed = realIam.createPolicy("removed", "/", null, MANAGED_POLICY, Map.of()).getArn();
         String added = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
         String before = realIam.createPolicy("before", "/", null, MANAGED_POLICY, Map.of()).getArn();
@@ -499,9 +773,10 @@ class IamRoleCfnProvisionerTest {
 
     private JsonNode limitedRole(String managedArn, String boundary, String inlineName) {
         return props("""
-                {"RoleName": "app-role", "ManagedPolicyArns": ["%s"], "PermissionsBoundary": "%s", "Policies": [
+                {"RoleName": "app-role", "ManagedPolicyArns": ["%s"], %s "Policies": [
                   {"PolicyName": "%s", "PolicyDocument": %s}]}
-                """.formatted(managedArn, boundary == null ? "" : boundary, inlineName, MANAGED_POLICY));
+                """.formatted(managedArn, boundary == null ? "" : "\"PermissionsBoundary\": \"" + boundary + "\",",
+                inlineName, MANAGED_POLICY));
     }
 
     private static void assertRestored(IamService iam, String boundary, String managedArn) {
@@ -515,7 +790,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackDoesNotUseABoundaryRecreatedBeforeTheUpdateAttachedIt() {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String arn = realIam.createPolicy("shared", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"PermissionsBoundary\":\"" + arn + "\"}"), ctx());
@@ -538,7 +813,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackDoesNotUseABoundaryRecreatedUnderTheSameArn() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String arn = realIam.createPolicy("boundary", "/", null, MANAGED_POLICY, Map.of()).getArn();
         String other = realIam.createPolicy("other", "/", null, MANAGED_POLICY, Map.of()).getArn();
         String template = "{\"RoleName\":\"app-role\",\"PermissionsBoundary\":\"%s\"}";
@@ -560,7 +835,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackRestoresTheBoundaryWhenAPolicyIsRefused() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String arn = realIam.createPolicy("app-policy", "/", null, MANAGED_POLICY, Map.of()).getArn();
         String boundary = realIam.createPolicy("boundary", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
@@ -582,7 +857,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackKeepsChangesMadeAfterTheUpdateAndUndoesTheRest() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String added = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
         String template = """
                 {"RoleName": "app-role", "ManagedPolicyArns": [%s], "Policies": [
@@ -608,7 +883,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackLeavesPoliciesTheUpdateDidNotChangeAlone() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String arn = realIam.createPolicy("app-policy", "/", null, MANAGED_POLICY, Map.of()).getArn();
         String template = """
                 {"RoleName": "app-role", "MaxSessionDuration": %d, "ManagedPolicyArns": ["%s"], "Policies": [
@@ -632,7 +907,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackDetachesThePolicyWhenATagCannotBeRestored() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String arn = realIam.createPolicy("app-policy", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
         owner.provision(r, props("""
@@ -659,7 +934,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackKeepsADescriptionChangedAfterTheUpdateAndUndoesTheRest() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String added = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
         owner.provision(r, described("before", 7200), ctx());
@@ -681,7 +956,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackLeavesADescriptionTheUpdateDidNotChangeAlone() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, described("same", 7200), ctx());
         owner.provision(r, described("same", 14400), ctx());
@@ -697,7 +972,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void retriedRollbackAcceptsTheEmptyDescriptionTheFirstOneLeft() {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String added = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
         StackResource r = resource();
         owner.provision(r, described(null, 7200), ctx());
@@ -716,7 +991,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void failedUpdateOfTheRoleItselfRestoresTheDescription() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, described("before", 7200), ctx());
 
@@ -733,12 +1008,12 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackRestoresTheDescriptionAFailedUpdateCouldNotPutBack() {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, described("before", 7200), ctx());
         String roleId = realIam.getRole("app-role").getRoleId();
         doThrow(new AwsException("ServiceFailure", "restore failed", 500))
-                .doCallRealMethod().when(realIam).updateRole("app-role", "before", 0, roleId);
+                .doCallRealMethod().when(realIam).updateRole("app-role", "before", 0, null, false, roleId);
 
         assertThrows(AwsException.class, () -> owner.provision(r, described("after", 7200,
                 "arn:aws:iam::" + ACCOUNT_ID + ":policy/missing"), ctx()));
@@ -752,7 +1027,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void rollbackAfterASkippedOneRestoresTheOldestDescription() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, described("first", 7200), ctx());
         owner.provision(r, described("skipped", 7200), ctx());
@@ -768,7 +1043,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void updateToAnEmptyDescriptionSetsItOnARoleWithoutOne() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, described(null, 7200), ctx());
 
@@ -776,6 +1051,24 @@ class IamRoleCfnProvisionerTest {
 
         assertEquals("", realIam.getRole("app-role").getDescription());
         assertTrue(owner.rollbackUpdate(r));
+    }
+
+    /** A snapshot of an older version holds the prior description, but not the one the update wrote. */
+    @Test
+    void rollbackOfAnOlderSnapshotRestoresTheDescriptionItHolds() throws Exception {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        owner.provision(r, described("before", 7200), ctx());
+        owner.provision(r, described("after", 7200), ctx());
+        String attribute = "__FlociRoleDurationSnapshot";
+        ObjectNode older = (ObjectNode) mapper.readTree(r.getAttributes().get(attribute));
+        older.withObject("/changes").remove("description");
+        r.getAttributes().put(attribute, older.toString());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals("before", realIam.getRole("app-role").getDescription());
     }
 
     private JsonNode described(String description, int duration, String... managedPolicyArns) {
@@ -913,7 +1206,7 @@ class IamRoleCfnProvisionerTest {
         existing.getInlinePolicies().put("drop,policy", EMPTY_TRUST);
         existing.getAttachedPolicyArns().add("arn:aws:iam::aws:policy/Keep");
         existing.getAttachedPolicyArns().add("arn:aws:iam::aws:policy/Drop");
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
 
@@ -948,7 +1241,7 @@ class IamRoleCfnProvisionerTest {
         // the policy not being on the role, already holds.
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
 
@@ -974,7 +1267,7 @@ class IamRoleCfnProvisionerTest {
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.getInlinePolicies().put("added-out-of-band", EMPTY_TRUST);
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
 
@@ -992,7 +1285,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void failedPolicyRenameRestoresOriginalPoliciesWithinQuota() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner realProvisioner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         String policy = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\","
                 + "\"Resource\":\"*\",\"Sid\":\"" + "x".repeat(6_000) + "\"}]}";
@@ -1019,7 +1312,7 @@ class IamRoleCfnProvisionerTest {
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.getInlinePolicies().put("first", priorDocument);
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
         doThrow(new AwsException("MalformedPolicyDocument", "bad policy", 400))
@@ -1056,7 +1349,7 @@ class IamRoleCfnProvisionerTest {
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.setPermissionsBoundaryArn(currentBoundary);
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
         StackResource r = resource();
@@ -1068,7 +1361,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void createPassesThePermissionsBoundaryToTheRole() {
         StackResource r = resource();
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()),
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()),
                 eq(BOUNDARY_NEW))).thenReturn(new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST));
 
@@ -1082,7 +1375,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void createPassesTheTemplateTagsToTheRole() {
         StackResource r = resource();
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600),
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(),
                 eq(Map.of("team", "payments")), any())).thenReturn(new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST));
 
@@ -1135,7 +1428,7 @@ class IamRoleCfnProvisionerTest {
         existing.getTags().put("team", "old-value");
         existing.getTags().put("drop", "goes");
         existing.getTags().put("extra", "mine");
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600),
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(),
                 eq(Map.of("team", "payments", "keep", "stays")), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
@@ -1161,7 +1454,7 @@ class IamRoleCfnProvisionerTest {
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.getTags().put("extra", "mine");
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
 
@@ -1182,7 +1475,7 @@ class IamRoleCfnProvisionerTest {
         IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.getTags().put("team", "prior");
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of("team", "new")), any()))
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of("team", "new")), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
         doThrow(new AwsException("NoSuchEntity", "missing policy", 404))
@@ -1210,7 +1503,7 @@ class IamRoleCfnProvisionerTest {
                 "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
         existing.getTags().put("team", "prior");
         existing.getTags().put("out-of-band", "theirs");
-        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600),
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(),
                 eq(Map.of("team", "new", "env", "prod")), any()))
                 .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getRole("app-role")).thenReturn(existing);
@@ -1235,7 +1528,7 @@ class IamRoleCfnProvisionerTest {
     @Test
     void stackRollbackRestoresThePriorTags() throws Exception {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
-        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
         owner.provision(r, props(
                 "{\"RoleName\":\"app-role\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"prior\"}]}"), ctx());
@@ -1252,6 +1545,85 @@ class IamRoleCfnProvisionerTest {
         assertEquals(Map.of("team", "prior"), realIam.listRoleTags("app-role"));
         assertEquals(originalAttributes, restored.getAttributes());
         assertFalse(owner.rollbackUpdate(restored));
+    }
+
+    /** A role tagged team=prior by its first deployment, and an update that retags it and attaches a policy. */
+    private record TaggedRole(StackResource resource, String first, String added) {
+
+        String update() {
+            return taggedRoleProps("{\"Key\":\"team\",\"Value\":\"new\"},{\"Key\":\"env\",\"Value\":\"prod\"}",
+                    inlinePolicy("fresh", MANAGED_POLICY), quoted(added));
+        }
+    }
+
+    private static String taggedRoleProps(String tags, String inline, String managed) {
+        return "{\"RoleName\":\"app-role\",\"AssumeRolePolicyDocument\":" + trustFor("lambda.amazonaws.com")
+                + ",\"Tags\":[" + tags + "],\"Policies\":[" + inline + "],\"ManagedPolicyArns\":[" + managed + "]}";
+    }
+
+    private TaggedRole roleThatWasTagged(IamService realIam, IamRoleCfnProvisioner owner) {
+        String added = policyArn(realIam, "added");
+        StackResource r = resource();
+        String first = taggedRoleProps("{\"Key\":\"team\",\"Value\":\"prior\"}", "", "");
+        owner.provision(r, props(first), ctx());
+        return new TaggedRole(r, first, added);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFailedUpdatePutsThePriorTagsBackOnlyOnceThePolicyItAttachedIsOff(boolean detachWorks) {
+        // Catches: a failed update that puts the tag values the role had back while the policy it attached is
+        // still on the role, which under ABAC lets that policy act on the old tags, and one that leaves a tag
+        // it added on the role.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        TaggedRole tagged = roleThatWasTagged(realIam, owner);
+        if (!detachWorks) {
+            failDetach(realIam, tagged.added());
+        }
+        doThrow(new AwsException("MalformedPolicyDocument", "policy refused", 400))
+                .when(realIam).putRolePolicy(eq("app-role"), eq("fresh"), anyString());
+
+        assertThrows(AwsException.class, () -> owner.provision(tagged.resource(), props(tagged.update()),
+                update(tagged.first())));
+
+        verify(realIam).untagRole("app-role", List.of("env"));
+        if (detachWorks) {
+            InOrder order = inOrder(realIam);
+            order.verify(realIam).detachRolePolicy("app-role", tagged.added());
+            order.verify(realIam).tagRole("app-role", Map.of("team", "prior"));
+            assertEquals(Map.of("team", "prior"), realIam.listRoleTags("app-role"));
+        } else {
+            verify(realIam, never()).tagRole("app-role", Map.of("team", "prior"));
+            assertEquals(Map.of("team", "new"), realIam.listRoleTags("app-role"));
+        }
+    }
+
+    @Test
+    void aRollbackPutsThePriorTagsBackOnlyOnceThePolicyTheUpdateAttachedIsOff() {
+        // Catches: a stack rollback that puts the tag values the role had back before, or without, taking off
+        // the policy the update attached, and a retry that no longer knows which tags to put back.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        TaggedRole tagged = roleThatWasTagged(realIam, owner);
+        owner.provision(tagged.resource(), props(tagged.update()), update(tagged.first()));
+        failDetach(realIam, tagged.added());
+
+        assertThrows(AwsException.class, () -> owner.rollbackUpdate(tagged.resource()));
+
+        verify(realIam).untagRole("app-role", List.of("env"));
+        verify(realIam, never()).tagRole("app-role", Map.of("team", "prior"));
+        assertEquals(Map.of("team", "new"), realIam.listRoleTags("app-role"));
+        assertTrue(owner.requiresUpdateRecovery(tagged.resource()));
+        clearInvocations(realIam);
+
+        assertTrue(owner.rollbackUpdate(tagged.resource()));
+
+        InOrder order = inOrder(realIam);
+        order.verify(realIam).detachRolePolicy("app-role", tagged.added());
+        order.verify(realIam).tagRole("app-role", Map.of("team", "prior"));
+        assertEquals(Map.of("team", "prior"), realIam.listRoleTags("app-role"));
+        assertFalse(owner.requiresUpdateRecovery(tagged.resource()));
     }
 
     @Test
@@ -1290,29 +1662,39 @@ class IamRoleCfnProvisionerTest {
         verify(iam, never()).putRolePermissionsBoundary(anyString(), anyString(), any());
     }
 
-    // {"Fn::If": [cond, arn, {"Ref": "AWS::NoValue"}]} resolves to "" (CDK bootstrap's
-    // CloudFormationExecutionRole), which must mean "no boundary", not a policy named "".
+    // {"Fn::If": [cond, arn, {"Ref": "AWS::NoValue"}]}, as in CDK bootstrap's CloudFormationExecutionRole.
     @Test
-    void createTreatsABlankPermissionsBoundaryAsAbsent() {
+    void createWithoutAValueForThePermissionsBoundarySetsNone() {
         stubCreate("app-role");
 
         provisioner.provision(resource(), props("""
-                {"RoleName": "app-role", "PermissionsBoundary": ""}
-                """), ctx());
+                {"RoleName": "app-role", "PermissionsBoundary": {"Ref": "AWS::NoValue"}}
+                """), ProvisionContexts.standalone(null, null));
 
-        verify(iam).createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), isNull());
+        verify(iam).createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), isNull(), eq(Map.of()), isNull());
     }
 
     @Test
-    void updateTreatsABlankPermissionsBoundaryAsDropped() {
+    void updateWithoutAValueForThePermissionsBoundaryRemovesIt() {
         StackResource r = adoptExistingRole(BOUNDARY_OLD);
 
         provisioner.provision(r, props("""
-                {"RoleName": "app-role", "PermissionsBoundary": ""}
-                """), ctx());
+                {"RoleName": "app-role", "PermissionsBoundary": {"Ref": "AWS::NoValue"}}
+                """), ProvisionContexts.standalone(null, null));
 
         verify(iam).deleteRolePermissionsBoundary("app-role", "AROAapp-role");
         verify(iam, never()).putRolePermissionsBoundary(anyString(), anyString(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"\"", "\" \"", "null"})
+    void anEmptyPermissionsBoundaryIsRefusedBeforeTouchingIam(String boundary) {
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
+                props("{\"RoleName\":\"app-role\",\"PermissionsBoundary\":" + boundary + "}"),
+                ProvisionContexts.standalone(null, null)));
+
+        assertEquals("AWS::IAM::Role PermissionsBoundary must not be empty.", failure.getMessage());
+        verifyNoInteractions(iam);
     }
 
     @Test
@@ -1494,6 +1876,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
             docCaptor.capture(),
             any(),
             eq(3600),
+            isNull(),
             eq(Map.of()),
             any()
     );
@@ -1507,4 +1890,762 @@ void assumeRolePolicyIntrinsicsAreResolved() {
     ));
 }
 
+    private static String trustFor(String service) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"Service\":\"" + service + "\"},\"Action\":\"sts:AssumeRole\"}]}";
+    }
+
+    private static String inlinePolicy(String name, String document) {
+        return "{\"PolicyName\":\"" + name + "\",\"PolicyDocument\":" + document + "}";
+    }
+
+    private static String quoted(String... values) {
+        return values.length == 0 ? "" : "\"" + String.join("\",\"", values) + "\"";
+    }
+
+    private static String roleProps(String trust, String boundary, String inline, String managed) {
+        String declaredBoundary = boundary == null ? "" : ",\"PermissionsBoundary\":\"" + boundary + "\"";
+        return "{\"RoleName\":\"app-role\",\"AssumeRolePolicyDocument\":" + trust + declaredBoundary
+                + ",\"Policies\":[" + inline + "],\"ManagedPolicyArns\":[" + managed + "]}";
+    }
+
+    private static String policyArn(IamService realIam, String name) {
+        return realIam.createPolicy(name, "/", null, MANAGED_POLICY, Map.of()).getArn();
+    }
+
+    @Test
+    void rollbackPutsBackTheTrustPolicyAndBoundaryTheUpdateChanged() {
+        // Catches: a failed stack update leaving a role trusted by the principal the update named,
+        // and capped by the boundary the update chose, while the rollback reports no restore
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        String boundaryBefore = policyArn(realIam, "bound-before");
+        String boundaryAfter = policyArn(realIam, "bound-after");
+        StackResource r = resource();
+        String first = roleProps(trustFor("lambda.amazonaws.com"), boundaryBefore, "", "");
+        owner.provision(r, props(first), ctx());
+        String trustBefore = realIam.getRole("app-role").getAssumeRolePolicyDocument();
+
+        owner.provision(r, props(roleProps(trustFor("events.amazonaws.com"), boundaryAfter, "", "")), update(first));
+        assertNotEquals(trustBefore, realIam.getRole("app-role").getAssumeRolePolicyDocument());
+        assertEquals(boundaryAfter, realIam.getRole("app-role").getPermissionsBoundaryArn());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(trustBefore, realIam.getRole("app-role").getAssumeRolePolicyDocument());
+        assertEquals(boundaryBefore, realIam.getRole("app-role").getPermissionsBoundaryArn());
+        assertFalse(owner.requiresUpdateRecovery(r));
+    }
+
+    @Test
+    void rollbackTakesOffTheBoundaryTheUpdateAdded() {
+        // Catches: a boundary the failed update put on a role that had none staying on it
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        String boundary = policyArn(realIam, "bound");
+        StackResource r = resource();
+        String first = roleProps(trustFor("lambda.amazonaws.com"), null, "", "");
+        owner.provision(r, props(first), ctx());
+
+        owner.provision(r, props(roleProps(trustFor("lambda.amazonaws.com"), boundary, "", "")), update(first));
+        assertEquals(boundary, realIam.getRole("app-role").getPermissionsBoundaryArn());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertNull(realIam.getRole("app-role").getPermissionsBoundaryArn());
+    }
+
+    @Test
+    void rollbackPutsBackTheInlinePoliciesTheUpdateChanged() {
+        // Catches: a failed stack update leaving the policy text it rewrote, the one it added, and
+        // without the one it dropped, while the rollback reports no restore
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        String trust = trustFor("lambda.amazonaws.com");
+        String writeDocument = MANAGED_POLICY.replace("s3:GetObject", "s3:PutObject");
+        StackResource r = resource();
+        String first = roleProps(trust, null, inlinePolicy("keep", MANAGED_POLICY) + ","
+                + inlinePolicy("drop", MANAGED_POLICY), "");
+        owner.provision(r, props(first), ctx());
+        Map<String, String> before = new HashMap<>(realIam.getRole("app-role").getInlinePolicies());
+
+        owner.provision(r, props(roleProps(trust, null, inlinePolicy("keep", writeDocument) + ","
+                + inlinePolicy("fresh", MANAGED_POLICY), "")), update(first));
+        assertEquals(Set.of("keep", "fresh"), realIam.getRole("app-role").getInlinePolicies().keySet());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(before, realIam.getRole("app-role").getInlinePolicies());
+        assertFalse(owner.requiresUpdateRecovery(r));
+    }
+
+    @Test
+    void rollbackReattachesWhatTheUpdateDroppedAndDetachesWhatItAdded() {
+        // Catches: a failed stack update leaving a managed policy attached the template never had
+        // and without the one it dropped, while the rollback reports no restore
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        String trust = trustFor("lambda.amazonaws.com");
+        String kept = policyArn(realIam, "kept");
+        String dropped = policyArn(realIam, "dropped");
+        String added = policyArn(realIam, "added");
+        StackResource r = resource();
+        String first = roleProps(trust, null, "", quoted(kept, dropped));
+        owner.provision(r, props(first), ctx());
+
+        owner.provision(r, props(roleProps(trust, null, "", quoted(kept, added))), update(first));
+        assertEquals(Set.of(kept, added), new HashSet<>(realIam.getRole("app-role").getAttachedPolicyArns()));
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(Set.of(kept, dropped), new HashSet<>(realIam.getRole("app-role").getAttachedPolicyArns()));
+        assertFalse(owner.requiresUpdateRecovery(r));
+    }
+
+    @Test
+    void rollbackRestoresTheTrustPolicyAndKeepsAPolicyAddedOutsideTheStack() {
+        // Catches: the trust policy staying changed, or the rollback failing, because something the
+        // update did not write differs, or the rollback taking off a policy added by hand
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = roleProps(trustFor("lambda.amazonaws.com"), null, "", "");
+        owner.provision(r, props(first), ctx());
+        String trustBefore = realIam.getRole("app-role").getAssumeRolePolicyDocument();
+        owner.provision(r, props(roleProps(trustFor("events.amazonaws.com"), null, "", "")), update(first));
+        realIam.putRolePolicy("app-role", "by-hand", MANAGED_POLICY);
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(trustBefore, realIam.getRole("app-role").getAssumeRolePolicyDocument());
+        assertTrue(realIam.getRole("app-role").getInlinePolicies().containsKey("by-hand"));
+        assertFalse(owner.requiresUpdateRecovery(r));
+    }
+
+    @Test
+    void aStepThatFailsDoesNotStopTheOthersAndARetryRepeatsOnlyWhatIsLeft() {
+        // Catches: one failed restore step leaving the trust policy changed, or a retry that cannot
+        // finish because the snapshot was spent
+        IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        String writeDocument = MANAGED_POLICY.replace("s3:GetObject", "s3:PutObject");
+        StackResource r = resource();
+        String first = roleProps(trustFor("lambda.amazonaws.com"), null, inlinePolicy("keep", MANAGED_POLICY), "");
+        owner.provision(r, props(first), ctx());
+        String trustBefore = realIam.getRole("app-role").getAssumeRolePolicyDocument();
+        Map<String, String> inlineBefore = new HashMap<>(realIam.getRole("app-role").getInlinePolicies());
+        owner.provision(r, props(roleProps(trustFor("events.amazonaws.com"), null,
+                inlinePolicy("keep", writeDocument), "")), update(first));
+        doThrow(new AwsException("ServiceFailure", "try again", 500)).doCallRealMethod()
+                .when(realIam).restoreRolePolicy(eq("app-role"), eq("keep"), anyString());
+
+        AwsException failure = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
+
+        assertEquals("ServiceFailure", failure.getErrorCode());
+        assertEquals(trustBefore, realIam.getRole("app-role").getAssumeRolePolicyDocument());
+        assertNotEquals(inlineBefore, realIam.getRole("app-role").getInlinePolicies());
+        assertTrue(owner.requiresUpdateRecovery(r));
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(inlineBefore, realIam.getRole("app-role").getInlinePolicies());
+        assertFalse(owner.requiresUpdateRecovery(r));
+    }
+
+    /** A role as its first deployment left it, with the boundary, trust policy and policies an update replaces. */
+    private record HeldBoundary(StackResource resource, String first, String trustBefore, String boundaryBefore,
+                                String boundaryAfter, String dropped, String added) {
+
+        String update(String inline) {
+            return roleProps(trustFor("events.amazonaws.com"), boundaryAfter, inline, quoted(added));
+        }
+    }
+
+    private HeldBoundary roleThatHeldABoundary(IamService realIam, IamRoleCfnProvisioner owner) {
+        String boundaryBefore = policyArn(realIam, "bound-before");
+        String boundaryAfter = policyArn(realIam, "bound-after");
+        String dropped = policyArn(realIam, "dropped");
+        String added = policyArn(realIam, "added");
+        StackResource r = resource();
+        String first = roleProps(trustFor("lambda.amazonaws.com"), boundaryBefore,
+                inlinePolicy("old", MANAGED_POLICY), quoted(dropped));
+        owner.provision(r, props(first), ctx());
+        return new HeldBoundary(r, first, realIam.getRole("app-role").getAssumeRolePolicyDocument(),
+                boundaryBefore, boundaryAfter, dropped, added);
+    }
+
+    /** A role without a boundary that an update gave one, a policy to attach and an inline policy. */
+    private record GotBoundary(StackResource resource, String first, String boundary, String added) {
+
+        String update() {
+            return updateWithTrustFor("lambda.amazonaws.com");
+        }
+
+        String updateWithTrustFor(String service) {
+            return roleProps(trustFor(service), boundary, inlinePolicy("fresh", MANAGED_POLICY), quoted(added));
+        }
+    }
+
+    private GotBoundary roleThatGotABoundary(IamService realIam, IamRoleCfnProvisioner owner) {
+        String boundary = policyArn(realIam, "bound");
+        String added = policyArn(realIam, "added");
+        StackResource r = resource();
+        String first = roleProps(trustFor("lambda.amazonaws.com"), null, "", "");
+        owner.provision(r, props(first), ctx());
+        return new GotBoundary(r, first, boundary, added);
+    }
+
+    private static IamService spiedIam() {
+        return spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
+    }
+
+    private static void failBoundaryWrite(IamService realIam, String boundary) {
+        doThrow(new AwsException("ServiceFailure", "boundary write failed", 500)).doCallRealMethod()
+                .when(realIam).putRolePermissionsBoundary(eq("app-role"), eq(boundary), anyString());
+    }
+
+    private static void failDetach(IamService realIam, String policy) {
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500)).doCallRealMethod()
+                .when(realIam).detachRolePolicy("app-role", policy);
+    }
+
+    @Test
+    void rollbackAddsNothingWhileTheBoundaryTheRoleHadIsNotBack() {
+        // Catches: a rollback that puts the inline policy and the managed policy the update took off back on a
+        // role whose permissions boundary it could not restore, that puts the trust policy the role had back
+        // under the boundary the update set, or that stops detaching what the update added because that step
+        // failed.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        HeldBoundary held = roleThatHeldABoundary(realIam, owner);
+        owner.provision(held.resource(), props(held.update(inlinePolicy("fresh", MANAGED_POLICY))),
+                update(held.first()));
+        failBoundaryWrite(realIam, held.boundaryBefore());
+
+        AwsException failed = assertThrows(AwsException.class, () -> owner.rollbackUpdate(held.resource()));
+
+        assertEquals("ServiceFailure", failed.getErrorCode());
+        verify(realIam, never()).restoreAssumeRolePolicy(anyString(), anyString(), anyString());
+        IamRole role = realIam.getRole("app-role");
+        assertNotEquals(held.trustBefore(), role.getAssumeRolePolicyDocument());
+        assertEquals(held.boundaryAfter(), role.getPermissionsBoundaryArn());
+        assertEquals(Set.of(), role.getInlinePolicies().keySet());
+        assertEquals(Set.of(), new HashSet<>(role.getAttachedPolicyArns()));
+        assertTrue(owner.requiresUpdateRecovery(held.resource()));
+    }
+
+    @Test
+    void rollbackPutsTheBoundaryTheRoleHadBackBeforeAddingAnythingAndALaterRetryDoes() {
+        // Catches: a rollback that puts the policies or the trust policy back before the boundary, or one that
+        // forgets what it held back while the boundary was missing.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        HeldBoundary held = roleThatHeldABoundary(realIam, owner);
+        owner.provision(held.resource(), props(held.update(inlinePolicy("fresh", MANAGED_POLICY))),
+                update(held.first()));
+        failBoundaryWrite(realIam, held.boundaryBefore());
+        assertThrows(AwsException.class, () -> owner.rollbackUpdate(held.resource()));
+        clearInvocations(realIam);
+
+        assertTrue(owner.rollbackUpdate(held.resource()));
+
+        assertTheRoleHadItsConfigurationPutBackInOrder(realIam, owner, inOrder(realIam), held);
+    }
+
+    /** The boundary the role held, then its trust policy, then the policies the update took away, and nothing left. */
+    private void assertTheRoleHadItsConfigurationPutBackInOrder(IamService realIam, IamRoleCfnProvisioner owner,
+                                                               InOrder order, HeldBoundary held) {
+        order.verify(realIam).putRolePermissionsBoundary(eq("app-role"), eq(held.boundaryBefore()), anyString());
+        order.verify(realIam).restoreAssumeRolePolicy(eq("app-role"), eq(held.trustBefore()), anyString());
+        order.verify(realIam).restoreRolePolicy(eq("app-role"), eq("old"), anyString());
+        order.verify(realIam).attachRolePolicy("app-role", held.dropped());
+        IamRole role = realIam.getRole("app-role");
+        assertEquals(held.trustBefore(), role.getAssumeRolePolicyDocument());
+        assertEquals(held.boundaryBefore(), role.getPermissionsBoundaryArn());
+        assertEquals(Set.of("old"), role.getInlinePolicies().keySet());
+        assertEquals(Set.of(held.dropped()), new HashSet<>(role.getAttachedPolicyArns()));
+        assertFalse(owner.requiresUpdateRecovery(held.resource()));
+    }
+
+    @Test
+    void rollbackKeepsTheBoundaryTheUpdateAddedWhileAnyDetachFailed() {
+        // Catches: a rollback that takes the boundary the update added off first, or after a removal failed,
+        // leaving the policy the update attached with nothing capping the role.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        GotBoundary got = roleThatGotABoundary(realIam, owner);
+        owner.provision(got.resource(), props(got.update()), update(got.first()));
+        failDetach(realIam, got.added());
+
+        AwsException failed = assertThrows(AwsException.class, () -> owner.rollbackUpdate(got.resource()));
+
+        assertEquals("ServiceFailure", failed.getErrorCode());
+        verify(realIam, never()).deleteRolePermissionsBoundary(anyString(), anyString());
+        IamRole role = realIam.getRole("app-role");
+        assertEquals(got.boundary(), role.getPermissionsBoundaryArn());
+        assertEquals(Set.of(got.added()), new HashSet<>(role.getAttachedPolicyArns()));
+        assertTrue(owner.requiresUpdateRecovery(got.resource()));
+    }
+
+    @Test
+    void rollbackTakesTheBoundaryTheUpdateAddedOffLastOnceEveryDetachWorked() {
+        // Catches: a rollback that leaves the boundary the update added on the role, or takes it off before the
+        // policy the update attached, and a retry that no longer knows the update added a boundary.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        GotBoundary got = roleThatGotABoundary(realIam, owner);
+        owner.provision(got.resource(), props(got.update()), update(got.first()));
+        failDetach(realIam, got.added());
+        assertThrows(AwsException.class, () -> owner.rollbackUpdate(got.resource()));
+        clearInvocations(realIam);
+
+        assertTrue(owner.rollbackUpdate(got.resource()));
+
+        InOrder order = inOrder(realIam);
+        order.verify(realIam).detachRolePolicy("app-role", got.added());
+        order.verify(realIam).deleteRolePermissionsBoundary(eq("app-role"), anyString());
+        assertNull(realIam.getRole("app-role").getPermissionsBoundaryArn());
+        assertFalse(owner.requiresUpdateRecovery(got.resource()));
+    }
+
+    @Test
+    void rollbackLeavesAPolicyTakenOffOutsideTheStackDuringTheUpdateOff() {
+        // Catches: a rollback that re-attaches and re-adds every policy the role had before the update, putting
+        // back the managed policy and inline policy somebody took off on purpose while it ran.
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        String trust = trustFor("lambda.amazonaws.com");
+        String kept = policyArn(realIam, "kept");
+        String outside = policyArn(realIam, "outside");
+        StackResource r = resource();
+        String first = roleProps(trust, null, inlinePolicy("keep", MANAGED_POLICY), quoted(kept));
+        owner.provision(r, props(first), ctx());
+        realIam.attachRolePolicy("app-role", outside);
+        realIam.putRolePolicy("app-role", "by-hand", MANAGED_POLICY);
+        owner.provision(r, props(roleProps(trust, null, "", "")), update(first));
+        realIam.detachRolePolicy("app-role", outside);
+        realIam.deleteRolePolicy("app-role", "by-hand");
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        IamRole role = realIam.getRole("app-role");
+        assertEquals(Set.of(kept), new HashSet<>(role.getAttachedPolicyArns()));
+        assertEquals(Set.of("keep"), role.getInlinePolicies().keySet());
+    }
+
+    /** Runs the update of a role that held a boundary, whose second inline policy is refused after the rest. */
+    private void failUpdateOfARoleThatHeldABoundary(IamService realIam, IamRoleCfnProvisioner owner,
+                                                   HeldBoundary held) {
+        doThrow(new AwsException("MalformedPolicyDocument", "policy refused", 400))
+                .when(realIam).putRolePolicy(eq("app-role"), eq("second"), anyString());
+        assertThrows(AwsException.class, () -> owner.provision(held.resource(), props(held.update(
+                inlinePolicy("fresh", MANAGED_POLICY) + "," + inlinePolicy("second", MANAGED_POLICY))),
+                update(held.first())));
+    }
+
+    @Test
+    void aFailedUpdateAddsNothingWhileTheBoundaryTheRoleHadIsNotBack() {
+        // Catches: a failed update that puts the inline policy it deleted back on a role whose permissions
+        // boundary it could not restore, or the trust policy the role had under the boundary the update set.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        HeldBoundary held = roleThatHeldABoundary(realIam, owner);
+        failBoundaryWrite(realIam, held.boundaryBefore());
+
+        failUpdateOfARoleThatHeldABoundary(realIam, owner, held);
+
+        verify(realIam, never()).restoreAssumeRolePolicy(anyString(), anyString(), anyString());
+        IamRole role = realIam.getRole("app-role");
+        assertNotEquals(held.trustBefore(), role.getAssumeRolePolicyDocument());
+        assertEquals(held.boundaryAfter(), role.getPermissionsBoundaryArn());
+        assertEquals(Set.of(), role.getInlinePolicies().keySet());
+        assertEquals(Set.of(held.dropped()), new HashSet<>(role.getAttachedPolicyArns()));
+    }
+
+    @Test
+    void aFailedUpdatePutsTheBoundaryTheRoleHadBackBeforeAddingAnything() {
+        // Catches: a failed update that puts the inline policy it deleted, or the trust policy, back before
+        // the boundary.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        HeldBoundary held = roleThatHeldABoundary(realIam, owner);
+
+        failUpdateOfARoleThatHeldABoundary(realIam, owner, held);
+
+        InOrder order = inOrder(realIam);
+        order.verify(realIam).putRolePermissionsBoundary(eq("app-role"), eq(held.boundaryAfter()), anyString());
+        order.verify(realIam).putRolePermissionsBoundary(eq("app-role"), eq(held.boundaryBefore()), anyString());
+        order.verify(realIam).restoreAssumeRolePolicy(eq("app-role"), eq(held.trustBefore()), anyString());
+        order.verify(realIam).restoreRolePolicy(eq("app-role"), eq("old"), anyString());
+        assertEquals(Set.of("old"), realIam.getRole("app-role").getInlinePolicies().keySet());
+    }
+
+    /** Runs the update of a role without a boundary that adds one and attaches a policy, then fails. */
+    private void failUpdateOfARoleThatGotABoundary(IamService realIam, IamRoleCfnProvisioner owner,
+                                                  GotBoundary got) {
+        failUpdateOfARoleThatGotABoundary(realIam, owner, got, got.update());
+    }
+
+    private void failUpdateOfARoleThatGotABoundary(IamService realIam, IamRoleCfnProvisioner owner,
+                                                  GotBoundary got, String update) {
+        doThrow(new AwsException("MalformedPolicyDocument", "policy refused", 400))
+                .when(realIam).putRolePolicy(eq("app-role"), eq("fresh"), anyString());
+        assertThrows(AwsException.class, () -> owner.provision(got.resource(), props(update),
+                update(got.first())));
+    }
+
+    @Test
+    void aFailedUpdateKeepsTheBoundaryItAddedWhileAnyDetachFailed() {
+        // Catches: a failed update that takes the boundary it added off after a detach failed, leaving the
+        // policy it attached with nothing capping the role.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        GotBoundary got = roleThatGotABoundary(realIam, owner);
+        failDetach(realIam, got.added());
+
+        failUpdateOfARoleThatGotABoundary(realIam, owner, got);
+
+        verify(realIam, never()).deleteRolePermissionsBoundary(anyString(), anyString());
+        assertEquals(got.boundary(), realIam.getRole("app-role").getPermissionsBoundaryArn());
+    }
+
+    @Test
+    void aFailedUpdateTakesTheBoundaryItAddedOffLast() {
+        // Catches: a failed update that takes the boundary it added off before the policy it attached, or
+        // leaves it on the role.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        GotBoundary got = roleThatGotABoundary(realIam, owner);
+
+        failUpdateOfARoleThatGotABoundary(realIam, owner, got);
+
+        InOrder order = inOrder(realIam);
+        order.verify(realIam).detachRolePolicy("app-role", got.added());
+        order.verify(realIam).deleteRolePermissionsBoundary(eq("app-role"), anyString());
+        assertNull(realIam.getRole("app-role").getPermissionsBoundaryArn());
+    }
+
+    private void assertTheOldConfigurationStaysOff(IamService realIam, HeldBoundary held) {
+        verify(realIam, never()).restoreAssumeRolePolicy(anyString(), anyString(), anyString());
+        verify(realIam, never()).putRolePermissionsBoundary(eq("app-role"), eq(held.boundaryBefore()), anyString());
+        verify(realIam, never()).restoreRolePolicy(anyString(), anyString(), anyString());
+        verify(realIam, never()).attachRolePolicy("app-role", held.dropped());
+        IamRole role = realIam.getRole("app-role");
+        assertNotEquals(held.trustBefore(), role.getAssumeRolePolicyDocument());
+        assertEquals(held.boundaryAfter(), role.getPermissionsBoundaryArn());
+    }
+
+    private void assertNothingWentBackWhileTheUpdateStaysOn(IamService realIam, HeldBoundary held) {
+        assertTheOldConfigurationStaysOff(realIam, held);
+        IamRole role = realIam.getRole("app-role");
+        assertEquals(Set.of(), role.getInlinePolicies().keySet());
+        assertTrue(role.getAttachedPolicyArns().contains(held.added()));
+    }
+
+    /** The policy the update added, inline or managed, that every attempt to take off fails to remove. */
+    private static void keepTheUpdatesPolicyOn(IamService realIam, HeldBoundary held, boolean inline) {
+        AwsException refused = new AwsException("ServiceFailure", "the policy stays on", 500);
+        if (inline) {
+            doThrow(refused).when(realIam).deleteRolePolicy("app-role", "fresh");
+        } else {
+            doThrow(refused).when(realIam).detachRolePolicy("app-role", held.added());
+        }
+    }
+
+    private static void letTheUpdatesPolicyGo(IamService realIam, HeldBoundary held, boolean inline) {
+        if (inline) {
+            doCallRealMethod().when(realIam).deleteRolePolicy("app-role", "fresh");
+        } else {
+            doCallRealMethod().when(realIam).detachRolePolicy("app-role", held.added());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRollbackAfterAFailedUpdateTakesOffWhatTheUpdateCouldNotAndPutsNothingBackUntilThen(boolean inline) {
+        // Catches: a stack rollback that does not know the policy a failed update added and could not take off,
+        // counts the removals as done and puts the trust policy, boundary and policies the role had back while
+        // the policy is still on the role.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        HeldBoundary held = roleThatHeldABoundary(realIam, owner);
+        keepTheUpdatesPolicyOn(realIam, held, inline);
+        failUpdateOfARoleThatHeldABoundary(realIam, owner, held);
+        clearInvocations(realIam);
+
+        assertThrows(AwsException.class, () -> owner.rollbackUpdate(held.resource()));
+
+        assertTheOldConfigurationStaysOff(realIam, held);
+        assertTrue(owner.requiresUpdateRecovery(held.resource()));
+        letTheUpdatesPolicyGo(realIam, held, inline);
+
+        assertTrue(owner.rollbackUpdate(held.resource()));
+
+        IamRole role = realIam.getRole("app-role");
+        assertEquals(held.trustBefore(), role.getAssumeRolePolicyDocument());
+        assertEquals(held.boundaryBefore(), role.getPermissionsBoundaryArn());
+        assertEquals(Set.of("old"), role.getInlinePolicies().keySet());
+        assertEquals(Set.of(held.dropped()), new HashSet<>(role.getAttachedPolicyArns()));
+        assertFalse(owner.requiresUpdateRecovery(held.resource()));
+    }
+
+    private static void failTrustWrite(IamService realIam) {
+        doThrow(new AwsException("ServiceFailure", "trust write failed", 500)).doCallRealMethod()
+                .when(realIam).restoreAssumeRolePolicy(eq("app-role"), anyString(), anyString());
+    }
+
+    @Test
+    void rollbackKeepsTheBoundaryTheUpdateAddedWhileTheTrustPolicyIsNotBack() {
+        // Catches: a rollback that takes the boundary the update added off after it could not put the old trust
+        // policy back, leaving the trust policy the update set with nothing capping the role.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        GotBoundary got = roleThatGotABoundary(realIam, owner);
+        owner.provision(got.resource(), props(got.updateWithTrustFor("events.amazonaws.com")),
+                update(got.first()));
+        failTrustWrite(realIam);
+
+        assertThrows(AwsException.class, () -> owner.rollbackUpdate(got.resource()));
+
+        verify(realIam, never()).deleteRolePermissionsBoundary(anyString(), anyString());
+        assertEquals(got.boundary(), realIam.getRole("app-role").getPermissionsBoundaryArn());
+        assertTrue(owner.requiresUpdateRecovery(got.resource()));
+        clearInvocations(realIam);
+
+        assertTrue(owner.rollbackUpdate(got.resource()));
+
+        InOrder order = inOrder(realIam);
+        order.verify(realIam).restoreAssumeRolePolicy(eq("app-role"), anyString(), anyString());
+        order.verify(realIam).deleteRolePermissionsBoundary(eq("app-role"), anyString());
+        assertNull(realIam.getRole("app-role").getPermissionsBoundaryArn());
+        assertFalse(owner.requiresUpdateRecovery(got.resource()));
+    }
+
+    @Test
+    void aFailedUpdateKeepsTheBoundaryItAddedWhileTheTrustPolicyIsNotBack() {
+        // Catches: a failed update that takes the boundary it added off after it could not put the old trust
+        // policy back, leaving the trust policy it set with nothing capping the role.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        GotBoundary got = roleThatGotABoundary(realIam, owner);
+        failTrustWrite(realIam);
+
+        failUpdateOfARoleThatGotABoundary(realIam, owner, got, got.updateWithTrustFor("events.amazonaws.com"));
+
+        verify(realIam, never()).deleteRolePermissionsBoundary(anyString(), anyString());
+        assertEquals(got.boundary(), realIam.getRole("app-role").getPermissionsBoundaryArn());
+    }
+
+    @Test
+    void rollbackLeavesTheTrustPolicyAndBoundaryTheUpdateSetAndPutsNothingBackWhileADetachFailed() {
+        // Catches: a rollback that puts the trust policy and boundary the role had back, or the old policies,
+        // while the managed policy the update attached is still on the role.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        HeldBoundary held = roleThatHeldABoundary(realIam, owner);
+        owner.provision(held.resource(), props(held.update(inlinePolicy("fresh", MANAGED_POLICY))),
+                update(held.first()));
+        failDetach(realIam, held.added());
+        clearInvocations(realIam);
+
+        AwsException failed = assertThrows(AwsException.class, () -> owner.rollbackUpdate(held.resource()));
+
+        assertEquals("ServiceFailure", failed.getErrorCode());
+        assertNothingWentBackWhileTheUpdateStaysOn(realIam, held);
+        assertTrue(owner.requiresUpdateRecovery(held.resource()));
+    }
+
+    @Test
+    void aRetryTakesWhatTheUpdateAddedOffBeforeItPutsAnythingBack() {
+        // Catches: a retry that puts the trust policy, the boundary or the old policies back before the update's
+        // managed policy is detached.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        HeldBoundary held = roleThatHeldABoundary(realIam, owner);
+        owner.provision(held.resource(), props(held.update(inlinePolicy("fresh", MANAGED_POLICY))),
+                update(held.first()));
+        failDetach(realIam, held.added());
+        assertThrows(AwsException.class, () -> owner.rollbackUpdate(held.resource()));
+        clearInvocations(realIam);
+
+        assertTrue(owner.rollbackUpdate(held.resource()));
+
+        InOrder order = inOrder(realIam);
+        order.verify(realIam).detachRolePolicy("app-role", held.added());
+        assertTheRoleHadItsConfigurationPutBackInOrder(realIam, owner, order, held);
+    }
+
+    @Test
+    void aFailedUpdateLeavesTheTrustPolicyAndBoundaryItSetAndPutsNothingBackWhileADetachFailed() {
+        // Catches: a failed update that puts the trust policy and boundary the role had back, or the old
+        // policies, while the managed policy it attached is still on the role.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        HeldBoundary held = roleThatHeldABoundary(realIam, owner);
+        failDetach(realIam, held.added());
+        clearInvocations(realIam);
+
+        failUpdateOfARoleThatHeldABoundary(realIam, owner, held);
+
+        assertNothingWentBackWhileTheUpdateStaysOn(realIam, held);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rollbackLeavesARewrittenPolicyOffWhenPuttingItBackFailsAndARetryPutsItBack(boolean declaredBefore) {
+        // Catches: a rollback that leaves the version of a policy the update wrote on the role when the document
+        // the role had could not be put back, for a policy the stack declared and one put on the role by hand.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        String trust = trustFor("lambda.amazonaws.com");
+        String rewritten = MANAGED_POLICY.replace("Allow", "Deny");
+        StackResource r = resource();
+        String first = roleProps(trust, null, declaredBefore ? inlinePolicy("old", MANAGED_POLICY) : "", "");
+        owner.provision(r, props(first), ctx());
+        if (!declaredBefore) {
+            realIam.putRolePolicy("app-role", "old", MANAGED_POLICY);
+        }
+        Map<String, String> inlineBefore = new HashMap<>(realIam.getRole("app-role").getInlinePolicies());
+        owner.provision(r, props(roleProps(trust, null, inlinePolicy("old", rewritten), "")), update(first));
+        assertNotEquals(inlineBefore.get("old"), realIam.getRole("app-role").getInlinePolicies().get("old"));
+        doThrow(new AwsException("ServiceFailure", "try again", 500)).doCallRealMethod()
+                .when(realIam).restoreRolePolicy(eq("app-role"), eq("old"), anyString());
+
+        assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
+
+        assertEquals(Set.of(), realIam.getRole("app-role").getInlinePolicies().keySet());
+        assertTrue(owner.requiresUpdateRecovery(r));
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(inlineBefore, realIam.getRole("app-role").getInlinePolicies());
+        assertFalse(owner.requiresUpdateRecovery(r));
+    }
+
+    @Test
+    void aFailedUpdateLeavesARewrittenPolicyOffWhenPuttingItBackFails() {
+        // Catches: a failed update that leaves the version of a policy it rewrote on the role when the document
+        // the role had could not be put back.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        String trust = trustFor("lambda.amazonaws.com");
+        String rewritten = MANAGED_POLICY.replace("Allow", "Deny");
+        StackResource r = resource();
+        String first = roleProps(trust, null, inlinePolicy("old", MANAGED_POLICY), "");
+        owner.provision(r, props(first), ctx());
+        doThrow(new AwsException("MalformedPolicyDocument", "policy refused", 400))
+                .when(realIam).putRolePolicy(eq("app-role"), eq("second"), anyString());
+        doThrow(new AwsException("ServiceFailure", "put failed", 500))
+                .when(realIam).restoreRolePolicy(eq("app-role"), eq("old"), anyString());
+
+        AwsException failed = assertThrows(AwsException.class, () -> owner.provision(r,
+                props(roleProps(trust, null, inlinePolicy("old", rewritten) + ","
+                        + inlinePolicy("second", MANAGED_POLICY), "")), update(first)));
+
+        assertEquals("MalformedPolicyDocument", failed.getErrorCode());
+        assertEquals(Set.of(), realIam.getRole("app-role").getInlinePolicies().keySet());
+    }
+
+    @Test
+    void rollbackTouchesNothingOnARoleThatWasReplacedOutsideTheStack() {
+        // Catches: a rollback that puts the old trust policy and policies on a role that is another one,
+        // created under the name after the update, and reports a restore.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        String first = roleProps(trustFor("lambda.amazonaws.com"), null, "", "");
+        owner.provision(r, props(first), ctx());
+        owner.provision(r, props(roleProps(trustFor("events.amazonaws.com"), null, "", "")), update(first));
+        realIam.deleteRole("app-role");
+        String replacementTrust = realIam.createRole("app-role", "/", EMPTY_TRUST, null, 3600, Map.of())
+                .getAssumeRolePolicyDocument();
+        clearInvocations(realIam);
+
+        AwsException refused = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
+
+        assertTrue(refused.getMessage().contains("was replaced by a different role of the same name"));
+        verify(realIam, never()).restoreAssumeRolePolicy(anyString(), anyString(), anyString());
+        verify(realIam, never()).updateRole(anyString(), any(), anyInt(), any(), anyBoolean(), anyString());
+        assertEquals(replacementTrust, realIam.getRole("app-role").getAssumeRolePolicyDocument());
+        assertTrue(owner.requiresUpdateRecovery(r));
+    }
+
+    private static String trustForPrincipal(String arn) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"" + arn + "\"},\"Action\":\"sts:AssumeRole\"}]}";
+    }
+
+    @Test
+    void rollbackPutsTheTrustPolicyBackWhenTheUpdateNamedARoleAsItsPrincipal() {
+        // Catches: a rollback that takes the trust policy it finds for a later edit, because the role holds the
+        // ID of the principal the update named instead of its ARN.
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        String caller = realIam.createRole("caller", "/", trustFor("lambda.amazonaws.com"), null, 3600, Map.of())
+                .getArn();
+        StackResource r = resource();
+        String first = roleProps(trustFor("lambda.amazonaws.com"), null, "", "");
+        owner.provision(r, props(first), ctx());
+        String trustBefore = realIam.getRole("app-role").getAssumeRolePolicyDocument();
+        owner.provision(r, props(roleProps(trustForPrincipal(caller), null, "", "")), update(first));
+        assertFalse(realIam.getRole("app-role").getAssumeRolePolicyDocument().contains(caller));
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(trustBefore, realIam.getRole("app-role").getAssumeRolePolicyDocument());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"trust policy", "permissions boundary"})
+    void rollbackKeepsALaterTrustPolicyOrBoundaryAndPutsNoPolicyBackUnderIt(String edited) {
+        // Catches: a rollback that overwrites the trust policy or boundary somebody set after the update, or
+        // that puts the policies the role had back under it.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        HeldBoundary held = roleThatHeldABoundary(realIam, owner);
+        owner.provision(held.resource(), props(held.update("")), update(held.first()));
+        String later = policyArn(realIam, "bound-later");
+        if (edited.startsWith("trust")) {
+            realIam.updateAssumeRolePolicy("app-role", trustFor("ec2.amazonaws.com"));
+        } else {
+            realIam.putRolePermissionsBoundary("app-role", later);
+        }
+
+        AwsException failed = assertThrows(AwsException.class, () -> owner.rollbackUpdate(held.resource()));
+
+        assertEquals("ConcurrentModification", failed.getErrorCode());
+        assertEquals("Cannot restore the " + edited + " of role app-role because it was changed after the update.",
+                failed.getMessage());
+        IamRole role = realIam.getRole("app-role");
+        assertEquals(edited.startsWith("trust") ? held.boundaryBefore() : later, role.getPermissionsBoundaryArn());
+        assertNotEquals(held.trustBefore(), role.getAssumeRolePolicyDocument());
+        assertEquals(Set.of(), role.getInlinePolicies().keySet());
+        assertEquals(List.of(), role.getAttachedPolicyArns());
+        assertTrue(owner.requiresUpdateRecovery(held.resource()));
+    }
+
+    @Test
+    void aRolledBackUpdateAfterASkippedRollbackKeepsWhatTheFirstOneWrote() {
+        // Catches: a second failed update that records what it already put back as its change, so the rollback
+        // takes the trust policy, boundary and inline policy of the first update for a later edit.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        HeldBoundary held = roleThatHeldABoundary(realIam, owner);
+        String second = held.update(inlinePolicy("old", MANAGED_POLICY.replace("Allow", "Deny")));
+        owner.provision(held.resource(), props(second), update(held.first()));
+        doThrow(new AwsException("MalformedPolicyDocument", "policy refused", 400))
+                .when(realIam).putRolePolicy(eq("app-role"), eq("second"), anyString());
+        String third = roleProps(trustFor("ec2.amazonaws.com"), policyArn(realIam, "bound-third"),
+                inlinePolicy("old", MANAGED_POLICY.replace("s3:GetObject", "s3:PutObject")) + ","
+                        + inlinePolicy("second", MANAGED_POLICY), "");
+        assertThrows(AwsException.class, () -> owner.provision(held.resource(), props(third), update(second)));
+
+        assertTrue(owner.rollbackUpdate(held.resource()));
+
+        IamRole role = realIam.getRole("app-role");
+        assertEquals(held.trustBefore(), role.getAssumeRolePolicyDocument());
+        assertEquals(held.boundaryBefore(), role.getPermissionsBoundaryArn());
+        assertEquals(Map.of("old", MANAGED_POLICY), role.getInlinePolicies());
+        assertEquals(List.of(held.dropped()), role.getAttachedPolicyArns());
+    }
 }

@@ -4943,6 +4943,207 @@ class NativeDynamoDbJsonHandlerTest {
     }
 
     @Test
+    void executeStatementReadsAStatementOf8192CodePointsAndRefusesOneMore() throws Exception {
+        createUsersTable("eu-west-1");
+        ObjectNode atTheLimit = mapper.createObjectNode();
+        atTheLimit.put("Statement", statementOfCodePoints(8192));
+        ObjectNode overTheLimit = mapper.createObjectNode();
+        overTheLimit.put("Statement", statementOfCodePoints(8193));
+
+        assertEquals(200, handler.handle("ExecuteStatement", atTheLimit, "eu-west-1").getStatus());
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("ExecuteStatement", overTheLimit, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(longStatementRefusal(statementOfCodePoints(8193), "statement"), ex.getMessage());
+    }
+
+    @Test
+    void batchExecuteStatementReadsAStatementOf8192CodePointsAndRefusesOneMore() throws Exception {
+        createUsersTable("eu-west-1");
+        ObjectNode atTheLimit = mapper.createObjectNode();
+        atTheLimit.set("Statements", mapper.createArrayNode().add(
+                mapper.createObjectNode().put("Statement", statementOfCodePoints(8192))));
+        ObjectNode overTheLimit = mapper.createObjectNode();
+        overTheLimit.set("Statements", mapper.createArrayNode().add(
+                mapper.createObjectNode().put("Statement", statementOfCodePoints(8193))));
+
+        assertEquals(200, handler.handle("BatchExecuteStatement", atTheLimit, "eu-west-1").getStatus());
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("BatchExecuteStatement", overTheLimit, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(longStatementRefusal(statementOfCodePoints(8193), "statements.1.member.statement"),
+                ex.getMessage());
+    }
+
+    @Test
+    void executeTransactionReadsAStatementOf8192CodePointsAndRefusesOneMore() throws Exception {
+        createUsersTable("eu-west-1");
+        ObjectNode atTheLimit = mapper.createObjectNode();
+        atTheLimit.set("TransactStatements", mapper.createArrayNode().add(
+                mapper.createObjectNode().put("Statement", insertOfCodePoints(8192))));
+        ObjectNode overTheLimit = mapper.createObjectNode();
+        overTheLimit.set("TransactStatements", mapper.createArrayNode().add(
+                mapper.createObjectNode().put("Statement", insertOfCodePoints(8193))));
+
+        assertEquals(200, handler.handle("ExecuteTransaction", atTheLimit, "eu-west-1").getStatus());
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("ExecuteTransaction", overTheLimit, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(longStatementRefusal(insertOfCodePoints(8193), "transactStatements.1.member.statement"),
+                ex.getMessage());
+    }
+
+    // A read of the Users table's key, its string literal padded out to this many code points.
+    private static String statementOfCodePoints(int codePoints) {
+        String head = "SELECT * FROM \"Users\" WHERE userId='";
+        return head + "a".repeat(codePoints - head.length() - 1) + "'";
+    }
+
+    // A write of one Users item, its second attribute padded out to this many code points.
+    private static String insertOfCodePoints(int codePoints) {
+        String head = "INSERT INTO \"Users\" VALUE {'userId': 'u1', 'pad': '";
+        return head + "a".repeat(codePoints - head.length() - 2) + "'}";
+    }
+
+    private static String longStatementRefusal(String statement, String path) {
+        return "1 validation error detected: Value '" + statement + "' at '" + path
+                + "' failed to satisfy constraint: Member must have length less than or equal to 8192";
+    }
+
+    private static final String CONDITIONS_TOO_COMPLEX = "The conditions in the statement are too complex";
+    private static final String NESTED_TOO_DEEP = "The statement is nested too deeply";
+    private static final String KEY_READ = "SELECT * FROM \"Users\" WHERE userId = 'u1'";
+
+    // The key read with conditions on other attributes added, each level comparing what the levels below came to
+    // with one more condition. Floci evaluates such a comparison with each side written out twice, so the expansion
+    // doubles per level: three levels are small, fourteen are far more than a statement this short may ask for.
+    private static String comparedConditions(int levels) {
+        String condition = "(c = 1)";
+        for (int level = 0; level < levels; level++) {
+            condition = "(" + condition + " = (c" + level + " = 1))";
+        }
+        return KEY_READ + " AND " + condition;
+    }
+
+    private static String nestedTooDeeply() {
+        return "SELECT * FROM \"Users\" WHERE " + "(".repeat(2_000) + "userId = 'u1'" + ")".repeat(2_000);
+    }
+
+    private void putUserWithNumbers(String... numbers) throws Exception {
+        ObjectNode user = item("userId", "u1");
+        for (int i = 0; i < numbers.length; i += 2) {
+            user.set(numbers[i], attributeValue("N", numbers[i + 1]));
+        }
+        service.putItem("Users", user, "eu-west-1");
+    }
+
+    private int itemsOfAnExecuteStatement(String statement) throws Exception {
+        ObjectNode request = mapper.createObjectNode();
+        request.put("Statement", statement);
+        Response response = handler.handle("ExecuteStatement", request, "eu-west-1");
+        assertEquals(200, response.getStatus());
+        return mapper.convertValue(response.getEntity(), JsonNode.class).get("Items").size();
+    }
+
+    @Test
+    void executeStatementEvaluatesConditionsComparedThreeLevelsDeep() throws Exception {
+        createUsersTable("eu-west-1");
+        putUserWithNumbers("c", "1", "c0", "1", "c1", "1", "c2", "1");
+        assertEquals(1, itemsOfAnExecuteStatement(comparedConditions(3)));
+
+        putUserWithNumbers("c", "1", "c0", "1", "c1", "2", "c2", "1");
+        assertEquals(0, itemsOfAnExecuteStatement(comparedConditions(3)));
+    }
+
+    @Test
+    void executeStatementRefusesConditionsWhoseExpansionPassesTheLimit() throws Exception {
+        createUsersTable("eu-west-1");
+        ObjectNode request = mapper.createObjectNode();
+        request.put("Statement", comparedConditions(14));
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ExecuteStatement", request, "eu-west-1"));
+
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        assertEquals(CONDITIONS_TOO_COMPLEX, ex.getMessage());
+    }
+
+    @Test
+    void executeStatementRefusesAStatementNestedTooDeeply() throws Exception {
+        createUsersTable("eu-west-1");
+        ObjectNode request = mapper.createObjectNode();
+        request.put("Statement", nestedTooDeeply());
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ExecuteStatement", request, "eu-west-1"));
+
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        assertEquals(NESTED_TOO_DEEP, ex.getMessage());
+    }
+
+    @Test
+    void executeStatementReadsAStatementNestedToTheMaximumDepth() throws Exception {
+        createUsersTable("eu-west-1");
+        putUserWithNumbers("c", "1");
+        int depth = DynamoDbPartiQLParser.MAX_NESTING_DEPTH;
+
+        assertEquals(1, itemsOfAnExecuteStatement(
+                "SELECT * FROM \"Users\" WHERE " + "(".repeat(depth) + "userId = 'u1'" + ")".repeat(depth)));
+        assertEquals(1, itemsOfAnExecuteStatement("SELECT * FROM \"Users\" WHERE " + "NOT ".repeat(depth)
+                + (depth % 2 == 0 ? "userId = 'u1'" : "userId <> 'u1'")));
+        assertEquals(1, itemsOfAnExecuteStatement(
+                KEY_READ + " AND " + "(c = 1 OR ".repeat(depth) + "c = 1" + ")".repeat(depth)));
+        assertEquals(1, itemsOfAnExecuteStatement(
+                KEY_READ + " AND " + "(c = 1 OR NOT (".repeat(depth / 3) + "c = 1" + "))".repeat(depth / 3)));
+    }
+
+    @Test
+    void batchExecuteStatementAnswersAStatementOverTheExpansionLimitInItsOwnSlot() throws Exception {
+        createUsersTable("eu-west-1");
+        putUserWithNumbers();
+        ObjectNode request = mapper.createObjectNode();
+        request.set("Statements", mapper.createArrayNode()
+                .add(mapper.createObjectNode().put("Statement", KEY_READ))
+                .add(mapper.createObjectNode().put("Statement", comparedConditions(14)))
+                .add(mapper.createObjectNode().put("Statement", nestedTooDeeply()))
+                .add(mapper.createObjectNode().put("Statement", KEY_READ)));
+
+        Response response = handler.handle("BatchExecuteStatement", request, "eu-west-1");
+
+        assertEquals(200, response.getStatus());
+        JsonNode responses = mapper.convertValue(response.getEntity(), JsonNode.class).get("Responses");
+        assertEquals(4, responses.size());
+        assertEquals("u1", responses.get(0).get("Item").get("userId").get("S").asString());
+        assertEquals("ValidationError", responses.get(1).get("Error").get("Code").asString());
+        assertEquals(CONDITIONS_TOO_COMPLEX, responses.get(1).get("Error").get("Message").asString());
+        assertFalse(responses.get(1).has("TableName"));
+        assertEquals("ValidationError", responses.get(2).get("Error").get("Code").asString());
+        assertEquals(NESTED_TOO_DEEP, responses.get(2).get("Error").get("Message").asString());
+        assertEquals("u1", responses.get(3).get("Item").get("userId").get("S").asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"comparedConditions", "nestedTooDeeply"})
+    void executeTransactionNamesTheStatementWhoseConditionsAreRefused(String refusal) throws Exception {
+        createUsersTable("eu-west-1");
+        putUserWithNumbers();
+        boolean tooComplex = "comparedConditions".equals(refusal);
+        ObjectNode request = mapper.createObjectNode();
+        request.set("TransactStatements", mapper.createArrayNode()
+                .add(mapper.createObjectNode().put("Statement", KEY_READ))
+                .add(mapper.createObjectNode().put("Statement",
+                        tooComplex ? comparedConditions(14) : nestedTooDeeply())));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("ExecuteTransaction", request, "eu-west-1"));
+
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        assertEquals("Validation failed in TransactStatements[1]: "
+                + (tooComplex ? CONDITIONS_TOO_COMPLEX : NESTED_TOO_DEEP), ex.getMessage());
+    }
+
+    @Test
     void executeTransactionEvaluatesAConditionOnAParameterWithALeafAtLevel33() throws Exception {
         createUsersTable("eu-west-1");
         service.putItem("Users", item("userId", "u1"), "eu-west-1");
@@ -5422,6 +5623,42 @@ class NativeDynamoDbJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class, () -> handler.handle("SearchVectors", json(body), "eu-west-1"));
         assertEquals(type, ex.getErrorCode());
         assertEquals(message, ex.getMessage());
+    }
+
+
+    @Test
+    void describeTableReportsTheNonKeyAttributesOfALocalSecondaryIndex() throws Exception {
+        Response created = handler.handle("CreateTable", json("""
+                {
+                    "TableName": "LsiIncludeTable",
+                    "KeySchema": [
+                        {"AttributeName": "pk", "KeyType": "HASH"},
+                        {"AttributeName": "sk", "KeyType": "RANGE"}
+                    ],
+                    "AttributeDefinitions": [
+                        {"AttributeName": "pk", "AttributeType": "S"},
+                        {"AttributeName": "sk", "AttributeType": "S"},
+                        {"AttributeName": "lsiSk", "AttributeType": "S"}
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST",
+                    "LocalSecondaryIndexes": [{
+                        "IndexName": "lsi1",
+                        "KeySchema": [
+                            {"AttributeName": "pk", "KeyType": "HASH"},
+                            {"AttributeName": "lsiSk", "KeyType": "RANGE"}
+                        ],
+                        "Projection": {"ProjectionType": "INCLUDE", "NonKeyAttributes": ["colour", "size"]}
+                    }]
+                }
+                """), "eu-west-1");
+        assertEquals(200, created.getStatus());
+
+        Response described = handler.handle("DescribeTable",
+                mapper.createObjectNode().put("TableName", "LsiIncludeTable"), "eu-west-1");
+        JsonNode projection = mapper.convertValue(described.getEntity(), JsonNode.class)
+                .get("Table").get("LocalSecondaryIndexes").get(0).get("Projection");
+        assertEquals("{\"ProjectionType\":\"INCLUDE\",\"NonKeyAttributes\":[\"colour\",\"size\"]}",
+                projection.toString());
     }
 
     @Test

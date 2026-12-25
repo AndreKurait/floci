@@ -8,10 +8,14 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnShapes;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLaunches;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -19,13 +23,19 @@ import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.LabelAliases;
@@ -37,7 +47,6 @@ import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
 
 import java.io.BufferedOutputStream;
-import java.io.ByteArrayInputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -56,6 +65,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -87,7 +97,7 @@ import java.util.zip.GZIPOutputStream;
  * cluster's own metastore.
  */
 @ApplicationScoped
-public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardown {
+public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(EmrServerlessSparkRunner.class);
     // Where a run's secret, which its master, workers and driver share, comes from.
@@ -573,7 +583,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private static final String DOUBLE_QUOTE_ESCAPES = "\"\\$`\n";
     // How often a running driver is looked at, as Batch's runner looks at its jobs.
     private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
-    private static final String GZIP = "application/x-gzip";
+    /** The content type of the gzipped logs EMR writes to S3. */
+    public static final String GZIP = "application/x-gzip";
+    private static final String EMR_SERVERLESS = "emr-serverless";
     // How long reading an ended driver's output may take; Docker's log rotation bounds its size.
     private static final Duration LOG_READ_TIMEOUT = Duration.ofSeconds(60);
 
@@ -585,14 +597,22 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private final Map<String, ContainerLifecycleManager.EndpointInfo> driverUis = new ConcurrentHashMap<>();
     // The runs asked to interrupt their driver, which the thread watching each sends it SIGTERM for.
     private final Set<String> interrupts = ConcurrentHashMap.newKeySet();
+    // The account of each run inside run(), by run.
+    private final Map<String, String> runAccounts = new ConcurrentHashMap<>();
+    // The services each account had a driver of, whose containers its purge looks for.
+    private final Map<String, Set<String>> accountServices = new ConcurrentHashMap<>();
+    // The accounts purged since the last reset, whose runs start no driver.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerLogStreamer logStreamer;
     private final LaunchedContainerAwsEnv awsEnv;
     private final LambdaExecutionRoleCredentials roleCredentials;
-    private final S3Service s3Service;
+    private final ServiceRoleAuthorizer roles;
+    private final ServiceRoleS3Access s3Access;
     private final EcrRegistryManager ecrRegistryManager;
+    private final EcrWorkloadImagePull imagePulls;
     private final EmulatorConfig config;
     private final Clock clock;
     private final Duration pollInterval;
@@ -600,24 +620,46 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     @Inject
     public EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                     ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
-                                    LambdaExecutionRoleCredentials roleCredentials, S3Service s3Service,
-                                    EcrRegistryManager ecrRegistryManager, EmulatorConfig config, Clock clock) {
-        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, s3Service, ecrRegistryManager,
-                config, clock, POLL_INTERVAL);
+                                    LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
+                                    ServiceRoleS3Access s3Access, EcrRegistryManager ecrRegistryManager,
+                                    EmulatorConfig config, Clock clock, EcrWorkloadImagePull imagePulls) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Access,
+                ecrRegistryManager, config, clock, POLL_INTERVAL, imagePulls);
+    }
+
+    public EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                                    ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
+                                    LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
+                                    ServiceRoleS3Access s3Access, EcrRegistryManager ecrRegistryManager,
+                                    EmulatorConfig config, Clock clock) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Access,
+                ecrRegistryManager, config, clock, POLL_INTERVAL, null);
     }
 
     EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                              ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
-                             LambdaExecutionRoleCredentials roleCredentials, S3Service s3Service,
-                             EcrRegistryManager ecrRegistryManager, EmulatorConfig config, Clock clock,
-                             Duration pollInterval) {
+                             LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
+                             ServiceRoleS3Access s3Access, EcrRegistryManager ecrRegistryManager,
+                             EmulatorConfig config, Clock clock, Duration pollInterval) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Access,
+                ecrRegistryManager, config, clock, pollInterval, null);
+    }
+
+    EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                             ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
+                             LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
+                             ServiceRoleS3Access s3Access, EcrRegistryManager ecrRegistryManager,
+                             EmulatorConfig config, Clock clock, Duration pollInterval,
+                             EcrWorkloadImagePull imagePulls) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.awsEnv = awsEnv;
         this.roleCredentials = roleCredentials;
-        this.s3Service = s3Service;
+        this.roles = Objects.requireNonNull(roles, "roles");
+        this.s3Access = s3Access;
         this.ecrRegistryManager = ecrRegistryManager;
+        this.imagePulls = imagePulls;
         this.config = config;
         this.clock = clock;
         this.pollInterval = pollInterval;
@@ -628,6 +670,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         String network = containerBuilder.resolveDockerNetwork(Optional.ofNullable(given.dockerNetwork())).orElse(null);
         // On the network it resolves to, which tells whether its executors run apart and its driver serves its UI.
         Job job = (executorsApart(given, network) ? given : given.withExecutors(null)).onNetwork(network);
+        runAccounts.put(job.runId(), job.accountId());
         ContainerLaunches.Launch launch = launches.begin(job.runId());
         Optional<SessionCreds> credentials = Optional.empty();
         Closeable logHandle = null;
@@ -637,28 +680,39 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         String primaryNode = null;
         try {
             // A cancel before the run was in launches had nothing to stop, so it is read here.
-            if (progress.cancelled()) {
+            if (purgedAccounts.contains(job.accountId()) || progress.cancelled()) {
                 return Outcome.halted();
             }
+            accountServices.computeIfAbsent(job.accountId(), account -> ConcurrentHashMap.newKeySet())
+                    .add(job.service());
+            requireAssumable(job);
             credentials = roleCredentials.forRole(job.executionRole(), job.accountId(), job.runId(),
-                    progress.sessionPolicy());
+                    progress.sessionPolicy(), progress.sessionPolicyArns());
             Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                     job.service(), job.runId(), job.accountId(), job.region()));
             // The deployment that started the driver, which removeLeftoverDrivers() goes by.
-            labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+            labels.putAll(FlociOwnership.labels(config));
             // A step on its cluster's YARN, whose executors run on the primary node, reaches Floci at Floci's address on
             // the cluster's network, which its container joins too, and its executors get its AWS environment. A run on
             // the primary node, and its driver too, reaches it as the node does, with the node's resolver.
             boolean onYarn = onYarn(job);
             String endpoint = onPrimaryNode(job) ? job.storage().primaryNode().flociEndpoint()
                     : onYarn ? job.storage().flociEndpoint() : awsEnv.flociEndpoint();
+            // The Data Catalog's client, given an endpoint, signs for the Region in its name, whatever aws.region says.
+            String catalogEndpoint = onYarn ? endpoint : awsEnv.flociEndpoint("glue", job.region());
+            // Its cluster's relay answers its instance metadata where it gave the driver an address on its network, or
+            // the primary node it runs on one of the node's own.
+            LaunchedContainerAwsEnv.Launch awsLaunch = LaunchedContainerAwsEnv.Launch.of("EMR Serverless")
+                    .withMetadataServed(job.storage() != null && job.storage().metadataAddress() != null);
             List<String> executorEnvironment = onYarn
-                    ? awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint, credentials, job.accountId())
+                    ? awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint, credentials, job.accountId(),
+                            awsLaunch)
                     : List.of();
             List<Archive> archives = archives(job);
             List<String> awsEnvironment = onPrimaryNode(job)
-                    ? awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint, credentials, job.accountId())
-                    : awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), credentials, job.accountId());
+                    ? awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint, credentials, job.accountId(),
+                            awsLaunch)
+                    : awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), credentials, job.accountId(), awsLaunch);
             // Pulled, when it is not the driver's, before the driver starts rather than while it waits for executors.
             String executorImage = job.executors() != null ? executorImage(job, progress) : null;
             String secret = job.executors() != null ? newSecret() : null;
@@ -670,7 +724,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             // bash -c's script gets "floci" as its $0, and what runs after it as its arguments, "$@".
             if (job.engine() == Engine.HIVE) {
-                List<String> hive = hiveArguments(job, endpoint, executorEnvironment);
+                List<String> hive = hiveArguments(job, endpoint, catalogEndpoint, executorEnvironment);
                 List<String> entrypoint = new ArrayList<>(List.of("/bin/bash", "-c", HIVE_WRAPPER, "floci"));
                 entrypoint.addAll(job.command() != null ? job.command() : List.of(HIVE));
                 container.withUser("root")
@@ -689,7 +743,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 if (!job.sparkLog4j2().isEmpty() || job.storage() != null) {
                     sparkSubmit.addAll(List.of("/bin/bash", "-c", SPARK_CONF_WRAPPER, "floci"));
                 }
-                List<String> arguments = sparkSubmitArguments(job, endpoint, executorEnvironment);
+                List<String> arguments = sparkSubmitArguments(job, endpoint, catalogEndpoint, executorEnvironment);
                 if (job.executors() != null) {
                     sparkSubmit.addAll(List.of("/bin/bash", "-c", SparkExecutors.DRIVER_WRAPPER, "floci"));
                     container.withEnv(SparkExecutors.SECRET_VARIABLE, secret);
@@ -703,7 +757,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             } else {
                 container.withEntrypoint(unpackingFirst(archives, List.of("/bin/bash", "-c", COMMAND_WRAPPER, "floci")))
                         .withCmd(job.command())
-                        .withEnv(SPARK_DEFAULTS_VARIABLE, sparkDefaultsFile(job, endpoint, executorEnvironment));
+                        .withEnv(SPARK_DEFAULTS_VARIABLE, sparkDefaultsFile(job, endpoint, catalogEndpoint,
+                                executorEnvironment));
             }
             if (!job.sparkLog4j2().isEmpty()) {
                 container.withEnv(SPARK_LOG4J2_VARIABLE, sparkLog4j2File(job));
@@ -722,7 +777,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             // Hive's settings reach it as --hiveconf settings, so only a Spark job's container sets up Hadoop.
             if (job.storage() != null && job.engine() == Engine.SPARK) {
-                container.withEnv(HADOOP_SITE_VARIABLE, hadoopSite(job, endpoint))
+                container.withEnv(HADOOP_SITE_VARIABLE, hadoopSite(job, endpoint, catalogEndpoint))
                         .withEnv(MAPRED_SITE_VARIABLE, mapredSite(job, executorEnvironment));
                 if (onYarn) {
                     container.withEnv(HADOOP_ROOT_VARIABLE, hadoopRoot(job))
@@ -735,7 +790,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                         SessionCreds instance = job.storage().instanceSession();
                         container.withEnv(FLINK_SITE_VARIABLE, flinkSite(job, endpoint, instance == null
                                 ? executorEnvironment : awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint,
-                                        Optional.of(instance), job.accountId())));
+                                        Optional.of(instance), job.accountId(), awsLaunch)));
                     }
                 }
                 if (job.storage() != null && job.storage().replication() > 0) {
@@ -808,12 +863,12 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             // in is read now, before the driver starts; one before an archive or while it streams in puts in no
             // more of them.
             BooleanSupplier stopped = () -> launch.stopRequested() || progress.cancelled();
-            putArchives(job, archives, containerId, stopped);
+            putArchives(job, credentials.orElse(null), archives, containerId, stopped);
             if (stopped.getAsBoolean()) {
                 return Outcome.halted();
             }
             ContainerLifecycleManager.ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
-            logHandle = attachLog(containerId, job);
+            logHandle = attachLog(containerId, job, credentials.orElse(null));
             // Found before the run is told it runs, so that a link to its UI then finds it.
             ContainerLifecycleManager.EndpointInfo driverUi = servesDriverUi(job)
                     ? info.getEndpoint(SparkExecutors.DRIVER_UI_PORT) : null;
@@ -838,7 +893,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                         capacity, System::nanoTime);
             }
             Outcome outcome = awaitEnd(containerId, job, launch, progress, executors, primaryNode);
-            writeLogs(job, launch);
+            writeLogs(job, credentials.orElse(null), progress.logRole(), launch);
             return outcome;
         } catch (InterruptedException e) {
             // Floci is shutting down: its teardown stops the driver.
@@ -858,6 +913,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         } finally {
             driverUis.remove(job.runId());
             interrupts.remove(job.runId());
+            runAccounts.remove(job.runId());
             // The executors go with their driver, however the run ended, and their workers' share of the
             // application's capacity with them.
             if (executors != null) {
@@ -875,8 +931,52 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 // Floci's teardown claimed the driver, but the log stream is still this run's to close.
                 lifecycleManager.closeLogStreamAfterContainerStop(logHandle);
             }
-            credentials.ifPresent(session -> roleCredentials.unregister(job.accountId(), session.accessKeyId()));
+            credentials.ifPresent(session -> endSession(job, session));
         }
+    }
+
+    // The driver's last lines can still be on their way to the run's log streams, which are written with its session.
+    private void endSession(Job job, SessionCreds session) {
+        Runnable end = () -> roleCredentials.unregister(job.accountId(), session.accessKeyId());
+        if (job.cloudWatchLogs() == null) {
+            end.run();
+        } else {
+            logStreamer.afterLastLines(end);
+        }
+    }
+
+    /**
+     * Refuses an EMR Serverless run or session whose execution role EMR Serverless may not assume for its application,
+     * under IAM enforcement, before a session of the role is made, in the words of the user guide's "Troubleshooting
+     * errors in EMR Serverless": "This error indicates that the job runtime role that you specified for the job doesn't
+     * exist, or that the role doesn't have a trust relationship for EMR Serverless permissions"
+     * (https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/jobs-troubleshoot.html). The other services
+     * whose jobs run here do not assume a job's role themselves: an EMR cluster's instances do, which EMR asks for
+     * before it starts a job, and an EMR on EKS job's pods, which its {@link Job#roleCheck} asks for.
+     */
+    private void requireAssumable(Job job) {
+        if (job.roleCheck() != null) {
+            Optional<String> refusal = job.roleCheck().refusal();
+            if (refusal.isPresent()) {
+                throw new IllegalArgumentException(refusal.get());
+            }
+        }
+        if (!EMR_SERVERLESS.equals(job.service())) {
+            return;
+        }
+        Optional<String> refusal = roles.refusal(job.executionRole(), job.accountId(),
+                ServicePrincipals.of(EMR_SERVERLESS), job.sourceArn(), List.of());
+        if (refusal.isPresent()) {
+            LOG.infov("{0} may not run as its execution role: {1}", job.runId(), refusal.get());
+            throw new IllegalArgumentException("Could not assume execution role " + roleName(job.executionRole())
+                    + " because it does not exist or is not set up with the required trust relationship.");
+        }
+    }
+
+    // The name of the role an ARN names, or the value itself where it names none.
+    private static String roleName(String role) {
+        return Optional.ofNullable(role).filter(AwsArnUtils::isArn).map(AwsArnUtils::parse)
+                .flatMap(AwsArnShapes::roleName).orElse(role);
     }
 
     @Override
@@ -962,6 +1062,35 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     @Override
     public void stopManagedContainers() {
         launches.stopAll(lifecycleManager, STOP_TIMEOUT_SECONDS);
+        accountServices.clear();
+        purgedAccounts.clear();
+    }
+
+    /**
+     * Each run reads that it was asked to stop and removes its containers itself; what it leaves goes here. One whose
+     * container was not up yet may still create it, which only a later purge can tell.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        List<String> starting = new ArrayList<>();
+        runAccounts.forEach((runId, owner) -> {
+            ContainerLaunches.Launch launch = owner.equals(accountId) ? launches.get(runId) : null;
+            if (launch != null) {
+                launch.requestStop();
+                if (launch.container() == null) {
+                    starting.add(runId);
+                }
+            }
+        });
+        // A cluster's own containers carry its steps' service too, and are its storage's to remove.
+        AccountPurgeable.purgeEach(accountServices.getOrDefault(accountId, Set.of()), service ->
+                new AccountContainers(lifecycleManager, config, service, accountId).removeContainers(
+                        component -> component == null || SparkExecutors.COMPONENT.equals(component)));
+        if (!starting.isEmpty()) {
+            throw new IllegalStateException("The Spark drivers of runs " + starting + " are still starting");
+        }
+        accountServices.remove(accountId);
     }
 
     /**
@@ -972,16 +1101,15 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      */
     @Override
     public void removeLeftoverDrivers(String service) {
-        String owner = ContainerStorageHelper.ownerIdentity(config);
         LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
         try {
-            List<Container> containers = aliases.listByLabels(
-                    Map.of(ContainerStorageHelper.SERVICE_LABEL, service, ContainerStorageHelper.OWNER_LABEL, owner),
+            List<Container> containers = FlociOwnership.listWithAliases(config,
+                    FlociOwnership.filter(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, service)),
                     filter -> lifecycleManager.getDockerClient().listContainersCmd()
                             .withShowAll(true)
                             .withLabelFilter(filter)
                             .exec(),
-                    Container::getId);
+                    Container::getId, Container::getLabels);
             for (Container container : containers) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 // A live EMR cluster's HDFS, which its storage keeps, carries the service's labels too.
@@ -990,7 +1118,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     continue;
                 }
                 if (aliases.consistent(container.getId(), labels)
-                        && aliases.matches(labels, ContainerStorageHelper.OWNER_LABEL, owner)) {
+                        && FlociOwnership.owns(config, labels)) {
                     lifecycleManager.removeIfExists(container.getId());
                     LOG.infov("Removed {0} Spark {1} {2}, left running by an earlier Floci process", service,
                             SparkExecutors.COMPONENT.equals(component) ? "executor" : "driver", container.getId());
@@ -1020,59 +1148,19 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         }
     }
 
-    // Floci's log always gets the driver's output, and the job's CloudWatch log streams too when it has some.
-    private Closeable attachLog(String containerId, Job job) {
+    // Floci's log always gets the driver's output, and the job's CloudWatch log streams too when it has some, as far as
+    // the job's own session may write there: the job's execution role needs logs:CreateLogStream and logs:PutLogEvents.
+    // https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/logging.html
+    // https://docs.aws.amazon.com/emr/latest/EMR-on-EKS-DevelopmentGuide/emr-eks-jobs-cloudwatch.html
+    private Closeable attachLog(String containerId, Job job, SessionCreds session) {
         String prefix = job.service() + ":" + job.runId();
         CloudWatchLogs cloudWatch = job.cloudWatchLogs();
         if (cloudWatch == null) {
             return logStreamer.attachConsoleOnly(containerId, prefix);
         }
-        return logStreamer.attachByStreamForAccount(job.accountId(), containerId, cloudWatch.logGroup(),
-                cloudWatch.stdoutStream(), cloudWatch.stderrStream(), job.region(), prefix);
-    }
-
-    /**
-     * The folder {@code path} names under {@code logUri}, the S3 location a service writes its logs to, or
-     * null when there is none: {@code path} follows {@code logUri} after one slash, whether or not
-     * {@code logUri} ends in one.
-     */
-    public static String logFolder(String logUri, String path) {
-        if (logUri == null || logUri.isBlank()) {
-            return null;
-        }
-        int end = logUri.length();
-        while (end > 0 && logUri.charAt(end - 1) == '/') {
-            end--;
-        }
-        return logUri.substring(0, end) + "/" + path;
-    }
-
-    /**
-     * Puts a process's gzipped standard output and error at {@code stdout.gz} and {@code stderr.gz} in
-     * {@code folder}, an S3 folder ending in a slash, in any of the Hadoop schemes, as {@code accountId} in
-     * {@code region}.
-     */
-    public static void putLogs(S3Service s3Service, String accountId, String region, String folder, byte[] stdout,
-                               byte[] stderr) {
-        putLogs(s3Service, accountId, region, folder, new ByteArrayInputStream(stdout),
-                new ByteArrayInputStream(stderr));
-    }
-
-    /** As the other {@code putLogs} does, with each file read from a stream, so it need not be held in memory. */
-    public static void putLogs(S3Service s3Service, String accountId, String region, String folder,
-                               InputStream stdout, InputStream stderr) {
-        S3Uri location = S3Uri.parseAnyScheme(folder);
-        RequestScopes.runAs(accountId, region, () -> {
-            s3Service.putObjectFromStream(location.bucket(), location.key() + "stdout.gz", stdout, GZIP, Map.of());
-            s3Service.putObjectFromStream(location.bucket(), location.key() + "stderr.gz", stderr, GZIP, Map.of());
-        });
-    }
-
-    /** Puts one gzipped log, read from {@code gzipped}, at {@code key} in {@code bucket}, as {@code accountId}. */
-    public static void putLog(S3Service s3Service, String accountId, String region, String bucket, String key,
-                              InputStream gzipped) {
-        RequestScopes.runAs(accountId, region,
-                () -> s3Service.putObjectFromStream(bucket, key, gzipped, GZIP, Map.of()));
+        return logStreamer.writingAsSession(job.accountId(), session == null ? null : session.accessKeyId())
+                .attachByStreamForAccount(job.accountId(), containerId, cloudWatch.logGroup(),
+                        cloudWatch.stdoutStream(), cloudWatch.stderrStream(), job.region(), prefix);
     }
 
     /**
@@ -1292,7 +1380,22 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      */
     private String customImageForLaunch(Job job, WorkerType workerType, String customImage, Progress progress) {
         String image = containerBuilder.resolveImage(ecrRegistryManager.rewriteImageUri(customImage));
-        LaunchImage launched = lifecycleManager.resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, job.platform());
+        LaunchImage launched;
+        if (config.services().iam().enforcementEnabled() && EMR_SERVERLESS.equals(job.service())
+                && EcrRegistryManager.ecrImage(image, config).isPresent()) {
+            if (imagePulls == null || !AwsArnUtils.isArnFor(job.sourceArn(), EMR_SERVERLESS)) {
+                throw new AwsException("AccessDeniedException", "The application's image-pull identity is unavailable", 403);
+            }
+            AwsArnUtils.Arn source = AwsArnUtils.parse(job.sourceArn());
+            if (!source.accountId().equals(job.accountId()) || !source.region().equals(job.region())) {
+                throw new AwsException("AccessDeniedException", "The application's image-pull identity is unavailable", 403);
+            }
+            launched = imagePulls.withEmrServerlessPull(image, job.sourceArn(),
+                    credentials -> lifecycleManager.resolveImageForLaunchWithCredentials(
+                            image, ImagePullPolicy.DEFAULT, job.platform(), credentials));
+        } else {
+            launched = lifecycleManager.resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, job.platform());
+        }
         if (launched.manifestDigest() != null) {
             progress.imageResolved(workerType, launched.manifestDigest());
         }
@@ -1301,29 +1404,29 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
 
     /**
      * Puts each archive in the created container, for its entrypoint to unpack: read from Floci's S3 as the run's
-     * account and streamed in, so Floci holds little of it however large it is. One that cannot be read fails
-     * the run, naming it. Once the run is {@code stopped}, no other archive is put in, and the one streaming in
-     * stops, leaving run() to read the stop.
+     * {@code session}, as the driver would read it, and streamed in, so Floci holds little of it however large it is.
+     * One that cannot be read fails the run, naming it. Once the run is {@code stopped}, no other archive is put in,
+     * and the one streaming in stops, leaving run() to read the stop.
      */
-    private void putArchives(Job job, List<Archive> archives, String containerId, BooleanSupplier stopped) {
+    private void putArchives(Job job, SessionCreds session, List<Archive> archives, String containerId,
+                             BooleanSupplier stopped) {
         for (Archive archive : archives) {
             if (stopped.getAsBoolean()) {
                 return;
             }
             S3Uri location = archive.location();
             try {
-                RequestScopes.runAs(job.accountId(), job.region(),
-                        () -> s3Service.headObject(location.bucket(), location.key()));
+                s3Access.head(session, job.accountId(), job.region(), location.bucket(), location.key());
             } catch (AwsException e) {
                 throw new IllegalArgumentException(
                         "Could not read the archive " + archive.path() + ": " + e.getMessage(), e);
             }
             try {
                 // Extracted at the root, the entry is the file's path without its leading slash.
-                RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/", archive.path(),
+                StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/", archive.path(),
                         out -> {
-                            try (S3Service.ObjectRead read = RequestScopes.callAs(job.accountId(), job.region(),
-                                    () -> s3Service.openObject(location.bucket(), location.key(), null));
+                            try (S3Service.ObjectRead read = s3Access.open(session, job.accountId(), job.region(),
+                                    location.bucket(), location.key());
                                  TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
                                 TarArchiveEntry entry = new TarArchiveEntry(archive.file().substring(1));
                                 entry.setSize(read.object().getSize());
@@ -1365,6 +1468,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return sparkSubmitArguments(job, flociEndpoint, List.of());
     }
 
+    /** As below, the Data Catalog's client reaching Floci as every other one does. */
+    static List<String> sparkSubmitArguments(Job job, String flociEndpoint, List<String> executorEnvironment) {
+        return sparkSubmitArguments(job, flociEndpoint, flociEndpoint, executorEnvironment);
+    }
+
     /**
      * {@code spark-submit}'s arguments: local mode, or YARN for a step on its cluster's (see {@link #yarnSettings}),
      * or, for a run whose executors run in containers of their own, no master, which the driver's container gives
@@ -1378,12 +1486,13 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      * are committed through commit data the writer keeps in memory, without which EMR's committer finds
      * none and a write is silently lost.
      */
-    static List<String> sparkSubmitArguments(Job job, String flociEndpoint, List<String> executorEnvironment) {
+    static List<String> sparkSubmitArguments(Job job, String flociEndpoint, String catalogEndpoint,
+                                             List<String> executorEnvironment) {
         List<String> arguments = new ArrayList<>();
         if (job.executors() == null) {
             arguments.addAll(List.of("--master", master(job)));
         }
-        for (SparkSetting setting : sparkSettings(job, flociEndpoint, executorEnvironment)) {
+        for (SparkSetting setting : sparkSettings(job, flociEndpoint, catalogEndpoint, executorEnvironment)) {
             conf(arguments, setting.key(), setting.value());
         }
         arguments.addAll(job.application());
@@ -1395,19 +1504,30 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return sparkDefaultsFile(job, flociEndpoint, List.of());
     }
 
+    /** As below, the Data Catalog's client reaching Floci as every other one does. */
+    static String sparkDefaultsFile(Job job, String flociEndpoint, List<String> executorEnvironment) {
+        return sparkDefaultsFile(job, flociEndpoint, flociEndpoint, executorEnvironment);
+    }
+
     /**
      * The {@code spark-defaults.conf} lines a command's own {@code spark-submit} runs with: local mode, or YARN, then
      * the settings {@link #sparkSubmitArguments} passes, a later line winning over an earlier one, and the
      * submit's own options over them all. Spark reads the file as a {@code Properties} file, so each
      * key and value is escaped for it, to reach Spark as the job gave it.
      */
-    static String sparkDefaultsFile(Job job, String flociEndpoint, List<String> executorEnvironment) {
+    static String sparkDefaultsFile(Job job, String flociEndpoint, String catalogEndpoint,
+                                    List<String> executorEnvironment) {
         StringBuilder file = new StringBuilder("spark.master " + master(job));
-        for (SparkSetting setting : sparkSettings(job, flociEndpoint, executorEnvironment)) {
+        for (SparkSetting setting : sparkSettings(job, flociEndpoint, catalogEndpoint, executorEnvironment)) {
             file.append('\n').append(propertiesEscaped(setting.key(), true)).append(' ')
                     .append(propertiesEscaped(String.valueOf(setting.value()), false));
         }
         return file.toString();
+    }
+
+    /** As below, the Data Catalog's client reaching Floci as every other one does. */
+    static List<String> hiveArguments(Job job, String flociEndpoint, List<String> executorEnvironment) {
+        return hiveArguments(job, flociEndpoint, flociEndpoint, executorEnvironment);
     }
 
     /**
@@ -1415,8 +1535,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      * containers get {@code executorEnvironment} as Spark's executors do, or else in local mode, and on a cluster its
      * HDFS and metastore, each a {@code --hiveconf}, which a later one replaces, then the run's own arguments.
      */
-    static List<String> hiveArguments(Job job, String flociEndpoint, List<String> executorEnvironment) {
-        List<SparkSetting> settings = new ArrayList<>(hadoopSettings(job, flociEndpoint));
+    static List<String> hiveArguments(Job job, String flociEndpoint, String catalogEndpoint,
+                                      List<String> executorEnvironment) {
+        List<SparkSetting> settings = new ArrayList<>(hadoopSettings(job, flociEndpoint, catalogEndpoint));
         settings.addAll(onYarn(job) ? hiveOnYarnSettings(job, executorEnvironment) : HIVE_SETTINGS);
         if (job.storage() != null) {
             settings.addAll(hdfsSettings(job.storage()));
@@ -1489,8 +1610,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      * {@code spark-submit} gets them, its cluster's HDFS, then the job's {@code core-site}, which wins, as a
      * later property does in one file.
      */
-    static String hadoopSite(Job job, String flociEndpoint) {
-        List<SparkSetting> settings = new ArrayList<>(hadoopSettings(job, flociEndpoint));
+    static String hadoopSite(Job job, String flociEndpoint, String catalogEndpoint) {
+        List<SparkSetting> settings = new ArrayList<>(hadoopSettings(job, flociEndpoint, catalogEndpoint));
         settings.addAll(onYarn(job) ? yarnJobHdfsSettings(job.storage()) : localJobHdfsSettings(job.storage()));
         List<String> properties = new ArrayList<>();
         for (SparkSetting setting : settings) {
@@ -1832,8 +1953,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
 
     // Floci's Hadoop settings: S3A on Floci's S3, and the Glue Data Catalog client on Floci's Glue, in the job's
     // account. Given none, the client from emr-7.10.0 asks STS for it, through a client no setting points at Floci.
-    private static List<SparkSetting> hadoopSettings(Job job, String flociEndpoint) {
-        return hadoopSettings(job.region(), job.accountId(), flociEndpoint);
+    private static List<SparkSetting> hadoopSettings(Job job, String flociEndpoint, String catalogEndpoint) {
+        return hadoopSettings(job.region(), job.accountId(), flociEndpoint, catalogEndpoint);
     }
 
     /**
@@ -1842,16 +1963,17 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      */
     public static List<String> hiveMetastoreSettings(String region, String accountId, String flociEndpoint) {
         List<String> arguments = new ArrayList<>();
-        for (SparkSetting setting : hadoopSettings(region, accountId, flociEndpoint)) {
+        for (SparkSetting setting : hadoopSettings(region, accountId, flociEndpoint, flociEndpoint)) {
             addHiveSetting(arguments, setting.key(), setting.value());
         }
         return arguments;
     }
 
-    private static List<SparkSetting> hadoopSettings(String region, String accountId, String flociEndpoint) {
+    private static List<SparkSetting> hadoopSettings(String region, String accountId, String flociEndpoint,
+                                                     String catalogEndpoint) {
         List<SparkSetting> settings = new ArrayList<>();
         s3Settings(region, flociEndpoint).forEach((key, value) -> settings.add(new SparkSetting(key, value)));
-        settings.add(new SparkSetting("aws.glue.endpoint", flociEndpoint));
+        settings.add(new SparkSetting("aws.glue.endpoint", catalogEndpoint));
         settings.add(new SparkSetting("hive.metastore.glue.catalogid", accountId));
         settings.add(new SparkSetting("aws.region", region));
         return settings;
@@ -1931,8 +2053,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // too, as Spark's default catalog "always connects to a Hive metastore" (the Release Guide's "Use an Iceberg
     // cluster with Spark") and its "Using HCatalog" has Spark SQL read a table the HCat CLI made; a spark-hive-site
     // naming its client factory, the Glue Data Catalog's say, still wins.
-    private static List<SparkSetting> sparkSettings(Job job, String flociEndpoint, List<String> executorEnvironment) {
-        List<SparkSetting> hadoop = new ArrayList<>(hadoopSettings(job, flociEndpoint));
+    private static List<SparkSetting> sparkSettings(Job job, String flociEndpoint, String catalogEndpoint,
+                                                    List<String> executorEnvironment) {
+        List<SparkSetting> hadoop = new ArrayList<>(hadoopSettings(job, flociEndpoint, catalogEndpoint));
         List<SparkSetting> hdfs = hdfsSettings(job.storage());
         hadoop.addAll(hdfs);
         if (!hdfs.isEmpty()) {
@@ -2168,14 +2291,26 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return Outcome.halted();
     }
 
+    private void putLog(Job job, SessionCreds session, ServiceRole logRole, String file, InputStream gzipped) {
+        S3Uri folder = job.logFolder().location();
+        String key = folder.key() + file;
+        String kmsKeyId = job.logFolder().kmsKeyId();
+        if (logRole != null) {
+            s3Access.write(logRole, job.region(), folder.bucket(), key, gzipped, GZIP, kmsKeyId);
+        } else {
+            s3Access.write(session, job.accountId(), job.region(), folder.bucket(), key, gzipped, GZIP, kmsKeyId);
+        }
+    }
+
     /**
      * Writes the ended driver's standard output and error, each gzipped, to {@code stdout.gz} and
      * {@code stderr.gz} in the job's log folder, while its container is still the run's. A driver a cancel or
      * its timeout ended is still running, so it is stopped first, and then changes nothing more and leaves
-     * all it wrote; run() removes it after. One Floci's teardown took leaves nothing. Logs that cannot be
-     * written, to a bucket that does not exist say, leave the run as it ended.
+     * all it wrote; run() removes it after. One Floci's teardown took leaves nothing. They are written as
+     * {@code logRole}, or, when it is null, as the run's {@code session}. Logs that cannot be written, to a bucket that
+     * does not exist or that the role may not write to say, leave the run as it ended.
      */
-    private void writeLogs(Job job, ContainerLaunches.Launch launch) {
+    private void writeLogs(Job job, SessionCreds session, ServiceRole logRole, ContainerLaunches.Launch launch) {
         String containerId = launch.container();
         if (job.logFolder() == null || containerId == null) {
             return;
@@ -2198,7 +2333,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             try (InputStream stdout = output.gzipped(StreamType.STDOUT);
                  InputStream stderr = output.gzipped(StreamType.STDERR)) {
-                putLogs(s3Service, job.accountId(), job.region(), job.logFolder(), stdout, stderr);
+                putLog(job, session, logRole, "stdout.gz", stdout);
+                putLog(job, session, logRole, "stderr.gz", stderr);
             }
         } catch (InterruptedException e) {
             // Floci is shutting down: the run ends as its driver did, without its logs.
@@ -2285,7 +2421,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             try {
                 close();
             } catch (IOException e) {
-                LOG.debugv("Could not close the driver's output: {0}", e.getMessage());
+                LOG.debugv("Could not close the driver''s output: {0}", e.getMessage());
             } finally {
                 deleteFiles();
             }

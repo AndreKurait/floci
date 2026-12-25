@@ -75,7 +75,7 @@ class SchedulerEcsIntegrationTest {
 
     @Test
     void runsTheTaskWithTheInputAsOverrides() {
-        String cluster = EcsRequests.cluster(cleanup, DEFAULT_ECS);
+        String cluster = clusterWithCapacity(DEFAULT_ECS);
         String taskDefinitionArn = EcsRequests.taskDefinition(cleanup, DEFAULT_ECS, uniqueName("sched-ecs"));
         String scheduleName = uniqueName("ecs-input");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
@@ -95,7 +95,7 @@ class SchedulerEcsIntegrationTest {
 
     @Test
     void runsTheTaskWithoutOverridesWhenThereIsNoInput() {
-        String cluster = EcsRequests.cluster(cleanup, DEFAULT_ECS);
+        String cluster = clusterWithCapacity(DEFAULT_ECS);
         String family = uniqueName("sched-ecs");
         String taskDefinitionArn = EcsRequests.taskDefinition(cleanup, DEFAULT_ECS, family);
         String scheduleName = uniqueName("ecs-no-input");
@@ -115,7 +115,7 @@ class SchedulerEcsIntegrationTest {
     void runsTheTaskInTheSchedulesAccountOnly() {
         String account = "000000000483";
         String authorization = auth(account, REGION, "ecs");
-        String cluster = EcsRequests.cluster(cleanup, authorization);
+        String cluster = clusterWithCapacity(authorization);
         String taskDefinitionArn = EcsRequests.taskDefinition(cleanup, authorization, cluster);
 
         fireInto(account, cluster, taskDefinitionArn, DEFAULT_ACCOUNT);
@@ -189,5 +189,15 @@ class SchedulerEcsIntegrationTest {
         cleanup.register(() -> EcsRequests.ecs(DEFAULT_ECS, "StopTask", Map.of("cluster", cluster, "task", task)));
         return EcsRequests.ecs(DEFAULT_ECS, "DescribeTasks", Map.of("cluster", cluster, "tasks", List.of(task)))
                 .statusCode(200).body("tasks[0].startedBy", equalTo(startedBy));
+    }
+
+    /** The name of a new cluster with a container instance, which a task of the EC2 launch type is placed on. */
+    private String clusterWithCapacity(String authorization) {
+        String cluster = EcsRequests.cluster(cleanup, authorization);
+        String instance = EcsRequests.ecs(authorization, "RegisterContainerInstance", Map.of("cluster", cluster))
+                .statusCode(200).extract().path("containerInstance.containerInstanceArn");
+        cleanup.register(() -> EcsRequests.ecs(authorization, "DeregisterContainerInstance",
+                Map.of("cluster", cluster, "containerInstance", instance, "force", true)));
+        return cluster;
     }
 }

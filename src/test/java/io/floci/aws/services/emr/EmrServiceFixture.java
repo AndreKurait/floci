@@ -9,11 +9,13 @@ import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.EmrNotebookExecution;
 import io.floci.aws.services.emr.model.EmrStep;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ManualClock;
 import tools.jackson.databind.JsonNode;
@@ -88,6 +90,8 @@ final class EmrServiceFixture {
         final List<Yarn> yarns = new ArrayList<>();
         // Each cluster and S3 folder its YARN applications' logs were put in.
         final List<List<String>> containerLogs = new ArrayList<>();
+        // The role each of those was put there as.
+        final List<String> containerLogRoles = new ArrayList<>();
         // Floci's address on a cluster's network, which a node running YARN gives its executors.
         static final String FLOCI_ON_NETWORK = "http://floci:4566";
         // The container of the primary node of a cluster that runs the servers of its applications.
@@ -297,8 +301,10 @@ final class EmrServiceFixture {
         }
 
         @Override
-        public void archiveContainerLogs(String clusterId, String accountId, String region, String logFolder) {
-            containerLogs.add(List.of(clusterId, logFolder));
+        public void archiveContainerLogs(String clusterId, String instanceRole, String accountId, String region,
+                                         LogFolder logFolder) {
+            containerLogs.add(List.of(clusterId, logFolder.uri()));
+            containerLogRoles.add(instanceRole);
         }
 
         @Override
@@ -338,7 +344,8 @@ final class EmrServiceFixture {
         }
 
         @Override
-        public Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId) {
+        public Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId,
+                                                      String region) {
             instanceSessions.add(List.of(clusterId, role, accountId));
             return Optional.of(INSTANCE_SESSION);
         }
@@ -401,6 +408,7 @@ final class EmrServiceFixture {
     // Not final: the events' check reads it, from the mock set up before the service is built.
     EmrService service;
     Target target = event -> { };
+    // Session-server threads can schedule wakeups while pass() advances the test clock.
     private final List<Wakeup> wakeups = new CopyOnWriteArrayList<>();
     // Records the service's wakeups and deliveries in those lists, for pass() to run.
     private final EmrService.Wakeups recorded;
@@ -421,6 +429,8 @@ final class EmrServiceFixture {
     final RecordingStorage clusterStorage;
     final RecordingReleaseImages releaseImages;
     private final IamService iam;
+    // Lets every cluster have a session of every role, unless a test gives its own before it builds a service.
+    EmrRoleTrust roleTrust = AllowingAuthorizers.allowing(EmrRoleTrust.class);
     private final int[] durations;
     // How the docker runner mode's session servers are asked whether they answer; null for no session servers.
     private final SessionServers.Probe sessionProbe;
@@ -500,9 +510,9 @@ final class EmrServiceFixture {
         };
         service = sessionProbe == null
                 ? new EmrService(storage, config(false), regionResolver, publisher, clock, recorded, runner, bootstrap,
-                        clusterStorage, releaseImages, this::handToThread, iam, scaling)
+                        clusterStorage, releaseImages, this::handToThread, iam, roleTrust, scaling)
                 : new EmrService(storage, config(false), regionResolver, publisher, clock, recorded, runner, bootstrap,
-                        clusterStorage, releaseImages, this::handToThread, iam,
+                        clusterStorage, releaseImages, this::handToThread, iam, roleTrust,
                         new SessionServers(SessionServers.Kind.SPARK_CONNECT, runner,
                                 task -> Thread.ofPlatform().daemon().start(task), null, sessionProbe, clock),
                         scaling);
@@ -518,7 +528,8 @@ final class EmrServiceFixture {
     EmrService withAutomaticScaling(EmrAutomaticScaling scaling) {
         this.scaling = scaling;
         service = new EmrService(storage, config(false), new RegionResolver(REGION, ACCOUNT), publisher, clock,
-                recorded, runner, bootstrap, clusterStorage, releaseImages, this::handToThread, iam, scaling);
+                recorded, runner, bootstrap, clusterStorage, releaseImages, this::handToThread, iam, roleTrust,
+                scaling);
         return service;
     }
 
@@ -556,7 +567,7 @@ final class EmrServiceFixture {
      */
     EmrService restartReconciling(SparkJobRunner runner, EmrService.Wakeups wakeups) {
         return new EmrService(storage, config(true), new RegionResolver(REGION, ACCOUNT), publisher, clock, wakeups,
-                runner, bootstrap, clusterStorage, releaseImages, this::handToThread, iam, scaling);
+                runner, bootstrap, clusterStorage, releaseImages, this::handToThread, iam, roleTrust, scaling);
     }
 
     /**
@@ -704,7 +715,7 @@ final class EmrServiceFixture {
     private EmrService configured(EmulatorConfig config) {
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam, scaling);
+                iam, roleTrust, scaling);
     }
 
     private EmulatorConfig config(boolean reconcile) {

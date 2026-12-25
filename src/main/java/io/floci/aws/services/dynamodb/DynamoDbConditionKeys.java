@@ -203,8 +203,16 @@ public final class DynamoDbConditionKeys {
             String statement = textOrNull(body.get(JsonNodes.asText(rule.path("statement"))));
             return statement == null ? null : DynamoDbPartiQLParser.extractTable(statement);
         }
-        String tableName = textOrNull(body.get("TableName"));
-        return tableName == null || tableName.isBlank() ? null : tableName.trim();
+        return named(body, "TableName");
+    }
+
+    /**
+     * The name {@code member} gives a table or an index, as DynamoDB's own handler reads it: a number, which a Step
+     * Functions task's request may hold, is the name it spells. Null for none, or a blank one.
+     */
+    private static String named(JsonNode body, String member) {
+        String name = body.has(member) ? JsonNodes.asText(body.get(member)).trim() : "";
+        return name.isEmpty() ? null : name;
     }
 
     /**
@@ -244,7 +252,7 @@ public final class DynamoDbConditionKeys {
 
     /** The value a key condition compares its partition key equal to: its expression's, else its legacy map's. */
     private static JsonNode keyConditionPartition(JsonNode condition, JsonNode body, TableDefinition table) {
-        String partition = partitionKeyName(table, textOrNull(body.get("IndexName")));
+        String partition = partitionKeyName(table, named(body, "IndexName"));
         String expression = textOrNull(body.get(JsonNodes.asText(condition.path("expression"))));
         if (expression != null) {
             JsonNode arguments = condition.path("arguments");

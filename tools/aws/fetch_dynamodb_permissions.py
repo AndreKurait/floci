@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Vendor what the Amazon DynamoDB developer guide says its PartiQL statements, transaction items, bulk put items and
-restores need permission for into tools/aws/sources/dynamodb-permissions.json, a source of the IAM tables.
+"""Vendor what the Amazon DynamoDB developer guide says its PartiQL statements, transaction items, bulk put items,
+restores and index reads need permission for into tools/aws/sources/dynamodb-permissions.json, a source of the IAM
+tables.
 
 The Service Reference authorizes ExecuteStatement, BatchExecuteStatement and ExecuteTransaction by the four PartiQL
 actions and TransactWriteItems by ConditionCheckItem, DeleteItem, PutItem and UpdateItem, but not which statement or
@@ -37,6 +38,15 @@ page's example policies the actions a restore needs on its target table:
 
     https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html
 
+The Service Reference lists an index and its table for Query, but not that a request naming an index is checked on the
+index alone. The policy the guide gives for such a query does, naming no table:
+
+    The following permissions policy allows queries on a secondary index (TopScoreDateTimeIndex) ...
+      "Action": ["dynamodb:Query"],
+      "Resource": ["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopScoreDateTimeIndex"]
+
+    https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html
+
 The PartiQL and transactions pages also give example policies, some of them conditioned on the keys a statement or
 an item carries:
 
@@ -49,8 +59,8 @@ an item carries:
 This script copies the PartiQL page's list of required permissions, the transactions page's paragraph on the
 permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items
 page's table of IAM actions, each example policy of the backup page with an important note under it, its lead and
-the note sentence by sentence, and each example policy of the PartiQL and transactions pages, its heading and each
-statement's effect, actions, resources and condition, as they stand.
+the note sentence by sentence, each example policy of the PartiQL and transactions pages, its heading and each
+statement's effect, actions, resources and condition, and the actions and resources of the index policy, as they stand.
 Nothing in the output is written by hand, and the generator reads it against botocore's requests.
 
 Run from anywhere in the repo:
@@ -64,21 +74,25 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+import http_fetch
 
 PARTIQL_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html"
 TRANSACTIONS_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html"
 BULK_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html"
 BACKUP_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html"
-PAGES = (PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE)
+CONDITIONS_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html"
+PAGES = (PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE, CONDITIONS_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
 
 PARTIQL_LEAD = "The following permissions are required:"
 # The transactions page's paragraph on what each kind of item needs, by the words it starts with.
 TRANSACTIONS_LEAD = "Permissions for"
+# The words the conditions page introduces its policy for an index with.
+INDEX_LEAD = "The following permissions policy allows queries on a secondary index"
 CODE_RE = re.compile(r'<code class="code">(.*?)</code>', re.S)
 # The bulk put items page's sentence opening its table of IAM actions, by the words it ends with, and that table's
 # columns.
@@ -181,6 +195,19 @@ def read_policy_notes(page: str) -> dict:
     return {"page": BACKUP_PAGE, "examples": examples}
 
 
+def read_index(page: str) -> dict:
+    """The actions and resources of the conditions page's policy that allows queries on a secondary index."""
+    found = re.search(r"<p>\s*" + re.escape(INDEX_LEAD) + r"\b.*?<pre[^>]*>(.*?)</pre>", page, re.S)
+    if found is None:
+        raise ValueError(f"{CONDITIONS_PAGE} gives no policy after '{INDEX_LEAD}': its layout changed")
+    statements = json.loads(text(found.group(1)))["Statement"]
+    if len(statements) != 1:
+        raise ValueError(f"{CONDITIONS_PAGE}'s policy for an index has {len(statements)} statements, not one: its "
+                         f"layout changed")
+    return {"page": CONDITIONS_PAGE, "lead": INDEX_LEAD, "actions": statements[0]["Action"],
+            "resources": statements[0]["Resource"]}
+
+
 def read_examples(page: str, url: str) -> dict:
     """Each example policy of a page, by the heading of its section: the effect, actions, resources and condition of
     each of its statements, each condition's values as a list."""
@@ -219,41 +246,41 @@ def read_examples(page: str, url: str) -> dict:
     return {"page": url, "examples": examples}
 
 
-def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page: str) -> dict:
+def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page: str, conditions_page: str) -> dict:
     return {
         "_source": {
-            "pages": [PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE],
+            "pages": list(PAGES),
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the "
                     "permissions of each kind of item, sentence by sentence, each with the names the page sets as "
                     "code, the bulk put items page's table of IAM actions, the backup page's example policies with an "
-                    "important note under them, and the PartiQL and transactions pages' example policies with each "
-                    "statement's condition, copied as they stand.",
+                    "important note under them, the PartiQL and transactions pages' example policies with each "
+                    "statement's condition, and the actions and resources of the conditions page's policy for queries "
+                    "on an index, copied as they stand.",
         },
         "partiql": read_partiql(partiql_page),
         "transactions": read_transactions(transactions_page),
         "actionTable": read_action_table(bulk_page),
         "policyNotes": read_policy_notes(backup_page),
+        "index": read_index(conditions_page),
         "examplePolicies": [read_examples(partiql_page, PARTIQL_PAGE),
                             read_examples(transactions_page, TRANSACTIONS_PAGE)],
     }
 
 
 def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
-def fetch_all(fetch=fetch_url) -> tuple[str, str, str, str]:
-    """The PartiQL page, the transactions page, the bulk put items page and the backup page."""
-    return fetch(PARTIQL_PAGE), fetch(TRANSACTIONS_PAGE), fetch(BULK_PAGE), fetch(BACKUP_PAGE)
+def fetch_all(fetch=fetch_url) -> tuple[str, ...]:
+    """The PartiQL page, the transactions page, the bulk put items page, the backup page and the conditions page."""
+    return tuple(fetch(page) for page in PAGES)
 
 
-def stale(vendored: dict, partiql_page: str, transactions_page: str, bulk_page: str, backup_page: str) -> bool:
+def stale(vendored: dict, *pages: str) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
-    built = build(partiql_page, transactions_page, bulk_page, backup_page)
+    built = build(*pages)
     return any(vendored.get(key) != built[key] for key in built if key != "_source")
 
 
@@ -280,9 +307,9 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
           f"{len(built['transactions']['sentences'])} transaction sentences, {len(built['actionTable']['rows'])} bulk "
           f"put items actions, {len(built['policyNotes']['examples'])} noted example policies, "
           f"{sum(len(page['examples']) for page in built['examplePolicies'])} PartiQL and transaction example "
-          f"policies)")
+          f"policies, {len(built['index']['resources'])} index)")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))
