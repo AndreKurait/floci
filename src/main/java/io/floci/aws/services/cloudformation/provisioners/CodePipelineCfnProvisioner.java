@@ -36,6 +36,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(CodePipelineCfnProvisioner.class);
     private static final String PIPELINE = "AWS::CodePipeline::Pipeline";
+    private static final String WEBHOOK = "AWS::CodePipeline::Webhook";
     private static final String TRANSITIONS = "DisableInboundStageTransitions";
     // Configuration holds provider-defined keys that action executors match verbatim.
     private static final ApiShapeConverter.Rules API_SHAPE =
@@ -57,7 +58,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
     public Set<String> resourceTypes() {
         return Set.of(PIPELINE,
                 "AWS::CodePipeline::CustomActionType",
-                "AWS::CodePipeline::Webhook");
+                WEBHOOK);
     }
 
     /** A custom action type's id is its own {@code category|Custom|provider|version}, which names no parent. */
@@ -66,9 +67,10 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         return !"AWS::CodePipeline::CustomActionType".equals(resourceType);
     }
 
+    /** A stack saved when a create still took over a webhook of the name can have two resources on one webhook. */
     @Override
     public boolean writesOverExisting(String resourceType) {
-        return "AWS::CodePipeline::Webhook".equals(resourceType);
+        return WEBHOOK.equals(resourceType);
     }
 
     @Override
@@ -76,7 +78,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         switch (r.getResourceType()) {
             case PIPELINE -> provisionPipeline(r, props, ctx);
             case "AWS::CodePipeline::CustomActionType" -> provisionCustomActionType(r, props, ctx);
-            case "AWS::CodePipeline::Webhook" -> provisionWebhook(r, props, ctx);
+            case WEBHOOK -> provisionWebhook(r, props, ctx);
             default -> throw new IllegalStateException(
                     "CodePipelineCfnProvisioner cannot handle " + r.getResourceType());
         }
@@ -97,7 +99,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                                     .put("version", parts.length > 3 ? parts[3] : "1"),
                             region, account);
                 }
-                case "AWS::CodePipeline::Webhook" -> codePipelineService.handle("DeleteWebhook",
+                case WEBHOOK -> codePipelineService.handle("DeleteWebhook",
                         mapper.createObjectNode().put("name", physicalId), region, account);
                 default -> { }
             }
@@ -389,15 +391,17 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         String previousPhysicalId = r.getPhysicalId();
         boolean update = previousPhysicalId != null && !previousPhysicalId.isBlank();
         String name = JsonNodes.asText(webhook.path("name"), null);
-        boolean rename = update && name != null && !name.isBlank() && !name.equals(previousPhysicalId);
         if (name == null || name.isBlank()) {
             name = update ? previousPhysicalId : ctx.generatePhysicalName(r.getLogicalId(), 100, false);
             webhook.put("name", name);
         }
         ctx.requireCreate(r, props);
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        // PutWebhook writes over a webhook that already has the name. A rollback must not delete that one.
-        boolean created = !rename || !webhookExists(name, ctx);
+        boolean kept = update && name.equals(previousPhysicalId);
+        // PutWebhook writes over a webhook that has the name, which then is not this resource's to change or delete.
+        if (!kept && webhookExists(name, ctx)) {
+            throw CfnExceptions.alreadyExists(WEBHOOK, name);
+        }
         JsonNode response = codePipelineService.handle("PutWebhook",
                 mapper.createObjectNode().set("webhook", webhook), ctx.region(), ctx.accountId());
         if (register) {
@@ -407,7 +411,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(name);
         r.getAttributes().put("Url", JsonNodes.asText(response.path("webhook").path("url"), ""));
         // Name is this resource's identity, so a rename leaves the webhook under the old name to the cleanup.
-        ReplacementCleanup.record(r, ctx, attributesBefore, rename, created);
+        ReplacementCleanup.record(r, ctx, attributesBefore, update && !kept);
     }
 
     private boolean webhookExists(String name, ProvisionContext ctx) {

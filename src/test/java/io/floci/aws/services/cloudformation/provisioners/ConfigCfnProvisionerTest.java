@@ -123,29 +123,39 @@ class ConfigCfnProvisionerTest {
         verify(config, never()).deleteConfigRule("us-east-1", "old-rule");
     }
 
-    // Catches: a rollback that deleted a rule the update had only written over, because PutConfigRule takes a name
-    // that is already in use.
-    @Test
-    void rolledBackRenameKeepsARuleThatHadTheNameBefore() {
+    // Catches: a create or a rename that writes over a rule of the name, because PutConfigRule takes one that is in use.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRuleSomebodyElseMadeIsNotWrittenOver(boolean renamed) {
         when(config.describeConfigRules("us-east-1", List.of()))
                 .thenReturn(List.of(rule("old-rule"), rule("renamed-rule")));
-        StackResource resource = renamed();
+        StackResource resource = resource();
+        resource.setPhysicalId(renamed ? "old-rule" : null);
+        ProvisionContext ctx = renamed ? context().withPriorPhysicalId("old-rule") : context();
 
-        assertTrue(provisioner.rollbackUpdate(resource));
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource, renamedProps(), ctx));
 
-        assertEquals("old-rule", resource.getPhysicalId());
-        verify(config, never()).deleteConfigRule(anyString(), anyString());
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("Resource of type 'AWS::Config::ConfigRule' with identifier 'renamed-rule' already exists.",
+                refused.getMessage());
+        assertEquals(renamed ? "old-rule" : null, resource.getPhysicalId());
+        verify(config, never()).putConfigRule(anyString(), any());
     }
 
-    private StackResource renamed() {
+    private ObjectNode renamedProps() {
         ObjectNode props = mapper.createObjectNode().put("ConfigRuleName", "renamed-rule");
         props.set("Source", mapper.createObjectNode().put("Owner", "AWS")
                 .put("SourceIdentifier", "S3_BUCKET_VERSIONING_ENABLED"));
+        return props;
+    }
+
+    private StackResource renamed() {
         when(config.putConfigRule(eq("us-east-1"), any())).thenReturn(rule("renamed-rule"));
         StackResource resource = resource();
         resource.setPhysicalId("old-rule");
         resource.getAttributes().put("Arn", "arn:old-rule");
-        provisioner.provision(resource, props, context().withPriorPhysicalId("old-rule"));
+        provisioner.provision(resource, renamedProps(), context().withPriorPhysicalId("old-rule"));
         return resource;
     }
 

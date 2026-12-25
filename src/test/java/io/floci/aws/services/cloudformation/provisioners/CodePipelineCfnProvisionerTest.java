@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -23,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -191,6 +194,7 @@ class CodePipelineCfnProvisionerTest {
         when(service.handle(eq("PutWebhook"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("webhook", mapper.createObjectNode()
                         .put("url", "http://localhost:4566/codepipeline/webhooks/hook")));
+        when(service.handle(eq("ListWebhooks"), any(), any(), any())).thenReturn(mapper.createObjectNode());
         ObjectNode props = mapper.createObjectNode();
         props.put("Name", "hook");
         props.put("TargetPipeline", "the-pipeline");
@@ -502,6 +506,7 @@ class CodePipelineCfnProvisionerTest {
         when(service.handle(eq("PutWebhook"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("webhook",
                         mapper.createObjectNode().put("url", "http://localhost/hook")));
+        when(service.handle(eq("ListWebhooks"), any(), any(), any())).thenReturn(mapper.createObjectNode());
         ObjectNode props = mapper.createObjectNode();
         props.put("Name", "hook");
         props.put("TargetPipeline", "the-pipeline");
@@ -627,22 +632,30 @@ class CodePipelineCfnProvisionerTest {
         assertEquals(List.of("new-hook"), deletedWebhooks());
     }
 
-    // Catches: a rollback that deleted a webhook the update had only written over, because PutWebhook takes a name
-    // that is already in use.
-    @Test
-    void rolledBackWebhookRenameKeepsAWebhookThatHadTheNameBefore() {
+    // Catches: a create or a rename that writes over a webhook of the name, because PutWebhook takes one that is in use.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aWebhookSomebodyElseMadeIsNotWrittenOver(boolean renamed) {
         ObjectNode secondPage = mapper.createObjectNode();
         secondPage.putArray("webhooks").addObject().putObject("definition").put("name", "new-hook");
         when(service.handle(eq("ListWebhooks"), argThat(n -> n != null && n.has("nextToken")), any(), any()))
                 .thenReturn(secondPage);
         ObjectNode firstPage = mapper.createObjectNode().put("nextToken", "1");
         firstPage.putArray("webhooks").addObject().putObject("definition").put("name", "old-hook");
-        StackResource r = renamedWebhook(firstPage);
+        when(service.handle(eq("ListWebhooks"), argThat(n -> n != null && !n.has("nextToken")), any(), any()))
+                .thenReturn(firstPage);
+        StackResource r = resource("AWS::CodePipeline::Webhook");
+        r.setPhysicalId(renamed ? "old-hook" : null);
+        ObjectNode props = mapper.createObjectNode().put("Name", "new-hook");
 
-        assertTrue(provisioner.rollbackUpdate(r));
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props, renamed ? ctx("old-hook", null) : ctx()));
 
-        assertEquals("old-hook", r.getPhysicalId());
-        assertEquals(List.of(), deletedWebhooks());
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("Resource of type 'AWS::CodePipeline::Webhook' with identifier 'new-hook' already exists.",
+                refused.getMessage());
+        assertEquals(renamed ? "old-hook" : null, r.getPhysicalId());
+        verify(service, never()).handle(eq("PutWebhook"), any(), any(), any());
     }
 
     private StackResource renamedWebhook(ObjectNode webhooks) {

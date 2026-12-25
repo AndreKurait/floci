@@ -84,37 +84,38 @@ class CloudFormationReplacementRollbackIntegrationTest {
         assertNull(replacement.read(stack, oldName), "Original resource after cleanup");
     }
 
+    /** The old rule is there until the update commits, so its name is not free for another resource before. */
     @Test
-    void aConfigRuleNameHandedToAnotherResourceInTheSameUpdateStaysWithIt() {
+    void aConfigRuleNameIsNotHandedToAnotherResourceInTheSameUpdate() {
         String handedOver = stack.name() + "-a";
         String left = stack.name() + "-b";
         String fresh = stack.name() + "-c";
         stack.create(rules(handedOver, left));
 
-        stack.update(rules(fresh, handedOver), "UPDATE_COMPLETE");
+        stack.update(rules(fresh, handedOver), "UPDATE_ROLLBACK_COMPLETE");
 
         assertAll(
-                () -> assertNotNull(CONFIG_RULE.read(stack, fresh), "New name of the first resource"),
-                () -> assertNotNull(CONFIG_RULE.read(stack, handedOver), "Name the second resource took over"),
-                () -> assertNull(CONFIG_RULE.read(stack, left), "Name the second resource left"));
+                () -> assertNull(CONFIG_RULE.read(stack, fresh), "New name of the first resource"),
+                () -> assertNotNull(CONFIG_RULE.read(stack, handedOver), "Name the second resource asked for"),
+                () -> assertNotNull(CONFIG_RULE.read(stack, left), "Name of the second resource"));
         CfnStackWaits.deleteStack(stack.name());
-        assertNull(CONFIG_RULE.read(stack, handedOver), "Name the second resource took over, after DeleteStack");
+        assertNull(CONFIG_RULE.read(stack, handedOver), "Name the second resource asked for, after DeleteStack");
     }
 
     @Test
-    void aConfigRuleKeptUnderAnotherLogicalIdStays() {
+    void aConfigRuleNameIsNotHandedToAnotherLogicalId() {
         String name = stack.name() + "-kept";
         String dropped = stack.name() + "-dropped";
         stack.create(rules(name, dropped));
 
         stack.update(rules(name, dropped).replace("\"First\"", "\"Renamed\"").replace("\"Second\"", "\"Other\"")
-                .replace(dropped, stack.name() + "-new"), "UPDATE_COMPLETE");
+                .replace(dropped, stack.name() + "-new"), "UPDATE_ROLLBACK_COMPLETE");
 
         assertAll(
-                () -> assertNotNull(CONFIG_RULE.read(stack, name), "Rule under another logical ID"),
-                () -> assertNull(CONFIG_RULE.read(stack, dropped), "Rule the template no longer has"));
+                () -> assertNotNull(CONFIG_RULE.read(stack, name), "Rule another logical ID asked for"),
+                () -> assertNotNull(CONFIG_RULE.read(stack, dropped), "Rule the failed update dropped"));
         CfnStackWaits.deleteStack(stack.name());
-        assertNull(CONFIG_RULE.read(stack, name), "Rule under another logical ID, after DeleteStack");
+        assertNull(CONFIG_RULE.read(stack, name), "Rule another logical ID asked for, after DeleteStack");
     }
 
     private static String rules(String first, String second) {

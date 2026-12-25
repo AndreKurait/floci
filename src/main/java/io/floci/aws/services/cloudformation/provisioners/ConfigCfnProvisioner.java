@@ -41,6 +41,7 @@ public class ConfigCfnProvisioner implements CfnResourceProvisioner {
         return Set.of(CONFIG_RULE);
     }
 
+    /** A stack saved when a create still took over a rule of the name can have two resources on one rule. */
     @Override
     public boolean writesOverExisting(String resourceType) {
         return true;
@@ -67,15 +68,17 @@ public class ConfigCfnProvisioner implements CfnResourceProvisioner {
         ConfigRequestShapes.check("PutConfigRule",
                 MAPPER.createObjectNode().set("ConfigRule", MAPPER.valueToTree(desired)));
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
-        boolean renamed = previousName != null && !previousName.equals(name);
-        // PutConfigRule writes over a rule that already has the name. A rollback must not delete that one.
-        boolean created = !renamed || !ruleExists(ctx.region(), name);
+        boolean kept = name.equals(previousName);
+        // PutConfigRule writes over a rule that has the name, which then is not this resource's to change or delete.
+        if (!kept && ruleExists(ctx.region(), name)) {
+            throw CfnExceptions.alreadyExists(CONFIG_RULE, name);
+        }
         ConfigRule rule = configService.putConfigRule(ctx.region(), desired);
         resource.setPhysicalId(rule.configRuleName());
         resource.getAttributes().put("Arn", rule.configRuleArn());
         resource.getAttributes().put("ConfigRuleId", rule.configRuleId());
         // The old rule, with its evaluations, is left to the cleanup once the update commits.
-        ReplacementCleanup.record(resource, ctx, attributesBefore, renamed, created);
+        ReplacementCleanup.record(resource, ctx, attributesBefore, previousName != null && !kept);
     }
 
     private boolean ruleExists(String region, String name) {

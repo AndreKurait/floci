@@ -86,24 +86,24 @@ class CodePipelineWebhookRollbackCfnIntegrationTest {
         assertRenamedWebhooks(newName);
     }
 
-    // Catches: the cleanup of a renamed webhook deleted the old name although another resource had it by then.
+    /** The old webhook is there until the update commits, so its name is not free for another resource before. */
     @Test
-    void aWebhookNameHandedToAnotherResourceInTheSameUpdateStaysWithIt() {
+    void aWebhookNameIsNotHandedToAnotherResourceInTheSameUpdate() {
         stack.create(template("cfn-rename-a", NARROW_RANGE, "refs/heads/main",
                 secondHook("cfn-rename-b")));
 
         stack.update(template("cfn-rename-c", NARROW_RANGE, "refs/heads/main",
-                secondHook("cfn-rename-a")), "UPDATE_COMPLETE");
+                secondHook("cfn-rename-a")), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertRenamedWebhooks("cfn-rename-a", "cfn-rename-c");
+        assertRenamedWebhooks("cfn-rename-a", "cfn-rename-b");
     }
 
     @Test
-    void aWebhookKeptUnderAnotherLogicalIdStays() {
+    void aWebhookNameIsNotHandedToAnotherLogicalId() {
         stack.create(template("cfn-rename-a", NARROW_RANGE, "refs/heads/main", ""));
 
         stack.update(template("cfn-rename-a", NARROW_RANGE, "refs/heads/main", "").replace("\"Hook\"", "\"Renamed\""),
-                "UPDATE_COMPLETE");
+                "UPDATE_ROLLBACK_COMPLETE");
 
         assertRenamedWebhooks("cfn-rename-a");
     }
