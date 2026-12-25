@@ -327,7 +327,8 @@ public class ElbV2QueryHandler {
     private Response handleSetSubnets(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("LoadBalancerArn");
         List<String> subnets = ElbV2Service.requestedSubnets(memberList(p, "Subnets"), subnetMappingSubnetIds(p));
-        service.setSubnetsFromRequest(region, arn, subnets);
+        service.setSubnetsFromRequest(region, arn, subnets,
+                new ElbV2Service.IpSettings(p.getFirst("IpAddressType"), p.getFirst("EnablePrefixForIpv6SourceNat")));
         LoadBalancer lb = service.getLoadBalancer(region, arn);
         XmlBuilder xml = new XmlBuilder()
                 .start("SetSubnetsResponse", AwsNamespaces.ELB_V2)

@@ -24,6 +24,7 @@ import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -284,7 +285,7 @@ class ElbV2VpcLifecycleTest {
     }
 
     @Test
-    void failedSubnetPreparationRestoresThePreviousSubnets() {
+    void failedSubnetPreparationRestoresThePreviousSubnetsAndIpSettings() {
         LoadBalancer balancer = create();
         Subnet replacement = subnet("subnet-c", REGION + "c");
         when(ec2.requireSubnet(REGION, "subnet-c")).thenReturn(replacement);
@@ -301,10 +302,13 @@ class ElbV2VpcLifecycleTest {
             }
             return null;
         }).when(networks).reconcile(eq(balancer), any());
-        assertThrows(IllegalStateException.class,
-                () -> service.setSubnets(REGION, balancer.getLoadBalancerArn(), List.of("subnet-a", "subnet-c")));
+        assertThrows(IllegalStateException.class, () -> service.setSubnetsFromRequest(REGION,
+                balancer.getLoadBalancerArn(), List.of("subnet-a", "subnet-c"),
+                new ElbV2Service.IpSettings("dualstack", "on")));
         assertEquals(List.of("subnet-a", "subnet-b"), balancer.getAvailabilityZones().stream()
                 .map(AvailabilityZone::getSubnetId).toList());
+        assertEquals("ipv4", balancer.getIpAddressType());
+        assertNull(balancer.getEnablePrefixForIpv6SourceNat());
     }
 
     @Test

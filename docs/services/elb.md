@@ -89,8 +89,8 @@ the resolver does not synthesize an IPv6 address.
 | DescribeCapacityReservation | Returns the stored capacity reservation fields for a load balancer. |
 | DescribeProvisionedCapacity | Legacy capacity view for an application load balancer without a reservation. |
 | SetSecurityGroups | Replaces the security groups associated with a load balancer. Refused without a security group, and for a Network Load Balancer that was [created without one](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_SetSecurityGroups.html). |
-| SetSubnets | Replaces the subnets associated with a load balancer and returns its Availability Zones. |
-| SetIpAddressType | Updates the IP address type stored for a load balancer. |
+| SetSubnets | Replaces the subnets associated with a load balancer, with the `IpAddressType` and `EnablePrefixForIpv6SourceNat` it names, and returns its Availability Zones. |
+| SetIpAddressType | Updates the IP address type stored for a load balancer. `dualstack-without-public-ipv4` is refused for a Network or Gateway Load Balancer. |
 
 ### Target Groups
 

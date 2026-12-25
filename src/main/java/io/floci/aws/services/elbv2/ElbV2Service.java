@@ -102,6 +102,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     /** {@code LoadBalancerTypeEnum}, in the model's order. */
     private static final List<String> LOAD_BALANCER_TYPES = List.of("application", "network", "gateway");
     private static final List<String> PREFIX_FOR_IPV6_SOURCE_NAT_VALUES = List.of("on", "off");
+    private static final String WITHOUT_PUBLIC_IPV4 = "dualstack-without-public-ipv4";
+    private static final List<String> IP_ADDRESS_TYPES = List.of("ipv4", "dualstack", WITHOUT_PUBLIC_IPV4);
     private static final String NETWORK = "network";
     private static final int MAX_IDENTITY_FILTERS = 100;
     private static final int MAX_IDENTITY_FILTER_VALUE_LENGTH = 256;
@@ -1358,11 +1360,47 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      * {@link #setSubnets}.
      */
     void setSubnetsFromRequest(String region, String arn, List<String> subnets) {
+        setSubnetsFromRequest(region, arn, subnets, IpSettings.UNCHANGED);
+    }
+
+    /** With the IP settings the request can carry, which change together with the subnets or not at all. */
+    void setSubnetsFromRequest(String region, String arn, List<String> subnets, IpSettings settings) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         if (subnets.isEmpty()) {
             requireSubnets(region, lb.getType(), subnets);
         }
-        setSubnets(region, arn, subnets);
+        setSubnets(region, arn, subnets, settings, false);
+    }
+
+    /** What a request says of a load balancer's IP addresses, null for each setting it leaves as it is. */
+    record IpSettings(String ipAddressType, String enablePrefixForIpv6SourceNat) {
+
+        static final IpSettings UNCHANGED = new IpSettings(null, null);
+
+        private static IpSettings of(LoadBalancer lb) {
+            return new IpSettings(lb.getIpAddressType(), lb.getEnablePrefixForIpv6SourceNat());
+        }
+
+        /** Refuses what the load balancer cannot have, before any of it changes. */
+        private void requireSupported(LoadBalancer lb) {
+            requireIpAddressType(lb, ipAddressType);
+            requirePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat,
+                    ipAddressType != null ? ipAddressType : lb.getIpAddressType());
+        }
+
+        private void applyTo(LoadBalancer lb) {
+            if (ipAddressType != null) {
+                lb.setIpAddressType(ipAddressType);
+            }
+            if (enablePrefixForIpv6SourceNat != null) {
+                lb.setEnablePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat);
+            }
+        }
+
+        private void restoreTo(LoadBalancer lb) {
+            lb.setIpAddressType(ipAddressType);
+            lb.setEnablePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat);
+        }
     }
 
     /**
@@ -1371,21 +1409,24 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      * moves a balancer an earlier Floci version saved without subnets back onto none.
      */
     public void setSubnets(String region, String arn, List<String> subnets) {
-        setSubnets(region, arn, subnets, false);
+        setSubnets(region, arn, subnets, IpSettings.UNCHANGED, false);
     }
 
     /** Restores CloudFormation's saved subnet snapshot, including legacy duplicate-zone assignments. */
     public void restoreSubnetSnapshot(String region, String arn, List<String> subnets) {
-        setSubnets(region, arn, subnets, true);
+        setSubnets(region, arn, subnets, IpSettings.UNCHANGED, true);
     }
 
-    private void setSubnets(String region, String arn, List<String> subnets, boolean restoreSnapshot) {
+    private void setSubnets(String region, String arn, List<String> subnets, IpSettings settings,
+                            boolean restoreSnapshot) {
         LoadBalancer balancer = requireLoadBalancer(region, arn);
         Set<String> subnetsLeft;
         synchronized (balancer) {
             List<AvailabilityZone> previous = List.copyOf(balancer.getAvailabilityZones());
             String previousVpc = balancer.getVpcId();
-            subnetsLeft = setSubnetsWithBalancerHeld(region, arn, subnets, restoreSnapshot);
+            IpSettings previousSettings = IpSettings.of(balancer);
+            settings.requireSupported(balancer);
+            subnetsLeft = setSubnetsWithBalancerHeld(region, arn, subnets, settings, restoreSnapshot);
             try {
                 if (vpcNetworks != null) {
                     vpcNetworks.reconcile(balancer, () -> persistRegion(loadBalancers, region));
@@ -1393,6 +1434,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             } catch (RuntimeException failure) {
                 balancer.setAvailabilityZones(new ArrayList<>(previous));
                 balancer.setVpcId(previousVpc);
+                previousSettings.restoreTo(balancer);
                 try {
                     persistRegion(loadBalancers, region);
                     vpcNetworks.reconcile(balancer, () -> persistRegion(loadBalancers, region));
@@ -1416,7 +1458,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     private Set<String> setSubnetsWithBalancerHeld(String region, String arn, List<String> subnets,
-                                                  boolean restoreSnapshot) {
+                                                  IpSettings settings, boolean restoreSnapshot) {
         Set<String> subnetsLeft = new HashSet<>();
         ec2Service.runWithSubnetReferencesHeld(region, () -> {
             LoadBalancer lb = requireLoadBalancer(region, arn);
@@ -1441,6 +1483,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             if (vpcId != null) {
                 lb.setVpcId(vpcId);
             }
+            settings.applyTo(lb);
             persistRegion(loadBalancers, region);
             emulatorOriginsChanged(lb);
         });
@@ -1460,18 +1503,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                  String enablePrefixForIpv6SourceNat) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         synchronized (lb) {
-            requirePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat, ipAddressType);
-            String previous = lb.getIpAddressType();
-            String previousPrefix = lb.getEnablePrefixForIpv6SourceNat();
-            updateBackendNetwork(region, lb, () -> {
-                lb.setIpAddressType(ipAddressType);
-                if (enablePrefixForIpv6SourceNat != null) {
-                    lb.setEnablePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat);
-                }
-            }, () -> {
-                lb.setIpAddressType(previous);
-                lb.setEnablePrefixForIpv6SourceNat(previousPrefix);
-            });
+            IpSettings settings = new IpSettings(ipAddressType, enablePrefixForIpv6SourceNat);
+            settings.requireSupported(lb);
+            IpSettings previous = IpSettings.of(lb);
+            updateBackendNetwork(region, lb, () -> settings.applyTo(lb), () -> previous.restoreTo(lb));
         }
     }
 
@@ -1505,6 +1540,22 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     private static String prefixForIpv6SourceNat(LoadBalancer lb) {
         return lb.getEnablePrefixForIpv6SourceNat() == null ? "off" : lb.getEnablePrefixForIpv6SourceNat();
+    }
+
+    /**
+     * AWS's answer for a type that only an Application Load Balancer can have is
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/elbv2/check_set_ip_address_type_unsupported_for_load_balancer_type_rejected.py">
+     * recorded</a>.
+     */
+    private static void requireIpAddressType(LoadBalancer lb, String value) {
+        if (value != null && !IP_ADDRESS_TYPES.contains(value)) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(
+                    value, "ipAddressType", IP_ADDRESS_TYPES));
+        }
+        if (WITHOUT_PUBLIC_IPV4.equals(value) && !"application".equals(lb.getType())) {
+            throw new AwsException("InvalidConfigurationRequest", "The specified IP address type is not supported on"
+                    + " load balancers with type '" + lb.getType() + "'.", 400);
+        }
     }
 
     private static void requirePrefixForIpv6SourceNat(String value, String ipAddressType) {
