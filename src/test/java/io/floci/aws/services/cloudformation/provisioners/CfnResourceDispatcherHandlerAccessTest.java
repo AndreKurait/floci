@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -214,7 +215,7 @@ class CfnResourceDispatcherHandlerAccessTest {
         StackResource given = update(allowed(give), open);
         assertAllowed(given);
         assertThrows(AwsException.class, () -> rollback(harmless, given));
-        rollback(allowed(give), given);
+        rollback(allowed(take), given);
 
         recovers = true;
         assertRefused(update(harmless, open, open), give);
@@ -379,6 +380,49 @@ class CfnResourceDispatcherHandlerAccessTest {
         // What an older version recorded of an update says only which properties it wrote.
         unset.getAttributes().put(CfnHandlerWork.WRITTEN_ATTR, "ReservedConcurrentExecutions");
         rollback(allowed(unlimit), unset);
+    }
+
+    /** The handlers AWS published take each away by a request of its own, which who may write it need not have. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::CodeArtifact::Domain | PermissionsPolicyDocument | {"a": "b"} | codeartifact:PutDomainPermissionsPolicy | codeartifact:DeleteDomainPermissionsPolicy
+            AWS::CodeArtifact::Repository | PermissionsPolicyDocument | {"a": "b"} | codeartifact:PutRepositoryPermissionsPolicy | codeartifact:DeleteRepositoryPermissionsPolicy
+            AWS::ECR::Repository | LifecyclePolicy | {"LifecyclePolicyText": "a"} | ecr:PutLifecyclePolicy | ecr:DeleteLifecyclePolicy
+            AWS::ECR::Repository | RepositoryPolicyText | {"a": "b"} | ecr:SetRepositoryPolicy | ecr:DeleteRepositoryPolicy
+            AWS::KMS::Key | EnableKeyRotation | true | kms:EnableKeyRotation | kms:DisableKeyRotation
+            AWS::Logs::LogGroup | KmsKeyId | "a" | logs:AssociateKmsKey | logs:DisassociateKmsKey
+            AWS::Logs::LogGroup | RetentionInDays | 7 | logs:PutRetentionPolicy | logs:DeleteRetentionPolicy
+            AWS::RDS::DBClusterParameterGroup | Parameters | {"a": "b"} | rds:ModifyDBClusterParameterGroup | rds:ResetDBClusterParameterGroup
+            AWS::RDS::DBParameterGroup | Parameters | {"a": "b"} | rds:ModifyDBParameterGroup | rds:ResetDBParameterGroup
+            AWS::RDS::DBInstance | AutomaticBackupReplicationRegion | "us-west-2" | rds:StartDBInstanceAutomatedBackupsReplication | rds:StopDBInstanceAutomatedBackupsReplication
+            AWS::Redshift::Cluster | DestinationRegion | "us-west-2" | redshift:EnableSnapshotCopy | redshift:DisableSnapshotCopy
+            AWS::Redshift::Cluster | LoggingProperties | {"BucketName": "a"} | redshift:EnableLogging | redshift:DisableLogging
+            AWS::SSO::PermissionSet | InlinePolicy | {"a": "b"} | sso:PutInlinePolicyToPermissionSet | sso:DeleteInlinePolicyFromPermissionSet
+            AWS::SageMaker::ModelPackageGroup | ModelPackageGroupPolicy | {"a": "b"} | sagemaker:PutModelPackageGroupPolicy | sagemaker:DeleteModelPackageGroupPolicy
+            """)
+    void takingAPropertyAwayNeedsTheActionThatDoes(String resourceType, String property, String value, String give,
+                                                   String take) {
+        type = resourceType;
+        String without = "{\"Name\": \"one\"}";
+        String with = "{\"Name\": \"one\", \"" + property + "\": " + value + "}";
+
+        assertRefused(update(allowed(give), with, without), take);
+        StackResource taken = update(allowed(take), with, without);
+        assertAllowed(taken);
+        assertThrows(AwsException.class, () -> rollback(allowed(take), taken));
+        rollback(allowed(give), taken);
+
+        StackResource given = update(allowed(give), without, with);
+        assertAllowed(given);
+        assertThrows(AwsException.class, () -> rollback(allowed(give), given));
+        rollback(allowed(take), given);
+    }
+
+    @Test
+    void aSwitchThatWasOffIsNotTakenAway() {
+        type = "AWS::KMS::Key";
+
+        assertAllowed(update(allowed("kms:EnableKeyRotation"), "{\"EnableKeyRotation\": false}", "{}"));
     }
 
     @Test

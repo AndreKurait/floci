@@ -154,6 +154,26 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** Who may write the property alone can neither remove it nor have an update undone that added it. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            logs:PutRetentionPolicy | logs:DeleteRetentionPolicy | AWS::Logs::LogGroup | "LogGroupClass": "STANDARD" | "RetentionInDays": 7
+            kms:EnableKeyRotation | kms:DisableKeyRotation | AWS::KMS::Key | "Description": "k" | "EnableKeyRotation": true
+            codeartifact:PutDomainPermissionsPolicy | codeartifact:DeleteDomainPermissionsPolicy | AWS::CodeArtifact::Domain | "DomainName": "removals" | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "codeartifact:DescribeDomain", "Resource": "*"}]}
+            """)
+    void aPropertyIsTakenAwayOnlyByWhoMay(String give, String take, String type, String kept, String removed) {
+        String without = resource(type, kept);
+        String with = resource(type, kept + ", " + removed);
+        deploy("CreateStack", root, with, "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(ALL, statement("Deny", take, "*")), without, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + take));
+        deploy("UpdateStack", caller(ALL, statement("Deny", give, "*")), without, "UPDATE_COMPLETE");
+
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", take, "*")), with, take);
+        continueRollback(caller(ALL, statement("Deny", give, "*")), "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
     /** Nothing was written, so nothing is undone, and who may not undo it gets the stack back as it was. */
     @Test
     void anUpdateThatNeverReachedTheResourceIsRolledBackByWhoMayNotUndoIt() {

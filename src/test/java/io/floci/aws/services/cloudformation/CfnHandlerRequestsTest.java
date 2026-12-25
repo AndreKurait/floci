@@ -243,7 +243,9 @@ class CfnHandlerRequestsTest {
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"operations\": {\"create\": "
                     + "{\"call\": \"test:Create\"}}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"operations\": {\"create\": "
-                    + "{\"call\": \"test:Create\", \"members\": {\"Name\": 1}}}}}}"})
+                    + "{\"call\": \"test:Create\", \"members\": {\"Name\": 1}}}}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"update\": "
+                    + "[{\"action\": \"test:PutRule\"}]}, \"removed\": [\"Rule\"]}}}"})
     void aMalformedTableFailsToLoad(String table) {
         assertThrows(IllegalStateException.class, () -> CfnHandlerRequests.vendored(
                 new ByteArrayInputStream(table.getBytes(StandardCharsets.UTF_8))));

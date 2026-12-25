@@ -164,15 +164,18 @@ public final class CfnPropertyValues {
     /**
      * What changing a property from {@code prior} to {@code current} does, either null where it has no value.
      *
-     * @return {@link Grant#DROP} where it takes something away, and {@link Grant#TAKE} where it may do so, or give
-     *         something instead
+     * @return {@link Grant#DROP} where it takes something away, {@link Grant#REMOVE} where the property is gone, and
+     *         {@link Grant#TAKE} where it may take something away, or give something instead
      */
     public static List<Grant> change(JsonNode prior, JsonNode current) {
         if (prior != null && (says(prior, ON) && current != null && says(current, OFF)
                 || prior.isArray() && !prior.isEmpty() && current == null)) {
             return List.of(Grant.DROP);
         }
-        if (current == null || off(current)) {
+        if (current == null) {
+            return List.of(gone(prior));
+        }
+        if (off(current)) {
             return List.of(Grant.TAKE);
         }
         if (prior == null) {
@@ -184,6 +187,15 @@ public final class CfnPropertyValues {
         boolean lessOnly = prior.isObject() && current.isObject() && current.properties().stream()
                 .allMatch(member -> member.getValue().equals(prior.get(member.getKey())));
         return List.of(lessOnly ? Grant.TAKE : Grant.GIVE);
+    }
+
+    /**
+     * What leaving out a property that was {@code prior} does. A switch that was off or an empty value gave the resource
+     * nothing, so it is not removed; a structure with a member that is off, as parameters have, did.
+     */
+    public static Grant gone(JsonNode prior) {
+        boolean gave = prior != null && !says(prior, OFF) && !(prior.isContainer() && prior.isEmpty());
+        return gave ? Grant.REMOVE : Grant.TAKE;
     }
 
     /**

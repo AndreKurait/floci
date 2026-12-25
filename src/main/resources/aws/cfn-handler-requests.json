@@ -7493,6 +7493,9 @@
           }
         ]
       },
+      "removed": [
+        "PermissionsPolicyDocument"
+      ],
       "granting": {
         "PermissionsPolicyDocument": {
           "create": [
@@ -7699,6 +7702,9 @@
           "Upstreams"
         ]
       },
+      "removed": [
+        "PermissionsPolicyDocument"
+      ],
       "granting": {
         "PermissionsPolicyDocument": {
           "create": [
@@ -15954,6 +15960,10 @@
           "LifecyclePolicy"
         ]
       },
+      "removed": [
+        "LifecyclePolicy",
+        "RepositoryPolicyText"
+      ],
       "granting": {
         "RepositoryPolicyText": {
           "create": [
@@ -23657,6 +23667,9 @@
       "missing": {
         "Enabled": true
       },
+      "removed": [
+        "EnableKeyRotation"
+      ],
       "granting": {
         "KeyPolicy": {
           "give": [
@@ -26121,6 +26134,10 @@
           "FieldIndexPolicies"
         ]
       },
+      "removed": [
+        "KmsKeyId",
+        "RetentionInDays"
+      ],
       "granting": {
         "RetentionInDays": {
           "create": [
@@ -29273,6 +29290,9 @@
           "Parameters"
         ]
       },
+      "removed": [
+        "Parameters"
+      ],
       "granting": {
         "Parameters": {
           "create": [
@@ -29582,6 +29602,9 @@
           "AutomaticBackupReplicationRetentionPeriod"
         ]
       },
+      "removed": [
+        "AutomaticBackupReplicationRegion"
+      ],
       "granting": {
         "AssociatedRoles": {
           "create": [
@@ -29692,6 +29715,9 @@
           "Parameters"
         ]
       },
+      "removed": [
+        "Parameters"
+      ],
       "granting": {
         "Parameters": {
           "create": [
@@ -30692,6 +30718,10 @@
           "SnapshotCopyGrantName"
         ]
       },
+      "removed": [
+        "DestinationRegion",
+        "LoggingProperties"
+      ],
       "granting": {
         "LoggingProperties": {
           "create": [
@@ -35941,7 +35971,10 @@
         "sso:DeleteInlinePolicyFromPermissionSet": [
           "InlinePolicy"
         ]
-      }
+      },
+      "removed": [
+        "InlinePolicy"
+      ]
     },
     "AWS::SageMaker::CodeRepository": {
       "identifier": [
@@ -36389,6 +36422,9 @@
           "ModelPackageGroupPolicy"
         ]
       },
+      "removed": [
+        "ModelPackageGroupPolicy"
+      ],
       "creating": {
         "ModelPackageGroupPolicy": [
           {

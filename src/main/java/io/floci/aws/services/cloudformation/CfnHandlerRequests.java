@@ -70,10 +70,10 @@ public final class CfnHandlerRequests {
 
     /**
      * What a handler does with a property that takes an action of its own: {@link #CREATE} makes the resource with it,
-     * {@link #GIVE} gives the resource one and {@link #TAKE} takes it away, and {@link #DROP} takes away entries of one
-     * that is a list.
+     * {@link #GIVE} gives the resource one and {@link #TAKE} takes something of it away, {@link #REMOVE} all of it, and
+     * {@link #DROP} takes away entries of one that is a list.
      */
-    public enum Grant { CREATE, GIVE, TAKE, DROP }
+    public enum Grant { CREATE, GIVE, TAKE, REMOVE, DROP }
 
     /**
      * One handler's request.
@@ -134,7 +134,7 @@ public final class CfnHandlerRequests {
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
                                 Map<Work, List<Need>> needs, Writers writers, Map<String, List<Need>> creating,
                                 Map<String, Map<Grant, List<Need>>> granting, Map<String, Set<String>> parts,
-                                JsonNode missing, String tags, Set<String> secrets) {
+                                JsonNode missing, Set<String> removed, String tags, Set<String> secrets) {
     }
 
     /** The needs of an update that write each property, that take it away and that drop an entry of it. */
@@ -143,13 +143,16 @@ public final class CfnHandlerRequests {
 
         List<Need> of(String property, Grant grant) {
             List<Need> writing = writes.getOrDefault(property, List.of());
+            List<Need> taking = takes.getOrDefault(property, List.of());
             List<Need> dropping = drops.getOrDefault(property, List.of());
             if (grant == Grant.GIVE || writing.isEmpty()) {
                 return writing;
             }
-            return grant == Grant.DROP && !dropping.isEmpty() ? dropping
-                    : Stream.of(writing, takes.getOrDefault(property, List.of()), dropping).flatMap(List::stream)
-                            .toList();
+            if (grant == Grant.DROP && !dropping.isEmpty()) {
+                return dropping;
+            }
+            return Stream.of(grant == Grant.REMOVE ? List.<Need>of() : writing, taking, dropping)
+                    .flatMap(List::stream).toList();
         }
     }
 
@@ -187,7 +190,8 @@ public final class CfnHandlerRequests {
         if (type == null) {
             return List.of();
         }
-        List<Need> writing = type.writers().of(property, grant);
+        List<Need> writing = type.writers().of(property,
+                grant == Grant.REMOVE && !removes(resourceType, property) ? Grant.TAKE : grant);
         return writing.isEmpty() ? type.needs().getOrDefault(Work.UPDATE, List.of()) : writing;
     }
 
@@ -211,6 +215,15 @@ public final class CfnHandlerRequests {
     }
 
     /**
+     * Whether AWS's own handler of {@code resourceType} makes a request that only takes away when the template has
+     * {@code property} no more, so that what writes the property is no good for that.
+     */
+    static boolean removes(String resourceType, String property) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        return type != null && type.removed().contains(property);
+    }
+
+    /**
      * What a create with each property needs that the request of its own does not take, one action or at least one of
      * several.
      */
@@ -227,7 +240,7 @@ public final class CfnHandlerRequests {
         ResourceType type = Holder.TYPES.get(resourceType);
         return type == null ? List.of()
                 : type.granting().getOrDefault(property, Map.of())
-                        .getOrDefault(grant == Grant.DROP ? Grant.TAKE : grant, List.of());
+                        .getOrDefault(grant == Grant.DROP || grant == Grant.REMOVE ? Grant.TAKE : grant, List.of());
     }
 
     /** The properties saying who may use a resource of {@code resourceType} that take an action of their own. */
@@ -639,8 +652,15 @@ public final class CfnHandlerRequests {
             Map<String, Set<String>> parts = Stream.concat(granted, writers.writes().keySet().stream())
                     .filter(name -> name.contains("/"))
                     .collect(Collectors.groupingBy(CfnPropertyValues::property, Collectors.toCollection(TreeSet::new)));
+            List<String> removed = texts(type.getKey(), entry.path("removed"));
+            for (String property : removed) {
+                if (!writers.takes().containsKey(property) && !writers.drops().containsKey(property)
+                        && !granting.getOrDefault(property, Map.of()).containsKey(Grant.TAKE)) {
+                    throw malformed(type.getKey(), "no action that takes away " + property);
+                }
+            }
             found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork, writers, creating,
-                    granting, parts, entry.path("missing"),
+                    granting, parts, entry.path("missing"), Set.copyOf(removed),
                     entry.has("tags") ? text(type.getKey(), entry.path("tags")) : null,
                     Set.copyOf(texts(type.getKey(), entry.path("secrets")))));
         }

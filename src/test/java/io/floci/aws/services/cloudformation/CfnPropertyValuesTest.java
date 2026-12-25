@@ -24,10 +24,15 @@ class CfnPropertyValuesTest {
     @CsvSource(delimiter = '|', textBlock = """
             '5'                                   | '7'                                   | GIVE
             ''                                    | '7'                                   | GIVE
-            '7'                                   | ''                                    | TAKE
+            '7'                                   | ''                                    | REMOVE
+            '{"a": "1"}'                          | ''                                    | REMOVE
+            '{"general_log": "off"}'              | ''                                    | REMOVE
+            '{}'                                  | ''                                    | TAKE
+            '[]'                                  | ''                                    | TAKE
             'true'                                | 'false'                               | DROP
             ''                                    | 'false'                               | TAKE
-            'true'                                | ''                                    | TAKE
+            'true'                                | ''                                    | REMOVE
+            'false'                               | ''                                    | TAKE
             '"ENABLED"'                           | '"DISABLED"'                          | DROP
             '["a"]'                               | ''                                    | DROP
             'false'                               | 'true'                                | GIVE

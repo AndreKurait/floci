@@ -319,8 +319,9 @@ public final class CfnHandlerAccess {
     /**
      * Requires what each of {@code grants}, by the property of the resource that says who may use it, needs beside the
      * rest of the update. Taking a property away needs what gives one or what takes one away, as one who may give the
-     * resource another has all it takes, and an entry of a list what takes one away, as giving another leaves it; a
-     * property with no action of its own needs none.
+     * resource another has all it takes, but for one that {@link CfnHandlerRequests#removes} tells. That needs what
+     * takes it away, as an entry of a list does, since giving another leaves it; a property with no action of its own
+     * needs none.
      *
      * @param updated what the update gives the condition keys of its requests
      * @throws AwsException {@code AccessDenied} when one of them is not allowed
@@ -330,7 +331,8 @@ public final class CfnHandlerAccess {
                               CfnUpdatedValues updated, String region) {
         grants.forEach((property, each) -> each.forEach(grant -> {
             List<Need> needs = new ArrayList<>(CfnHandlerRequests.needs(resourceType, property, grant));
-            if (grant == Grant.TAKE) {
+            if (grant == Grant.TAKE
+                    || grant == Grant.REMOVE && !CfnHandlerRequests.removes(resourceType, property)) {
                 needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
             }
             CfnUpdatedValues changed = updated.of(property);

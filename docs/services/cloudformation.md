@@ -727,9 +727,9 @@ are all it may need, more than one request takes, so Floci asks for less:
 | Create of a resource from another one, such as a DB cluster with a `SnapshotIdentifier` or a key pair with a `PublicKeyMaterial` | the action that does, such as `rds:RestoreDBClusterFromSnapshot` or `ec2:ImportKeyPair`, and not the one that makes a new one. An `AWS::RDS::DBInstance` with a `SourceDBInstanceIdentifier` needs `rds:RestoreDBInstanceToPointInTime` with a `RestoreTime` or `UseLatestRestorableTime`, and `rds:CreateDBInstanceReadReplica` without. An `Engine` that is not compatible with that of the snapshot it is restored from is [refused](rds.md#supported-management-actions) |
 | Create with a property that the create request of the service does not take, such as `Targets` of an EventBridge rule | an action that writes the property besides, such as `events:PutTargets` |
 | Update of a property | an action that writes that property, such as `lambda:UpdateFunctionCode` for the `Code` of a function; where AWS does not say which does, at least one of those that the update handler may change the resource with |
-| Update that takes a property away | that action or the one that takes it away, such as `logs:DeleteRetentionPolicy` for the `RetentionInDays` of a log group |
+| Update that takes a property away | that action or the one that takes it away, such as `lambda:DeleteFunctionConcurrency` for the `ReservedConcurrentExecutions` of a function; for some, listed below, only the one that takes it away |
 | Update that switches a property off or drops an entry of a list | the action that does, such as `kms:DisableKey` or `sns:Unsubscribe`, unless one that writes the property puts the list as a whole |
-| Property that says who may use the resource, such as `KeyPolicy` of a key, `RepositoryPolicyText` of a repository or `PublicAccessBlockConfiguration` of a bucket | on a create or an update, its own action besides, such as `ecr:SetRepositoryPolicy`; taking it away, that one or the one that deletes it, and taking entries of a list away, such as rules of a security group, the one that takes one away |
+| Property that says who may use the resource, such as `KeyPolicy` of a key, `RepositoryPolicyText` of a repository or `PublicAccessBlockConfiguration` of a bucket | on a create or an update, its own action besides, such as `ecr:SetRepositoryPolicy`; taking it away, that one or the one that deletes it, or for some, listed below, only the one that deletes it, and taking entries of a list away, such as rules of a security group, the one that takes one away |
 | Update that adds a tag or changes one | at least one of the tagging actions of the schema that give tags |
 | Update that only takes tags away | at least one of all its tagging actions |
 | Delete, also of a resource an update replaced or removed | the action that deletes the resource |
@@ -744,6 +744,14 @@ are all it may need, more than one request takes, so Floci asks for less:
 - An action that only takes something away gives nothing: `events:RemoveTargets` does not allow a new target. An entry of
   a list with the name or ID of a former one, or its ARN where it has neither, is given again and not dropped. Where the
   entries have none of these, a changed one needs only the action that gives it.
+- The handlers AWS published [take some properties away](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-logs/blob/5cc1716174e6080698648523b8c5754175592b47/aws-logs-loggroup/src/main/java/software/amazon/logs/loggroup/UpdateHandler.java#L49-L62)
+  by a request of their own, so the action that writes one does not allow an update that removes it, nor the rollback of
+  an update that added it. These are `RetentionInDays` and `KmsKeyId` of a log group, `EnableKeyRotation` of a KMS key,
+  `LifecyclePolicy` and `RepositoryPolicyText` of an ECR repository, `PermissionsPolicyDocument` of a CodeArtifact
+  domain or repository, `Parameters` of an RDS DB or DB cluster parameter group, `AutomaticBackupReplicationRegion` of a
+  DB instance, `LoggingProperties` and `DestinationRegion` of a Redshift cluster, `InlinePolicy` of a permission set and
+  `ModelPackageGroupPolicy` of a SageMaker model package group. A log group's `RetentionInDays` needs
+  `logs:DeleteRetentionPolicy`, for one. Where AWS does not say what its handler does, either action will do.
 - A KMS key whose template says nothing of `Enabled`
   [is enabled](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kms-key.html), so
   taking `Enabled: false` away needs `kms:EnableKey`. A new key with `EnableKeyRotation` needs

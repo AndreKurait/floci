@@ -44,6 +44,7 @@ The table answers two questions, each from what its sources can say:
       "secrets": ["<property>", ...],
       "writes": {"<service>:<Action>": ["<property>", ...]},
       "missing": {"<property>": <what a template without it says>},
+      "removed": ["<property>", ...],
       "granting": {"<property>": {"<create, give or take>": [<a need>, ...]}}
     }
 
@@ -108,6 +109,11 @@ action puts the list as a whole, and the taking one is in `takes`, any one of al
 the taking one: a key without `Enabled` is enabled, so to take `Enabled: false` away gives it. Or the default of one that
 a create has no member for, where the resource is made otherwise: an attachment without `DeleteOnTermination` is made
 with it on, which AttachNetworkInterface does not do.
+
+`removed` are the properties for which the handler AWS published makes a request that only takes away when the template
+has them no more (`REMOVED`). An update that takes one away needs an action of `takes` or `drops`, or the `take` of
+`granting`, and none that writes it is good for that. An action of the request alone does not say so: the handler of a
+Redshift cluster lists DeleteResourcePolicy and leaves the policy where the template has none.
 
 `creating` are the properties the request of a create does not take, though it has members for others, with the action
 its handler lists that is named after each, as `needs` has them: ECR's CreateRepository takes no lifecycle policy, so a
@@ -448,6 +454,12 @@ def reference(service: str, writes: dict[str, tuple[str, ...]] | None = None, **
     return {"page": REFERENCE.format(service), "own": own, "writes": writes or {}}
 
 
+def published(service: str, commit: str, path: str, *properties: str) -> dict:
+    """The properties that a handler AWS published takes away by a request of its own, and where its code does."""
+    repository = f"https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-{service}"
+    return {"page": f"{repository}/blob/{commit}/{path}", "properties": properties}
+
+
 def by(action: str, *properties: str) -> dict[str, tuple[str, ...]]:
     """The properties, each written by the action."""
     return {name: (action,) for name in properties}
@@ -700,6 +712,60 @@ ALIAS_CONCURRENCY = {
     # "Qualifier": "The version number or alias name." and of the template "Name": "The name of the alias."
     "page": "https://docs.aws.amazon.com/lambda/latest/api/API_PutProvisionedConcurrencyConfig.html",
     "members": {"Qualifier": "Name"}}
+# What each handler does when the template no longer has the property, where the code AWS published says so. AWS has
+# archived most of these repositories since.
+CODE_ARTIFACT = "37beffa3d28df6e9b3dfe51cc72b530c6e223ff0"
+RDS_HANDLERS = "5a410e843efb90076c1c4d322707bc989e5a058b"
+REMOVED = {
+    # "if (desiredModel.getPermissionsPolicyDocument() != null) { return putDomainPermissionsPolicy(...) } return
+    # deleteDomainPermissionsPolicy(...)", and as much for a repository.
+    "AWS::CodeArtifact::Domain": published(
+        "codeartifact", CODE_ARTIFACT, "aws-codeartifact-domain/src/main/java/software/amazon/codeartifact/domain/"
+        "UpdateHandler.java#L104-L107", "PermissionsPolicyDocument"),
+    "AWS::CodeArtifact::Repository": published(
+        "codeartifact", CODE_ARTIFACT, "aws-codeartifact-repository/src/main/java/software/amazon/codeartifact/"
+        "repository/UpdateHandler.java#L193-L196", "PermissionsPolicyDocument"),
+    # "if (model.getLifecyclePolicy() != null) { ... putLifecyclePolicy } else { ... deleteLifecyclePolicy }", and as
+    # much for the policy of the repository.
+    "AWS::ECR::Repository": published(
+        "ecr", "6f18348c737eedc3770fd5a17ac1f7d0b58aef54", "aws-ecr-repository/src/main/java/software/amazon/ecr/"
+        "repository/UpdateHandler.java#L61-L83", "LifecyclePolicy", "RepositoryPolicyText"),
+    # "else if (wasEnabled && !shouldBeEnabled) { ... disableKeyRotation }"
+    "AWS::KMS::Key": published(
+        "kms", "074efa5e6127d5d384e40618c31e557942e2a248", "key/src/main/java/software/amazon/kms/key/"
+        "BaseHandlerStd.java#L154-L158", "EnableKeyRotation"),
+    # "if (retentionChanged && model.getRetentionInDays() == null) { deleteRetentionPolicy(...) }", "if (kmsKeyChanged
+    # && model.getKmsKeyId() == null) { disassociateKmsKey(...) }"
+    "AWS::Logs::LogGroup": published(
+        "logs", "5cc1716174e6080698648523b8c5754175592b47", "aws-logs-loggroup/src/main/java/software/amazon/logs/"
+        "loggroup/UpdateHandler.java#L49-L62", "KmsKeyId", "RetentionInDays"),
+    # Those the template no longer has are reset, and then those it has are modified.
+    "AWS::RDS::DBClusterParameterGroup": published(
+        "rds", RDS_HANDLERS, "aws-rds-dbclusterparametergroup/src/main/java/software/amazon/rds/"
+        "dbclusterparametergroup/UpdateHandler.java#L83-L92", "Parameters"),
+    "AWS::RDS::DBParameterGroup": published(
+        "rds", RDS_HANDLERS, "aws-rds-dbparametergroup/src/main/java/software/amazon/rds/dbparametergroup/"
+        "BaseHandlerStd.java#L215-L220", "Parameters"),
+    # "if (ResourceModelHelper.shouldStopAutomaticBackupReplication(...)) { ... stopAutomaticBackupReplicationInRegion"
+    "AWS::RDS::DBInstance": published(
+        "rds", RDS_HANDLERS, "aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/"
+        "UpdateHandler.java#L198-L205", "AutomaticBackupReplicationRegion"),
+    # "if (model.getLoggingProperties() == null && isLoggingEnabled(...)) { ... disableLogging }", "if
+    # (model.getDestinationRegion() == null && ... isCrossRegionCopyEnabled(...)) { ... disableSnapshotCopy }" at L333.
+    "AWS::Redshift::Cluster": published(
+        "redshift", "06507148bc073f6299e3ee67ec4a39851a98232e", "aws-redshift-cluster/src/main/java/software/amazon/"
+        "redshift/cluster/UpdateHandler.java#L276-L339", "DestinationRegion", "LoggingProperties"),
+    # "if (model.getModelPackageGroupPolicy() != null) { ... putModelPackageGroupPolicy } else { ...
+    # deleteModelPackageGroupPolicy }"
+    "AWS::SageMaker::ModelPackageGroup": published(
+        "sagemaker", "a9c8d47f9645f40d86b8cee38a85f45136cd4a4d", "aws-sagemaker-modelpackagegroup/src/main/java/"
+        "software/amazon/sagemaker/modelpackagegroup/UpdateHandler.java#L80-L86", "ModelPackageGroupPolicy"),
+    # "if (inlinePolicy != null && !inlinePolicy.isEmpty()) { ... putInlinePolicyToPermissionSet(...) } else { ...
+    # deleteInlinePolicyFromPermissionSet(...) }"
+    "AWS::SSO::PermissionSet": published(
+        "sso", "a9214a0928d24e01c31b4f273903fe8522a50947", "aws-sso-permissionset/src/main/java/software/amazon/sso/"
+        "permissionset/UpdateHandler.java#L125-L130", "InlinePolicy"),
+}
 PAGES = {
     **{(resource_type, CREATE): reference(service, **by(action, name)) | {"unless": {name: "{}"}}
        for resource_type, (service, name, action) in SET_PARAMETERS.items()},
@@ -2274,6 +2340,8 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
                        if "missing" in PAGES.get(page, {})]
             if missing:
                 entry["missing"] = missing[0]
+            if resource_type in REMOVED:
+                entry["removed"] = sorted(REMOVED[resource_type]["properties"])
             if granting:
                 entry["granting"] = granting
             creating = needs.creating(resource_type, granting)

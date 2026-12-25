@@ -236,7 +236,7 @@ public final class CfnHandlerWork {
         after.forEach((entry, value) -> {
             JsonNode prior = before.get(entry);
             if (value == null ? prior != null : again || !value.equals(prior)) {
-                done.addAll(grant ? List.of(value == null ? Grant.TAKE : Grant.GIVE)
+                done.addAll(grant ? List.of(value == null ? CfnPropertyValues.gone(prior) : Grant.GIVE)
                         : CfnPropertyValues.change(prior, value));
             }
         });
@@ -326,7 +326,7 @@ public final class CfnHandlerWork {
             }
             return grants;
         }
-        return List.of(current == null ? Grant.TAKE : Grant.GIVE);
+        return List.of(current == null ? CfnPropertyValues.gone(prior) : Grant.GIVE);
     }
 
     private static JsonNode value(JsonNode property, CloudFormationTemplateEngine engine) {
