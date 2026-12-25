@@ -490,7 +490,7 @@ public final class RequestChecks {
                 checks.add(new Check(companion.action(), "*", Map.copyOf(keys)));
                 continue;
             }
-            if (!companion.regions().isEmpty()) {
+            if (companion.checkedInRegions()) {
                 List<String> own = RequestResources.ofTypes(operation, companion.types(), resources, request,
                         partition, region, accountId);
                 for (String where : companion.regionsNamed(request.values(companion.member()))) {
