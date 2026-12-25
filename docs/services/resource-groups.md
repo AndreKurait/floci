@@ -99,7 +99,7 @@ A stack makes, changes and deletes `AWS::ResourceGroups::Group`. `Ref` returns t
 
 A changed `Description`, `ResourceQuery`, `Configuration`, `Tags` or list of `Resources` updates the group where it is; another `Name` makes another group. `Resources` needs a capacity-pool `Configuration`; a reservation that cannot be a member fails the stack operation. An update takes out only the members the template named before. A property the template drops keeps its value, except for tags.
 
-With IAM enforcement enabled, each change needs the right of the request that makes it: `UpdateGroup`, `UpdateGroupQuery`, `PutGroupConfiguration`, `GroupResources`, `UngroupResources`, `Tag` or `Untag`.
+With IAM enforcement enabled, each change needs the right of the request that makes it: `UpdateGroup`, `UpdateGroupQuery`, `PutGroupConfiguration`, `GroupResources`, `UngroupResources`, `Tag` or `Untag`. The rollback of an update needs the right of the requests it makes: `UngroupResources` for members the update grouped, `GroupResources` for those it took out.
 
 ## Scope
 

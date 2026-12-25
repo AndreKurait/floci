@@ -29,6 +29,8 @@ public class ResourceGroupsCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final String TYPE = "AWS::ResourceGroups::Group";
     private static final String STACK_QUERY = "CLOUDFORMATION_STACK_1_0";
+    private static final String GROUP = "resource-groups:GroupResources";
+    private static final String UNGROUP = "resource-groups:UngroupResources";
     /** How many resources GroupResources and UngroupResources take. */
     private static final int BATCH = 10;
 
@@ -87,7 +89,7 @@ public class ResourceGroupsCfnProvisioner extends InPlaceCfnLifecycle {
             throw CfnExceptions.alreadyExists(TYPE, name);
         }
         List<ObjectNode> members = batches(name, texts(values, "Resources"));
-        members.forEach(request -> ctx.requireCall(r, "resource-groups:GroupResources", request));
+        members.forEach(request -> ctx.requireCall(r, GROUP, request));
         ObjectNode request = take(values, "Name", "Description", "Configuration");
         if (!values.hasNonNull("Configuration")) {
             request.set("ResourceQuery", query(values, ctx));
@@ -123,8 +125,14 @@ public class ResourceGroupsCfnProvisioner extends InPlaceCfnLifecycle {
         ask(r, "resource-groups:UpdateGroup", described, ctx);
         ask(r, "resource-groups:UpdateGroupQuery", queried, ctx);
         ask(r, "resource-groups:PutGroupConfiguration", configured, ctx);
-        taken.forEach(request -> ask(r, "resource-groups:UngroupResources", request, ctx));
-        given.forEach(request -> ask(r, "resource-groups:GroupResources", request, ctx));
+        taken.forEach(request -> {
+            ctx.requireUpdateCall(r, UNGROUP, request);
+            ctx.undoneBy(r, GROUP, request);
+        });
+        given.forEach(request -> {
+            ctx.requireUpdateCall(r, GROUP, request);
+            ctx.undoneBy(r, UNGROUP, request);
+        });
         String account = ctx.accountId();
         change(r, now.arn(), tags, ctx, () -> {
             if (described != null) {
@@ -141,9 +149,10 @@ public class ResourceGroupsCfnProvisioner extends InPlaceCfnLifecycle {
         });
     }
 
+    /** The rollback makes the same request, with what the group had. */
     private static void ask(StackResource r, String operation, ObjectNode request, ProvisionContext ctx) {
         if (request != null) {
-            ctx.requireUpdateCall(r, operation, request);
+            ctx.requireCall(r, operation, request);
         }
     }
 
