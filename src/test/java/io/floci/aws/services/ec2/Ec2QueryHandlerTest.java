@@ -939,7 +939,7 @@ class Ec2QueryHandlerTest {
         SecurityGroup unlimited = new SecurityGroup();
         unlimited.setGroupId("sg-0unlimited000001");
         unlimited.setOwnerId("000000000000");
-        when(service.describeSecurityGroups(eq("us-east-1"), anyList(), anyList(), anyList()))
+        when(service.describeSecurityGroupsWithParticipants(eq("us-east-1"), anyList(), anyList(), anyList()))
                 .thenReturn(List.of(limited, unlimited));
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
 
@@ -975,7 +975,8 @@ class Ec2QueryHandlerTest {
         ni.setNetworkInterfaceId("eni-0de0000000000005a");
         ni.setPrivateIpAddress("10.60.0.25");
         ni.setIpv4Prefixes(prefixes);
-        when(service.describeNetworkInterfaces(eq("us-east-1"), anyList(), anyList(), anyInt(), any()))
+        when(service.describeNetworkInterfacesWithParticipants(eq("us-east-1"), anyList(), anyList(), anyInt(),
+                any()))
                 .thenReturn(new NetworkInterfaceListResult(List.of(ni), null));
         Instance node = new Instance();
         node.setInstanceId("i-0de0000000000005a");
