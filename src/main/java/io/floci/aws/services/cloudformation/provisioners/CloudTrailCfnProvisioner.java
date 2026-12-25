@@ -16,6 +16,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 @ApplicationScoped
 public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
@@ -81,8 +82,10 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
                     : ctx.previouslyDeclared("EnableLogFileValidation") ? Boolean.FALSE : null;
             Boolean isOrganizationTrail = resolved.has("IsOrganizationTrail")
                     ? JsonNodes.asBoolean(resolved.path("IsOrganizationTrail"), false) : null;
+            // What the update does not change stays as the trail has it.
+            Predicate<String> left = property -> ctx.leaves(CLOUDTRAIL_TRAIL, props, property);
             boolean logs = JsonNodes.asBoolean(resolved.path("IsLogging"), false);
-            boolean switchesLogging = resolved.has("IsLogging")
+            boolean switchesLogging = resolved.has("IsLogging") && !left.test("IsLogging")
                     && logs != trailService.getTrailStatus(ctx.region(), previousPhysicalId).logging();
             if (switchesLogging) {
                 String trailName = previousPhysicalId.substring(previousPhysicalId.lastIndexOf('/') + 1);
@@ -90,19 +93,28 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             }
             Set<String> dropped = ctx.changes(CLOUDTRAIL_TRAIL, props).dropped();
             // UpdateTrail keeps a setting given as null and removes one given as an empty string, so a key or a
-            // log group the template drops is cleared, and one nobody declared stays.
-            trail = trailService.updateTrail(ctx.region(), previousPhysicalId, s3BucketName, s3KeyPrefix,
-                    snsTopicName, includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation,
-                    isOrganizationTrail, clearedWhenDropped(kmsKeyId, dropped.contains("KMSKeyId")),
-                    clearedWhenDropped(logGroupArn, dropped.contains("CloudWatchLogsLogGroupArn")),
-                    clearedWhenDropped(logsRoleArn, dropped.contains("CloudWatchLogsRoleArn")));
+            // log group the template drops is cleared, and one nobody declared or changed stays.
+            trail = trailService.updateTrail(ctx.region(), previousPhysicalId,
+                    left.test("S3BucketName") ? null : s3BucketName, left.test("S3KeyPrefix") ? null : s3KeyPrefix,
+                    left.test("SnsTopicName") ? null : snsTopicName,
+                    left.test("IncludeGlobalServiceEvents") ? null : includeGlobalServiceEvents,
+                    left.test("IsMultiRegionTrail") ? null : isMultiRegionTrail,
+                    left.test("EnableLogFileValidation") ? null : enableLogFileValidation,
+                    left.test("IsOrganizationTrail") ? null : isOrganizationTrail,
+                    left.test("KMSKeyId") ? null : clearedWhenDropped(kmsKeyId, dropped.contains("KMSKeyId")),
+                    left.test("CloudWatchLogsLogGroupArn") ? null
+                            : clearedWhenDropped(logGroupArn, dropped.contains("CloudWatchLogsLogGroupArn")),
+                    left.test("CloudWatchLogsRoleArn") ? null
+                            : clearedWhenDropped(logsRoleArn, dropped.contains("CloudWatchLogsRoleArn")));
             if (s3KeyPrefix == null && dropped.contains("S3KeyPrefix")) {
                 trail = trailService.replaceTrailS3KeyPrefix(ctx.region(), previousPhysicalId, null);
             }
-            if (resolved.hasNonNull("Tags") || dropped.contains("Tags")) {
+            if (!left.test("Tags") && (resolved.hasNonNull("Tags") || dropped.contains("Tags"))) {
                 reconcileTags(trail.trailArn(), ctx.resolveTags(props, "Tags"));
             }
-            applySelectors(resolved, ctx.region(), previousPhysicalId, ctx.previouslyDeclared("EventSelectors"));
+            if (!left.test("EventSelectors") || !left.test("AdvancedEventSelectors")) {
+                applySelectors(resolved, ctx.region(), previousPhysicalId, ctx.previouslyDeclared("EventSelectors"));
+            }
             if (switchesLogging) {
                 if (logs) {
                     trailService.startLogging(ctx.region(), previousPhysicalId);
