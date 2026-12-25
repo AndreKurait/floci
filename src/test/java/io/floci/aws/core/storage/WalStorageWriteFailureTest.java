@@ -584,6 +584,75 @@ class WalStorageWriteFailureTest {
         }
     }
 
+    @Test
+    void theJournalStaysUntilTheSnapshotOfACompactionIsOnTheDisk() throws IOException {
+        Path snapshot = directory.resolve("snapshot.json");
+        Path log = directory.resolve("data.wal");
+        AtomicBoolean failSync = new AtomicBoolean();
+        AtomicInteger syncs = new AtomicInteger();
+        WalStorage<String, String> store = store();
+        store.setFileSync(file -> {
+            if (failSync.get()) {
+                throw new IOException("synthetic sync failure");
+            }
+            assertTrue(Files.size(log) > 0, "the journal is still there when the snapshot is synced");
+            StoreFile.force(file);
+            syncs.incrementAndGet();
+        });
+        store.load();
+        try {
+            store.put("key", "old");
+            store.flushOrThrow();
+            assertEquals(1, syncs.get());
+            store.put("key", "new");
+            byte[] oldSnapshot = Files.readAllBytes(snapshot);
+            byte[] journal = Files.readAllBytes(log);
+            failSync.set(true);
+
+            assertThrows(UncheckedIOException.class, store::flushOrThrow);
+
+            assertArrayEquals(oldSnapshot, Files.readAllBytes(snapshot));
+            assertArrayEquals(journal, Files.readAllBytes(log));
+            failSync.set(false);
+            store.flushOrThrow();
+            assertEquals(0, Files.size(log));
+            assertEquals(Map.of("key", "new"), WalStorage.readContents(snapshot, log, STRINGS));
+        } finally {
+            store.shutdown();
+        }
+    }
+
+    @Test
+    void aClearLeavesAStoreWithNothingInItAlone() throws IOException {
+        Path snapshot = directory.resolve("snapshot.json");
+        AtomicInteger syncs = new AtomicInteger();
+        for (int start = 0; start < 2; start++) {
+            WalStorage<String, String> store = store();
+            store.setFileSync(file -> syncs.incrementAndGet());
+            store.load();
+            try {
+                syncs.set(0);
+                store.clear();
+                assertEquals(0, syncs.get(), "nothing to write");
+                assertEquals(start > 0, Files.exists(snapshot));
+
+                store.put("key", "value");
+                store.clear();
+                assertEquals(1, syncs.get());
+                assertEquals(Map.of(), WalStorage.readContents(snapshot, directory.resolve("data.wal"), STRINGS));
+                store.clear();
+                assertEquals(1, syncs.get());
+
+                store.put("key", "value");
+                store.delete("key");
+                store.clear();
+                assertEquals(0, Files.size(directory.resolve("data.wal")), "what was deleted is gone too");
+            } finally {
+                store.shutdown();
+            }
+        }
+    }
+
     private void mutateAtomically(WalStorage<String, String> store, AtomicMutation mutation) {
         switch (mutation) {
             case PUT_ALL -> store.putAllAtomically(Map.of("keep", "new", "added", "value"));

@@ -88,6 +88,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     private final ReentrantReadWriteLock compactionLock = new ReentrantReadWriteLock();
     private final ScheduledExecutorService scheduler;
     private final ChannelSync channelSync;
+    private volatile StoreFile.Sync fileSync = StoreFile::force;
     private final long compactionFloorBytes;
     private volatile DataOutputStream walWriter;
     /** The snapshot the store was last read or written as, and the journal's first record when this build began it. */
@@ -760,16 +761,23 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         }
     }
 
-    /** Writes the store as the snapshot and remembers the bytes written, which the journal's base names. */
+    void setFileSync(StoreFile.Sync sync) {
+        this.fileSync = sync;
+    }
+
+    /**
+     * Writes the store as the snapshot and remembers the bytes written, which the journal's base names. It is synced
+     * whoever asks for it: the journal is deleted next, and then nothing else holds what the snapshot does.
+     */
     private void writeSnapshot() throws IOException {
         Fingerprint[] written = new Fingerprint[1];
-        StorageFiles.writeAtomically(snapshotPath, tempFile -> {
+        StoreFile.replaceSynced(snapshotPath, tempFile -> {
             try (OutputStream file = Files.newOutputStream(tempFile)) {
                 FingerprintingOutput json = new FingerprintingOutput(file);
                 snapshotMapper.writeValue(json, store);
                 written[0] = json.fingerprint();
             }
-        });
+        }, fileSync);
         snapshotId = written[0];
     }
 

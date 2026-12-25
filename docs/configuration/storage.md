@@ -77,6 +77,8 @@ This build's journaled stores, in `wal` mode and under `persistent` mode, use th
 
 When the JSON file of a store cannot be read, or its `.wal` journal holds a record that cannot be read, for example because a newer version wrote it, Floci does not open the store and leaves its files as they are. It then does not start, or, for a service that opens its stores on the first request, answers that service's requests with an error. The log names the file and the place in it. Start the newer version again, put back a copy of the file, or stop Floci and move the file away to go on without what it holds. This applies to every mode but `memory`, to the journaled stores under `persistent` mode and to the stores that keep a folder of files with a `journal.wal`: Rekognition's indexed faces, Security Hub findings and DynamoDB items kept per table. Only what a crash leaves at the end of a journal, an incomplete record or one that is zero from some byte on, is cut off.
 
+A flush of a `hybrid` store, and the compaction of a journal, put the new file on the disk before it replaces the old one, so a power failure leaves one of the two. The few changes a `hybrid` store saves at once are covered from its next flush on. A `persistent` store does not wait for the disk on each change: on some file systems a power failure just after a change can leave an empty file, which is then not loaded either.
+
 ## Versioned regional datasets
 
 Services using the shared regional storage view keep new data in a versioned dataset under
@@ -401,7 +403,8 @@ whole replacement must replay together. Atomic batches retain their forced-log c
 boundary. Values already stored must not be mutated in place before a write, as with the
 existing atomic-batch contract.
 
-Flushing the writer does not establish a host-power-loss guarantee: snapshot replacement,
-directory metadata and retiring the old log require their own durability protocol. Hybrid
+Flushing the writer does not establish a host-power-loss guarantee: the last records,
+directory metadata and retiring the old log require their own durability protocol. Only the
+snapshot of a compaction is synced before it replaces the old one. Hybrid
 storage retains its asynchronous flush policy, and DynamoDB uses a separate per-table
 journal.

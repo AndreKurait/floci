@@ -1,9 +1,11 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.testing.StorageFactories;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
@@ -13,6 +15,7 @@ import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -59,6 +62,26 @@ class StorageFactoryWritesTest {
         third.clearAll();
         third.shutdownAll();
         assertEquals(longAgo, Files.getLastModifiedTime(kept), "an empty store was written again");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"hybrid", "wal"})
+    void aStoreThatChangedIsWrittenOnceWithASync(String mode) {
+        AtomicInteger syncs = new AtomicInteger();
+        StorageFactory factory = open(mode);
+        StorageBackend<String, String> store = factory.createGlobal("svc", "svc.json", TYPE);
+        if (store instanceof HybridStorage<String, String> hybrid) {
+            hybrid.setFileSync(file -> syncs.incrementAndGet());
+        } else {
+            ((WalStorage<String, String>) store).setFileSync(file -> syncs.incrementAndGet());
+        }
+        store.put("key", "value");
+        factory.clearAll();
+        assertEquals(1, syncs.get());
+
+        store.put("key", "value");
+        factory.shutdownAll();
+        assertEquals(2, syncs.get());
     }
 
     private StorageFactory open(String mode) {

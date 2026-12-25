@@ -44,6 +44,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
     private final ScheduledExecutorService scheduler;
     private final Object flushLock = new Object();
     private final AtomicBoolean dirty = new AtomicBoolean(false);
+    private volatile StoreFile.Sync fileSync = StoreFile::force;
     // Set when the data directory is released: another emulator may own the file, so nothing writes it.
     private volatile boolean released;
 
@@ -92,7 +93,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
             ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
             candidate.putAll(Map.copyOf(entries));
             try {
-                StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), candidate));
+                writeUnsynced(candidate);
             } catch (JacksonException | IOException exception) {
                 throw new UncheckedIOException("Failed to persist atomic batch to " + filePath, JacksonExceptions.asIOException(exception));
             }
@@ -246,9 +247,8 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
     public void flushOrThrow() {
         synchronized (flushLock) {
             requireOpen();
-            Map<K, V> snapshot = store;
             try {
-                StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), snapshot));
+                writeUnsynced(store);
             } catch (JacksonException | IOException exception) {
                 dirty.set(true);
                 throw new UncheckedIOException("Failed to persist data to " + filePath, JacksonExceptions.asIOException(exception));
@@ -264,13 +264,17 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
             }
             Map<K, V> snapshot = store;
             try {
-                StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), snapshot));
+                StoreFile.replaceSynced(filePath, file -> objectMapper.writeValue(file.toFile(), snapshot), fileSync);
                 LOG.debugv("Flushed {0} entries to {1}", snapshot.size(), filePath);
             } catch (JacksonException | IOException e) {
                 LOG.errorv(e, "Failed to persist data to {0}", filePath);
                 dirty.set(true);
             }
         }
+    }
+
+    void setFileSync(StoreFile.Sync sync) {
+        this.fileSync = sync;
     }
 
     /** Whether the file holds just what a write would put there. An empty store needs none. */
@@ -297,5 +301,11 @@ public class HybridStorage<K, V> implements StorageBackend<K, V>, StorageWorkerL
         } catch (IOException | JacksonException differs) {
             return false;
         }
+    }
+
+    /** For a request that waits. The store stays marked, so the next background flush writes the file with a sync. */
+    private void writeUnsynced(Map<K, V> entries) throws IOException {
+        StorageFiles.writeAtomically(filePath, file -> objectMapper.writeValue(file.toFile(), entries));
+        dirty.set(true);
     }
 }

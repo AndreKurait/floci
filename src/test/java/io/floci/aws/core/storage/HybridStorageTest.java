@@ -4,6 +4,7 @@ import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.StorageException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -19,6 +21,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -75,6 +82,136 @@ class HybridStorageTest {
             loadedStorage.shutdown();
         }
         assertEquals(unreadableContents, Files.readString(filePath));
+    }
+
+    @Test
+    void aBackgroundFlushReplacesTheFileOnlyOnceTheNewOneIsOnTheDisk() throws Exception {
+        Path file = tempDir.resolve("synced.json");
+        Files.writeString(file, "{\"key\":\"old\"}");
+        AtomicBoolean failed = new AtomicBoolean();
+        CompletableFuture<String> atTheNextSync = new CompletableFuture<>();
+        HybridStorage<String, String> store = new HybridStorage<>(file, new TypeReference<>() {}, 20);
+        store.setFileSync(written -> {
+            if (failed.compareAndSet(false, true)) {
+                throw new IOException("synthetic sync failure");
+            }
+            atTheNextSync.complete(Files.readString(file) + Files.readString(written).replaceAll("\\s", ""));
+            StoreFile.force(written);
+        });
+        try {
+            store.load();
+            store.put("key", "new");
+            assertEquals("{\"key\":\"old\"}{\"key\":\"new\"}", atTheNextSync.get(20, TimeUnit.SECONDS));
+        } finally {
+            store.shutdown();
+        }
+        assertEquals("{\"key\":\"new\"}", Files.readString(file).replaceAll("\\s", ""));
+    }
+
+    @Test
+    void aFlushWaitsForTheBackgroundFlushInProgress() throws Exception {
+        Path file = tempDir.resolve("overlapping.json");
+        HybridStorage<String, List<String>> before = new HybridStorage<>(file, new TypeReference<>() {}, 60_000);
+        before.put("key", List.of("one"));
+        before.shutdown();
+        CountDownLatch written = new CountDownLatch(1);
+        CountDownLatch goOn = new CountDownLatch(1);
+        HybridStorage<String, List<String>> store = new HybridStorage<>(file, new TypeReference<>() {}, 20);
+        store.setFileSync(next -> {
+            written.countDown();
+            assertDoesNotThrow(() -> goOn.await(20, TimeUnit.SECONDS));
+        });
+        try {
+            store.load();
+            store.put("key", new ArrayList<>(List.of("one", "two")));
+            assertTrue(written.await(20, TimeUnit.SECONDS));
+            store.get("key").orElseThrow().removeLast(); // now the store holds what the file still says
+            Thread request = Thread.ofPlatform().start(store::flush);
+            ThreadStates.awaitParkedOrDone(request);
+            goOn.countDown();
+            request.join(TimeUnit.SECONDS.toMillis(20));
+            assertTrue(store.stopWorkers(), "the background flush is through");
+            assertEquals("{\"key\":[\"one\"]}", Files.readString(file).replaceAll("\\s", ""));
+        } finally {
+            goOn.countDown();
+            store.shutdown();
+        }
+    }
+
+    @Test
+    void aDurableWriteARequestWaitsForIsSyncedByTheNextBackgroundFlush() throws Exception {
+        Path file = tempDir.resolve("waited-for.json");
+        AtomicInteger syncs = new AtomicInteger();
+        List<Consumer<HybridStorage<String, String>>> writes = List.of(store -> store.putAllDurably(Map.of("key", "value")),
+                HybridStorage::flushOrThrow);
+        for (Consumer<HybridStorage<String, String>> write : writes) {
+            Files.deleteIfExists(file);
+            syncs.set(0);
+            HybridStorage<String, String> store = new HybridStorage<>(file, new TypeReference<>() {}, 60_000);
+            store.setFileSync(written -> {
+                StoreFile.force(written);
+                syncs.incrementAndGet();
+            });
+            try {
+                write.accept(store);
+                assertTrue(Files.exists(file), "the write does not wait for the background flush");
+                assertEquals(0, syncs.get(), "nor for the disk");
+            } finally {
+                store.shutdown();
+            }
+            assertEquals(1, syncs.get());
+        }
+    }
+
+    @Test
+    void aFlushAndAClearAreOnTheDiskWhenTheyReturnAndAreNotRepeated() {
+        List<Consumer<HybridStorage<String, String>>> writes = List.of(HybridStorage::flush, HybridStorage::clear);
+        for (Consumer<HybridStorage<String, String>> write : writes) {
+            AtomicInteger syncs = new AtomicInteger();
+            HybridStorage<String, String> store = new HybridStorage<>(tempDir.resolve("flushed.json"),
+                    new TypeReference<>() {}, 60_000);
+            store.setFileSync(written -> syncs.incrementAndGet());
+            try {
+                store.put("key", "value");
+                write.accept(store);
+                assertEquals(1, syncs.get());
+                store.flush();
+            } finally {
+                store.shutdown();
+            }
+            assertEquals(1, syncs.get());
+        }
+    }
+
+    @Test
+    void aFlushThatFailsIsRepeated() throws Exception {
+        Path file = tempDir.resolve("failed.json");
+        AtomicBoolean failed = new AtomicBoolean();
+        HybridStorage<String, String> store = new HybridStorage<>(file, new TypeReference<>() {}, 60_000);
+        store.setFileSync(written -> {
+            if (failed.compareAndSet(false, true)) {
+                throw new IOException("synthetic sync failure");
+            }
+        });
+        store.put("key", "value");
+        store.flush();
+        assertFalse(Files.exists(file));
+        store.shutdown();
+        assertEquals("{\"key\":\"value\"}", Files.readString(file).replaceAll("\\s", ""));
+    }
+
+    @Test
+    void aShutdownOnAnInterruptedThreadWritesTheLastChange() {
+        Path file = tempDir.resolve("interrupted.json");
+        HybridStorage<String, String> store = new HybridStorage<>(file, new TypeReference<>() {}, 60_000);
+        store.put("key", "value");
+        Thread.currentThread().interrupt();
+        try {
+            store.shutdown();
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+        assertEquals(Map.of("key", "value"), StoreFile.read(file, new TypeReference<Map<String, String>>() {}));
     }
 
     @Test

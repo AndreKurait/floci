@@ -164,6 +164,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     private volatile boolean released;
     // Runs after the mutation lock is released, before a required write coordinates with release.
     private volatile Runnable beforePersistChange = () -> { };
+    private volatile StoreFile.Sync fileSync = StoreFile::force;
 
     /**
      * @param directory       where the shard files live
@@ -509,7 +510,8 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
             int failed = 0;
             if (mode == Mode.SYNC) {
                 for (ShardId id : changed) {
-                    if (!writeShard(id)) {
+                    // The caller waits for this write.
+                    if (!writeShard(id, false)) {
                         failed++;
                     }
                 }
@@ -636,11 +638,15 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     private int writeDirtyShards() {
         int failed = 0;
         for (ShardId id : List.copyOf(dirty)) {
-            if (!writeShard(id)) {
+            if (!writeShard(id, true)) {
                 failed++;
             }
         }
         return failed;
+    }
+
+    void setFileSync(StoreFile.Sync sync) {
+        this.fileSync = sync;
     }
 
     void setBeforePersistChange(Runnable hook) {
@@ -749,21 +755,22 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
      * mark is cleared before the shard is read, so a change racing the write marks it again and
      * is written next.
      *
+     * @param synced whether the new file is on the disk before it replaces the old one
      * @return {@code false} when the file could not be written; the shard is then dirty again
      */
-    private boolean writeShard(ShardId id) {
+    private boolean writeShard(ShardId id, boolean synced) {
         // clear() holds the write side, so a write that read a shard before the clear cannot put
         // its file back after the clear removed it. Compaction and load already hold the write
         // side, which lets them take the read side here.
         compactionLock.readLock().lock();
         try {
-            return writeShardLocked(id);
+            return writeShardLocked(id, synced);
         } finally {
             compactionLock.readLock().unlock();
         }
     }
 
-    private boolean writeShardLocked(ShardId id) {
+    private boolean writeShardLocked(ShardId id, boolean synced) {
         if (released) {
             return true;
         }
@@ -781,7 +788,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                     return true;
                 }
                 beforeShardWrite.run();
-                StorageFiles.writeAtomically(file, tempFile -> writeShardContent(tempFile, id.key(), part));
+                writeShardFile(file, id.key(), part, synced);
                 return true;
             } catch (IOException | JacksonException e) {
                 dirty.add(id);
@@ -791,8 +798,12 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         }
     }
 
-    private void writeShardFile(Path file, String key, Map<String, E> part) throws IOException {
-        StorageFiles.writeAtomically(file, tempFile -> writeShardContent(tempFile, key, part));
+    private void writeShardFile(Path file, String key, Map<String, E> part, boolean synced) throws IOException {
+        if (synced) {
+            StoreFile.replaceSynced(file, tempFile -> writeShardContent(tempFile, key, part), fileSync);
+        } else {
+            StorageFiles.writeAtomically(file, tempFile -> writeShardContent(tempFile, key, part));
+        }
     }
 
     private void writeShardContent(Path file, String key, Map<String, E> part) throws IOException {
@@ -916,7 +927,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                     ConcurrentHashMap<String, E> part = shards.part(shard);
                     if (!part.isEmpty()) {
                         writeShardFile(staging.resolve(fileNameFor(entry.getKey(), shard, shardCount)),
-                                entry.getKey(), part);
+                                entry.getKey(), part, true);
                     }
                 }
             }

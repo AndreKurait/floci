@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -171,6 +172,23 @@ class PartitionedFileStorageTest {
 
         assertEquals(LONG_AGO, Files.getLastModifiedTime(bigFile));
         assertEquals(Map.of("node-1", "beat-2"), open(PartitionedFileStorage.Mode.PERIODIC).get("busy").orElseThrow());
+    }
+
+    @Test
+    void onlyTheFlushOfAPeriodicStoreWaitsForTheDisk() {
+        AtomicInteger syncs = new AtomicInteger();
+        PartitionedFileStorage<String> periodic = open(PartitionedFileStorage.Mode.PERIODIC);
+        periodic.setFileSync(file -> syncs.incrementAndGet());
+        periodic.putEntry("table", "a", "1");
+        assertEquals(0, syncs.get());
+        periodic.flush();
+        assertEquals(1, syncs.get());
+
+        PartitionedFileStorage<String> sync = open(PartitionedFileStorage.Mode.SYNC);
+        sync.setFileSync(file -> syncs.incrementAndGet());
+        sync.putEntry("table", "a", "2");
+        assertEquals(1, syncs.get(), "a change of a sync store does not wait for the disk");
+        assertEquals(Map.of("a", "2"), open(PartitionedFileStorage.Mode.SYNC).get("table").orElseThrow());
     }
 
     @Test

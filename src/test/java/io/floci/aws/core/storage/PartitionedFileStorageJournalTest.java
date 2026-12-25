@@ -562,6 +562,27 @@ class PartitionedFileStorageJournalTest {
     }
 
     @Test
+    void theJournalStaysUntilEveryFileOfACompactionIsOnTheDisk() throws Exception {
+        PartitionedFileStorage<String> crashed = open(1);
+        crashed.putEntry("table", "a", "1");
+        crashed.flush();
+        crashed.putEntry("table", "a", "2");
+        byte[] before = Files.readAllBytes(crashed.fileFor("table"));
+        crashed.setFileSync(file -> {
+            throw new IOException("synthetic sync failure");
+        });
+
+        assertThrows(UncheckedIOException.class, crashed::flush);
+
+        assertArrayEquals(before, Files.readAllBytes(crashed.fileFor("table")), "the old file stays");
+        assertTrue(Files.size(journal()) > 0, "the journal still holds the change");
+        crashed.setFileSync(StoreFile::force);
+        crashed.flush();
+        assertEquals(0, Files.size(journal()));
+        assertEquals(Map.of("a", "2"), open(1).get("table").orElseThrow());
+    }
+
+    @Test
     void aJournalThatCannotBeEmptiedStaysOpenForLaterChanges() throws Exception {
         PartitionedFileStorage<String> crashed = open(1);
         crashed.putEntry("table", "a", "1");
