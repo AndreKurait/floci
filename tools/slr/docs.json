@@ -3929,5 +3929,13 @@
         "role": "AWSServiceRoleForApplicationAutoScaling_CustomResource"
       }
     ]
+  },
+  "granted": {
+    "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-prerequisites.html": [
+      {
+        "sentence": "The AWSServiceRoleForEC2Fleet role grants the EC2 Fleet permission to request, launch, terminate, and tag instances on your behalf.",
+        "role": "AWSServiceRoleForEC2Fleet"
+      }
+    ]
   }
 }

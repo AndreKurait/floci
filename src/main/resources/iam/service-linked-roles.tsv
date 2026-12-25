@@ -7,7 +7,7 @@
 # `make slr-table` to regenerate, or `make slr-check` to see what drifted.
 #
 # None of these can be derived from the principal. Capitalising the principal gives the
-# wrong name for 234 of these 260 services, and the API Reference says only that
+# wrong name for 235 of these 261 services, and the API Reference says only that
 # "some services do not support the CustomSuffix parameter" without listing which.
 #
 # Suffix support is only ever known from a recorded create: `unknown` means no recording
@@ -21,9 +21,11 @@
 #   recording         an AWS-validated create response, and the only source for suffix
 #   policy-documents  a role ARN in vendored AWS managed policy documents
 #   docs              AWS's service-linked role page stating the role's trust, copied
-#                     into tools/slr/docs.json by tools/slr/fetch_slr_docs.py
+#                     into tools/slr/docs.json by tools/slr/fetch_slr_docs.py, or a page
+#                     naming the role alone, its principal the one an AWS managed policy
+#                     names that has this name but for its case
 #
-# 260 services: 104 docs, 85 policy-documents, 71 recording / suffix 3 allowed, 68 refused, 189 unknown / 194 with policies
+# 261 services: 105 docs, 85 policy-documents, 71 recording / suffix 3 allowed, 68 refused, 190 unknown / 194 with policies
 # recordings: bedf7cb0bdd1fbd9113a4aab0bd849b71db3a6987ab28836948b8fbb16712e01 (sha256 of the LocalStack tests/aws/services/iam/test_iam.snapshot.json that tools/slr/recordings.json was copied from)
 access-analyzer.amazonaws.com	AWSServiceRoleForAccessAnalyzer	unknown	policy-documents	/aws-service-role/AccessAnalyzerServiceRolePolicy
 account-access.amazonaws.com	AWSServiceRoleForAccountAccessManager	unknown	policy-documents	-
@@ -102,6 +104,7 @@ ec2-nat-gateway.amazonaws.com	AWSServiceRoleForNATGateway	unknown	docs	/aws-serv
 ec2.application-autoscaling.amazonaws.com	AWSServiceRoleForApplicationAutoScaling_EC2SpotFleetRequest	refused	recording	/aws-service-role/AWSApplicationAutoscalingEC2SpotFleetRequestPolicy
 ec2.capacitymanager.amazonaws.com	AWSServiceRoleForEC2CapacityManager	unknown	docs	/aws-service-role/AWSEC2CapacityManagerServiceRolePolicy
 ec2fastlaunch.amazonaws.com	AWSServiceRoleForEC2FastLaunch	unknown	policy-documents	/aws-service-role/EC2FastLaunchServiceRolePolicy
+ec2fleet.amazonaws.com	AWSServiceRoleForEC2Fleet	unknown	docs	-
 ecr.amazonaws.com	AWSServiceRoleForECRTemplate	refused	recording	/aws-service-role/ECRTemplateServiceRolePolicy
 ecs-compute.amazonaws.com	AWSServiceRoleForECSCompute	unknown	docs	/aws-service-role/AmazonECSComputeServiceRolePolicy
 ecs.amazonaws.com	AWSServiceRoleForECS	refused	recording	/aws-service-role/AmazonECSServiceRolePolicy

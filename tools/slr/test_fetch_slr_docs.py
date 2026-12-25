@@ -312,11 +312,17 @@ ECS_ARN = ("arn:aws:iam::012345678910:role/aws-service-role/ecs.application-auto
 GUARDDUTY_URL = "https://docs.aws.amazon.com/guardduty/latest/ug/slr-permissions.html"
 
 
+FLEET_URL = fetch.GRANT_PAGES[0]
+FLEET = page("<h2>Service-linked role for EC2 Fleet</h2><p>The <code>AWSServiceRoleForEC2Fleet</code> role grants the "
+             "EC2 Fleet permission to request, launch, terminate, and tag instances on your behalf. Amazon EC2 uses "
+             "this service-linked role to complete the following actions:</p>")
+
+
 def site(**overrides: str | None):
-    """The documentation as a fetch function: the services table linking GuardDuty's page, the ARN reference, and
-    no table of contents."""
+    """The documentation as a fetch function: the services table linking GuardDuty's page, the ARN reference, the
+    page naming the fleet's role, and no table of contents."""
     pages = {fetch.SERVICES_TABLE: TestDiscovery.TABLE, GUARDDUTY_URL: GUARDDUTY,
-             fetch.ARN_REFERENCE: arn_page(("Amazon ECS", ECS_ARN)), **overrides}
+             fetch.ARN_REFERENCE: arn_page(("Amazon ECS", ECS_ARN)), FLEET_URL: FLEET, **overrides}
 
     def fetch_page(url):
         if pages.get(url) is None:
@@ -341,6 +347,17 @@ class TestMain:
         assert vendored["pages"][GUARDDUTY_URL][0]["policies"][0]["policy"] == "AmazonGuardDutyServiceRolePolicy"
         assert vendored["arnReference"]["rows"][0]["arn"] == ECS_ARN
         assert vendored["_source"]["table"] == fetch.SERVICES_TABLE
+        assert vendored["granted"] == {FLEET_URL: [
+            {"sentence": "The AWSServiceRoleForEC2Fleet role grants the EC2 Fleet permission to request, launch, "
+                         "terminate, and tag instances on your behalf.", "role": "AWSServiceRoleForEC2Fleet"}]}
+
+    def test_verify_fails_when_a_page_names_another_role_or_none(self, tmp_path, catalog, capsys):
+        output = tmp_path / "docs.json"
+        fetch.main(["--output", str(output)], fetch=site())
+        renamed = FLEET.replace("EC2Fleet<", "Ec2Fleet<")
+        assert fetch.main(["--verify", "--output", str(output)], fetch=site(**{FLEET_URL: renamed})) == 1
+        assert fetch.main(["--verify", "--output", str(output)], fetch=site(**{FLEET_URL: page("<p>None.</p>")})) == 2
+        assert capsys.readouterr().err.count(FLEET_URL) == 2
 
     def test_verify_passes_while_the_pages_say_the_same(self, tmp_path, catalog):
         output = tmp_path / "docs.json"
@@ -485,3 +502,6 @@ def test_the_vendored_file_is_what_the_fetcher_writes():
                 assert policy["policy"] in policy["sentence"], (url, policy)
     for row in vendored["arnReference"]["rows"]:
         assert row["arn"].endswith(f"/aws-service-role/{row['principal']}/{row['role']}"), row
+    assert list(vendored["granted"]) == list(fetch.GRANT_PAGES)
+    for read in vendored["granted"].values():
+        assert all(fetch.GRANT_RE.fullmatch(entry["sentence"]).group("role") == entry["role"] for entry in read)

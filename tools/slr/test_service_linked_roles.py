@@ -406,6 +406,22 @@ class TestDocs:
         assert names == {
             "ecs.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_ECSService"}
 
+    @pytest.mark.parametrize("principals, named", [
+        (["ec2fleet.amazonaws.com", "spotfleet.amazonaws.com"],
+         {"ec2fleet.amazonaws.com": "AWSServiceRoleForEC2Fleet"}),
+        (["spotfleet.amazonaws.com", "ec2fleet*.amazonaws.com"], {}),
+        (["ec2fleet.amazonaws.com", "ec2-fleet.amazonaws.com"], {}),
+    ])
+    def test_a_role_named_without_its_principal_is_the_one_principals_whose_name_differs_in_case(
+            self, tmp_path, principals, named):
+        documents = write(tmp_path, "documents.json", json.dumps({"P": {"Statement": [{"Condition": {
+            "StringEquals": {"iam:AWSServiceName": principals}}}]}}))
+        granted = {**docs(), "granted": {"https://docs.aws.amazon.com/fleet.html": [
+            {"sentence": "The AWSServiceRoleForEC2Fleet role grants ...", "role": "AWSServiceRoleForEC2Fleet"}]}}
+        names, notes = slr.documented_names(granted, documents)
+        assert names == named
+        assert bool(notes) == (not named)
+
     def test_a_role_whose_sections_name_one_policy_starts_with_it(self):
         assert slr.policies_from_docs(docs(
             statement("AWSServiceRoleForX", "x.amazonaws.com", "XServiceRolePolicy", "XServiceRolePolicy"),

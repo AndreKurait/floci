@@ -28,7 +28,10 @@ Three sources:
                     "trusts the following services to assume the role" and names the AWS
                     managed policy the role carries, and Application Auto Scaling's lists
                     its roles' ARNs. It names the role of a principal neither source above
-                    names, and the policies of a row no recording covers. It is prose, so
+                    names, and the policies of a row no recording covers. The EC2 user guide
+                    names AWSServiceRoleForEC2Fleet without its principal, which is then the one
+                    an AWS managed policy lets its holder make a service-linked role for whose
+                    derived name differs in case alone: ec2fleet.amazonaws.com. It is prose, so
                     a name can be cased other than AWS mints it: the page of
                     ec2-instance-connect writes AWSServiceRoleForEC2InstanceConnect, where
                     the recorded create returns AWSServiceRoleForEc2InstanceConnect.
@@ -181,6 +184,39 @@ def names_from_docs(docs: dict) -> tuple[dict[str, str], list[str]]:
                          f"names it for none of them.")
             for principal in principals:
                 del names[principal]
+    return names, notes
+
+
+def linked_principals(path: Path) -> set[str]:
+    """The principals the vendored policy documents let someone make a service-linked role for, by the values of
+    their conditions on iam:AWSServiceName, patterns aside."""
+    found: set[str] = set()
+
+    def walk(node) -> None:
+        for key, value in node.items() if isinstance(node, dict) else ((None, value) for value in node):
+            if key is not None and key.lower() == "iam:awsservicename":
+                found.update(name for name in (value if isinstance(value, list) else [value])
+                             if name.endswith(".amazonaws.com") and not re.search(r"[*?$]", name))
+            elif isinstance(value, (dict, list)):
+                walk(value)
+
+    walk(json.loads(path.read_text()))
+    return found
+
+
+def documented_names(docs: dict, policy_documents: Path) -> tuple[dict[str, str], list[str]]:
+    """`names_from_docs`, with each role the documentation names without its principal (`granted`): the one a policy
+    document names whose derived name is the role's but for its case, none where several or none are."""
+    names, notes = names_from_docs(docs)
+    roles = {read["role"] for statements in docs.get("granted", {}).values() for read in statements}
+    principals = linked_principals(policy_documents) if roles else set()
+    for role in sorted(roles):
+        spelled = [principal for principal in sorted(principals) if derived_name(principal).lower() == role.lower()]
+        if len(spelled) == 1 and role not in names.values():
+            names.setdefault(spelled[0], role)
+        else:
+            notes.append(f"{role}: the documentation names no principal, and {', '.join(spelled) or 'none'} could be "
+                         f"its own, so it names it for none of them.")
     return names, notes
 
 
@@ -351,7 +387,7 @@ def build(policy_documents: Path, snapshot: Path | None,
     recorded = rows_from_snapshot(snapshot) if snapshot else {}
     recorded_policies, policy_problems = policies_from_snapshot(snapshot) if snapshot else ({}, [])
     problems.extend(policy_problems)
-    documented, notes = names_from_docs(docs)
+    documented, notes = documented_names(docs, policy_documents)
     documented_policies = policies_from_docs(docs)
 
     # Each principal's candidate names, strongest first, with the policies that go with each.
@@ -469,7 +505,9 @@ HEADER = """\
 #   recording         an AWS-validated create response, and the only source for suffix
 #   policy-documents  a role ARN in vendored AWS managed policy documents
 #   docs              AWS's service-linked role page stating the role's trust, copied
-#                     into tools/slr/docs.json by tools/slr/fetch_slr_docs.py
+#                     into tools/slr/docs.json by tools/slr/fetch_slr_docs.py, or a page
+#                     naming the role alone, its principal the one an AWS managed policy
+#                     names that has this name but for its case
 #
 # {counts}
 # {recordings}
@@ -575,7 +613,7 @@ def check(table: Path, policy_documents: Path,
                 f"a recording can establish it."
             )
 
-    documented, _notes = names_from_docs(docs)
+    documented, _notes = documented_names(docs, policy_documents)
     documented_policies = policies_from_docs(docs)
     for row in rows:
         expected_policies = documented_policies.get(row.role, ())
