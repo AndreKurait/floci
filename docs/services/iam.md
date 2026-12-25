@@ -6193,7 +6193,8 @@ floci populates:
   names the operation for, is read in a request of that API alone, as the route the request matched tells it
   (`memberApis`). A vendored source, `tools/aws/sources/apigateway-condition-keys.json`, written by
   `tools/aws/fetch_apigateway_conditions.py`, gives every `Request/` and `Resource/` key of both pages with those
-  operations. The keys read and those that are not are listed under
+  operations. An `apigateway:Resource/` key holds what the resource the operation changes or deletes has before the call,
+  read from its record by the ARN format the operation's URL gives (`recordKeys`). The keys read and those that are not are listed under
   [API Gateway](api-gateway.md#iam-enforcement-of-management-calls).
 - `ec2:Attribute` and `ec2:Attribute/<name>`: for each EC2 action whose resources the Service Reference lists
   `ec2:Attribute/${AttributeName}` on (`ModifyFleet`, `ModifyImageAttribute`, `ModifyInstanceAttribute`,

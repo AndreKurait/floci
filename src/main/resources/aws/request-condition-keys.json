@@ -21103,17 +21103,265 @@
     }
   },
   "recordKeys": {
+    "apigateway:DELETE": {
+      "apigateway:Resource/AccessLoggingDestination": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/stages/${stageName}",
+          "member": "AccessLogSettings.DestinationArn"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}/stages/${stage_name}",
+          "member": "accessLogSettings.destinationArn"
+        }
+      ],
+      "apigateway:Resource/AccessLoggingFormat": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/stages/${stageName}",
+          "member": "AccessLogSettings.Format"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}/stages/${stage_name}",
+          "member": "accessLogSettings.format"
+        }
+      ],
+      "apigateway:Resource/ApiKeyRequired": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/routes/${routeId}",
+          "member": "ApiKeyRequired"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}/resources/${resource_id}/methods/${http_method}",
+          "member": "apiKeyRequired"
+        }
+      ],
+      "apigateway:Resource/ApiName": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}",
+          "member": "Name"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}",
+          "member": "name"
+        }
+      ],
+      "apigateway:Resource/AuthorizerType": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/authorizers/${authorizerId}",
+          "member": "AuthorizerType"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}/authorizers/${authorizer_id}",
+          "member": "type"
+        }
+      ],
+      "apigateway:Resource/AuthorizerUri": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/authorizers/${authorizerId}",
+          "member": "AuthorizerUri"
+        }
+      ],
+      "apigateway:Resource/DisableExecuteApiEndpoint": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}",
+          "member": "DisableExecuteApiEndpoint"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}",
+          "member": "disableExecuteApiEndpoint"
+        }
+      ],
+      "apigateway:Resource/EndpointType": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/domainnames/${domain_name}",
+          "member": "endpointConfiguration.types"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}",
+          "member": "endpointConfiguration.types"
+        }
+      ],
+      "apigateway:Resource/MtlsTrustStoreUri": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/domainnames/${domain_name}",
+          "member": "mutualTlsAuthentication.truststoreUri"
+        }
+      ],
+      "apigateway:Resource/MtlsTrustStoreVersion": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/domainnames/${domain_name}",
+          "member": "mutualTlsAuthentication.truststoreVersion"
+        }
+      ],
+      "apigateway:Resource/RouteAuthorizationType": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/routes/${routeId}",
+          "member": "AuthorizationType"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}/resources/${resource_id}/methods/${http_method}",
+          "member": "authorizationType"
+        }
+      ],
+      "apigateway:Resource/RoutingMode": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/domainnames/${domain_name}",
+          "member": "routingMode"
+        }
+      ],
+      "apigateway:Resource/SecurityPolicy": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/domainnames/${domain_name}",
+          "member": "securityPolicy"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}",
+          "member": "securityPolicy"
+        }
+      ]
+    },
+    "apigateway:PATCH": {
+      "apigateway:Resource/AccessLoggingDestination": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/stages/${stageName}",
+          "member": "AccessLogSettings.DestinationArn"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}/stages/${stage_name}",
+          "member": "accessLogSettings.destinationArn"
+        }
+      ],
+      "apigateway:Resource/AccessLoggingFormat": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/stages/${stageName}",
+          "member": "AccessLogSettings.Format"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}/stages/${stage_name}",
+          "member": "accessLogSettings.format"
+        }
+      ],
+      "apigateway:Resource/ApiKeyRequired": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/routes/${routeId}",
+          "member": "ApiKeyRequired"
+        }
+      ],
+      "apigateway:Resource/ApiName": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}",
+          "member": "Name"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}",
+          "member": "name"
+        }
+      ],
+      "apigateway:Resource/AuthorizerType": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/authorizers/${authorizerId}",
+          "member": "AuthorizerType"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}/authorizers/${authorizer_id}",
+          "member": "type"
+        }
+      ],
+      "apigateway:Resource/AuthorizerUri": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/authorizers/${authorizerId}",
+          "member": "AuthorizerUri"
+        }
+      ],
+      "apigateway:Resource/DisableExecuteApiEndpoint": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}",
+          "member": "DisableExecuteApiEndpoint"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}",
+          "member": "disableExecuteApiEndpoint"
+        }
+      ],
+      "apigateway:Resource/EndpointType": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/domainnames/${domain_name}",
+          "member": "endpointConfiguration.types"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}",
+          "member": "endpointConfiguration.types"
+        }
+      ],
+      "apigateway:Resource/MtlsTrustStoreUri": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/domainnames/${domain_name}",
+          "member": "mutualTlsAuthentication.truststoreUri"
+        }
+      ],
+      "apigateway:Resource/MtlsTrustStoreVersion": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/domainnames/${domain_name}",
+          "member": "mutualTlsAuthentication.truststoreVersion"
+        }
+      ],
+      "apigateway:Resource/RouteAuthorizationType": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/apis/${apiId}/routes/${routeId}",
+          "member": "AuthorizationType"
+        }
+      ],
+      "apigateway:Resource/RoutingMode": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/domainnames/${domain_name}",
+          "member": "routingMode"
+        }
+      ],
+      "apigateway:Resource/SecurityPolicy": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/domainnames/${domain_name}",
+          "member": "securityPolicy"
+        },
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}",
+          "member": "securityPolicy"
+        }
+      ]
+    },
+    "apigateway:PUT": {
+      "apigateway:Resource/ApiKeyRequired": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}/resources/${resource_id}/methods/${http_method}",
+          "member": "apiKeyRequired"
+        }
+      ],
+      "apigateway:Resource/EndpointType": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}",
+          "member": "endpointConfiguration.types"
+        }
+      ],
+      "apigateway:Resource/RouteAuthorizationType": [
+        {
+          "arn": "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}/resources/${resource_id}/methods/${http_method}",
+          "member": "authorizationType"
+        }
+      ]
+    },
     "lambda:DeleteFunctionUrlConfig": {
-      "lambda:FunctionUrlAuthType": {
-        "type": "function",
-        "member": "AuthType"
-      }
+      "lambda:FunctionUrlAuthType": [
+        {
+          "arn": "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}",
+          "member": "AuthType"
+        }
+      ]
     },
     "lambda:GetFunctionUrlConfig": {
-      "lambda:FunctionUrlAuthType": {
-        "type": "function",
-        "member": "AuthType"
-      }
+      "lambda:FunctionUrlAuthType": [
+        {
+          "arn": "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}",
+          "member": "AuthType"
+        }
+      ]
     }
   },
   "elapsedKeys": {

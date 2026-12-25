@@ -116,6 +116,23 @@ class CloudFormationApiGatewayRestApiPolicyIamIntegrationTest {
         assertNotNull(policy(apiId));
     }
 
+    /** A stack's update is checked with the name the API has, as UpdateRestApi is. */
+    @Test
+    void aRestApiIsUpdatedOnlyByWhoMayChangeTheOneItIs() {
+        allow(STACKS + """
+                ,{"Effect": "Deny", "Action": "apigateway:PATCH", "Resource": "*",
+                 "Condition": {"StringEquals": {"apigateway:Resource/ApiName": "%s"}}}""".formatted(name));
+        caller.createStack(request -> request.stackName(name).templateBody(template("v1", false)));
+        String apiId = CfnStackWaits.output(CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE"), "ApiId");
+
+        CfnStackWaits.updateStack(caller, name, template("v2", false), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("v1", description(apiId));
+
+        allow(STACKS);
+        CfnStackWaits.updateStack(caller, name, template("v2", false), "UPDATE_COMPLETE");
+        assertEquals("v2", description(apiId));
+    }
+
     private void allow(String statements) {
         EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, REGION.id(), "iam"), user, "stacks",
                 policyOf(statements));

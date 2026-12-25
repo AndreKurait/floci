@@ -16,7 +16,6 @@ import io.floci.aws.services.apigateway.model.CustomDomain;
 import io.floci.aws.services.apigateway.model.DocumentationPart;
 import io.floci.aws.services.apigateway.model.DocumentationVersion;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
-import io.floci.aws.services.apigateway.model.EndpointType;
 import io.floci.aws.services.apigateway.model.GatewayResponse;
 import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.apigateway.model.MethodResponse;
@@ -2468,12 +2467,7 @@ public class ApiGatewayController {
             api.getBinaryMediaTypes().forEach(binaryTypes::add);
         }
 
-        EndpointConfiguration epConfig = api.getEndpointConfiguration();
-        if (epConfig == null) {
-            epConfig = new EndpointConfiguration();
-            epConfig.setTypes(List.of(EndpointType.REGIONAL));
-        }
-
+        EndpointConfiguration epConfig = ApiGatewayService.endpointConfigurationOf(api);
         ObjectNode epNode = objectMapper.createObjectNode();
         ArrayNode types = epNode.putArray("types");
         epConfig.getTypes().forEach(t -> types.add(t.name()));

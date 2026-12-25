@@ -19,7 +19,10 @@ import software.amazon.awssdk.services.apigatewayv2.model.ApiGatewayV2Exception;
 
 import java.net.URI;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
@@ -38,14 +41,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * {@code disableExecuteApiEndpoint}, v1's PutMethod and v2's CreateRoute {@code apiKeyRequired}, and both APIs'
  * CreateDeployment {@code stageName}. On an operation both APIs serve, a member only one API's request carries is read
  * in a request of that API alone (v2's CreateAuthorizer {@code authorizerType} and v1's {@code type}), as the
- * request's route tells the API. A v1 update gives the values its patch operations leave. The request condition key
- * table gives each from the vendored tables and botocore.
+ * request's route tells the API. A v1 update gives the values its patch operations leave. And those on what an updated
+ * or deleted resource is before the call ({@code apigateway:Resource/...}). The request condition key table gives each
+ * from the vendored tables and botocore.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class ApiGatewayRequestConditionKeysIntegrationTest {
 
     private static final String ADMIN = "test";
+    private static final String AUTHORIZER_URI = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
+            + "arn:aws:lambda:us-east-1:000000000000:function:authorizer/invocations";
 
     @TestHTTPResource("/")
     URI baseUri;
@@ -192,11 +198,9 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
         String user = user("apigw-keys-authorizer");
         policy(user, allow("apigateway:POST") + "," + denyWhen("apigateway:POST", "ForAnyValue:StringEquals",
                 "apigateway:Request/AuthorizerType", "REQUEST"));
-        String uri = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
-                + "arn:aws:lambda:us-east-1:000000000000:function:authorizer/invocations";
 
         refused(send(user, "POST", "/v2/apis/" + apiId + "/authorizers", "{\"name\":\"" + name() + "\","
-                + "\"authorizerType\":\"REQUEST\",\"authorizerUri\":\"" + uri + "\","
+                + "\"authorizerType\":\"REQUEST\",\"authorizerUri\":\"" + AUTHORIZER_URI + "\","
                 + "\"authorizerPayloadFormatVersion\":\"2.0\","
                 + "\"identitySource\":[\"$request.header.Authorization\"]}"));
         send(user, "POST", "/v2/apis/" + apiId + "/authorizers", "{\"name\":\"" + name() + "\","
@@ -204,7 +208,7 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
                 + "\"jwtConfiguration\":{\"audience\":[\"app\"],\"issuer\":\"https://issuer.example.com\"}}")
                 .statusCode(not(403));
 
-        String authorizer = "{\"name\":\"" + name() + "\",\"type\":\"%s\",\"authorizerUri\":\"" + uri + "\","
+        String authorizer = "{\"name\":\"" + name() + "\",\"type\":\"%s\",\"authorizerUri\":\"" + AUTHORIZER_URI + "\","
                 + "\"identitySource\":\"method.request.header.Authorization\",\"authorizerType\":\"%s\"}";
         refused(send(user, "POST", "/restapis/" + restApiId + "/authorizers",
                 authorizer.formatted("REQUEST", "TOKEN")));
@@ -381,6 +385,165 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
                 .statusCode(201).body("endpointConfiguration.types", equalTo(List.of("EDGE")));
         cleanup.register(() -> given().header("Authorization", auth(ADMIN, "apigateway"))
                 .delete("/domainnames/" + domain));
+    }
+
+    /** A name is the API's own: what is below it, whose record has a name too, is not checked with it. */
+    @Test
+    void anApiIsChangedOrDeletedOnlyByWhoMayActOnTheOneOfItsName() {
+        String user = user("apigw-held-name");
+        String kept = "kept-" + name();
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "StringLike",
+                "apigateway:Resource/ApiName", "kept-*") + "," + denyWhen("apigateway:*", "Bool",
+                "apigateway:Resource/DisableExecuteApiEndpoint", "true"));
+        String api = "/restapis/" + created(admin("POST", "/restapis", "{\"name\":\"" + kept + "\"}"), "/restapis/");
+        String other = "/restapis/" + createRestApi();
+
+        refused(send(user, "PATCH", api, patch(replace("/name", name()))));
+        refused(send(user, "DELETE", api, ""));
+        send(user, "GET", api, "").statusCode(200).body("name", equalTo(kept));
+        String authorizer = admin("POST", api + "/authorizers", "{\"name\":\"kept-authorizer\",\"type\":\"TOKEN\","
+                + "\"authorizerUri\":\"" + AUTHORIZER_URI + "\","
+                + "\"identitySource\":\"method.request.header.Authorization\"}").statusCode(201).extract().path("id");
+        send(user, "DELETE", api + "/authorizers/" + authorizer, "").statusCode(202);
+
+        send(user, "PATCH", other, patch(replace("/disableExecuteApiEndpoint", "true"))).statusCode(200);
+        refused(send(user, "PATCH", other, patch(replace("/disableExecuteApiEndpoint", "false"))));
+
+        String v2Create = "{\"name\":\"%s\",\"protocolType\":\"HTTP\"}";
+        String v2Api = "/v2/apis/" + created(admin("POST", "/v2/apis", v2Create.formatted(kept)), "/v2/apis/", "apiId");
+        refused(send(user, "PATCH", v2Api, "{\"description\":\"d\"}"));
+        refused(send(user, "DELETE", v2Api, ""));
+        send(user, "PATCH", "/v2/apis/" + createHttpApi(), "{\"description\":\"d\"}").statusCode(200);
+    }
+
+    /** The guide's policy for private REST APIs allows an update, a replacement and a deletion of one by this key. */
+    @Test
+    void aPrivateRestApiAloneIsChangedByWhoMayActOnPrivateOnes() {
+        String user = user("apigw-held-type");
+        policy(user, Stream.of("PUT", "PATCH", "DELETE").map(method -> allowWhen("apigateway:" + method,
+                "ForAllValues:StringEquals", "apigateway:Resource/EndpointType", "PRIVATE"))
+                .collect(Collectors.joining(",")));
+        String regional = "/restapis/" + createRestApi();
+        String apart = "/restapis/" + created(admin("POST", "/restapis", "{\"name\":\"" + name() + "\","
+                + "\"endpointConfiguration\":{\"types\":[\"PRIVATE\"]}}"), "/restapis/");
+        String definition = "{\"openapi\":\"3.0.1\",\"info\":{\"title\":\"t\",\"version\":\"1\"},\"paths\":{}}";
+
+        refused(send(user, "PATCH", regional, patch(replace("/description", "d"))));
+        refused(send(user, "PUT", regional, definition));
+        refused(send(user, "DELETE", regional, ""));
+        send(user, "PATCH", apart, patch(replace("/description", "d"))).statusCode(200);
+        send(user, "PUT", apart, definition).statusCode(200);
+        send(user, "DELETE", apart, "").statusCode(202);
+    }
+
+    @Test
+    void aMethodRouteOrAuthorizerIsChangedOnlyByWhoMayActOnTheOneItIs() {
+        String api = "/restapis/" + createRestApi();
+        String rootId = admin("GET", api + "/resources", "").statusCode(200).extract().path("item[0].id");
+        String v2Api = "/v2/apis/" + createHttpApi();
+        String user = user("apigw-held-route");
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:StringEquals",
+                "apigateway:Resource/RouteAuthorizationType", "AWS_IAM") + "," + denyWhen("apigateway:*",
+                "ForAnyValue:Bool", "apigateway:Resource/ApiKeyRequired", "true") + "," + denyWhen("apigateway:*",
+                "ForAnyValue:StringEquals", "apigateway:Resource/AuthorizerType", "REQUEST"));
+
+        String methods = api + "/resources/" + rootId + "/methods/";
+        String none = "{\"authorizationType\":\"NONE\"}";
+        admin("PUT", methods + "GET", "{\"authorizationType\":\"AWS_IAM\"}").statusCode(201);
+        admin("PUT", methods + "POST", "{\"authorizationType\":\"NONE\",\"apiKeyRequired\":true}").statusCode(201);
+        refused(send(user, "PUT", methods + "GET", none));
+        refused(send(user, "DELETE", methods + "GET", ""));
+        refused(send(user, "DELETE", methods + "POST", ""));
+        send(user, "PUT", methods + "PUT", none).statusCode(201);
+        send(user, "DELETE", methods + "PUT", "").statusCode(202);
+
+        String route = admin("POST", v2Api + "/routes", "{\"routeKey\":\"GET /a\",\"authorizationType\":\"AWS_IAM\"}")
+                .statusCode(201).extract().path("routeId");
+        String open = admin("POST", v2Api + "/routes", "{\"routeKey\":\"GET /b\"}").statusCode(201).extract()
+                .path("routeId");
+        refused(send(user, "PATCH", v2Api + "/routes/" + route, none));
+        refused(send(user, "DELETE", v2Api + "/routes/" + route, ""));
+        send(user, "DELETE", v2Api + "/routes/" + open, "").statusCode(204);
+
+        String authorizer = admin("POST", api + "/authorizers", "{\"name\":\"" + name() + "\",\"type\":\"REQUEST\","
+                + "\"authorizerUri\":\"" + AUTHORIZER_URI + "\","
+                + "\"identitySource\":\"method.request.header.Authorization\"}").statusCode(201).extract().path("id");
+        refused(send(user, "PATCH", api + "/authorizers/" + authorizer, patch(replace("/type", "TOKEN"))));
+        refused(send(user, "DELETE", api + "/authorizers/" + authorizer, ""));
+        String v2Authorizer = admin("POST", v2Api + "/authorizers", "{\"name\":\"" + name() + "\","
+                + "\"authorizerType\":\"REQUEST\",\"authorizerUri\":\"" + AUTHORIZER_URI + "\","
+                + "\"authorizerPayloadFormatVersion\":\"2.0\","
+                + "\"identitySource\":[\"$request.header.Authorization\"]}").statusCode(201).extract()
+                .path("authorizerId");
+        refused(send(user, "DELETE", v2Api + "/authorizers/" + v2Authorizer, ""));
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "StringLike",
+                "apigateway:Resource/AuthorizerUri", "*:other/*"));
+        send(user, "DELETE", v2Api + "/authorizers/" + v2Authorizer, "").statusCode(204);
+    }
+
+    @Test
+    void aStageThatLogsIsChangedOnlyByWhoMayActOnWhereItsLogsGo() {
+        String api = "/restapis/" + createRestApi();
+        String deployment = admin("POST", api + "/deployments", "{}").statusCode(201).extract().path("id");
+        String v2Api = "/v2/apis/" + createHttpApi();
+        String logs = "arn:aws:logs:us-east-1:000000000000:log-group:";
+        for (String stage : List.of("audit", "dev")) {
+            admin("POST", api + "/stages", "{\"stageName\":\"" + stage + "\",\"deploymentId\":\"" + deployment + "\"}")
+                    .statusCode(201);
+            admin("PATCH", api + "/stages/" + stage, patch(
+                    replace("/accessLogSettings/destinationArn", logs + stage),
+                    replace("/accessLogSettings/format", "$context.requestId"))).statusCode(200);
+            admin("POST", v2Api + "/stages", "{\"stageName\":\"" + stage + "\",\"accessLogSettings\":{"
+                    + "\"destinationArn\":\"" + logs + stage + "\",\"format\":\"$context.requestId\"}}")
+                    .statusCode(201);
+        }
+        String user = user("apigw-held-logs");
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "StringLike",
+                "apigateway:Resource/AccessLoggingDestination", "*:audit"));
+
+        for (String stages : List.of(api + "/stages/", v2Api + "/stages/")) {
+            String update = stages.startsWith("/v2/") ? "{\"description\":\"d\"}"
+                    : patch(replace("/description", "d"));
+            refused(send(user, "PATCH", stages + "audit", update));
+            refused(send(user, "DELETE", stages + "audit", ""));
+            send(user, "PATCH", stages + "dev", update).statusCode(200);
+        }
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "StringLike",
+                "apigateway:Resource/AccessLoggingFormat", "*requestId*"));
+        refused(send(user, "DELETE", api + "/stages/dev", ""));
+        refused(send(user, "DELETE", v2Api + "/stages/dev", ""));
+    }
+
+    /** One domain name is what both APIs act on, whichever made it. */
+    @Test
+    void aDomainNameIsChangedOnlyByWhoMayActOnWhatItAsksOfItsClients() {
+        String domain = name() + ".example.com";
+        admin("POST", "/domainnames", "{\"domainName\":\"" + domain + "\",\"regionalCertificateArn\":"
+                + "\"arn:aws:acm:us-east-1:000000000000:certificate/apigw-keys\","
+                + "\"endpointConfiguration\":{\"types\":[\"REGIONAL\"]},\"securityPolicy\":\"TLS_1_2\","
+                + "\"mutualTlsAuthentication\":{\"truststoreUri\":\"s3://mine/ca.pem\"}}").statusCode(201);
+        cleanup.register(() -> admin("DELETE", "/domainnames/" + domain, ""));
+        String user = user("apigw-held-domain");
+
+        Map.of("MtlsTrustStoreUri", "s3://mine/*", "SecurityPolicy", "TLS_1_2", "EndpointType", "REGIONAL")
+                .forEach((key, value) -> {
+                    policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:StringLike",
+                            "apigateway:Resource/" + key, value));
+                    refused(send(user, "PATCH", "/domainnames/" + domain, patch(
+                            replace("/mutualTlsAuthentication/truststoreUri", "s3://mine/new.pem"))));
+                    refused(send(user, "DELETE", "/domainnames/" + domain, ""));
+                    refused(send(user, "DELETE", "/v2/domainnames/" + domain, ""));
+                });
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:StringLike",
+                "apigateway:Resource/MtlsTrustStoreUri", "s3://other/*"));
+        send(user, "PATCH", "/domainnames/" + domain, patch(
+                replace("/mutualTlsAuthentication/truststoreUri", "s3://mine/new.pem"))).statusCode(200);
+        send(user, "DELETE", "/v2/domainnames/" + domain, "").statusCode(204);
+    }
+
+    private static ValidatableResponse admin(String method, String path, String body) {
+        return given().urlEncodingEnabled(false).header("Authorization", auth(ADMIN, "apigateway"))
+                .contentType("application/json").body(body).request(method, path).then();
     }
 
     private String createHttpApi() {

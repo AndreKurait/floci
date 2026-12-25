@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /**
  * The service condition keys each action takes that Floci reads from the request or from the resource it acts on,
@@ -568,32 +569,37 @@ final class RequestConditionKeys {
 
     /**
      * The keys {@code action} takes that hold what the resource it is checked on has and that its request gives no
-     * value of ({@code recordKeys}), each with the type of that resource and the member of its record: the auth type of
-     * the function URL {@code lambda:DeleteFunctionUrlConfig} deletes, as {@code lambda:FunctionUrlAuthType}.
+     * value of ({@code recordKeys}), or that hold what it has before the call, each with the resources that have it and
+     * the member of their record: the auth type of the function URL {@code lambda:DeleteFunctionUrlConfig} deletes, as
+     * {@code lambda:FunctionUrlAuthType}, and the access log destination of the stage {@code apigateway:PATCH} is on,
+     * a REST or an HTTP API's, as {@code apigateway:Resource/AccessLoggingDestination}.
      */
-    static Map<String, RecordKey> recordKeys(String action) {
+    static Map<String, List<RecordKey>> recordKeys(String action) {
         return RecordKeys.BY_ACTION.getOrDefault(action, Map.of());
     }
 
-    /** The member {@code member} of the record of a resource of type {@code type}, which holds a key's value. */
-    record RecordKey(String type, String member) {}
+    /** The member {@code member} of the record of a resource whose ARN fits {@code arn}, which holds a key's value. */
+    record RecordKey(Pattern arn, String member) {}
 
     /** The {@code recordKeys} section, read once. */
     private static final class RecordKeys {
 
-        private static final Map<String, Map<String, RecordKey>> BY_ACTION = new LinkedHashMap<>();
+        private static final Map<String, Map<String, List<RecordKey>>> BY_ACTION = new LinkedHashMap<>();
 
         static {
             TABLE.path("recordKeys").properties().forEach(action -> action.getValue().properties().forEach(key -> {
-                RecordKey held = new RecordKey(JsonNodes.asText(key.getValue().path("type"), null),
-                        JsonNodes.asText(key.getValue().path("member"), null));
-                String namespace = action.getKey().substring(0, action.getKey().indexOf(':'));
-                if (held.member() == null || !RequestResourceMembers.table().formats()
-                        .getOrDefault(namespace, Map.of()).containsKey(held.type())) {
-                    throw new IllegalStateException("The request condition key table gives " + key.getKey() + " of "
-                            + action.getKey() + " no member of the record of a resource");
+                List<RecordKey> held = new ArrayList<>();
+                for (JsonNode entry : key.getValue()) {
+                    String arn = JsonNodes.asText(entry.path("arn"), null);
+                    String member = JsonNodes.asText(entry.path("member"), null);
+                    if (arn == null || member == null) {
+                        throw new IllegalStateException("The request condition key table gives " + key.getKey() + " of "
+                                + action.getKey() + " no member of the record of a resource");
+                    }
+                    held.add(new RecordKey(RequestResourceMembers.segmentPattern(arn), member));
                 }
-                BY_ACTION.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>()).put(key.getKey(), held);
+                BY_ACTION.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>())
+                        .put(key.getKey(), List.copyOf(held));
             }));
         }
 

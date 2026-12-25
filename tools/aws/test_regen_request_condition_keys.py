@@ -764,6 +764,9 @@ def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others():
     assert "events:CreateEventSource" not in json.loads(OUTPUT.read_text())["members"]
 
 
+FUNCTION_ARN = "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"
+
+
 def test_the_vendored_table_reads_a_function_url_s_auth_type():
     document = json.loads(OUTPUT.read_text())
     for action in ("lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"):
@@ -771,9 +774,10 @@ def test_the_vendored_table_reads_a_function_url_s_auth_type():
     assert document["members"]["lambda:AddPermission"]["lambda:FunctionUrlAuthType"] == ["FunctionUrlAuthType"]
     # GetFunctionUrlConfig and DeleteFunctionUrlConfig take the key, and their requests carry no auth type: it is the
     # one the URL has.
-    held = {"lambda:FunctionUrlAuthType": {"type": "function", "member": "AuthType"}}
-    assert document["recordKeys"] == {"lambda:DeleteFunctionUrlConfig": held, "lambda:GetFunctionUrlConfig": held}
-    for action in document["recordKeys"]:
+    held = {"lambda:FunctionUrlAuthType": [{"arn": FUNCTION_ARN, "member": "AuthType"}]}
+    recorded = {action: keys for action, keys in document["recordKeys"].items() if action.startswith("lambda:")}
+    assert recorded == {"lambda:DeleteFunctionUrlConfig": held, "lambda:GetFunctionUrlConfig": held}
+    for action in recorded:
         assert "lambda:FunctionUrlAuthType" in document["actions"][action]
         assert action not in document["members"]
 
@@ -807,7 +811,7 @@ def test_a_key_describing_what_a_resource_has_is_read_from_its_record_where_the_
         return r.record_keys(actions, tmp_path)
 
     # Not the operation setting it, one on another path, nor one the reference does not list the key on (PingThing).
-    held = {key: {"type": "cluster", "member": "Mode"}}
+    held = {key: [{"arn": "arn:${Partition}:svc:${Region}:${Account}:cluster/${ClusterName}", "member": "Mode"}]}
     assert reading(_described_model()) == {"svc:DeleteThing": held, "svc:GetThing": held}
     with pytest.raises(ValueError, match="svc:DeleteThing takes svc:ThingMode from the thing it is on, but is checked "
                                          "on no resource type"):
@@ -822,11 +826,45 @@ def test_a_key_describing_what_a_resource_has_is_read_from_its_record_where_the_
         reading(_described_model(PutThing={"http": {"requestUri": "/thing-modes/{Name}"}}))
 
 
+def test_api_gateway_s_resource_keys_are_read_from_what_an_update_or_a_deletion_is_on():
+    # list_apigateway.html: "Filters access by access log destination of the current Stage resource. Available during
+    # the UpdateStage and DeleteStage operations".
+    recorded = json.loads(OUTPUT.read_text())["recordKeys"]
+    api = "arn:${Partition}:apigateway:${Region}::"
+    stages = [{"arn": f"{api}/apis/${{apiId}}/stages/${{stageName}}", "member": "AccessLogSettings.DestinationArn"},
+              {"arn": f"{api}/restapis/${{restapi_id}}/stages/${{stage_name}}",
+               "member": "accessLogSettings.destinationArn"}]
+    held = {method: recorded[f"apigateway:{method}"] for method in ("DELETE", "PATCH", "PUT")}
+    for method in ("DELETE", "PATCH"):
+        assert held[method]["apigateway:Resource/AccessLoggingDestination"] == stages
+        # Both APIs are on one domain name, which v1 names the members of; v2 answers with a list of configurations.
+        assert held[method]["apigateway:Resource/SecurityPolicy"] == [
+            {"arn": f"{api}/domainnames/${{domain_name}}", "member": "securityPolicy"},
+            {"arn": f"{api}/restapis/${{restapi_id}}", "member": "securityPolicy"}]
+    # A REST API's method is replaced by PutMethod, and UpdateMethod is not in the row; an HTTP API's route is updated.
+    method_arn = f"{api}/restapis/${{restapi_id}}/resources/${{resource_id}}/methods/${{http_method}}"
+    route = {"arn": f"{api}/apis/${{apiId}}/routes/${{routeId}}", "member": "AuthorizationType"}
+    method = {"arn": method_arn, "member": "authorizationType"}
+    assert {name: keys["apigateway:Resource/RouteAuthorizationType"] for name, keys in held.items()} == {
+        "DELETE": [route, method], "PATCH": [route], "PUT": [method]}
+    # The guide's policy for private REST APIs conditions apigateway:PUT on the endpoint type the API has.
+    assert set(held["PUT"]) == {"apigateway:Resource/ApiKeyRequired", "apigateway:Resource/EndpointType",
+                                "apigateway:Resource/RouteAuthorizationType"}
+    # No request carries a routing rule's update under the row's name.
+    assert not {key for keys in held.values() for key in keys if key.endswith(("/ConditionBasePaths", "/Priority"))}
+    assert set(recorded) == {*(f"apigateway:{name}" for name in held), "lambda:DeleteFunctionUrlConfig",
+                             "lambda:GetFunctionUrlConfig"}
+
+
 @pytest.mark.parametrize("entry", [
-    {}, {"lambda:FunctionUrlAuthType": {"type": "function"}}, {"lambda:Principal": {"type": "function", "member": "P"}},
-    {"lambda:FunctionUrlAuthType": {"type": "function", "member": "AuthType", "own": True}},
-    {"lambda:FunctionUrlAuthType": {"type": "function", "member": ["AuthType"]}}])
-def test_a_record_key_is_a_type_and_a_member_of_a_key_the_action_takes(entry):
+    {}, {"lambda:FunctionUrlAuthType": []}, {"lambda:FunctionUrlAuthType": [{"arn": FUNCTION_ARN}]},
+    {"lambda:Principal": [{"arn": FUNCTION_ARN, "member": "P"}]},
+    {"lambda:FunctionUrlAuthType": [{"arn": FUNCTION_ARN, "member": "AuthType", "own": True}]},
+    {"lambda:FunctionUrlAuthType": [{"arn": FUNCTION_ARN, "member": ["AuthType"]}]},
+    {"lambda:FunctionUrlAuthType": [{"arn": FUNCTION_ARN, "member": "Urls.*.AuthType"}]},
+    {"lambda:FunctionUrlAuthType": [{"arn": FUNCTION_ARN, "member": "AuthType"},
+                                    {"arn": FUNCTION_ARN, "member": "InvokeMode"}]}])
+def test_a_record_key_is_a_resource_and_a_member_of_a_key_the_action_takes(entry):
     import regen_request_condition_keys as r
     document = json.loads(OUTPUT.read_text())
 
@@ -839,6 +877,9 @@ def test_a_record_key_is_a_type_and_a_member_of_a_key_the_action_takes(entry):
     assert any("recordKeys is not" in problem for problem in problems("lambda:CreateFunctionUrlConfig", held))
     unread = {action: keys for action, keys in document["recordKeys"].items() if action != "lambda:GetFunctionUrlConfig"}
     assert any("do not give lambda:FunctionUrlAuthType the AuthType" in problem
+               for problem in r.validate({**document, "recordKeys": unread}))
+    unread = {action: keys for action, keys in document["recordKeys"].items() if action != "apigateway:PUT"}
+    assert any("do not give apigateway:Resource/EndpointType the endpoint types" in problem
                for problem in r.validate({**document, "recordKeys": unread}))
 
 

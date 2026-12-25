@@ -109,6 +109,7 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class ApiGatewayService implements ResourceProvider, Resettable, AccountPurgeable, PassedRoleLookup {
@@ -6067,46 +6068,106 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
      * the stage's tag writes hold; the other kinds' writes replace their maps rather than change them.
      */
     public synchronized Map<String, String> storedTags(String arn) {
-        AwsArnUtils.Arn parsed;
-        try {
-            parsed = AwsArnUtils.parse(arn);
-        } catch (IllegalArgumentException expected) {
-            // Not an ARN: it names no API Gateway resource.
-            return Map.of();
-        }
         String account = regionResolver.getAccountId();
-        String region = parsed.region();
-        String[] path = parsed.resource().split("/", -1);
-        if (!"apigateway".equals(parsed.service()) || region.isBlank() || path.length < 3 || !path[0].isEmpty()
-                || path[2].isEmpty() || !(parsed.accountId().isEmpty() || parsed.accountId().equals(account))) {
-            return Map.of();
+        return ApiGatewayResourcePath.of(arn, account).flatMap(named -> storedTags(account, named))
+                .<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
+    private Optional<Map<String, String>> storedTags(String account, ApiGatewayResourcePath named) {
+        String region = named.region();
+        String id = named.id();
+        if (named.kind() == ApiGatewayResourceType.REST_API && !named.endsThere()) {
+            return AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id))
+                    .flatMap(api -> named.below(ApiGatewayResourceType.STAGE))
+                    .flatMap(stage -> stageStore.getForAccount(account, stageKey(region, id, stage)))
+                    .map(Stage::getTags);
         }
-        String id = path[2];
-        Optional<Map<String, String>> tags = switch (ApiGatewayResourceType.forSegment(path[1])) {
+        if (!named.endsThere()) {
+            return Optional.empty();
+        }
+        return switch (named.kind()) {
             case REST_API -> AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id))
-                    .flatMap(api -> path.length == 3 ? Optional.ofNullable(api.getTags())
-                            : path.length == 5 && ApiGatewayResourceType.STAGE.segment().equals(path[3]) && !path[4].isEmpty()
-                            ? stageStore.getForAccount(account, stageKey(region, id, path[4])).map(Stage::getTags)
-                            : Optional.empty());
-            case DOMAIN_NAME -> path.length == 3
-                    ? AccountAwareStorageBackend.readInAccount(domainStore, account, domainKey(region, id))
-                            .map(CustomDomain::getTags)
-                    : Optional.empty();
-            case API_KEY -> path.length == 3
-                    ? AccountAwareStorageBackend.readInAccount(apiKeyStore, account, apiKeyGlobalKey(region, id))
-                            .map(ApiKey::getTags)
-                    : Optional.empty();
-            case USAGE_PLAN -> path.length == 3
-                    ? AccountAwareStorageBackend.readInAccount(usagePlanStore, account, usagePlanKey(region, id))
-                            .map(UsagePlan::getTags)
-                    : Optional.empty();
-            case VPC_LINK -> path.length == 3
-                    ? AccountAwareStorageBackend.readInAccount(vpcLinkStore, account, vpcLinkKey(region, id))
-                            .map(VpcLink::getTags)
-                    : Optional.empty();
+                    .map(RestApi::getTags);
+            case DOMAIN_NAME -> AccountAwareStorageBackend.readInAccount(domainStore, account, domainKey(region, id))
+                    .map(CustomDomain::getTags);
+            case API_KEY -> AccountAwareStorageBackend.readInAccount(apiKeyStore, account, apiKeyGlobalKey(region, id))
+                    .map(ApiKey::getTags);
+            case USAGE_PLAN -> AccountAwareStorageBackend.readInAccount(usagePlanStore, account,
+                    usagePlanKey(region, id)).map(UsagePlan::getTags);
+            case VPC_LINK -> AccountAwareStorageBackend.readInAccount(vpcLinkStore, account, vpcLinkKey(region, id))
+                    .map(VpcLink::getTags);
             case null, default -> Optional.empty();
         };
-        return tags.filter(Objects::nonNull).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
+    /**
+     * What the caller's REST API, its stage, authorizer or method, or the custom domain name the ARN names has, named
+     * as botocore names the members GetRestApi, GetStage, GetAuthorizer, GetMethod and GetDomainName answer with; empty
+     * as {@link #storedTags} is, and read as it reads.
+     */
+    public synchronized Optional<Object> storedRecord(String arn) {
+        String account = regionResolver.getAccountId();
+        return ApiGatewayResourcePath.of(arn, account).flatMap(named -> storedRecord(account, named));
+    }
+
+    private Optional<Object> storedRecord(String account, ApiGatewayResourcePath named) {
+        String region = named.region();
+        String id = named.id();
+        if (named.kind() == ApiGatewayResourceType.DOMAIN_NAME && named.endsThere()) {
+            return AccountAwareStorageBackend.readInAccount(domainStore, account, domainKey(region, id))
+                    .map(ApiGatewayService::recordOf);
+        }
+        Optional<RestApi> api = named.kind() == ApiGatewayResourceType.REST_API
+                ? AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id)) : Optional.empty();
+        if (api.isEmpty() || named.endsThere()) {
+            return api.map(ApiGatewayService::recordOf);
+        }
+        Optional<String> stage = named.below(ApiGatewayResourceType.STAGE);
+        if (stage.isPresent()) {
+            return stageStore.getForAccount(account, stageKey(region, id, stage.get())).map(Object.class::cast);
+        }
+        Optional<String> authorizer = named.below(ApiGatewayResourceType.AUTHORIZER);
+        if (authorizer.isPresent()) {
+            return AccountAwareStorageBackend.readInAccount(authorizerStore, account,
+                    authorizerKey(region, id, authorizer.get())).map(Object.class::cast);
+        }
+        List<String> path = named.segments();
+        return path.size() == 6 && "resources".equals(path.get(2)) && "methods".equals(path.get(4))
+                ? AccountAwareStorageBackend.readInAccount(resourceStore, account, resourceKey(region, id, path.get(3)))
+                        .map(resource -> resource.getResourceMethods().get(path.get(5).toUpperCase(Locale.ROOT)))
+                : Optional.empty();
+    }
+
+    private static Map<String, Object> recordOf(RestApi api) {
+        Map<String, Object> record = new HashMap<>();
+        record.put("name", api.getName());
+        record.put("disableExecuteApiEndpoint", api.isDisableExecuteApiEndpoint());
+        record.put("endpointConfiguration", endpointConfigurationOf(api));
+        record.put("securityPolicy", api.getSecurityPolicy());
+        return record;
+    }
+
+    private static Map<String, Object> recordOf(CustomDomain domain) {
+        Map<String, Object> truststore = new HashMap<>();
+        truststore.put("truststoreUri", domain.getMutualTlsTruststoreUri());
+        truststore.put("truststoreVersion", domain.getMutualTlsTruststoreVersion());
+        Map<String, Object> record = new HashMap<>();
+        record.put("endpointConfiguration",
+                Map.of("types", Stream.ofNullable(domain.getEndpointConfigurationType()).toList()));
+        record.put("mutualTlsAuthentication", truststore);
+        record.put("routingMode", domain.getRoutingMode());
+        record.put("securityPolicy", domain.getSecurityPolicy());
+        return record;
+    }
+
+    /** The endpoint configuration {@code api} is answered with: {@code REGIONAL} where its creation gave none. */
+    static EndpointConfiguration endpointConfigurationOf(RestApi api) {
+        if (api.getEndpointConfiguration() != null) {
+            return api.getEndpointConfiguration();
+        }
+        EndpointConfiguration regional = new EndpointConfiguration();
+        regional.setTypes(List.of(EndpointType.REGIONAL));
+        return regional;
     }
 
     public Map<String, String> getStageTags(String region, String apiId, String stageName) {

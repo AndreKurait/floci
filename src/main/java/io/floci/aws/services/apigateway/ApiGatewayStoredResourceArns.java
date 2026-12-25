@@ -13,7 +13,9 @@ import java.util.Optional;
  * What IAM asks API Gateway of the resources a request names: the tags it keeps on a REST API, a stage, a custom domain
  * name, an API key, a usage plan or a VPC link, and on an HTTP or WebSocket API and its stages, which the
  * request-resources table's resource-tag keys for those types take as their values ({@code aws:ResourceTag/<key>}).
- * A V1 resource that holds no tags of its own also has its parent's, which the table gives ({@code tagParents}).
+ * A V1 resource that holds no tags of its own also has its parent's, which the table gives ({@code tagParents}). And
+ * what an update or a deletion finds on them, on a method, a route and an authorizer too, for the request condition key
+ * table's {@code apigateway:Resource/} keys ({@code recordKeys}).
  */
 @ApplicationScoped
 public class ApiGatewayStoredResourceArns implements StoredResourceArns {
@@ -48,5 +50,11 @@ public class ApiGatewayStoredResourceArns implements StoredResourceArns {
     public Map<String, String> storedTags(String arn) {
         Map<String, String> tags = restApis.storedTags(arn);
         return StoredResourceArns.withEmptyValues(tags.isEmpty() ? apis.storedTags(arn) : tags);
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public Optional<Object> heldRecord(String arn) {
+        return restApis.storedRecord(arn).or(() -> apis.storedRecord(arn));
     }
 }

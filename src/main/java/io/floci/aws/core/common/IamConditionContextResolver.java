@@ -719,7 +719,8 @@ public class IamConditionContextResolver {
      * key table's keys holding the time since a date of the record, of the resource's namespace
      * ({@link ElapsedConditionKeys}), and those holding the ARN of what the resource is associated with
      * ({@link RequestConditionKeys#associatedKeys}: the function of an event source mapping) or what it has where the
-     * request sets none ({@link RequestConditionKeys#recordKeys}: a function URL's auth type). Null when the action
+     * request sets none or before the call ({@link RequestConditionKeys#recordKeys}: a function URL's auth type, the
+     * endpoint types of the REST API an update is on). Null when the action
      * takes none, the ARN is of no type a table gives such a key, or the record holds nothing there, which is every
      * resource a request names before the value is set on it. Read for each ARN on its own, as the stored tags are, and
      * {@link #withResourceTags} puts them in that ARN's context.
@@ -751,11 +752,10 @@ public class IamConditionContextResolver {
                     recordKeys.put(key, associated.recordMember());
                 }
             });
-            RequestConditionKeys.recordKeys(action).forEach((key, held) -> {
-                if (isOfType(namespace, held.type(), resource)) {
-                    recordKeys.put(key, held.member());
-                }
-            });
+            RequestConditionKeys.recordKeys(action).forEach((key, held) -> held.stream()
+                    .filter(each -> each.arn().matcher(resource).matches())
+                    .findFirst()
+                    .ifPresent(each -> recordKeys.put(key, each.member())));
         }
         List<StoredResourceArns> stored = keys.isEmpty() && recordKeys.isEmpty() && elapsed.isEmpty()
                 ? List.of() : storedResourceArns(namespace);

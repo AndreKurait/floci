@@ -1365,6 +1365,26 @@ On an operation both APIs have, a member only one API's request carries, or a ke
 page names, is read in a call of that API alone, as the call's route tells it: a v1
 `CreateAuthorizer` is checked with its `type`, whatever `authorizerType` is added to its body.
 
+The keys on what a resource is before a call changes or deletes it, `apigateway:Resource/<Name>`, are
+read from the resource Floci holds, of either API, in the operations the same pages say each key is
+available during. A read of the resource gives none of them:
+
+| Key | The resource's | On |
+|-----|----------------|----|
+| `apigateway:Resource/ApiName` | `name` | update and deletion of a REST, HTTP or WebSocket API |
+| `apigateway:Resource/DisableExecuteApiEndpoint` | `disableExecuteApiEndpoint` | the same |
+| `apigateway:Resource/EndpointType` | each of `endpointConfiguration.types` | `UpdateRestApi`, `PutRestApi`, `DeleteRestApi`, and update and deletion of a domain name |
+| `apigateway:Resource/SecurityPolicy` | `securityPolicy` | update and deletion of a REST API or a domain name |
+| `apigateway:Resource/MtlsTrustStoreUri`, `MtlsTrustStoreVersion`, `RoutingMode` | `mutualTlsAuthentication.truststoreUri` and `truststoreVersion`, and `routingMode` | update and deletion of a domain name |
+| `apigateway:Resource/ApiKeyRequired`, `RouteAuthorizationType` | `apiKeyRequired` and `authorizationType` | `PutMethod` on a method that exists, `DeleteMethod`, `UpdateRoute` and `DeleteRoute` |
+| `apigateway:Resource/AccessLoggingDestination`, `AccessLoggingFormat` | `accessLogSettings.destinationArn` and `format` | update and deletion of a stage |
+| `apigateway:Resource/AuthorizerType` | `type`, in v2 `authorizerType` | update and deletion of an authorizer |
+| `apigateway:Resource/AuthorizerUri` | `authorizerUri` | update and deletion of a v2 authorizer |
+
+The page gives `EndpointType` no `PutRestApi`, but the developer guide's
+[policy for private REST APIs](https://docs.aws.amazon.com/apigateway/latest/developerguide/security_iam_id-based-policy-examples.html)
+allows `apigateway:PUT` by it.
+
 The tables also give `DomainNameArn` and `AccessAssociationSource` on
 `CreateDomainNameAccessAssociation` and `Priority` on `CreateRoutingRule`, for operations Floci does
 not serve yet.
@@ -1378,7 +1398,8 @@ Not evaluated:
 - A v2 call sent as JSON 1.1 (`X-Amz-Target: AmazonApiGatewayV2.<Operation>`), whose members
   are spelled as botocore's names (`ApiKeyRequired`), not as the REST call sends them, and
   whose API no route tells.
-- `apigateway:Resource/<Name>`, which holds what the resource is before the call.
+- The `apigateway:Resource/` keys of a reimport that hold a value of each method, route or authorizer
+  of the API, and those of routing rules and portals.
 
 ## Partitions
 

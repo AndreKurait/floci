@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
+import io.floci.aws.services.apigateway.ApiGatewayResourcePath;
 import io.floci.aws.services.apigateway.ApiGatewayResourceType;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
@@ -2094,35 +2095,52 @@ public class ApiGatewayV2Service {
      * Read in place from each store, no legacy entry moved, under the monitor the tag writes hold.
      */
     public synchronized Map<String, String> storedTags(String arn) {
-        AwsArnUtils.Arn parsed;
-        try {
-            parsed = AwsArnUtils.parse(arn);
-        } catch (IllegalArgumentException expected) {
-            // Not an ARN: it names no API Gateway resource.
-            return Map.of();
-        }
         String account = regionResolver.getAccountId();
-        String region = parsed.region();
-        String[] path = parsed.resource().split("/", -1);
-        if (!"apigateway".equals(parsed.service()) || region.isBlank() || path.length < 3 || !path[0].isEmpty()
-                || path[2].isEmpty() || !(parsed.accountId().isEmpty() || parsed.accountId().equals(account))) {
-            return Map.of();
-        }
-        String id = path[2];
-        Optional<Map<String, String>> tags = switch (ApiGatewayResourceType.forSegment(path[1])) {
-            case API -> AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id))
-                    .flatMap(api -> path.length == 3 ? Optional.ofNullable(api.getTags())
-                            : path.length == 5 && ApiGatewayResourceType.STAGE.segment().equals(path[3]) && !path[4].isEmpty()
-                            ? AccountAwareStorageBackend.readInAccount(stageStore, account,
-                                    stageKey(region, id, path[4])).map(Stage::getTags)
-                            : Optional.empty());
-            case VPC_LINK -> path.length == 3
-                    ? AccountAwareStorageBackend.readInAccount(vpcLinkStore, account, vpcLinkKey(region, id))
-                            .map(VpcLink::getTags)
-                    : Optional.empty();
-            case null, default -> Optional.empty();
-        };
-        return tags.filter(Objects::nonNull).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+        Optional<Map<String, String>> tags = ApiGatewayResourcePath.of(arn, account).flatMap(named -> {
+            if (named.kind() == ApiGatewayResourceType.VPC_LINK && named.endsThere()) {
+                return AccountAwareStorageBackend.readInAccount(vpcLinkStore, account,
+                        vpcLinkKey(named.region(), named.id())).map(VpcLink::getTags);
+            }
+            Optional<Api> api = storedApi(account, named);
+            return named.endsThere() ? api.map(Api::getTags)
+                    : api.flatMap(found -> storedStage(account, named)).map(Stage::getTags);
+        });
+        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
+    /**
+     * The caller's HTTP or WebSocket API, its stage, authorizer or route the ARN names; empty as {@link #storedTags}
+     * is, and read as it reads.
+     */
+    public synchronized Optional<Object> storedRecord(String arn) {
+        String account = regionResolver.getAccountId();
+        return ApiGatewayResourcePath.of(arn, account).flatMap(named -> {
+            Optional<Api> api = storedApi(account, named);
+            if (api.isEmpty() || named.endsThere()) {
+                return api.map(Object.class::cast);
+            }
+            Optional<String> authorizer = named.below(ApiGatewayResourceType.AUTHORIZER);
+            if (authorizer.isPresent()) {
+                return AccountAwareStorageBackend.readInAccount(authorizerStore, account,
+                        authorizerKey(named.region(), named.id(), authorizer.get())).map(Object.class::cast);
+            }
+            Optional<String> route = named.below(ApiGatewayResourceType.ROUTE);
+            if (route.isPresent()) {
+                return AccountAwareStorageBackend.readInAccount(routeStore, account,
+                        routeKey(named.region(), named.id(), route.get())).map(Object.class::cast);
+            }
+            return storedStage(account, named).map(Object.class::cast);
+        });
+    }
+
+    private Optional<Api> storedApi(String account, ApiGatewayResourcePath named) {
+        return named.kind() == ApiGatewayResourceType.API ? AccountAwareStorageBackend.readInAccount(apiStore, account,
+                apiKey(named.region(), named.id())) : Optional.empty();
+    }
+
+    private Optional<Stage> storedStage(String account, ApiGatewayResourcePath named) {
+        return named.below(ApiGatewayResourceType.STAGE).flatMap(stage -> AccountAwareStorageBackend.readInAccount(
+                stageStore, account, stageKey(named.region(), named.id(), stage)));
     }
 
     public Map<String, String> getTags(String resourceArn) {

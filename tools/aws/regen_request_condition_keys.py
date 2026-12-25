@@ -222,8 +222,9 @@ name looks like (`name`: IoT's `thingName`, whose names may hold colons and star
 checked on (`own`, CreateFunctionUrlConfig's function), or a member of the record of the resource it is checked on
 (`record`, the `FunctionArn` of UpdateEventSourceMapping's `eventSourceMapping`); neither for an action that has it from
 its request alone (`associated_reading`).
-`recordKeys` gives, for each action on what a vendored page's key describes whose request sets no value for it, the type
-of the resource the action is checked on and the member of its record holding the key's value (`record_keys`).
+`recordKeys` gives, for each action on what a vendored page's key describes whose request sets no value for it, or whose
+resource a vendored table says the key describes before the call, the ARN format of the resource the action is checked
+on and the member of its record holding the key's value (`record_keys`, `held_keys`).
 `sourceMembers` gives, for each action on what is made from another resource, the keys read from a member botocore
 documents as taken from that source where the request leaves it out ("Default: The same as source"), with the member and
 those naming the source (`source_members`): RDS's restores and its read replica.
@@ -2306,17 +2307,34 @@ def validate(document: dict) -> list[str]:
     recorded = document.get("recordKeys", {})
     if not isinstance(recorded, dict) or any(
             not isinstance(keys, dict) or not keys or any(
-                key not in actions.get(action, []) or key in members.get(action, {}) or not isinstance(entry, dict)
-                or set(entry) != {"member", "type"} or not all(isinstance(part, str) for part in entry.values())
-                for key, entry in keys.items())
+                key not in actions.get(action, []) and not HELD_KEY_RE.match(key) or key in members.get(action, {})
+                or not _held_entries(held) for key, held in keys.items())
             for action, keys in recorded.items()):
-        problems.append("recordKeys is not the resource type and the member of its record holding each key that an "
-                        "action takes and its request does not carry")
-    elif any(recorded.get(f"lambda:{operation}FunctionUrlConfig") != {
-            "lambda:FunctionUrlAuthType": {"type": "function", "member": "AuthType"}} for operation in ("Delete", "Get")):
-        problems.append("lambda:GetFunctionUrlConfig and DeleteFunctionUrlConfig do not give lambda:FunctionUrlAuthType "
-                        "the AuthType of the function's URL")
+        problems.append("recordKeys is not the resources by their ARN format and the member of their record holding "
+                        "each key that an action takes and its request does not carry")
+    else:
+        url_auth_type = {"lambda:FunctionUrlAuthType": [{
+            "arn": "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}", "member": "AuthType"}]}
+        if any(recorded.get(f"lambda:{operation}FunctionUrlConfig") != url_auth_type
+               for operation in ("Delete", "Get")):
+            problems.append("lambda:GetFunctionUrlConfig and DeleteFunctionUrlConfig do not give "
+                            "lambda:FunctionUrlAuthType the AuthType of the function's URL")
+        api = "arn:${Partition}:apigateway:${Region}::/restapis/${restapi_id}"
+        types = {"arn": api, "member": "endpointConfiguration.types"}
+        if any(types not in recorded.get(f"apigateway:{method}", {}).get("apigateway:Resource/EndpointType", [])
+               for method in ("DELETE", "PATCH", "PUT")):
+            problems.append("apigateway:DELETE, PATCH and PUT on a REST API do not give "
+                            "apigateway:Resource/EndpointType the endpoint types it has")
     return problems
+
+
+def _held_entries(held: object) -> bool:
+    """Whether `held` is the resources, by ARN format, no format twice, and the member of their record holding a key."""
+    return isinstance(held, list) and bool(held) and all(
+        isinstance(entry, dict) and set(entry) == {"arn", "member"} and all(isinstance(part, str) for part in
+                                                                            entry.values())
+        and entry["arn"].startswith("arn:${Partition}:") and "*" not in entry["member"] for entry in held) \
+        and len({entry["arn"] for entry in held}) == len(held)
 
 
 def _reference(namespace: str, source_dir: Path | None) -> dict:
@@ -2630,6 +2648,18 @@ MEANT_OPERATIONS = {
 AVAILABLE_KEY_DEFAULTS = {
     "DisableExecuteApiEndpoint": {"value": "false", "operations": ("CreateApi", "CreateRestApi")},
     "RouteAuthorizationType": {"value": "NONE", "operations": ("CreateRoute", "PutMethod")},
+}
+# A key on what the resource a request acts on is before the call, with its name after `Resource/`.
+HELD_KEY_RE = re.compile(r"^[a-z0-9-]+:Resource/(?P<name>[A-Za-z0-9]+)$")
+# As `MEANT_OPERATIONS`, for the keys on what a resource has: "Available during UpdateDomain and DeleteDomain
+# operations", which no client has, for SecurityPolicy, listed on the DomainName and RestApi types; and EndpointType on
+# PutRestApi beside UpdateRestApi, which the guide's policy for private REST APIs conditions `apigateway:PUT` on
+# (`apigateway:Resource/EndpointType`, "We use a resource condition key to allow any update to an API as long as it's
+# PRIVATE", https://docs.aws.amazon.com/apigateway/latest/developerguide/security_iam_id-based-policy-examples.html).
+MEANT_HELD_OPERATIONS = {
+    "SecurityPolicy": {"UpdateDomain": ("UpdateDomainName", "UpdateRestApi"),
+                       "DeleteDomain": ("DeleteDomainName", "DeleteRestApi")},
+    "EndpointType": {"UpdateRestApi": ("UpdateRestApi", "PutRestApi")},
 }
 
 
@@ -3157,17 +3187,65 @@ def present_members(actions: dict[str, list[str]], data: Path) -> dict[str, dict
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
 
 
-def record_keys(actions: dict[str, list[str]], data: Path) -> dict[str, dict[str, dict]]:
+def held_keys(namespace: str, data: Path) -> dict[str, dict[str, list[dict]]]:
+    """For each action the operations of a vendored table's `Resource/` rows are authorized as (UpdateStage,
+    `apigateway:PATCH`), each key on what the resource has before the call ("Filters access by access log destination of
+    the current Stage resource. Available during the UpdateStage and DeleteStage operations"), with the ARN format of
+    each resource it is read from and the member of its record holding the value (`arn`, `member`). The resource is the
+    one the operation's URL is of, named by its path (`_url_arn`), and the member the one the operations of the row on
+    that URL answer with, found as the key of its name on a request is (`_held_member`). A resource two clients act on,
+    a domain name, is read as the first of them names its members. A row whose operations answer with the value in no
+    one member gives none (the routing rules', whose update has another name)."""
+    found: dict[str, dict[str, dict[str, dict]]] = {}
+    for row in sorted(available_rows(namespace), key=lambda row: (row["model"], row["key"])):
+        match = HELD_KEY_RE.match(row["key"])
+        if match is None or row["model"] not in named_namespaces()[namespace]:
+            continue
+        name, model = match.group("name"), _model(data, row["model"])
+        meant = MEANT_HELD_OPERATIONS.get(name, {})
+        there: dict[str, list[str]] = {}
+        for operation in dict.fromkeys(each for one in row["operations"] for each in meant.get(one, (one,))):
+            if operation in model["operations"]:
+                there.setdefault(_url_arn(namespace, model["operations"][operation]), []).append(operation)
+        for arn, operations in there.items():
+            answered = {_held_member(model, model["operations"][operation]["output"]["shape"], name, row["model"])
+                        for operation in operations if "output" in model["operations"][operation]}
+            if len(answered) != 1 or answered == {None}:
+                continue
+            for operation in operations:
+                action = f"{namespace}:{_authorizing_action(namespace, operation, model)}"
+                # Two clients name the variables of one URL otherwise.
+                found.setdefault(action, {}).setdefault(row["key"], {}).setdefault(
+                    re.sub(r"\$\{[^}]+\}", "*", arn), {"arn": arn, "member": next(iter(answered))})
+    return {action: {key: [entry for _, entry in sorted(held.items())] for key, held in sorted(keys.items())}
+            for action, keys in sorted(found.items())}
+
+
+def _url_arn(namespace: str, operation: dict) -> str:
+    """The ARN format of the resource the operation's URL is of, in a namespace whose ARNs end in it: the format of the
+    collection the URL starts with, the request resources table's (`arn:${Partition}:apigateway:${Region}::/apis`), and
+    the rest of the URL, without the API version, which no ARN has (UpdateApi's `/v2/apis/{apiId}`)."""
+    collection, rest = re.fullmatch(r"(?:/v\d+)?(/[^/]+)(.*)", operation["http"]["requestUri"]).groups()
+    under = {arn for arn in _request_resources(REQUEST_RESOURCES)["arnFormats"][namespace].values()
+             if arn.split(":", 5)[5] == collection}
+    if len(under) != 1:
+        raise ValueError(f"{namespace} has {len(under)} ARN formats of {collection}, which {operation['name']} is on")
+    return next(iter(under)) + rest.replace("{", "${")
+
+
+def record_keys(actions: dict[str, list[str]], data: Path) -> dict[str, dict[str, list[dict]]]:
     """For each action, the keys a vendored page says describe what a resource has (`described`: "Defines an enum value
-    describing the auth type that your function URL uses") that its request sets no value of, each with the type of the
-    resource the action is checked on and the member of the record holding the value (`type`, `member`). It is an action
+    describing the auth type that your function URL uses") that its request sets no value of, each with the ARN format
+    of the resource the action is checked on and the member of the record holding the value (`arn`, `member`). It is an
+    action
     the reference lists the key on whose operation botocore gives the path of the operations the page says set the
     member, so on the same URL: GetFunctionUrlConfig, which answers with the `AuthType`, and DeleteFunctionUrlConfig.
     ListFunctionUrlConfigs, on every URL of a function, and RemovePermission, on a statement of its policy, are on
     another path, and read none. An operation setting the member at another path than the rest, a path on which none
     answers with the member, or an action on more than one resource type fails the run."""
     checked = _request_resources(REQUEST_RESOURCES)["operations"]
-    found: dict[str, dict[str, dict]] = {}
+    formats = _request_resources(REQUEST_RESOURCES)["arnFormats"]
+    found: dict[str, dict[str, list[dict]]] = {}
     for namespace, service in sorted(SERVICES.items()):
         for key, described in sorted(service["described"].items()):
             model = _model(data, service["models"][key])
@@ -3192,7 +3270,7 @@ def record_keys(actions: dict[str, list[str]], data: Path) -> dict[str, dict[str
                 if len(types) != 1:
                     raise ValueError(f"{action} takes {key} from the {described} it is on, but is checked on "
                                      f"{types or 'no resource type'}")
-                found.setdefault(action, {})[key] = {"type": types[0], "member": member}
+                found.setdefault(action, {})[key] = [{"arn": formats[namespace][types[0]], "member": member}]
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
 
 
@@ -3531,7 +3609,9 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                                                                                  NO_SERVICE)["same"])))},
             "presentMembers": present_members(actions, data),
             "associatedKeys": {action: dict(sorted(keys.items())) for action, keys in sorted(associated.items())},
-            "recordKeys": record_keys(actions, data),
+            "recordKeys": dict(sorted({**record_keys(actions, data),
+                                       **{action: keys for namespace in available_sources()
+                                          for action, keys in held_keys(namespace, data).items()}}.items())),
             "elapsedKeys": elapsed_keys(actions, data),
             "uploadKeys": upload_keys(members, actions, data),
             "sourceMembers": source_members(members, data),

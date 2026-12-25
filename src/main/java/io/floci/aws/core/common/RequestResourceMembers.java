@@ -1153,9 +1153,9 @@ final class RequestResourceMembers {
                             .path(type.getKey()).valueStream().map(JsonNodes::asText).toList();
                     types.put(type.getKey(), new ArnFormat(format, pattern(format, alternates),
                             unqualified.contains(type.getKey()), minted.contains(type.getKey()),
-                            integers.isEmpty() ? null : pattern(format, integers),
+                            integers.isEmpty() ? null : pattern(format, integers, ".+"),
                             JsonNodes.asText(suffixes.path(type.getKey()), null),
-                            lowercase.isEmpty() ? null : pattern(format, lowercase),
+                            lowercase.isEmpty() ? null : pattern(format, lowercase, ".+"),
                             names(document.path("narrowerFormats").path(namespace.getKey()).path(type.getKey())),
                             names(document.path("checkedNarrower").path(namespace.getKey()).path(type.getKey())),
                             names(document.path("withoutLeadingSlash").path(namespace.getKey()).path(type.getKey())),
@@ -2865,7 +2865,15 @@ final class RequestResourceMembers {
     }
 
     static Pattern pattern(String format) {
-        return pattern(format, Set.of());
+        return pattern(format, Set.of(), ".+");
+    }
+
+    /**
+     * As {@link #pattern(String)}, each variable but a part of the ARN's head one segment of its path, so that a
+     * resource below one of the type ({@code /restapis/<id>/stages/<name>} below {@code /restapis/<id>}) does not fit.
+     */
+    static Pattern segmentPattern(String format) {
+        return pattern(format, Set.of(), "[^/]+");
     }
 
     /**
@@ -2886,9 +2894,9 @@ final class RequestResourceMembers {
 
     /**
      * The pattern of {@code format}, a variable taking any character, a line break too, as an S3 object key may hold
-     * one, so a resource of the type fits it whatever its name.
+     * one, so a resource of the type fits it whatever its name, or {@code any} where given.
      */
-    private static Pattern pattern(String format, Set<String> integers) {
+    private static Pattern pattern(String format, Set<String> integers, String any) {
         StringBuilder regex = new StringBuilder("^");
         Matcher variable = VARIABLE.matcher(format);
         int at = 0;
@@ -2897,7 +2905,7 @@ final class RequestResourceMembers {
             String value = switch (variable.group(1)) {
                 case "Partition" -> "[^:]+";
                 case "Region", "Account" -> "[^:]*";
-                default -> ".+";
+                default -> any;
             };
             regex.append(integers.contains(variable.group(1)) ? "(" + value + ")" : value);
             at = variable.end();
