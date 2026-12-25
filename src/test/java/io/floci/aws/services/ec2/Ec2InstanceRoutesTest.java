@@ -20,6 +20,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -48,7 +50,7 @@ class Ec2InstanceRoutesTest {
     /** The subnet's own table; a subnet without one would take {@link #main}. */
     private final RouteTable subnetTable = table("rtb-a", false, "subnet-a");
     private final RouteTable main = table("rtb-main", true, null);
-    private static final List<String> FLOCI_HOSTS = List.of("floci.test", "10.0.9.9");
+    private static final List<String> FLOCI_ADDRESSES = List.of("192.0.2.200", "10.0.9.9");
     private final List<VpcRoutes.Entry> throughRouter = List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5",
             "i-router"));
 
@@ -64,7 +66,7 @@ class Ec2InstanceRoutesTest {
         when(ec2.runningInstancesInVpc(ACCOUNT, REGION, VPC)).thenReturn(List.of(app));
         when(containers.runInNetworkNamespace(any(), anyString(), anyInt()))
                 .thenReturn(Optional.of(new ContainerExec.Result(0, "", "", false)));
-        when(containers.flociHosts(any())).thenReturn(FLOCI_HOSTS);
+        when(containers.flociAddresses(any())).thenReturn(FLOCI_ADDRESSES);
     }
 
     @Test
@@ -179,6 +181,22 @@ class Ec2InstanceRoutesTest {
         assertEquals(List.of(new VpcRoutes.Entry("10.98.0.0/16", null, null)), routes.routesOf(app));
     }
 
+    /** Floci carries no traffic to a NAT gateway, and without the route it would go straight to its destination. */
+    @Test
+    void aRouteInsideTheVpcToANatGatewayIsABlackholeInTheInstance() {
+        Route toNat = new Route();
+        toNat.setDestinationCidrBlock("10.0.2.0/24");
+        toNat.setNatGatewayId("nat-1");
+        subnetTable.getRoutes().add(toNat);
+        when(ec2.isInsideVpc(ACCOUNT, REGION, VPC, "10.0.2.0/24")).thenReturn(true);
+        List<VpcRoutes.Entry> blackhole = List.of(new VpcRoutes.Entry("10.0.2.0/24", null, null));
+
+        assertEquals(blackhole, routes.routesOf(app));
+        routes.namespaceReady(app, false);
+
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(blackhole, FLOCI_ADDRESSES)), anyInt());
+    }
+
     @Test
     void anInstanceOfASubnetWithoutItsOwnTableGetsTheMainTablesRoutes() {
         Instance other = instance("i-other", "subnet-b", "10.0.2.4");
@@ -243,7 +261,7 @@ class Ec2InstanceRoutesTest {
         routes.namespaceReady(app, false);
         routes.namespaceReady(app, false);
 
-        verify(containers, times(2)).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_HOSTS)),
+        verify(containers, times(2)).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_ADDRESSES)),
                 anyInt());
     }
 
@@ -266,7 +284,7 @@ class Ec2InstanceRoutesTest {
         routes.onRouteTableUpdated(REGION, subnetTable);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_ADDRESSES)), anyInt());
     }
 
     /** Stored stopped or terminated before the instances of its VPC hear of it. */
@@ -280,7 +298,7 @@ class Ec2InstanceRoutesTest {
         routes.awaitUpdates();
 
         verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(
-                List.of(new VpcRoutes.Entry("10.99.0.0/16", null, "i-router")), FLOCI_HOSTS)), anyInt());
+                List.of(new VpcRoutes.Entry("10.99.0.0/16", null, "i-router")), FLOCI_ADDRESSES)), anyInt());
     }
 
     @Test
@@ -293,7 +311,7 @@ class Ec2InstanceRoutesTest {
         routes.awaitUpdates();
 
         verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(
-                List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.77", "i-router")), FLOCI_HOSTS)), anyInt());
+                List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.77", "i-router")), FLOCI_ADDRESSES)), anyInt());
     }
 
     @Test
@@ -315,7 +333,8 @@ class Ec2InstanceRoutesTest {
         routes.restored(app);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_ADDRESSES)),
+                anyInt());
     }
 
     /** Its namespace may hold Floci's routes from before Floci restarted, even with none due now. */
@@ -324,7 +343,7 @@ class Ec2InstanceRoutesTest {
         routes.restored(app);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_ADDRESSES)), anyInt());
     }
 
     /** A restore reconciles the instance once; its VPC, without routes, still runs nothing for later events. */
@@ -347,7 +366,8 @@ class Ec2InstanceRoutesTest {
         routes.vpcChanged(ACCOUNT, REGION, VPC);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_ADDRESSES)),
+                anyInt());
     }
 
     /** Where the instance reaches its metadata; routes covering Floci's own addresses are left out by the script. */
@@ -375,12 +395,23 @@ class Ec2InstanceRoutesTest {
                 new VpcRoutes.Entry("10.95.0.0/16", null, "i-stopped")), List.of("floci.test; reboot")));
     }
 
+    // Catches: a container whose name has an underscore, as Floci's resource namespace may put there, taken for no
+    // host name, which leaves the namespace without its routes.
+    @Test
+    void aContainerNameWithAnUnderscoreIsResolvedLikeAnyHostName() {
+        String script = VpcRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router")),
+                List.of("my_team-floci-msk-orders"));
+
+        assertTrue(script.contains("getent ahostsv4 'my_team-floci-msk-orders'"), script);
+        assertFalse(script.contains("is not a host name"), script);
+    }
+
     /** A firewall helper's namespace outlives the workload: a route deleted meanwhile must still go. */
     @Test
     void aNamespaceThatMayHoldRoutesIsReconciledEvenWithNoneDue() {
         routes.namespaceReady(app, true);
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_ADDRESSES)), anyInt());
     }
 
     /** Only the primary interface's address is assigned in Docker. */
@@ -422,30 +453,16 @@ class Ec2InstanceRoutesTest {
     void theScriptDeletesFlocisOtherRoutesAndSetsEachOfItsOwn() {
         String script = VpcRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router"),
                 new VpcRoutes.Entry("192.0.2.7/32", null, "i-other"),
-                new VpcRoutes.Entry("10.98.0.0/16", "10.0.0.3", null, true)), FLOCI_HOSTS);
+                new VpcRoutes.Entry("10.98.0.0/16", "10.0.0.3", null, true)), FLOCI_ADDRESSES);
 
         assertEquals("""
                 status=0
                 floci=''
-                addresses=$(getent ahostsv4 'floci.test' | awk '{print $1}' | sort -u)
-                if [ -z "$addresses" ]; then
-                  echo 'could not resolve floci.test, where the namespace reaches Floci: none programmed, blackholes kept' \
-                >&2
-                  ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || \
-                ip route del "$type" proto 252; done
-                  exit 3
-                fi
-                floci="$floci $addresses"
-                addresses=$(getent ahostsv4 '10.0.9.9' | awk '{print $1}' | sort -u)
-                if [ -z "$addresses" ]; then
-                  echo 'could not resolve 10.0.9.9, where the namespace reaches Floci: none programmed, blackholes kept' \
-                >&2
-                  ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || \
-                ip route del "$type" proto 252; done
-                  exit 3
-                fi
-                floci="$floci $addresses"
+                floci="$floci 192.0.2.200"
+                floci="$floci 10.0.9.9"
                 floci="$floci $(ip -4 route show default | awk '{print $3}')"
+                apart="$floci 10.0.0.3 $(ip -4 route show proto kernel | awk 'split($1, c, "/") == 2 && c[2] < 31 \
+                { split(c[1], p, "."); print p[1] "." p[2] "." p[3] "." p[4] + 1 }')"
                 covers() {
                   echo $floci | awk -v cidr="$1" 'function n(a, p) { split(a, p, "."); return ((p[1] * 256 + p[2]) \
                 * 256 + p[3]) * 256 + p[4] }
@@ -453,45 +470,90 @@ class Ec2InstanceRoutesTest {
                 n($i); if (x >= base && x < base + size) found = 1 } }
                     END { exit !found }'
                 }
+                around() {
+                  echo $apart | awk -v cidr="$1" -v routed="$routed" 'function n(a, p) { split(a, p, "."); return \
+                ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4] }
+                    BEGIN { split(cidr, c, "/"); count = split(routed, r, " "); inner = 0;
+                      for (i = 1; i <= count; i++) { split(r[i], d, "/"); if (d[2] + 0 > c[2] + 0) { inner++; \
+                from[inner] = n(d[1]); to[inner] = from[inner] + 2 ^ (32 - d[2]) } } }
+                    function put(base, prefix, size, i) { size = 2 ^ (32 - prefix);
+                      for (i = 1; i <= inner; i++) if (base >= from[i] && base + size <= to[i]) return
+                      for (i = 1; i <= NF; i++) if (n($i) >= base && n($i) < base + size) {
+                        if (prefix < 32) { put(base, prefix + 1); put(base + size / 2, prefix + 1) }
+                        return }
+                      printf "%d.%d.%d.%d/%d\\n", base / 16777216, base / 65536 % 256, base / 256 % 256, base % 256, \
+                prefix }
+                    { put(n(c[1]), c[2] + 0) }'
+                }
+                blackhole_around() {
+                  ip -4 route show match "$1" | grep -q 'proto kernel' || return 1
+                  blocks=$(around "$1")
+                  [ "$blocks" != "$1" ] || return 1
+                  [ -n "$blocks" ] || { echo "left out the route to $1: it covers only addresses of Floci and of \
+                Docker's gateway, and more specific routes" >&2; return 0; }
+                  whole=yes
+                  for block in $blocks; do
+                    keep="${keep}$block ${block%/32} "
+                    case "$(ip -4 route show exact "$block")" in
+                      ''|*'proto 252'*) ip route replace blackhole "$block" proto 252 || { echo "could not route \
+                $block blackhole" >&2; whole=''; status=1; } ;;
+                      *) echo "kept the route to $block that is not Floci's" >&2; whole='' ;;
+                    esac
+                  done
+                  [ -z "$whole" ] || echo "set the route to $1"
+                  return 0
+                }
                 tunnel() {
-                  src=$(ip -4 route get "$1" | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')
+                  link=$(ip -4 route show match "$1" proto kernel | sed -n 's/.* dev \\([^ ]*\\) .*src \\([0-9.]*\\).*/\
+                \\1 \\2/p' | head -n 1)
+                  src=${link#* }
+                  [ -n "$src" ] || src=$(ip -4 route get "$1" | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')
                   [ -n "$src" ] || return 1
                   case "$(ip -d link show "$2" 2>/dev/null)" in
                     *"remote $1 local $src "*) ;;
-                    *) ip link del "$2" 2>/dev/null; ip link add "$2" type ipip local "$src" remote "$1" || return \
-                1 ;;
+                    *) mtu=
+                      [ -z "$link" ] || mtu=$(ip link show dev "${link% *}" | sed -n 's/.* mtu \\([0-9]*\\) .*/\\1/p')
+                      ip link del "$2" 2>/dev/null
+                      ip link add "$2" ${mtu:+mtu $((mtu - 20))} type ipip local "$src" remote "$1" || return 1 ;;
                   esac
                   ip addr replace "$src/32" dev "$2" && ip link set "$2" up && tunnels="$tunnels $2 "
                 }
                 keep=' '
                 tunnels=' '
+                routed=''
                 if covers 10.99.0.0/16; then
                   echo 'left out the route to 10.99.0.0/16: it covers an address the namespace reaches Floci at' >&2
                 else
                   keep="${keep}10.99.0.0/16 "
                 fi
-                if covers 192.0.2.7/32; then
-                  echo 'left out the route to 192.0.2.7/32: it covers an address the namespace reaches Floci at' >&2
-                else
-                  keep="${keep}192.0.2.7/32 192.0.2.7 "
-                fi
+                case "$keep" in *" 10.99.0.0/16 "*)
+                  case "$(ip -4 route show exact 10.99.0.0/16)" in
+                    ''|*'proto 252'*) ip route replace 10.99.0.0/16 via 10.0.1.5 proto 252 && routed="$routed \
+                10.99.0.0/16" && echo 'set the route to 10.99.0.0/16' || { echo 'could not route 10.99.0.0/16 via \
+                10.0.1.5' >&2; status=1; } ;;
+                    *) echo 'kept the route to 10.99.0.0/16 that is not Floci'"'"'s' >&2 ;;
+                  esac ;;
+                esac
                 if covers 10.98.0.0/16; then
                   echo 'left out the route to 10.98.0.0/16: it covers an address the namespace reaches Floci at' >&2
                 else
                   keep="${keep}10.98.0.0/16 "
                 fi
-                ip -4 route show proto 252 | while read -r type destination rest; do
-                  [ "$type" = blackhole ] || { destination=$type; type=; }
-                  case "$keep" in *" $destination "*) ;; *) ip route del $type "$destination" proto 252 || echo \
-                "could not delete $destination" >&2 ;; esac
-                done
-                case "$keep" in *" 10.99.0.0/16 "*)
-                  case "$(ip -4 route show exact 10.99.0.0/16)" in
-                    ''|*'proto 252'*) ip route replace 10.99.0.0/16 via 10.0.1.5 proto 252 && echo 'set the route \
-                to 10.99.0.0/16' || { echo 'could not route 10.99.0.0/16 via 10.0.1.5' >&2; status=1; } ;;
-                    *) echo 'kept the route to 10.99.0.0/16 that is not Floci'"'"'s' >&2 ;;
+                case "$keep" in *" 10.98.0.0/16 "*)
+                  case "$(ip -4 route show exact 10.98.0.0/16)" in
+                    ''|*'proto 252'*) tunnel 10.0.0.3 flp0a000003 && ip route replace 10.98.0.0/16 dev flp0a000003 \
+                src "$src" proto 252 && routed="$routed 10.98.0.0/16" && echo 'set the route to 10.98.0.0/16' || \
+                { echo 'could not route 10.98.0.0/16 through the router 10.0.0.3' >&2; status=1; } ;;
+                    *) echo 'kept the route to 10.98.0.0/16 that is not Floci'"'"'s' >&2 ;;
                   esac ;;
                 esac
+                if blackhole_around 192.0.2.7/32; then
+                  :
+                elif covers 192.0.2.7/32; then
+                  echo 'left out the route to 192.0.2.7/32: it covers an address the namespace reaches Floci at' >&2
+                else
+                  keep="${keep}192.0.2.7/32 192.0.2.7 "
+                fi
                 case "$keep" in *" 192.0.2.7/32 "*)
                   case "$(ip -4 route show exact 192.0.2.7/32)" in
                     ''|*'proto 252'*) ip route replace blackhole 192.0.2.7/32 proto 252 && echo 'set the route to \
@@ -499,14 +561,11 @@ class Ec2InstanceRoutesTest {
                     *) echo 'kept the route to 192.0.2.7/32 that is not Floci'"'"'s' >&2 ;;
                   esac ;;
                 esac
-                case "$keep" in *" 10.98.0.0/16 "*)
-                  case "$(ip -4 route show exact 10.98.0.0/16)" in
-                    ''|*'proto 252'*) tunnel 10.0.0.3 flp0a000003 && ip route replace 10.98.0.0/16 dev flp0a000003 \
-                src "$src" proto 252 && echo 'set the route to 10.98.0.0/16' || { echo 'could not route 10.98.0.0/16 \
-                through the router 10.0.0.3' >&2; status=1; } ;;
-                    *) echo 'kept the route to 10.98.0.0/16 that is not Floci'"'"'s' >&2 ;;
-                  esac ;;
-                esac
+                ip -4 route show proto 252 | while read -r type destination rest; do
+                  [ "$type" = blackhole ] || { destination=$type; type=; }
+                  case "$keep" in *" $destination "*) ;; *) ip route del $type "$destination" proto 252 || echo \
+                "could not delete $destination" >&2 ;; esac
+                done
                 for device in $(ip -o link show type ipip | sed -n 's/^[0-9]*: \\(flp[0-9a-f]*\\)[@:].*/\\1/p'); do
                   case "$tunnels" in *" $device "*) ;; *) ip link del "$device" ;; esac
                 done

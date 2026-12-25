@@ -5,13 +5,21 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.LogContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.core.common.docker.StreamedCopies;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.core.docker.ContainerDetector;
@@ -41,59 +49,103 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 @ApplicationScoped
-public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
+public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(SageMakerTrainingRunner.class);
     private static final String LOG_GROUP = "/aws/sagemaker/TrainingJobs";
+    private static final String SERVICE = "sagemaker";
+    private static final String COMPONENT = "training";
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerLogStreamer logStreamer;
     private final EmulatorConfig config;
     private final ContainerDetector containerDetector;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
     private final ObjectMapper mapper;
     private final SageMakerGpuResolver gpuResolver;
     // Replaced by afterReset() after a state reset, whose container teardown shuts this pool down.
     private volatile ExecutorService executor = Executors.newCachedThreadPool();
+    // Keyed by account, Region and name, which together identify a training job, as stopRequested is.
     private final ConcurrentHashMap<String, String> containers = new ConcurrentHashMap<>();
     // Names a stop that stop() has already committed to the store as "Stopped": run()'s exit-code
     // handling checks this before persisting, since a stop races the removal of the very container
     // waitForExit() is polling, and the container disappearing (NotFoundException, exit code 1)
     // must not be relabeled a training failure.
     private final Set<String> stopRequested = ConcurrentHashMap.newKeySet();
+    // The runs in progress, from their start to their end. A purge of their account cannot finish while one is, as it
+    // could bring up a container after the purge looked for them.
+    private final Set<TrainingRun> runs = ConcurrentHashMap.newKeySet();
+    // The accounts this process ran a training job for, the only ones that can have a container to remove.
+    private final Set<String> accountsWithRuns = ConcurrentHashMap.newKeySet();
+    // The accounts that were purged: a job of one of theirs brings up nothing until the next reset.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
+
+    /** Authorizes private ECR image pulls; null only where a test builds the runner without enforcement. */
+    private final SageMakerImagePullService imagePulls;
+
+    SageMakerTrainingRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                            ContainerLogStreamer logStreamer, EmulatorConfig config,
+                            ContainerDetector containerDetector, ServiceRoleS3Access s3Access, ObjectMapper mapper,
+                            SageMakerGpuResolver gpuResolver) {
+        this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, s3Access, mapper,
+                gpuResolver, null);
+    }
 
     @Inject
     public SageMakerTrainingRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                    ContainerLogStreamer logStreamer, EmulatorConfig config,
-                                   ContainerDetector containerDetector, S3Service s3Service, ObjectMapper mapper,
-                                   SageMakerGpuResolver gpuResolver) {
+                                   ContainerDetector containerDetector, ServiceRoleS3Access s3Access,
+                                   ObjectMapper mapper, SageMakerGpuResolver gpuResolver,
+                                   SageMakerImagePullService imagePulls) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.config = config;
         this.containerDetector = containerDetector;
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
         this.mapper = mapper;
         this.gpuResolver = gpuResolver;
+        this.imagePulls = imagePulls;
     }
 
     public void runAsync(TrainingJobResource job, SageMakerService service) {
         runAsync(job, service, RetryingTarCopier.DEFAULT_BACKOFF_MS);
     }
 
-    void runAsync(TrainingJobResource job, SageMakerService service, long backoffMillis) {
-        executor.submit(() -> run(job, service, backoffMillis));
+    Future<?> runAsync(TrainingJobResource job, SageMakerService service, long backoffMillis) {
+        return executor.submit(() -> run(job, service, backoffMillis));
     }
 
     private void run(TrainingJobResource job, SageMakerService service, long backoffMillis) {
+        // Recorded before the purged flag is read: a purge sees this run or this run sees the purge.
+        TrainingRun run = new TrainingRun(job.accountId);
+        runs.add(run);
+        if (job.accountId != null) {
+            accountsWithRuns.add(job.accountId);
+        }
+        try {
+            runJob(job, service, backoffMillis);
+        } finally {
+            // A stop that came after the run last looked for one has nothing left to end.
+            stopRequested.remove(identity(job));
+            runs.remove(run);
+        }
+    }
+
+    private void runJob(TrainingJobResource job, SageMakerService service, long backoffMillis) {
         String containerId = null;
         Closeable logs = null;
         try {
+            requireNotPurged(job);
+            if (endedByStop(job, null)) {
+                return;
+            }
             String image = SageMakerEndpointManager.string(job.algorithmSpecification.get("TrainingImage"));
-            String name = ContainerStorageHelper.dockerName(config, "sagemaker-training-" + job.trainingJobName);
+            String name = containerName(config, job.accountId, job.region, job.trainingJobName);
             lifecycleManager.removeIfExists(name);
             ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                     .withName(name)
@@ -102,30 +154,35 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                     .withHostDockerInternalOnLinux()
                     .withEmbeddedDns()
                     .withLogRotation()
-                    .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                            "sagemaker", job.trainingJobName, job.accountId, job.region));
+                    .withLabels(labels(job))
+                    .inVpcOf(job.accountId, job.region, null, SageMakerEndpointManager.subnetIds(job.vpcConfig));
             SageMakerEndpointManager.applyEntrypoint(builder, job.algorithmSpecification, "train");
             // Throws when the requested instance type asks for hardware this host cannot
             // stand in for, so the job fails with a reason rather than quietly training
             // on CPU and producing an artifact that looks legitimate.
             gpuResolver.applyTo(builder, instanceType(job), instanceCount(job));
             ContainerSpec spec = builder.build();
-            containerId = lifecycleManager.create(spec);
-            containers.put(job.trainingJobName, containerId);
+            containerId = createContainer(job, spec);
+            containers.put(identity(job), containerId);
+            requireNotPurged(job);
             job.containerId = containerId;
+            // A stop that came while the container was being created found none to stop.
+            if (endedByStop(job, containerId)) {
+                return;
+            }
             copyTrainingInput(containerId, job, backoffMillis);
             lifecycleManager.startCreated(containerId, spec);
             job.trainingStartTime = System.currentTimeMillis();
             job.secondaryStatus = "Training";
             service.updateTrainingJob(job);
-            logs = logStreamer.attach(containerId, LOG_GROUP, job.trainingJobName + "/algo-1", job.region,
-                    "sagemaker:" + job.trainingJobName);
+            logs = logStreamer.writingAs(logWriter(job)).attachForAccount(job.accountId, containerId, LOG_GROUP,
+                    job.trainingJobName + "/algo-1", job.region, "sagemaker:" + job.trainingJobName);
             Integer exit = waitForExit(containerId, timeout(job));
-            if (stopRequested.remove(job.trainingJobName)) {
+            if (stopRequested.remove(identity(job))) {
                 // stop() already persisted Stopped and is tearing the container down itself;
                 // whatever exit code we just observed (or failed to) is a side effect of that,
                 // not a real outcome to report.
-                containers.remove(job.trainingJobName);
+                containers.remove(identity(job));
                 return;
             }
             if (exit == null) {
@@ -144,19 +201,19 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                 job.trainingJobStatus = "Failed";
                 job.secondaryStatus = "Failed";
             }
-            containers.remove(job.trainingJobName);
+            containers.remove(identity(job));
             job.trainingEndTime = System.currentTimeMillis();
             service.updateTrainingJob(job);
         } catch (Exception e) {
-            if (stopRequested.remove(job.trainingJobName)) {
-                containers.remove(job.trainingJobName);
+            if (stopRequested.remove(identity(job))) {
+                containers.remove(identity(job));
                 return;
             }
             LOG.warnv("SageMaker training job {0} failed: {1}", job.trainingJobName, e.getMessage());
             if (containerId != null) {
                 lifecycleManager.stopAndRemove(containerId, logs);
             }
-            containers.remove(job.trainingJobName);
+            containers.remove(identity(job));
             job.trainingJobStatus = "Failed";
             job.secondaryStatus = "Failed";
             job.failureReason = e.getMessage();
@@ -169,19 +226,108 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         }
     }
 
+    private Map<String, String> labels(TrainingJobResource job) {
+        Map<String, String> labels = ContainerStorageHelper.ownedIdentityLabels(
+                config, SERVICE, job.trainingJobName, job.accountId, job.region);
+        labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
+        return labels;
+    }
+
+    /**
+     * Whether a stop of the job was asked for, which ends its run. A container the run created after the stop looked
+     * for one is removed, so that the job does not train on to its end.
+     */
+    private boolean endedByStop(TrainingJobResource job, String containerId) {
+        if (!stopRequested.remove(identity(job))) {
+            return false;
+        }
+        if (containerId != null) {
+            lifecycleManager.stopAndRemove(containerId, null);
+        }
+        containers.remove(identity(job));
+        return true;
+    }
+
+    private void requireNotPurged(TrainingJobResource job) {
+        if (job.accountId != null && purgedAccounts.contains(job.accountId)) {
+            throw new IllegalStateException("The account of the training job was closed");
+        }
+    }
+
+    /**
+     * Creates the container, pulling a private ECR image with the credentials of the job's execution role when IAM
+     * enforcement is on; any other image is created as before.
+     */
+    private String createContainer(TrainingJobResource job, ContainerSpec spec) {
+        if (imagePulls == null) {
+            return lifecycleManager.create(spec);
+        }
+        return imagePulls.pull(job.accountId, job.roleArn, job.trainingJobArn, spec.image(),
+                credentials -> credentials == null ? lifecycleManager.create(spec)
+                        : lifecycleManager.createWithCredentials(spec, null, credentials));
+    }
+
     public void stop(TrainingJobResource job) {
-        stopRequested.add(job.trainingJobName);
-        String id = job.containerId != null ? job.containerId : containers.remove(job.trainingJobName);
+        stopRequested.add(identity(job));
+        String id = job.containerId != null ? job.containerId : containers.remove(identity(job));
         if (id != null) {
             lifecycleManager.stopAndRemove(id, null);
         }
     }
 
+    /**
+     * The training job's container name. A training job is identified by its account, Region and name, so jobs of the
+     * same name in two accounts or Regions get containers of their own.
+     */
+    static String containerName(EmulatorConfig config, String accountId, String region, String trainingJobName) {
+        return ContainerStorageHelper.dockerName(config,
+                "sagemaker-training-" + accountId + "-" + region + "-" + trainingJobName);
+    }
+
+    private static String identity(TrainingJobResource job) {
+        return job.accountId + "/" + job.region + "/" + job.trainingJobName;
+    }
+
     @Override
     public synchronized void stopManagedContainers() {
-        containers.forEach((name, id) -> lifecycleManager.stopAndRemove(id, null));
+        ContainerTeardowns.stopContainers(List.copyOf(containers.values()),
+                id -> lifecycleManager.stopAndRemove(id, null),
+                "Could not stop every SageMaker training container");
         containers.clear();
+        accountsWithRuns.clear();
+        purgedAccounts.clear();
         executor.shutdownNow();
+    }
+
+    /**
+     * Removes the training containers Floci started for the account, found by the labels it put on them, so another
+     * account's containers and ones Floci did not start stay. A run that finds its container gone ends within a poll,
+     * and one that has yet to create its container creates none, which only a later purge can tell, so a run still in
+     * progress fails the purge until it has ended. So does one that ended while the purge looked: its container may have
+     * come after the listing and stayed.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        boolean runningBefore = isRunning(accountId);
+        if (accountsWithRuns.contains(accountId)) {
+            new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(COMPONENT::equals);
+        }
+        if (runningBefore || isRunning(accountId)) {
+            throw new IllegalStateException("Training jobs of the account are still running");
+        }
+        stopRequested.removeIf(identity -> identity.startsWith(accountId + "/"));
+        accountsWithRuns.remove(accountId);
+    }
+
+    /** Whether a stop of the job was asked for that its run has not taken yet. */
+    boolean stopPending(TrainingJobResource job) {
+        return stopRequested.contains(identity(job));
+    }
+
+    /** Whether a run of a training job of the account is in progress. */
+    boolean isRunning(String accountId) {
+        return runs.stream().anyMatch(run -> accountId.equals(run.accountId));
     }
 
     @Override
@@ -214,9 +360,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         env.add("SAGEMAKER_REGION=" + job.region);
         env.add("AWS_REGION=" + job.region);
         env.add("AWS_DEFAULT_REGION=" + job.region);
-        env.add("AWS_ACCESS_KEY_ID=test");
-        env.add("AWS_SECRET_ACCESS_KEY=test");
-        env.add("AWS_SESSION_TOKEN=test");
+        boolean iamEnforced = LaunchedContainerAwsEnv.iamEnforced(config);
+        env.addAll(LaunchedContainerAwsEnv.placeholderCredentials(iamEnforced, "test"));
         String endpoint = "http://" + resolveEndpointHostname() + ":" + config.port();
         env.add("AWS_ENDPOINT_URL=" + endpoint);
         env.add("FLOCI_ENDPOINT=" + endpoint);
@@ -237,11 +382,11 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/inputdataconfig.json",
                     mapper.writeValueAsBytes(inputDataConfig(job.inputDataConfig)));
             for (Map<String, Object> channel : job.inputDataConfig) {
-                copyChannelObjects(tar, channel);
+                copyChannelObjects(tar, job, channel);
             }
         }
         byte[] tarData = out.toByteArray();
-        RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
+        StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
                 "sagemaker-training-input", stream -> stream.write(tarData),
                 RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, backoffMillis);
     }
@@ -258,7 +403,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     }
 
     @SuppressWarnings("unchecked")
-    private void copyChannelObjects(TarArchiveOutputStream tar, Map<String, Object> channel) throws Exception {
+    private void copyChannelObjects(TarArchiveOutputStream tar, TrainingJobResource job, Map<String, Object> channel)
+            throws Exception {
         String channelName = String.valueOf(channel.get("ChannelName"));
         Object dataSource = channel.get("DataSource");
         if (!(dataSource instanceof Map<?, ?> ds)) {
@@ -270,15 +416,14 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         }
         String s3Uri = String.valueOf(s3ds.get("S3Uri"));
         S3Uri uri = S3Uri.parse(s3Uri);
-        List<S3Object> objects = uri.key().isBlank()
-                ? s3Service.listObjects(uri.bucket(), "", null, 1000)
-                : s3Service.listObjects(uri.bucket(), uri.key(), null, 1000);
-        for (S3Object object : objects) {
-            S3Object full = s3Service.getObject(uri.bucket(), object.getKey());
+        ServiceRole role = executionRole(job);
+        String prefix = uri.key().isBlank() ? "" : uri.key();
+        for (S3Object object : s3Access.list(role, job.region, uri.bucket(), prefix)) {
             String relative = relativeToPrefix(uri.key(), object.getKey());
             String safeRelative = safeRelativePath(relative);
             if (safeRelative != null && !safeRelative.isBlank()) {
-                SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + safeRelative, full.getData());
+                SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + safeRelative,
+                        s3Access.read(role, job.region, uri.bucket(), object.getKey(), null).getData());
             }
         }
     }
@@ -356,12 +501,26 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         return Duration.ZERO;
     }
 
-    private String uploadModelArtifacts(String containerId, TrainingJobResource job) throws Exception {
+    /** The role SageMaker reads the job's input and writes its output and its logs as. */
+    private static ServiceRole executionRole(TrainingJobResource job) {
+        return new ServiceRole(job.roleArn, job.accountId, ServicePrincipals.of("sagemaker"), job.trainingJobArn);
+    }
+
+    // The execution role needs logs:CreateLogGroup, logs:CreateLogStream and logs:PutLogEvents for a job's logs:
+    // https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html
+    private static ContainerLogSink.Writer logWriter(TrainingJobResource job) {
+        ServiceRole role = executionRole(job);
+        return new ContainerLogSink.Writer(role.accountId(), role.arn(), role.servicePrincipal(), role.sourceArn());
+    }
+
+    String uploadModelArtifacts(String containerId, TrainingJobResource job) throws Exception {
         byte[] data = modelTarGz(containerId);
         S3Uri out = S3Uri.parse(String.valueOf(job.outputDataConfig.get("S3OutputPath")));
         String prefix = out.key().isBlank() ? "" : (out.key().endsWith("/") ? out.key() : out.key() + "/");
         String key = prefix + job.trainingJobName + "/output/model.tar.gz";
-        s3Service.putObject(out.bucket(), key, data, "application/x-tar", Map.of());
+        String kmsKeyId = job.outputDataConfig.get("KmsKeyId") instanceof String given && !given.isBlank() ? given
+                : null;
+        s3Access.write(executionRole(job), job.region, out.bucket(), key, data, "application/x-tar", kmsKeyId);
         return "s3://" + out.bucket() + "/" + key;
     }
 
@@ -411,5 +570,14 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         }
         String detail = sb.toString().trim();
         return detail.isBlank() ? "Container exited with code " + exitCode : detail;
+    }
+
+    /** One run of a training job, which counts on its own however alike two runs are. */
+    private static final class TrainingRun {
+        private final String accountId;
+
+        private TrainingRun(String accountId) {
+            this.accountId = accountId;
+        }
     }
 }

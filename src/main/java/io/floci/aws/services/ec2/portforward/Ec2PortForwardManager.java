@@ -20,6 +20,7 @@ import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.PublishedPortFamily;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.FlociLabels;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -30,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -65,6 +67,9 @@ public class Ec2PortForwardManager {
 
     /** SSH is already published on its own host port by the container manager; never re-forward it. */
     static final int SSH_PORT = 22;
+
+    /** The {@code io.floci.service} of a sidecar; under {@code ec2} it would be taken for its instance's container. */
+    static final String SERVICE = "ec2-port-forward";
 
     /** The network mode prefix of a container that joins another container's network namespace. */
     private static final String CONTAINER_NETWORK_MODE = "container:";
@@ -206,7 +211,9 @@ public class Ec2PortForwardManager {
                     for (Container relay : dockerClient.listContainersCmd().withShowAll(true)
                             .withNameFilter(List.of("^/?" + Pattern.quote(prefix) + "[0-9]+-draining-[0-9a-f]+$"))
                             .exec()) {
-                        lifecycleManager.removeIfExistsStrict(relay.getId());
+                        if (isOwnSidecar(relay.getLabels())) {
+                            lifecycleManager.removeIfExistsStrict(relay.getId());
+                        }
                     }
                 } catch (RuntimeException e) {
                     LOG.warnv(e, "Could not clean up draining relays for instance {0}", instance.getInstanceId());
@@ -239,7 +246,8 @@ public class Ec2PortForwardManager {
     /**
      * Re-establishes an instance's persisted forwards after a restart: re-reserves each host
      * port so the allocator will not reuse it, and recreates any socat sidecar that did not
-     * survive. Sidecars are independent containers, so a surviving one keeps working untouched.
+     * survive. Sidecars are independent containers, so a surviving one keeps working untouched. Another Floci's
+     * container under a sidecar's name is not taken for one.
      */
     public void restore(Instance instance) {
         if (!enabled() || instance == null || instance.getDockerContainerId() == null
@@ -254,9 +262,10 @@ public class Ec2PortForwardManager {
             // otherwise a forward created before the rename is recreated while the old container
             // still holds its host port, and the new one cannot bind.
             String name = forwardContainerName(config, instance.getInstanceId(), appPort);
-            if (lifecycleManager.findByName(name).isEmpty()
-                    && lifecycleManager.findByName(legacyForwardContainerName(
-                            config, instance.getInstanceId(), appPort)).isEmpty()) {
+            String legacyName = legacyForwardContainerName(config, instance.getInstanceId(), appPort);
+            if (lifecycleManager.findByName(name).filter(found -> isOwnSidecar(found.getLabels())).isEmpty()
+                    && lifecycleManager.findByName(legacyName)
+                            .filter(found -> isOwnLegacySidecar(found.getLabels())).isEmpty()) {
                 LOG.infov("Recreating missing port-forward sidecar for EC2 instance {0} app port {1}",
                         instance.getInstanceId(), appPort);
                 if (!publishOn(instance, appPort, hostPort, family(instance, appPort))) {
@@ -313,12 +322,16 @@ public class Ec2PortForwardManager {
             String address = ipv6 ? "[" + target.ip() + "]" : target.ip();
 
             String name = forwardContainerName(config, instanceId, appPort);
-            ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, name);
+            lifecycleManager.removeIfFlociCreatedExistsStrict(name, true, this::isOwnSidecar);
+            lifecycleManager.removeIfFlociCreatedExistsStrict(legacyForwardContainerName(config, instanceId, appPort),
+                    true, this::isOwnLegacySidecar);
 
             // An IPv6-only host binding can reach the sidecar on its own IPv6 address, so its listener takes both.
             boolean drainable = enforced();
             ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(config.services().ec2().socatImage())
                     .withName(name)
+                    .withLabels(ContainerStorageHelper.ownedIdentityLabels(config, SERVICE, instanceId,
+                            instance.getOwnerId(), instance.getRegion()))
                     .withEntrypoint(drainable ? DRAINABLE_ENTRYPOINT : List.of("socat"))
                     .withCmd(List.of(
                             ipv6 ? SocatTcpRelay.listenDualStack(appPort) : SocatTcpRelay.listen(appPort),
@@ -393,8 +406,32 @@ public class Ec2PortForwardManager {
 
     void unpublish(Instance instance, int appPort) {
         String name = forwardContainerName(config, instance.getInstanceId(), appPort);
-        ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, name);
+        try {
+            lifecycleManager.ownContainerId(name, this::isOwnSidecar).ifPresent(lifecycleManager::removeIfExists);
+            ownLegacySidecar(instance, appPort).ifPresent(lifecycleManager::removeIfExists);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not look for the port-forward sidecar {0}: {1}", name, e.getMessage());
+        }
         forget(instance, appPort);
+    }
+
+    /**
+     * Whether labels show a sidecar of this Floci. One from before sidecars had an owner label counts: its name holds
+     * the random ID of an instance this Floci has, it has no data to lose, and left alone it would keep a port open
+     * that no rule opens any more.
+     */
+    private boolean isOwnSidecar(Map<String, String> labels) {
+        return ContainerStorageHelper.isOwnOrUnowned(config, labels);
+    }
+
+    /** As {@link #isOwnSidecar} for the pre-migration name, where one can be older than Floci's container labels. */
+    private boolean isOwnLegacySidecar(Map<String, String> labels) {
+        return labels == null || !labels.containsKey(FlociLabels.MANAGED) || isOwnSidecar(labels);
+    }
+
+    private Optional<String> ownLegacySidecar(Instance instance, int appPort) {
+        return lifecycleManager.ownContainerId(legacyForwardContainerName(config, instance.getInstanceId(), appPort),
+                this::isOwnLegacySidecar);
     }
 
     private void revoke(Instance instance, int appPort) {
@@ -403,10 +440,11 @@ public class Ec2PortForwardManager {
             return;
         }
         String name = forwardContainerName(config, instance.getInstanceId(), appPort);
+        String id = lifecycleManager.ownContainerId(name, this::isOwnSidecar).orElse(null);
         try {
-            InspectContainerResponse relay = dockerClient.inspectContainerCmd(name).exec();
-            String id = relay.getId();
-            if (Boolean.TRUE.equals(relay.getHostConfig().getAutoRemove())
+            if (id == null) {
+                ownLegacySidecar(instance, appPort).ifPresent(lifecycleManager::removeIfExistsStrict);
+            } else if (Boolean.TRUE.equals(dockerClient.inspectContainerCmd(id).exec().getHostConfig().getAutoRemove())
                     && (unrestrictedEgress == null || !unrestrictedEgress.test(instance, family(instance, appPort)))) {
                 try {
                     ContainerExec.Result closed = ContainerExec.run(dockerClient, id, new String[]{"sh", "-ec", """
@@ -420,7 +458,7 @@ public class Ec2PortForwardManager {
                 } catch (RuntimeException e) {
                     // An idle auto-removing relay may exit before Docker reports the exec result.
                     if (Boolean.TRUE.equals(dockerClient.inspectContainerCmd(id).exec().getState().getRunning())) {
-                        LOG.warnv(e, "Could not close EC2 relay {0}'s listener, removing the relay to revoke host access", id);
+                        LOG.warnv(e, "Could not close EC2 relay {0}''s listener, removing the relay to revoke host access", id);
                         lifecycleManager.removeIfExistsStrict(id);
                     }
                     forget(instance, appPort);
@@ -432,7 +470,7 @@ public class Ec2PortForwardManager {
                 lifecycleManager.removeIfExistsStrict(id);
             }
         } catch (NotFoundException e) {
-            lifecycleManager.removeIfExistsStrict(legacyForwardContainerName(config, instance.getInstanceId(), appPort));
+            LOG.debugv("The port-forward sidecar {0} was gone before Floci closed it", name);
         }
         forget(instance, appPort);
     }

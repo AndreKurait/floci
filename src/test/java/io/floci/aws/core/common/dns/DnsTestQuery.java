@@ -38,7 +38,11 @@ final class DnsTestQuery {
     }
 
     static byte[] query(DatagramSocket listener, String name, int type) throws Exception {
-        byte[] request = query(name, type, 1234);
+        return ask(listener, query(name, type, 1234));
+    }
+
+    /** What {@code listener} answers {@code request}, whatever that holds. */
+    static byte[] ask(DatagramSocket listener, byte[] request) throws Exception {
         // Vert.x and the JDK both name their UDP socket DatagramSocket.
         try (java.net.DatagramSocket client = new java.net.DatagramSocket(
                 0, InetAddress.getByName("127.0.0.1"))) {

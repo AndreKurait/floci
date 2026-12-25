@@ -2,7 +2,6 @@ package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
-import io.floci.core.docker.RetryingTarCopier;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.jboss.logging.Logger;
@@ -89,7 +88,7 @@ public final class ContainerFiles {
                 // Docker's answer for a path the container does not hold: no file there to copy.
                 return false;
             }
-            RetryingTarCopier.copyFile(docker, to, "/", path.substring(1), spool, mode);
+            StreamedCopies.copyFile(docker, to, "/", path.substring(1), spool, mode);
             return true;
         } catch (IOException e) {
             throw new UncheckedIOException("Could not copy " + path + " from container " + from + ": "

@@ -5,7 +5,10 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.StatsCmd;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
+import io.floci.aws.core.common.docker.BackendReadiness;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -28,36 +31,44 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Manages backend Docker container lifecycle for ElastiCache replication groups.
  * In native (dev) mode, binds container port 6379 to a random host port.
  * In Docker mode, uses the container's internal network IP directly.
+ *
+ * <p>The backend runs with protected mode off and trusts every connection that reaches it, since Floci's proxy
+ * authenticates each client in front of it. So it joins ElastiCache's own backend network ({@link BackendNetworks}),
+ * which only the backends and Floci are on, never the network Lambda functions, ECS tasks or EC2 instances share.
+ * {@code floci.services.elasticache.docker-network} puts it on another network instead.
  */
 @ApplicationScoped
 public class ElastiCacheContainerManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheContainerManager.class);
     private static final int BACKEND_PORT = 6379;
+    static final String SERVICE = "elasticache";
     private static final int SNAPSHOT_SAVE_TIMEOUT_MS = 300_000;
+    private static final int KEYSPACE_TIMEOUT_MS = 30_000;
 
     /**
      * Docker can publish a host port before Valkey inside the container is listening. Without a probe,
      * the auth proxy may connect, forward PING, and block on PONG until the client times out.
      */
-    private static final int BACKEND_READY_DEADLINE_MS = 60_000;
     private static final int BACKEND_READY_RETRY_MS = 100;
-    private static final int BACKEND_PROBE_CONNECT_MS = 2_000;
     private static final byte[] RESP_PING = "*1\r\n$4\r\nPING\r\n".getBytes(StandardCharsets.UTF_8);
 
     private final ContainerBuilder containerBuilder;
@@ -66,6 +77,7 @@ public class ElastiCacheContainerManager implements ShutdownHook {
     private final ContainerDetector containerDetector;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
+    private final BackendNetworks backendNetworks;
     private final Map<String, ElastiCacheContainerHandle> activeContainers = new ConcurrentHashMap<>();
     private volatile boolean dockerUnavailableLogged;
 
@@ -75,13 +87,15 @@ public class ElastiCacheContainerManager implements ShutdownHook {
                                        ContainerLogStreamer logStreamer,
                                        ContainerDetector containerDetector,
                                        EmulatorConfig config,
-                                       RegionResolver regionResolver) {
+                                       RegionResolver regionResolver,
+                                       BackendNetworks backendNetworks) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.containerDetector = containerDetector;
         this.config = config;
         this.regionResolver = regionResolver;
+        this.backendNetworks = backendNetworks;
     }
 
     /**
@@ -170,20 +184,27 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         boolean shellLess = isShellLessBackend();
 
         String containerName = containerName(groupId);
+        Optional<Integer> memoryMb = config.services().elasticache().containerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().elasticache().containerCpuUnits();
+        ContainerStorageHelper.requirePositiveLimits("floci.services.elasticache", memoryMb, cpuUnits);
 
-        // Remove any stale container with the same name
-        lifecycleManager.removeIfExists(containerName);
+        // A stale container under the name goes only when this Floci created it, by its ID and with its anonymous
+        // volumes; a name held by anything else fails the start and is kept.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName, true);
 
         // Build container spec. Only publish the backend port to the host in
-        // native mode — in Docker mode the JVM reaches the container via its
+        // native mode: in Docker mode the JVM reaches the container via its
         // network IP, no host binding needed.
+        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.ownedIdentityLabels(
+                config, SERVICE, groupId, regionResolver.getAccountId(), region));
+        labels.putAll(BackendNetworks.memberLabels(SERVICE));
+        String network = backendNetworks.network(SERVICE, config.services().elasticache().dockerNetwork());
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
-                .withDockerNetwork(config.services().elasticache().dockerNetwork())
+                .withNetworkMode(network)
                 .withLogRotation()
                 .withPushedLogs()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "elasticache", groupId, regionResolver.getAccountId(), region));
+                .withLabels(labels);
         if (shellLess) {
             // The server flags are the container's arguments, after the image's own entrypoint.
             // Replacing the image's default arguments drops whatever they set, so the listening
@@ -203,8 +224,10 @@ public class ElastiCacheContainerManager implements ShutdownHook {
             specBuilder.withEnv("VALKEY_EXTRA_FLAGS", serverFlags.toString());
         }
 
+        ContainerStorageHelper.applyLimits(specBuilder, memoryMb, cpuUnits);
         if (!containerDetector.isRunningInContainer()) {
-            specBuilder.withDynamicPort(BACKEND_PORT);
+            // Only Floci's proxy dials the backend: its port never leaves the host's loopback address.
+            specBuilder.withLoopbackPortBinding(BACKEND_PORT, 0);
         } else {
             specBuilder.withExposedPort(BACKEND_PORT);
         }
@@ -215,10 +238,12 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         String seededDirectory = null;
         ContainerInfo info;
         if (seedRdbBase64 == null) {
-            info = lifecycleManager.createAndStart(spec);
+            // A start that fails removes the container with its anonymous volumes, as stop does.
+            info = lifecycleManager.createAndStartEphemeral(spec);
         } else {
             String[] placedIn = new String[1];
-            info = lifecycleManager.createAndStart(spec, id -> placedIn[0] = placeSnapshot(id, seedRdbBase64));
+            info = lifecycleManager.createAndStartEphemeral(spec, null,
+                    id -> placedIn[0] = placeSnapshot(id, seedRdbBase64));
             seededDirectory = placedIn[0];
         }
         EndpointInfo endpoint = info.getEndpoint(BACKEND_PORT);
@@ -228,8 +253,7 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         ElastiCacheContainerHandle handle = new ElastiCacheContainerHandle(
                 info.containerId(), groupId, endpoint.host(), endpoint.port());
         try {
-            handle.setNetworkIp(lifecycleManager.resolveContainerNetworkIp(
-                    info.containerId(), config.services().elasticache().dockerNetwork().orElse(null)));
+            handle.setNetworkIp(lifecycleManager.resolveContainerNetworkIp(info.containerId(), network));
         } catch (RuntimeException e) {
             LOG.warnv("Could not resolve network IP for ElastiCache container {0}: {1}",
                     info.containerId(), e.getMessage());
@@ -247,14 +271,17 @@ public class ElastiCacheContainerManager implements ShutdownHook {
                 info.containerId(), logGroup, logStream, region, "elasticache:" + groupId);
         handle.setLogStream(logHandle);
 
+        // A container that exited before its port binding was read has no endpoint of its own, and the one it is given
+        // instead can belong to another cache, so a reply from there says nothing until the container is seen running.
+        BooleanSupplier backendExited =
+                () -> lifecycleManager.probeContainer(info.containerId()) == ContainerLiveness.NOT_RUNNING;
         if (seededDirectory == null) {
-            waitForBackendReady(groupId, endpoint.host(), endpoint.port(), () -> false);
+            waitForBackendReady(groupId, endpoint.host(), endpoint.port(), backendExited);
         } else {
             // A server that cannot load the snapshot exits instead of starting empty; noticing that
             // saves waiting out the whole readiness deadline.
             try {
-                waitForBackendReady(groupId, endpoint.host(), endpoint.port(),
-                        () -> lifecycleManager.probeContainer(info.containerId()) == ContainerLiveness.NOT_RUNNING);
+                waitForBackendReady(groupId, endpoint.host(), endpoint.port(), backendExited);
             } catch (RuntimeException e) {
                 throw new SnapshotRestoreException("the backend did not become ready with the snapshot in "
                         + "place: " + e.getMessage(), e);
@@ -337,49 +364,26 @@ public class ElastiCacheContainerManager implements ShutdownHook {
 
     private static void waitForBackendReady(String groupId, String host, int port,
                                             BooleanSupplier backendExited) {
-        long deadline = System.currentTimeMillis() + BACKEND_READY_DEADLINE_MS;
-        int attempt = 0;
-        while (System.currentTimeMillis() < deadline) {
-            attempt++;
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(host, port), BACKEND_PROBE_CONNECT_MS);
-                s.setTcpNoDelay(true);
-                s.setSoTimeout(BACKEND_PROBE_CONNECT_MS);
-                OutputStream out = s.getOutputStream();
-                out.write(RESP_PING);
-                out.flush();
-                String line = RespLineReader.readAsciiLineCrLf(s.getInputStream());
-                if (line.startsWith("+PONG")) {
-                    if (attempt > 1) {
-                        LOG.infov("ElastiCache backend ready for group {0} after {1} probe attempt(s)", groupId, attempt);
-                    }
-                    return;
-                }
-                if (LOG.isDebugEnabled()) {
-                    LOG.debugv("ElastiCache backend probe for group {0}: unexpected line {1}", groupId, line);
-                }
-            } catch (IOException e) {
-                if (LOG.isDebugEnabled()) {
-                    LOG.debugv("ElastiCache backend probe for group {0} attempt {1}: {2}", groupId, attempt, e.getMessage());
-                }
-            }
-            if (backendExited.getAsBoolean()) {
-                throw new RuntimeException("ElastiCache backend for group " + groupId + " exited before it was ready");
-            }
-            try {
-                Thread.sleep(BACKEND_READY_RETRY_MS);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Interrupted while waiting for ElastiCache backend " + groupId, ie);
-            }
-        }
-        throw new RuntimeException(
-                "ElastiCache backend for group " + groupId + " did not become ready on " + host + ":" + port
-                        + " within " + BACKEND_READY_DEADLINE_MS + "ms");
+        BackendReadiness.await("ElastiCache backend for group " + groupId, host, port, BACKEND_READY_RETRY_MS,
+                ElastiCacheContainerManager::answersPing, backendExited);
+    }
+
+    private static boolean answersPing(Socket socket) throws IOException {
+        OutputStream out = socket.getOutputStream();
+        out.write(RESP_PING);
+        out.flush();
+        return RespLineReader.readAsciiLineCrLf(socket.getInputStream()).startsWith("+PONG");
     }
 
     /** The server's own CLI, valkey-cli or redis-cli, run inside its container against the local server. */
     private static final String CLI = "C=$(command -v valkey-cli || command -v redis-cli); ";
+
+    /** Signs {@link #CLI} in as the administrator named by {@code FLOCI_CLI_USER}, when set; see cliEnvironment. */
+    private static final String CLI_SIGN_IN = "if [ -n \"$FLOCI_CLI_USER\" ]; then C=\"$C --user $FLOCI_CLI_USER"
+            + " --no-auth-warning\"; fi;";
+
+    /** A database that holds keys in the reply to {@code INFO keyspace}: {@code db0:keys=3,expires=0,avg_ttl=0}. */
+    private static final Pattern KEYSPACE_DATABASE = Pattern.compile("^db\\d+:keys=(\\d+)", Pattern.MULTILINE);
 
     /**
      * The files at {@code paths} in the container, one after the other, as {@code cat} prints them, run with no shell.
@@ -467,16 +471,92 @@ public class ElastiCacheContainerManager implements ShutdownHook {
      * RDB file.
      */
     public String snapshot(String containerId) {
+        return snapshot(containerId, List.of());
+    }
+
+    /**
+     * As {@link #snapshot(String)}, signed in as {@code administrator}, the backend's administrator's username and
+     * password, once Floci's proxy has turned the backend's default user off; empty while it is on. The password
+     * travels in the exec's environment, never on a command line.
+     */
+    public String snapshot(String containerId, List<String> administrator) {
+        List<String> signIn = administrator == null ? List.of() : administrator;
         if (isShellLessBackend()) {
-            return snapshotWithoutShell(containerId);
+            return snapshotWithoutShell(containerId, signIn);
         }
-        String[] cmd = {"sh", "-c", CLI + "R=$($C SAVE); if [ \"$R\" != OK ]; then echo \"SAVE: $R\" >&2; exit 1; fi;"
+        String[] cmd = {"sh", "-c", CLI + CLI_SIGN_IN
+                + " R=$($C SAVE); if [ \"$R\" != OK ]; then echo \"SAVE: $R\" >&2; exit 1; fi;"
                 + " base64 -w0 \"$($C CONFIG GET dir | sed -n 2p)/$($C CONFIG GET dbfilename | sed -n 2p)\""};
-        ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, 300);
+        ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd,
+                cliEnvironment(signIn), 300);
         if (result.exitCode() != 0) {
             throw new IllegalStateException("SAVE failed with exit code " + result.exitCode() + ": " + result.stderr());
         }
         return result.stdout().trim();
+    }
+
+    /** The environment that signs the server's CLI in as {@code administrator}: no password on a command line. */
+    private static List<String> cliEnvironment(List<String> administrator) {
+        return administrator.size() == 2
+                ? List.of("FLOCI_CLI_USER=" + administrator.get(0), "VALKEYCLI_AUTH=" + administrator.get(1),
+                        "REDISCLI_AUTH=" + administrator.get(1))
+                : List.of();
+    }
+
+    /**
+     * Whether any database of the backend holds a key, as the server's own {@code INFO keyspace} reports it, signed in
+     * as {@code administrator} like {@link #snapshot(String, List)}. An answer that is no keyspace report, as an error
+     * reply is, is no answer: the data is then unknown, never empty.
+     *
+     * @throws IllegalStateException when the server cannot be asked or does not report its keyspace
+     */
+    public boolean holdsKeys(String containerId, List<String> administrator) {
+        List<String> signIn = administrator == null ? List.of() : administrator;
+        String keyspace = isShellLessBackend() ? keyspaceWithoutShell(containerId, signIn)
+                : keyspaceInShell(containerId, signIn);
+        return keyspaceHoldsKeys(keyspace);
+    }
+
+    private String keyspaceInShell(String containerId, List<String> administrator) {
+        String[] cmd = {"sh", "-c", CLI + CLI_SIGN_IN + " $C INFO keyspace"};
+        ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd,
+                cliEnvironment(administrator), 30);
+        if (result.timedOut() || result.exitCode() != 0) {
+            throw new IllegalStateException("INFO keyspace failed with exit code " + result.exitCode() + ": "
+                    + result.stderr());
+        }
+        return result.stdout();
+    }
+
+    private String keyspaceWithoutShell(String containerId, List<String> administrator) {
+        ElastiCacheContainerHandle handle = activeContainers.values().stream()
+                .filter(h -> containerId.equals(h.getContainerId()))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("no running backend for container " + containerId));
+        try (ValkeyClusterFormation.RespClient client = new ValkeyClusterFormation.RespClient(
+                handle.getHost(), handle.getPort(), KEYSPACE_TIMEOUT_MS)) {
+            if (administrator.size() == 2) {
+                client.call("AUTH", administrator.get(0), administrator.get(1));
+            }
+            Object reply = client.call("INFO", "keyspace");
+            return reply == null ? null : reply.toString();
+        } catch (IOException e) {
+            throw new IllegalStateException("INFO keyspace failed: " + e.getMessage(), e);
+        }
+    }
+
+    /** Whether {@code keyspace}, the reply to {@code INFO keyspace}, lists a database with keys in it. */
+    static boolean keyspaceHoldsKeys(String keyspace) {
+        if (keyspace == null || !keyspace.contains("# Keyspace")) {
+            throw new IllegalStateException("the backend did not report its keyspace");
+        }
+        Matcher databases = KEYSPACE_DATABASE.matcher(keyspace);
+        while (databases.find()) {
+            if (!databases.group(1).matches("0+")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -484,7 +564,7 @@ public class ElastiCacheContainerManager implements ShutdownHook {
      * {@code dir} and {@code dbfilename} are asked over a RESP connection, and the file is read
      * out of the container through the Docker archive API.
      */
-    private String snapshotWithoutShell(String containerId) {
+    private String snapshotWithoutShell(String containerId, List<String> administrator) {
         ElastiCacheContainerHandle handle = activeContainers.values().stream()
                 .filter(h -> containerId.equals(h.getContainerId()))
                 .findFirst()
@@ -493,6 +573,9 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         String fileName;
         try (ValkeyClusterFormation.RespClient client = new ValkeyClusterFormation.RespClient(
                 handle.getHost(), handle.getPort(), SNAPSHOT_SAVE_TIMEOUT_MS)) {
+            if (administrator.size() == 2) {
+                client.call("AUTH", administrator.get(0), administrator.get(1));
+            }
             Object reply = client.call("SAVE");
             if (!"OK".equals(reply)) {
                 throw new IllegalStateException("SAVE: " + reply);
@@ -527,7 +610,8 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         ElastiCacheContainerHandle existing = activeContainers.remove(handle.getGroupId());
         Closeable logStream = handle.getLogStream() != null ? handle.getLogStream()
                 : (existing != null ? existing.getLogStream() : null);
-        lifecycleManager.stopAndRemove(handle.getContainerId(), logStream);
+        // With the image's anonymous /data volume, which nothing else would ever remove.
+        lifecycleManager.stopAndConfirmRemoved(handle.getContainerId(), logStream, 5, true);
     }
 
     /**
@@ -537,7 +621,8 @@ public class ElastiCacheContainerManager implements ShutdownHook {
      * timeout throws without ever returning the handle to the caller. In that case rollback
      * can't go through {@link #stop} (it has no handle), so it cleans up by id instead. Falls
      * back to the deterministic container name to catch a container that failed before it was
-     * registered. Idempotent — a no-op when nothing is running for the id.
+     * registered, removing it only when this Floci created it. Idempotent: a no-op when nothing
+     * is running for the id.
      */
     public void stopByGroupId(String groupId) {
         ElastiCacheContainerHandle handle = activeContainers.get(groupId);
@@ -545,7 +630,13 @@ public class ElastiCacheContainerManager implements ShutdownHook {
             stop(handle);
             return;
         }
-        lifecycleManager.removeIfExists(containerName(groupId));
+        try {
+            ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName(groupId), true);
+        } catch (RuntimeException kept) {
+            // A rollback must not fail on a container it may not remove: one Floci did not create is kept.
+            LOG.warnv("ElastiCache rollback for group {0} left its container name alone: {1}", groupId,
+                    kept.getMessage());
+        }
     }
 
     private String containerName(String groupId) {
@@ -571,13 +662,21 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         ElastiCacheContainerReset.stopAll(activeContainers, lifecycleManager);
     }
 
+    /** Whether {@code containerId}, which a cache's record names, runs under the cache's id rather than another's. */
+    public boolean runs(String id, String containerId) {
+        return ElastiCacheContainerReset.runs(activeContainers, id, containerId);
+    }
+
+    /** Stops the container that runs under {@code id}, and throws when Docker does not confirm it gone. */
+    public void stopConfirmed(String id) {
+        ElastiCacheContainerReset.stop(activeContainers, lifecycleManager, id);
+    }
+
     public void stopAll() {
         List<ElastiCacheContainerHandle> handles = new ArrayList<>(activeContainers.values());
         if (!handles.isEmpty()) {
             LOG.infov("Stopping {0} ElastiCache container(s) on shutdown", handles.size());
         }
-        for (ElastiCacheContainerHandle handle : handles) {
-            stop(handle);
-        }
+        ContainerTeardowns.stopContainers(handles, this::stop, "Could not stop every ElastiCache container");
     }
 }

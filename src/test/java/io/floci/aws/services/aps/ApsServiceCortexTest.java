@@ -7,10 +7,11 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.aps.model.AlertManagerDefinition;
 import io.floci.aws.services.aps.model.LabelSetLimit;
+import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
-import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -25,15 +26,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -48,6 +52,7 @@ class ApsServiceCortexTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
+    private static final String OTHER_ACCOUNT = "111111111111";
     private static final String CORTEX = "http://cortex.test:9009";
     private static final String FLOCI = "http://floci.test:4566";
     private static final String TWO_GROUPS = rules("""
@@ -74,6 +79,8 @@ class ApsServiceCortexTest {
             """);
 
     private final CortexAdminClient cortex = mock(CortexAdminClient.class);
+    private final Map<String, AccountAwareStorageBackend<Object>> accountStores = new HashMap<>();
+    private final InMemoryStorage<String, Object> tenantsToDelete = new InMemoryStorage<>();
     private ApsService service;
     private String workspaceId;
     private String tenant;
@@ -81,8 +88,10 @@ class ApsServiceCortexTest {
     @BeforeEach
     void setUp() {
         StorageFactory storageFactory = mock(StorageFactory.class);
-        when(storageFactory.create(anyString(), anyString(), any()))
-                .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
+        when(storageFactory.create(anyString(), anyString(), any())).thenAnswer(invocation ->
+                accountStores.computeIfAbsent(invocation.getArgument(1),
+                        name -> AccountAwareStorageBackend.inMemory(ACCOUNT)));
+        when(storageFactory.createGlobal(anyString(), anyString(), any())).thenReturn(tenantsToDelete);
         service = new ApsService(storageFactory, new RegionResolver(REGION, ACCOUNT),
                 new ApsEndpointFormatter(false, null, "http://localhost:4566"), mock(TlsCertificateManager.class),
                 cortex, () -> FLOCI);
@@ -375,6 +384,27 @@ class ApsServiceCortexTest {
         assertEquals("L-E3E60B3E", put.getExtendedData().get("quotaCode"));
     }
 
+    // Catches: contents a workspace had held to the quotas of a request when they are put back, or put back without the
+    // check of what Cortex is handed, whose receivers publish to nothing but Amazon SNS.
+    @Test
+    void contentsPutBackAreNotHeldToTheQuotasOfARequest() {
+        service.createRuleGroupsNamespace(REGION, workspaceId, "steady", evaluatedEvery("steady", "30s"), null);
+        service.restoreRuleGroupsNamespace(REGION, workspaceId, "steady", evaluatedEvery("steady", "15s"));
+        service.restoreAlertManagerDefinition(REGION, workspaceId, definition(101, 1));
+        service.restoreAlertManagerDefinition(REGION, workspaceId, definition(0, 101));
+
+        assertEquals(evaluatedEvery("steady", "15s"),
+                service.describeRuleGroupsNamespace(REGION, workspaceId, "steady").getEncodedData());
+        assertEquals(definition(0, 101),
+                service.describeAlertManagerDefinition(REGION, workspaceId).getEncodedData());
+        String elsewhere = encoded("alertmanager_config: |\n  route:\n    receiver: hook\n  receivers:\n"
+                + "    - name: hook\n      webhook_configs:\n        - url: http://example.com\n");
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> service.restoreAlertManagerDefinition(REGION, workspaceId, elsewhere)).getErrorCode());
+        assertThrows(AwsException.class,
+                () -> service.restoreRuleGroupsNamespace(REGION, workspaceId, "missing", TWO_GROUPS));
+    }
+
     @Test
     void anAlertManagerDefinitionPublishesToFlociAndDescribesAsSent() {
         AlertManagerDefinition created = service.createAlertManagerDefinition(REGION, workspaceId, DEFINITION);
@@ -388,30 +418,31 @@ class ApsServiceCortexTest {
     }
 
     @Test
-    void aWorkspaceKeepsItsKeyAcrossARestartSoACortexSetByItsUrlKeepsSigningWithIt() {
-        Map<String, AccountAwareStorageBackend<?>> stores = new HashMap<>();
-        StorageFactory shared = mock(StorageFactory.class);
-        when(shared.create(anyString(), anyString(), any())).thenAnswer(invocation -> stores.computeIfAbsent(
-                invocation.getArgument(1), file -> AccountAwareStorageBackend.inMemory(ACCOUNT)));
-        ApsService before = restartable(shared, new ApsAlertManagerKeys(shared));
-        String workspace = before.createWorkspace(REGION, "restarted", null, null).getWorkspaceId();
-        before.createAlertManagerDefinition(REGION, workspace, DEFINITION);
-
-        ServicePrincipalKeys restarted = new ApsAlertManagerKeys(shared);
-        String arn = restartable(shared, restarted).describeWorkspace(REGION, workspace).getArn();
-
-        // Kept in AMP's storage, under its storage mode, as the workspaces are.
-        verify(shared, times(2)).create(eq("aps"), eq("aps-alert-manager-keys.json"), any());
-        // The key the definition was handed with is the one the Floci that starts finds for the workspace.
-        verify(cortex).putAlertManagerDefinition(eq(CORTEX), eq(ACCOUNT + "_" + workspace),
-                contains("access_key: " + restarted.issue("aps", arn, ACCOUNT).accessKeyId()));
-    }
-
-    private ApsService restartable(StorageFactory storageFactory, ServicePrincipalKeys keys) {
-        return new ApsService(storageFactory, new RegionResolver(REGION, ACCOUNT),
+    void aDefinitionIsWrittenForTheCortexItIsHandedToNotTheOneBeforeIt() {
+        // Floci's endpoint as Cortex reaches it is known once Cortex is ready: in a container, Floci's address on
+        // the backend network of the Cortex just started.
+        String beforeStart = "http://floci-before-start.test:4566";
+        String onItsNetwork = "http://192.0.2.10:4566";
+        AtomicReference<String> endpoint = new AtomicReference<>(beforeStart);
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.create(anyString(), anyString(), any()))
+                .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
+        ApsService starting = new ApsService(storageFactory, new RegionResolver(REGION, ACCOUNT),
                 new ApsEndpointFormatter(false, null, "http://localhost:4566"), mock(TlsCertificateManager.class),
-                cortex, () -> FLOCI, new ApsLoggingStore(storageFactory), (name, groupRegion) -> false,
-                new ApsScraperStore(storageFactory), new ApsAnomalyDetectorStore(storageFactory), keys);
+                cortex, endpoint::get);
+        String workspace = starting.createWorkspace(REGION, "starting", null, null).getWorkspaceId();
+        when(cortex.ready()).thenAnswer(invocation -> {
+            endpoint.set(onItsNetwork);
+            return Optional.of(new CortexSidecarManager.Ready(CORTEX, 2));
+        });
+
+        starting.createAlertManagerDefinition(REGION, workspace, DEFINITION);
+        endpoint.set(beforeStart);
+        starting.putAlertManagerDefinition(REGION, workspace, DEFINITION);
+
+        verify(cortex, times(2)).putAlertManagerDefinition(eq(CORTEX), eq(ACCOUNT + "_" + workspace),
+                contains("api_url: " + onItsNetwork));
+        verify(cortex, never()).putAlertManagerDefinition(anyString(), anyString(), contains(beforeStart));
     }
 
     @Test
@@ -716,6 +747,127 @@ class ApsServiceCortexTest {
     }
 
     /** The refusal of the update, which leaves the configuration as it was. */
+    // Catches: a closed account's rules, alert manager and samples stay in the shared Cortex, or another account's go.
+    @Test
+    void purgingAnAccountHasARunningCortexDeleteItsWorkspacesTenantsOnly() {
+        String second = service.createWorkspace("eu-west-1", "second", null, null, "create-once").getWorkspaceId();
+        String others = workspaceOf(OTHER_ACCOUNT);
+
+        service.purgeAccount(ACCOUNT);
+
+        verify(cortex).deleteTenant(CORTEX, tenant);
+        verify(cortex).deleteTenant(CORTEX, ACCOUNT + "_" + second);
+        verify(cortex, times(2)).deleteTenant(anyString(), anyString());
+        verify(cortex, never()).deleteTenant(CORTEX, OTHER_ACCOUNT + "_" + others);
+    }
+
+    // Catches: the samples of a closed account stay on the volume for good, as the records that name them are deleted
+    // with the account and Cortex lists no tenant it holds only samples of.
+    @Test
+    void theNextCortexThatKeepsDataDeletesTheTenantsOfAnAccountPurgedWhileNoneRan() {
+        when(cortex.keepsData()).thenReturn(true);
+        when(cortex.isStarted()).thenReturn(false);
+        String deletedBefore = service.createWorkspace(REGION, "deleted", null, null).getWorkspaceId();
+        service.deleteWorkspace(REGION, deletedBefore);
+
+        service.purgeAccount(ACCOUNT);
+        purgeStores(ACCOUNT);
+
+        verify(cortex, never()).ready();
+        cortexStarted(2);
+        service.syncedCortex();
+        verify(cortex).deleteTenant(CORTEX, tenant);
+        verify(cortex).deleteTenant(CORTEX, ACCOUNT + "_" + deletedBefore);
+        cortexStarted(3);
+        service.syncedCortex();
+        verify(cortex, times(2)).deleteTenant(anyString(), anyString());
+    }
+
+    // Catches: a purge that leaves samples in a running Cortex is taken for finished and never tried again.
+    @Test
+    void aTenantCortexFailsToDeleteFailsThePurgeUntilItIsDeleted() {
+        when(cortex.keepsData()).thenReturn(true);
+        service.syncedCortex();
+        when(cortex.deleteTenant(CORTEX, tenant)).thenReturn(false, true);
+
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+        assertEquals(List.of(tenant), tenantsToDelete.scan(key -> true));
+        service.purgeAccount(ACCOUNT);
+
+        verify(cortex, times(2)).deleteTenant(CORTEX, tenant);
+        assertTrue(tenantsToDelete.keys().isEmpty());
+    }
+
+    // Catches: a Cortex that runs but does not answer keeps the samples of an account whose purge finished.
+    @Test
+    void aCortexThatIsNotReadyFailsThePurge() {
+        doReturn(Optional.empty()).when(cortex).ready();
+
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+
+        verify(cortex, never()).deleteTenant(anyString(), anyString());
+    }
+
+    // Catches: while another service still fails the purge, a new Cortex is handed the closed account's rules, alert
+    // manager definition and configuration again, or keeps its tenant because the workspace is still stored.
+    @Test
+    void aCortexStartedBeforeThePurgeEndsIsHandedNothingOfTheAccount() {
+        when(cortex.keepsData()).thenReturn(true);
+        service.createRuleGroupsNamespace(REGION, workspaceId, "records", TWO_GROUPS, null);
+        service.createAlertManagerDefinition(REGION, workspaceId, DEFINITION);
+        service.updateWorkspaceConfiguration(REGION, workspaceId, null, 30, null, null);
+        service.purgeAccount(ACCOUNT);
+        clearInvocations(cortex);
+        when(cortex.ruleNamespaces(CORTEX)).thenReturn(Map.of(tenant, Set.of("records")));
+
+        cortexStarted(2);
+        service.syncedCortex();
+
+        verify(cortex, never()).putRuleGroup(anyString(), anyString(), anyString(), anyString());
+        verify(cortex, never()).putAlertManagerDefinition(anyString(), anyString(), anyString());
+        verify(cortex).deleteTenant(CORTEX, tenant);
+        ArgumentCaptor<String> configuration = ArgumentCaptor.captor();
+        verify(cortex).writeRuntimeConfig(configuration.capture());
+        assertFalse(configuration.getValue().contains(tenant), configuration.getValue());
+    }
+
+    // Catches: the purge of an account without a workspace starts Cortex or waits for it.
+    @Test
+    void purgingAnAccountWithoutAWorkspaceAsksNothingOfCortex() {
+        service.purgeAccount(OTHER_ACCOUNT);
+
+        verify(cortex, never()).ready();
+        verify(cortex, never()).deleteTenant(anyString(), anyString());
+    }
+
+    // Catches: a tenant an earlier version kept to delete, under its account, is no longer deleted or never forgotten.
+    @Test
+    void aTenantKeptToDeleteUnderItsAccountIsDeletedAndForgotten() {
+        when(cortex.keepsData()).thenReturn(true);
+        String gone = ACCOUNT + "_ws-deleted-before-an-upgrade";
+        tenantsToDelete.put(ACCOUNT + "/" + gone, gone);
+
+        service.syncedCortex();
+
+        verify(cortex).deleteTenant(CORTEX, gone);
+        assertTrue(tenantsToDelete.keys().isEmpty());
+    }
+
+    /** Stores a workspace of another account, as a request of that account does. */
+    private String workspaceOf(String accountId) {
+        PrometheusWorkspace workspace = new PrometheusWorkspace();
+        workspace.setWorkspaceId("ws-of-" + accountId);
+        workspace.setArn("arn:aws:aps:" + REGION + ":" + accountId + ":workspace/" + workspace.getWorkspaceId());
+        AccountAwareStorageBackend.putInAccount(accountStores.get("aps-workspaces.json"), accountId,
+                REGION + "::" + workspace.getWorkspaceId(), workspace);
+        return workspace.getWorkspaceId();
+    }
+
+    /** What the storage does once every service has purged the account. */
+    private void purgeStores(String accountId) {
+        accountStores.values().forEach(store -> store.purgeAccounts(Set.of(accountId)));
+    }
+
     private AwsException refusal(List<LabelSetLimit> labelSets, Integer retention, Integer window, Integer offset) {
         WorkspaceConfiguration before = service.describeWorkspaceConfiguration(REGION, workspaceId);
         AwsException e = assertThrows(AwsException.class,

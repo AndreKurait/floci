@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Volume;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.TestImages;
 import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
@@ -69,7 +70,7 @@ class UserDataPipelineDockerIntegrationTest {
     @AfterAll
     void removeGuest() {
         if (containerId != null) {
-            dockerClient.removeContainerCmd(containerId).withForce(true).exec();
+            DockerRemoval.removeAndAwaitGone(dockerClient, containerId);
         }
     }
 
@@ -184,7 +185,7 @@ class UserDataPipelineDockerIntegrationTest {
     }
 
     private void removeGuest(String guest) {
-        dockerClient.removeContainerCmd(guest).withForce(true).exec();
+        DockerRemoval.removeAndAwaitGone(dockerClient, guest);
     }
 
     private String readLog() {

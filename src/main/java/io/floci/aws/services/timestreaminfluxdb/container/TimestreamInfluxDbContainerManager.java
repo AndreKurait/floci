@@ -1,13 +1,17 @@
 package io.floci.aws.services.timestreaminfluxdb.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
@@ -19,6 +23,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.file.Files;
@@ -29,6 +34,8 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -56,7 +63,7 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
     public record InfluxDbEndpoint(String containerId, String host, int port) {
     }
 
-    private record RunningContainer(String containerId, int hostPort) {
+    private record RunningContainer(String accountId, String containerId, int hostPort) {
     }
 
     private final ContainerBuilder containerBuilder;
@@ -65,6 +72,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
     private final PortAllocator portAllocator;
     private final EmulatorConfig config;
     private final Map<String, RunningContainer> running = new ConcurrentHashMap<>();
+    /** The accounts this process started a container for, the only ones that can have one no record names. */
+    private final Set<String> accountsWithContainers = ConcurrentHashMap.newKeySet();
 
     @Inject
     public TimestreamInfluxDbContainerManager(ContainerBuilder containerBuilder,
@@ -106,6 +115,9 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
         LOG.infov("Starting InfluxDB container {0} for {1} using image {2}",
                 containerName, resourceId, serviceConfig.defaultImage());
 
+        if (accountId != null) {
+            accountsWithContainers.add(accountId);
+        }
         lifecycleManager.removeIfExists(containerName);
         releasePort(resourceId);
 
@@ -113,7 +125,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
                 .withName(containerName)
                 .withDockerNetwork(serviceConfig.dockerNetwork())
                 .withLogRotation()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(SERVICE, resourceId, accountId, region));
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(config, SERVICE, resourceId, accountId,
+                        region));
         if (setup != null) {
             builder.withEnv("DOCKER_INFLUXDB_INIT_MODE", "setup")
                     .withEnv("DOCKER_INFLUXDB_INIT_USERNAME", setup.username())
@@ -137,7 +150,7 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
             portAllocator.release(hostPort);
             throw e;
         }
-        running.put(resourceId, new RunningContainer(info.containerId(), hostPort));
+        running.put(resourceId, new RunningContainer(accountId, info.containerId(), hostPort));
         EndpointInfo endpoint = info.getEndpoint(INFLUX_PORT);
         LOG.infov("InfluxDB container {0} for {1} listening on {2} (host port {3})",
                 info.containerId(), resourceId, endpoint, String.valueOf(hostPort));
@@ -201,11 +214,66 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
         }
     }
 
+    /** Removes the container a resource's record names, throwing when Docker cannot. */
+    public void removeContainerStrict(String containerId) {
+        lifecycleManager.removeIfExistsStrict(containerId);
+    }
+
+    /**
+     * Removes every container this process started for the account, found by the labels it put on them, so another
+     * account's containers and ones Floci did not start stay, and frees their ports. Throws when Docker cannot list
+     * them or remove one.
+     */
+    public void removeContainers(String accountId) {
+        if (!accountsWithContainers.contains(accountId)) {
+            return;
+        }
+        new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(Objects::isNull);
+        running.forEach((resourceId, container) -> {
+            if (accountId.equals(container.accountId()) && running.remove(resourceId, container)) {
+                portAllocator.release(container.hostPort());
+            }
+        });
+    }
+
+    /** As {@link #removeContainers}, for every account, for a reset, during which no container is started. */
+    public void removeAllContainers() {
+        AccountPurgeable.purgeEach(List.copyOf(accountsWithContainers), accountId -> {
+            removeContainers(accountId);
+            accountsWithContainers.remove(accountId);
+        });
+    }
+
+    /**
+     * Whether a reset gives up the container of a record, as {@link ContainerLifecycleManager#givesUpForReset} says:
+     * the ones of this process are already gone, or have failed the reset.
+     */
+    public boolean givesUpForReset(String containerId) {
+        return lifecycleManager.givesUpForReset(containerId, false);
+    }
+
     /** Removes the persisted data volume and its {@code -config} sibling according to storage policy. */
     public void removeStorage(String dataVolumeName) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, dataVolumeName);
-            ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, dataVolumeName + "-config");
+            ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, dataVolumeName);
+            ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, dataVolumeName + "-config");
+        }
+    }
+
+    /** Logs the volumes {@link #removeStorage} removes, of a resource that goes while no Docker daemon answers. */
+    public void warnStorageNotLookedFor(String dataVolumeName) {
+        if (ContainerStorageHelper.isNamedVolumeMode(config)) {
+            String mode = config.storage().mode();
+            ContainerStorageHelper.warnVolumeNotLookedFor(config, dataVolumeName, mode);
+            ContainerStorageHelper.warnVolumeNotLookedFor(config, dataVolumeName + "-config", mode);
+        }
+    }
+
+    /** {@link #removeStorage}, throwing when Docker cannot remove a volume the policy removes. */
+    public void removeStorageStrict(String dataVolumeName) {
+        if (ContainerStorageHelper.isNamedVolumeMode(config)) {
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager, dataVolumeName);
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager, dataVolumeName + "-config");
         }
     }
 
@@ -239,14 +307,30 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
     }
 
     public void deleteBackupArtifacts(String backupId) {
-        Path directory = backupDirectory();
-        for (String suffix : List.of(".tar", "-cli.tar")) {
+        for (Path artifact : backupArtifacts(backupId)) {
             try {
-                Files.deleteIfExists(directory.resolve(backupId + suffix));
+                Files.deleteIfExists(artifact);
             } catch (IOException e) {
-                LOG.warnv(e, "Failed to delete InfluxDB backup artifact {0}{1}", backupId, suffix);
+                LOG.warnv(e, "Failed to delete InfluxDB backup artifact {0}", artifact.getFileName());
             }
         }
+    }
+
+    /** {@link #deleteBackupArtifacts}, throwing when a file of the backup cannot be deleted. */
+    public void deleteBackupArtifactsStrict(String backupId) {
+        for (Path artifact : backupArtifacts(backupId)) {
+            try {
+                Files.deleteIfExists(artifact);
+            } catch (IOException e) {
+                throw new UncheckedIOException("Failed to delete InfluxDB backup artifact "
+                        + artifact.getFileName(), e);
+            }
+        }
+    }
+
+    private List<Path> backupArtifacts(String backupId) {
+        Path directory = backupDirectory();
+        return List.of(directory.resolve(backupId + ".tar"), directory.resolve(backupId + "-cli.tar"));
     }
 
     @Override
@@ -255,9 +339,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
         if (!resourceIds.isEmpty()) {
             LOG.infov("Stopping {0} Timestream for InfluxDB container(s) on shutdown", resourceIds.size());
         }
-        for (String resourceId : resourceIds) {
-            stop(resourceId, null);
-        }
+        ContainerTeardowns.stopContainers(resourceIds, resourceId -> stop(resourceId, null),
+                "Could not stop every Timestream for InfluxDB container");
     }
 
     /**
@@ -315,8 +398,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
 
     private void applyVolumes(ContainerBuilder.Builder builder, String resourceId, String dataVolumeName) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.applyNamedVolume(builder, lifecycleManager, dataVolumeName, DATA_PATH);
-            ContainerStorageHelper.applyNamedVolume(builder, lifecycleManager, dataVolumeName + "-config", CONFIG_PATH);
+            ContainerStorageHelper.applyOwnedNamedVolume(builder, lifecycleManager, dataVolumeName, DATA_PATH);
+            ContainerStorageHelper.applyOwnedNamedVolume(builder, lifecycleManager, dataVolumeName + "-config", CONFIG_PATH);
             return;
         }
         Path base = ContainerStorageHelper.hostResourcePath(config, SERVICE, resourceId);
@@ -342,7 +425,7 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
     }
 
     void copyToContainer(String containerId, Path archive, String remotePath, long backoffMillis) throws IOException {
-        RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, remotePath,
+        StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, remotePath,
                 archive.getFileName().toString(), out -> {
                     try (InputStream stream = Files.newInputStream(archive)) {
                         stream.transferTo(out);

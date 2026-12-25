@@ -1,7 +1,6 @@
 package io.floci.aws.services.redshift.container;
 
 import com.github.dockerjava.api.exception.NotModifiedException;
-import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -29,14 +28,19 @@ import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class RedshiftContainerManager {
 
     private static final Logger LOG = Logger.getLogger(RedshiftContainerManager.class);
     private static final String DEFAULT_DATABASE = "dev";
+    /** What the identifier of a Redshift Serverless workgroup's container starts with, unlike a cluster's. */
+    public static final String SERVERLESS_PREFIX = "serverless_";
     static final int DEFAULT_MAX_CONNECTIONS = 500;
     static final int LARGE_CLUSTER_MAX_CONNECTIONS = 2000;
     private static final long READINESS_TIMEOUT_SECONDS = 60;
@@ -86,10 +90,16 @@ public class RedshiftContainerManager {
 
     public RedshiftContainerHandle start(String accountId, String clusterIdentifier, String masterUsername,
                                          String masterPassword, String databaseName, String nodeType) {
+        Optional<Integer> memoryMb = config.services().redshift().containerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().redshift().containerCpuUnits();
+        requirePositiveLimit(memoryMb, "container-memory-mb");
+        requirePositiveLimit(cpuUnits, "container-cpu-units");
         String image = config.services().redshift().imageVersion();
         String containerName = containerName(accountId, clusterIdentifier);
-        // Only the current name: adoptOrStart does not look for legacy-named survivors.
+        // Only the current name: adoptOrStart does not look for legacy-named survivors. A name still held after the
+        // stop is another's: that fails the start, and the container is kept.
         stop(accountId, clusterIdentifier);
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName, true);
 
         String effectiveDb = (databaseName != null && !databaseName.isBlank()) ? databaseName : DEFAULT_DATABASE;
         List<String> envVars = List.of(
@@ -106,11 +116,14 @@ public class RedshiftContainerManager {
                 .withDockerNetwork(config.services().redshift().dockerNetwork())
                 .withLogRotation()
                 .withPushedLogs()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels("redshift", clusterIdentifier, accountId, null));
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(config, "redshift", clusterIdentifier, accountId, null));
+
+        memoryMb.ifPresent(specBuilder::withMemoryMb);
+        cpuUnits.ifPresent(specBuilder::withCpuUnits);
 
         int enginePort = 5432; // Default postgres port
         if (!containerDetector.isRunningInContainer()) {
-            specBuilder.withDynamicPort(enginePort);
+            specBuilder.withLoopbackPortBinding(enginePort, 0);
         } else {
             specBuilder.withExposedPort(enginePort);
         }
@@ -119,6 +132,12 @@ public class RedshiftContainerManager {
         ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec);
         return initializeAndRegisterHandle(info, accountId, clusterIdentifier, masterUsername, containerName, enginePort,
                 effectiveDb, true);
+    }
+
+    private static void requirePositiveLimit(Optional<Integer> limit, String property) {
+        if (limit.isPresent() && limit.get() <= 0) {
+            throw new IllegalArgumentException("floci.services.redshift." + property + " must be positive");
+        }
     }
 
     /**
@@ -144,7 +163,9 @@ public class RedshiftContainerManager {
     public RedshiftContainerHandle adoptOrStart(String accountId, String clusterIdentifier, String masterUsername,
                                                 String masterPassword, String databaseName, String nodeType) {
         String containerName = containerName(accountId, clusterIdentifier);
-        Optional<Container> existing = lifecycleManager.findByName(containerName);
+        // Only a container this Floci created is adopted; a name held by anything else fails and is kept.
+        Optional<String> existing = ContainerStorageHelper.adoptableContainerId(config, lifecycleManager, containerName,
+                "redshift");
         if (existing.isEmpty()) {
             LOG.warnv("No surviving container for cluster {0}; starting a fresh empty one: the previous"
                     + " contents are not recoverable (no reusable named volume backs Redshift containers)", clusterIdentifier);
@@ -158,11 +179,18 @@ public class RedshiftContainerManager {
     public void pause(String accountId, String clusterIdentifier) {
         String key = containerKey(accountId, clusterIdentifier);
         RedshiftContainerHandle handle = containers.get(key);
-        String id = handle == null ? containerName(accountId, clusterIdentifier) : handle.getContainerId();
-        try {
-            lifecycleManager.getDockerClient().stopContainerCmd(id).withTimeout(30).exec();
-        } catch (NotModifiedException alreadyStopped) {
-            LOG.debugv("Redshift container {0} was already stopped", id);
+        // With no registered container, only one this Floci created under the name is stopped, by its ID.
+        String id = handle != null ? handle.getContainerId() : adoptedContainers.get(key);
+        if (id == null) {
+            id = ContainerStorageHelper.staleExactNameContainerId(config, lifecycleManager,
+                    containerName(accountId, clusterIdentifier)).orElse(null);
+        }
+        if (id != null) {
+            try {
+                lifecycleManager.getDockerClient().stopContainerCmd(id).withTimeout(30).exec();
+            } catch (NotModifiedException alreadyStopped) {
+                LOG.debugv("Redshift container {0} was already stopped", id);
+            }
         }
         if (handle != null && handle.getLogStream() != null) {
             lifecycleManager.closeLogStreamAfterContainerStop(handle.getLogStream());
@@ -174,22 +202,23 @@ public class RedshiftContainerManager {
     /** Resumes only the existing data-bearing container; never creates an empty replacement. */
     public RedshiftContainerHandle resume(String accountId, String clusterIdentifier,
                                            String masterUsername, String databaseName) {
-        Container existing = lifecycleManager.findByName(containerName(accountId, clusterIdentifier))
+        String existing = ContainerStorageHelper.adoptableContainerId(config, lifecycleManager,
+                        containerName(accountId, clusterIdentifier), "redshift")
                 .orElseThrow(() -> new AwsException("InvalidClusterState",
                         "The paused container for cluster " + clusterIdentifier + " no longer exists", 400));
         return adoptExisting(accountId, clusterIdentifier, masterUsername, databaseName, existing, false);
     }
 
     private RedshiftContainerHandle adoptExisting(String accountId, String clusterIdentifier,
-                                                   String masterUsername, String databaseName, Container existing,
+                                                   String masterUsername, String databaseName, String existingId,
                                                    boolean bootstrap) {
         String containerName = containerName(accountId, clusterIdentifier);
         String effectiveDb = (databaseName != null && !databaseName.isBlank()) ? databaseName : DEFAULT_DATABASE;
-        adoptedContainers.put(containerKey(accountId, clusterIdentifier), existing.getId());
+        adoptedContainers.put(containerKey(accountId, clusterIdentifier), existingId);
         LOG.infov("Adopting existing container {0} for cluster {1} to avoid discarding its data",
                 containerName, clusterIdentifier);
         int enginePort = 5432;
-        ContainerInfo info = lifecycleManager.adopt(existing.getId(), List.of(enginePort),
+        ContainerInfo info = lifecycleManager.adopt(existingId, List.of(enginePort),
                 containerBuilder.resolveDockerNetwork(config.services().redshift().dockerNetwork()));
         return initializeAndRegisterHandle(info, accountId, clusterIdentifier, masterUsername, containerName, enginePort,
                 effectiveDb, bootstrap);
@@ -253,15 +282,34 @@ public class RedshiftContainerManager {
         String key = containerKey(accountId, clusterIdentifier);
         RedshiftContainerHandle handle = containers.get(key);
         String adoptedId = adoptedContainers.get(key);
-        String containerId = handle == null
-                ? adoptedContainers.getOrDefault(key, containerName(accountId, clusterIdentifier)) : handle.getContainerId();
+        String containerId = handle == null ? adoptedId : handle.getContainerId();
         if (handle != null) {
             lifecycleManager.readLogBeforeRemoval(handle.getLogStream());
         }
-        lifecycleManager.removeIfExistsStrict(containerId, true);
+        if (containerId != null) {
+            lifecycleManager.removeIfExistsStrict(containerId, true);
+        } else {
+            // Nothing registered or adopted: only a container this Floci created under the name goes, by its ID, and
+            // another's is left alone.
+            ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager,
+                            containerName(accountId, clusterIdentifier))
+                    .ifPresent(id -> lifecycleManager.removeIfExistsStrict(id, true));
+        }
         releaseHandle(key, handle);
-        if (containerId.equals(adoptedId)) {
+        if (containerId != null && containerId.equals(adoptedId)) {
             adoptedContainers.remove(key, adoptedId);
+        }
+    }
+
+    /**
+     * As {@link #stop}, but gives up a container not held here as {@link ContainerLifecycleManager#givesUpForReset}
+     * says. A later cluster of the same name removes such a container before it starts its own.
+     */
+    public void stopForReset(String accountId, String clusterIdentifier) {
+        String key = containerKey(accountId, clusterIdentifier);
+        boolean held = containers.containsKey(key) || adoptedContainers.containsKey(key);
+        if (!lifecycleManager.givesUpForReset(containerName(accountId, clusterIdentifier), held)) {
+            stop(accountId, clusterIdentifier);
         }
     }
 
@@ -295,6 +343,22 @@ public class RedshiftContainerManager {
 
     public Optional<RedshiftContainerHandle> getContainer(String accountId, String clusterIdentifier) {
         return Optional.ofNullable(containers.get(containerKey(accountId, clusterIdentifier)));
+    }
+
+    /** The accounts with a container held here, a cluster's or a workgroup's. */
+    public Set<String> accountIds() {
+        return Stream.concat(containers.keySet().stream(), adoptedContainers.keySet().stream())
+                .map(key -> key.substring(0, key.indexOf('/')))
+                .collect(Collectors.toSet());
+    }
+
+    /** The account's clusters whose container is held here, including one that could not be removed. */
+    public Set<String> clusterIdentifiers(String accountId) {
+        String prefix = containerKey(accountId, "");
+        return Stream.concat(containers.keySet().stream(), adoptedContainers.keySet().stream())
+                .filter(key -> key.startsWith(prefix))
+                .map(key -> key.substring(prefix.length()))
+                .collect(Collectors.toSet());
     }
 
     /** Distinguishes clusters that share an identifier across accounts, e.g. for the in-memory map key and Docker container name. */

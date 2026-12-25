@@ -9,8 +9,13 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
@@ -55,6 +60,11 @@ import java.util.function.Predicate;
  * replayed start of an already-running container with HTTP 304 (raised above this transport as
  * {@code NotModifiedException} and treated as success by the caller), and {@code ensureVolume}
  * re-checks existence so a replayed create finds the volume the lost response landed.
+ *
+ * <p>One answer is repeated, too: a container start that failed because the kernel told the runtime to
+ * try again ({@code resource temporarily unavailable}). While other containers come and go, a mount can
+ * move at the moment in which runc looks one up. runc repeats that for 2 ms and then gives up, and
+ * nothing of the container has run.
  */
 public final class RetryingDockerHttpClient implements DockerHttpClient {
 
@@ -68,6 +78,10 @@ public final class RetryingDockerHttpClient implements DockerHttpClient {
      */
     static final int MAX_ATTEMPTS = 6;
     static final long BACKOFF_MS = 500L;
+    /** How often a start is tried whose failure asks for another try, and the first pause between two of them. */
+    static final int START_ATTEMPTS = 4;
+    private static final long START_BACKOFF_MS = 100L;
+    private static final String TRY_AGAIN = "resource temporarily unavailable";
 
     private final DockerHttpClient delegate;
     private final int maxAttempts;
@@ -140,8 +154,66 @@ public final class RetryingDockerHttpClient implements DockerHttpClient {
         }
         // A long-lived stream has no response timeout, so the call timeout does not bound its retries either.
         Duration deadline = FlociDockerHttpClient.isLongLivedStream(request) ? null : callDeadline;
-        return DockerRetry.call(maxAttempts, backoffMillis, deadline, nanoTime, backoffWait,
+        Response response = DockerRetry.call(maxAttempts, backoffMillis, deadline, nanoTime, backoffWait,
                 () -> delegate.execute(request));
+        for (int attempt = 1; attempt < START_ATTEMPTS && response.getStatusCode() == 500
+                && isContainerStart(request); attempt++) {
+            Answer refusal = Answer.of(response);
+            if (!refusal.text().contains(TRY_AGAIN) || !pause(attempt * START_BACKOFF_MS)) {
+                return refusal;
+            }
+            LOG.warnv("The runtime could not start a container on attempt {0}/{1}, trying again: {2}",
+                    attempt, START_ATTEMPTS, refusal.text());
+            response = DockerRetry.call(maxAttempts, backoffMillis, deadline, nanoTime, backoffWait,
+                    () -> delegate.execute(request));
+        }
+        return response;
+    }
+
+    /** Whether the wait ended by itself; an interrupted one leaves the thread interrupted. */
+    private boolean pause(long millis) {
+        try {
+            backoffWait.sleep(millis);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /** A response read to its end, so that its text can be looked at and still reaches the caller. */
+    private record Answer(int status, Map<String, List<String>> headers, byte[] content) implements Response {
+
+        static Answer of(Response response) {
+            try (response) {
+                return new Answer(response.getStatusCode(), response.getHeaders(), response.getBody().readAllBytes());
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        String text() {
+            return new String(content, StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public int getStatusCode() {
+            return status;
+        }
+
+        @Override
+        public Map<String, List<String>> getHeaders() {
+            return headers;
+        }
+
+        @Override
+        public InputStream getBody() {
+            return new ByteArrayInputStream(content);
+        }
+
+        @Override
+        public void close() {
+        }
     }
 
     /**
@@ -185,6 +257,11 @@ public final class RetryingDockerHttpClient implements DockerHttpClient {
         }
         return route.endsWith("/start") || route.endsWith("/stop") || route.endsWith("/wait")
                 || route.endsWith("/images/create");
+    }
+
+    private static boolean isContainerStart(Request request) {
+        String route = route(request.path());
+        return "POST".equals(request.method()) && route.contains("/containers/") && route.endsWith("/start");
     }
 
     private static boolean isContainerWait(Request request) {

@@ -34,7 +34,7 @@ import java.util.Optional;
  * ({@link CortexYaml#applyMerges}).
  *
  * <p>The collector's configuration holds every response to the "Metrics response" limitation's size: the global
- * {@code body_size_limit} and any job's larger one, or one of 0 or null (no limit), become it.
+ * {@code body_size_limit} and any job's larger one, or one of 0, below or null (no limit), become it.
  */
 final class ScraperLimits {
 
@@ -199,7 +199,8 @@ final class ScraperLimits {
 
     /**
      * Holds every response the collector scrapes to the "Metrics response" limitation's size: the configuration's
-     * global {@code body_size_limit} becomes it unless it is smaller, and so does a job's that is larger, 0 or null.
+     * global {@code body_size_limit} becomes it unless it is smaller, and so does a job's that is larger, null, 0 or
+     * below.
      * A configuration without a {@code global} section, or with a null one, gets one in its place; one whose
      * {@code global} is no mapping is left for Prometheus to refuse.
      */
@@ -233,8 +234,9 @@ final class ScraperLimits {
     }
 
     /**
-     * Gives {@code mapping} the limit: in place of a {@code body_size_limit} that is 0, null (which Prometheus reads as
-     * 0) or larger, and, for the global one, where it has none. One Prometheus would not read is left for it to refuse.
+     * Gives {@code mapping} the limit: in place of a {@code body_size_limit} that is 0 or below, which Prometheus takes
+     * as no limit, null, which it reads as 0, or larger, and, for the global one, where it has none. One Prometheus
+     * would not read is left for it to refuse.
      */
     private static void limit(MappingNode mapping, String limit, long bytes, boolean global) {
         NodeTuple entry = CortexYaml.tuple(mapping, "body_size_limit");
@@ -246,7 +248,7 @@ final class ScraperLimits {
         }
         Long current = CortexYaml.isNull(entry.getValueNode()) ? Long.valueOf(0)
                 : PrometheusUnits.bytes(CortexYaml.text(entry.getValueNode()));
-        if (current != null && (current == 0 || current > bytes)) {
+        if (current != null && (current <= 0 || current > bytes)) {
             mapping.getValue().set(mapping.getValue().indexOf(entry), new NodeTuple(entry.getKeyNode(), scalar(limit)));
         }
     }

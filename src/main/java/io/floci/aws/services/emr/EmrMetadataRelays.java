@@ -1,9 +1,12 @@
 package io.floci.aws.services.emr;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.core.docker.ContainerExec;
@@ -30,7 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * network, and the server reads the header from the relays it trusts alone.
  */
 @ApplicationScoped
-public class EmrMetadataRelays implements ContainerTeardown {
+public class EmrMetadataRelays implements ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(EmrMetadataRelays.class);
     /** The address of the instance metadata service, which a relay holds on its cluster's network. */
@@ -126,7 +129,7 @@ public class EmrMetadataRelays implements ContainerTeardown {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(SERVICE,
                 clusterId, accountId, region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         String containerId = lifecycleManager.createAndStart(containerBuilder.newContainer(image)
                 .withName(name)
                 .withUser("root")
@@ -146,7 +149,7 @@ public class EmrMetadataRelays implements ContainerTeardown {
                 Given owner = given.get(caller);
                 return owner != null && owner.clusterId().equals(clusterId);
             });
-            relays.put(clusterId, new Relay(containerId, address));
+            relays.put(clusterId, new Relay(containerId, address, accountId));
             LOG.infov("Started the instance metadata relay of EMR cluster {0} at {1} on {2}", clusterId, ADDRESS,
                     network);
         } catch (RuntimeException e) {
@@ -211,6 +214,26 @@ public class EmrMetadataRelays implements ContainerTeardown {
         }
     }
 
+    /** Stops the relays of the account's clusters, those an earlier stop left too, and throws when Docker kept one. */
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        if (!"docker".equalsIgnoreCase(config.services().emr().runnerMode())) {
+            return;
+        }
+        Set<String> clusters = new LinkedHashSet<>(new AccountContainers(lifecycleManager, config, SERVICE, accountId)
+                .resourceIds(COMPONENT::equals));
+        relays.forEach((clusterId, relay) -> {
+            if (relay.accountId().equals(accountId)) {
+                clusters.add(clusterId);
+            }
+        });
+        AccountPurgeable.purgeEach(clusters, clusterId -> {
+            if (!stop(clusterId)) {
+                throw new IllegalStateException("Docker kept the instance metadata relay of EMR cluster " + clusterId);
+            }
+        });
+    }
+
     // Removes cluster clusterId's relay container, by its name; one Docker keeps is left for the next stop. Whether it
     // has gone.
     private boolean removeRelay(String clusterId) {
@@ -269,7 +292,7 @@ public class EmrMetadataRelays implements ContainerTeardown {
         return "emr-" + clusterId + "-metadata";
     }
 
-    private record Relay(String containerId, String address) {}
+    private record Relay(String containerId, String address, String accountId) {}
 
     private record Given(String clusterId, Instance instance) {}
 }

@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
@@ -21,6 +22,8 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link VpcRoutes#script} run by {@link SecurityGroupFirewallManager#runInNamespace} in a real network
@@ -63,6 +66,69 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
                 docker.removeNetworkCmd(network).exec();
             }
         }
+    }
+
+    /**
+     * A container's hosts file and resolver file are its own to write, and the route script's to read. The addresses
+     * Floci guards don't come from them: an entry for a Floci name keeps no route out, and a name taken out of them
+     * removes none.
+     */
+    @Test
+    void whatAnInstanceWritesInItsOwnFilesDecidesNoRoute() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String network = null;
+        String guest = null;
+        String target = null;
+        try {
+            docker.createNetworkCmd().withName("floci-routes-" + suffix).exec();
+            network = "floci-routes-" + suffix;
+            guest = lifecycle.createAndStart(builder.newContainer(TestImages.BUSYBOX)
+                    .withName("floci-routes-guest-" + suffix)
+                    .withNetworkMode(network)
+                    .withExtraHost("floci.test", "192.0.2.200")
+                    .withHostDockerInternalOnLinux()
+                    .withEntrypoint(List.of("sleep"))
+                    .withCmd(List.of("600"))
+                    .build()).containerId();
+            target = sleeper("floci-routes-target-" + suffix, network);
+            String gateway = address(target, network);
+            List<VpcRoutes.Entry> due = List.of(new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target"));
+            List<String> dockerHost = addressesInHostsFile(guest, "host.docker.internal");
+            assertEquals(1, dockerHost.size());
+
+            inGuest(guest, "echo '10.99.0.1 floci.test host.docker.internal' > /etc/hosts");
+            assertEquals(List.of("10.99.0.1"), addressesInHostsFile(guest, "floci.test"));
+            assertEquals(List.of("192.0.2.200"), firewall.addressesOf("floci.test", guest, null));
+            assertEquals(dockerHost, firewall.addressesOf("host.docker.internal", guest, null));
+            assertRoutes(guest, due, "10.99.0.0/16 via " + gateway + " dev eth0");
+
+            inGuest(guest, "echo '127.0.0.1 localhost' > /etc/hosts; echo 'nameserver 127.0.0.2' > /etc/resolv.conf");
+            assertRoutes(guest, due, "10.99.0.0/16 via " + gateway + " dev eth0");
+            assertEquals(List.of(), firewall.addressesOf("nothing.invalid", guest, null));
+        } finally {
+            remove(guest);
+            remove(target);
+            if (network != null) {
+                docker.removeNetworkCmd(network).exec();
+            }
+        }
+    }
+
+    private void assertRoutes(String guest, List<VpcRoutes.Entry> due, String expected) {
+        ContainerExec.Result programmed = firewall.runInNamespace(guest,
+                VpcRoutes.script(due, firewall.addressesOf("floci.test", guest, null)), 60);
+        assertEquals(0, programmed.exitCode(), programmed.summary());
+        assertEquals(expected, flociRoutes(guest));
+    }
+
+    private List<String> addressesInHostsFile(String guest, String name) {
+        return inGuest(guest, "awk '/" + name + "/ {print $1}' /etc/hosts").lines().toList();
+    }
+
+    private String inGuest(String guest, String script) {
+        ContainerExec.Result result = ContainerExec.run(docker, guest, new String[]{"sh", "-c", script}, 30);
+        assertEquals(0, result.exitCode(), result.summary());
+        return result.stdout().trim();
     }
 
     @Test
@@ -152,6 +218,45 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
                 "set the route to 10.99.0.0/16").sorted().toList(),
                 guarded.stdout().trim().lines().sorted().toList());
         assertEquals("10.99.0.0/16 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
+
+        // A blackhole inside the namespace's own network is set around the default gateway: nothing else in it answers.
+        List<VpcRoutes.Entry> firstAddresses = List.of(new VpcRoutes.Entry(
+                Cidr4.parse(defaultGateway + "/29").orElseThrow().toString(), null, null));
+        ContainerExec.Result around = firewall.runInNamespace(namespaceOwner,
+                VpcRoutes.script(firstAddresses, FLOCI), 60);
+        assertEquals(0, around.exitCode(), around.summary());
+        assertEquals(firstAddresses, VpcRoutes.setBy(firstAddresses, around.stdout()), around.summary());
+        assertEquals(0, firewall.runInNamespace(namespaceOwner, "ip -4 route get " + defaultGateway, 30).exitCode());
+        ContainerExec.Result dropped = firewall.runInNamespace(namespaceOwner, "ip -4 route get " + gateway, 30);
+        assertNotEquals(0, dropped.exitCode(), dropped.summary());
+
+        // The first route through a router whose address that blackhole covers is set, and the router is answered again.
+        // Its device takes what the network's own does, less an IP header, whatever the kernel could tell of the route.
+        assertEquals(0, firewall.runInNamespace(namespaceOwner, "ip link set dev eth0 mtu 1400", 30).exitCode());
+        List<VpcRoutes.Entry> routed = List.of(firstAddresses.get(0),
+                new VpcRoutes.Entry("10.97.0.0/16", gateway, null, true));
+        ContainerExec.Result tunnelled = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(routed, FLOCI), 60);
+        assertEquals(0, tunnelled.exitCode(), tunnelled.summary());
+        assertEquals(routed, VpcRoutes.setBy(routed, tunnelled.stdout()), tunnelled.summary());
+        String peer = firewall.runInNamespace(namespaceOwner, "ip -4 route get 10.97.0.1", 30).stdout();
+        assertTrue(peer.contains("dev " + VpcRoutes.tunnelDevice(gateway) + " "), peer);
+        String device = firewall.runInNamespace(namespaceOwner, "ip link show dev " + VpcRoutes.tunnelDevice(gateway), 30)
+                .stdout();
+        assertTrue(device.contains(" mtu 1380 "), device);
+        assertEquals(0, firewall.runInNamespace(namespaceOwner, "ip -4 route get " + gateway, 30).exitCode());
+
+        // A more specific route keeps its range, on a second run as well, when its own gateway is in the blackhole.
+        String inner = defaultGateway.substring(0, defaultGateway.lastIndexOf('.'));
+        List<VpcRoutes.Entry> nested = List.of(firstAddresses.get(0),
+                new VpcRoutes.Entry(inner + ".4/30", gateway, "i-target"));
+        for (int i = 0; i < 2; i++) {
+            ContainerExec.Result both = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(nested, FLOCI), 60);
+            assertEquals(0, both.exitCode(), both.summary());
+            assertEquals(nested, VpcRoutes.setBy(nested, both.stdout()), both.summary());
+            String through = firewall.runInNamespace(namespaceOwner, "ip -4 route get " + inner + ".6", 30).stdout();
+            assertTrue(through.contains("via " + gateway + " "), through);
+            assertNotEquals(0, firewall.runInNamespace(namespaceOwner, "ip -4 route get " + gateway, 30).exitCode());
+        }
 
         // Failing closed drops the routes through a gateway, keeps the blackholes, which only drop traffic, and sets
         // no new one, which unchecked could cover Floci's addresses.

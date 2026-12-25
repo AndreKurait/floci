@@ -263,6 +263,15 @@ class ScraperLimitsTest {
                 limited(job("body_size_limit: 64.5MiB\n")).get("scrape_configs"));
     }
 
+    // Catches: a body_size_limit below 0, which Prometheus reads and takes as no limit, left as it is because it is
+    // smaller than the guide's 50 MB.
+    @Test
+    void aBodySizeBelowZeroIsHeldToTheGuidesSize() {
+        assertEquals(Map.of("body_size_limit", "50MB"), limited("global:\n  body_size_limit: -1MB\n").get("global"));
+        assertEquals(List.of(Map.of("job_name", "app", "body_size_limit", "50MB")),
+                limited(job("body_size_limit: -1B\n")).get("scrape_configs"));
+    }
+
     private static String job(String settings) {
         return "scrape_configs:\n  - job_name: app\n    " + settings;
     }

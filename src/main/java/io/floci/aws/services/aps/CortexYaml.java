@@ -128,6 +128,12 @@ final class CortexYaml {
                 && scalar.getScalarStyle() == DumperOptions.ScalarStyle.PLAIN && NULLS.contains(scalar.getValue());
     }
 
+    /** Whether the node is a plain scalar YAML reads as the boolean false: {@code false}, {@code False}, {@code FALSE}. */
+    static boolean isFalse(Node node) {
+        return node instanceof ScalarNode scalar && scalar.getScalarStyle() == DumperOptions.ScalarStyle.PLAIN
+                && "false".equalsIgnoreCase(scalar.getValue());
+    }
+
     /**
      * Gives {@code mapping} the entries Prometheus reads from it into one of its configuration's structs, merge keys
      * applied as its YAML decoder (go.yaml.in/yaml/v2) applies them: entry by entry, a merge key ({@code <<}, plain or

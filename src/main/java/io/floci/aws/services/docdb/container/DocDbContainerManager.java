@@ -2,7 +2,9 @@ package io.floci.aws.services.docdb.container;
 
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendReadiness;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -12,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
+import io.floci.aws.services.docdb.model.DocDbCluster;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.RetryingTarCopier;
@@ -20,13 +23,11 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.Closeable;
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 @ApplicationScoped
@@ -35,9 +36,7 @@ public class DocDbContainerManager implements ShutdownHook {
     private static final Logger LOG = Logger.getLogger(DocDbContainerManager.class);
     private static final int MONGO_PORT = 27017;
     private static final String DATA_PATH = "/data/db";
-    private static final int BACKEND_READY_DEADLINE_MS = 60_000;
     private static final int BACKEND_READY_RETRY_MS = 200;
-    private static final int BACKEND_PROBE_CONNECT_MS = 2_000;
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -115,9 +114,13 @@ public class DocDbContainerManager implements ShutdownHook {
         LOG.infov("Starting DocumentDB container for cluster: {0}", clusterId);
 
         String accountId = regionResolver.getAccountId();
-        String containerName = ContainerStorageHelper.resourceName(config, "docdb", null, clusterId,
-                accountId, region);
-        lifecycleManager.removeIfExists(containerName);
+        String containerName = containerName(accountId, region, clusterId);
+        Optional<Integer> memoryMb = config.services().docdb().containerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().docdb().containerCpuUnits();
+        ContainerStorageHelper.requirePositiveLimits("floci.services.docdb", memoryMb, cpuUnits);
+        // A stale container under the name goes only when this Floci created it, by its ID and with its anonymous
+        // volumes, as stop removes one; a name held by anything else fails the start and is kept.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName, true);
 
         List<String> envVars = List.of(
         "MONGO_INITDB_ROOT_USERNAME=" + masterUsername,
@@ -130,12 +133,13 @@ public class DocDbContainerManager implements ShutdownHook {
                 .withLogRotation()
                 .withPushedLogs()
                 .withEnv(envVars)
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "docdb", clusterId, accountId, region));
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(
+                        config, "docdb", clusterId, accountId, region));
+        ContainerStorageHelper.applyLimits(specBuilder, memoryMb, cpuUnits);
 
         if (volumeId != null) {
             if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-                ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager,
+                ContainerStorageHelper.applyOwnedNamedVolume(specBuilder, lifecycleManager,
                         volumeName(volumeId), DATA_PATH);
             } else {
                 String path = ContainerStorageHelper.hostResourcePath(config, "docdb", volumeId).toString();
@@ -152,7 +156,8 @@ public class DocDbContainerManager implements ShutdownHook {
 
 
         ContainerSpec spec = specBuilder.build();
-        ContainerInfo info = lifecycleManager.createAndStart(spec);
+        // A start that fails removes the container with its anonymous volumes, as stop does.
+        ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec);
         DocDbContainerHandle handle = null;
         try {
             EndpointInfo endpoint = info.getEndpoint(MONGO_PORT);
@@ -174,7 +179,7 @@ public class DocDbContainerManager implements ShutdownHook {
                     info.containerId(), logGroup, logStream, region, "docdb:" + clusterId);
             handle.setLogStream(logHandle);
 
-            waitForBackendReady(clusterId, endpoint.host(), endpoint.port());
+            waitForBackendReady(clusterId, endpoint.host(), endpoint.port(), info.containerId());
             if (shuttingDown) {
                 throw new IllegalStateException("DocumentDB shut down while the container for cluster "
                         + clusterId + " was starting");
@@ -185,7 +190,8 @@ public class DocDbContainerManager implements ShutdownHook {
             // The caller gets no container, so the one started goes, and with it its hold on the volume.
             activeContainers.remove(info.containerId());
             try {
-                lifecycleManager.stopAndRemove(info.containerId(), handle != null ? handle.getLogStream() : null);
+                lifecycleManager.stopAndConfirmRemoved(info.containerId(), handle != null ? handle.getLogStream() : null,
+                        5, true);
             } catch (RuntimeException cleanup) {
                 e.addSuppressed(cleanup);
             }
@@ -198,8 +204,63 @@ public class DocDbContainerManager implements ShutdownHook {
             return;
         }
         DocDbContainerHandle active = activeContainers.remove(handle.getContainerId());
-        lifecycleManager.stopAndRemove(handle.getContainerId(),
-                active == null ? handle.getLogStream() : active.getLogStream());
+        // With the image's anonymous volumes: nothing else would ever remove them.
+        lifecycleManager.stopAndConfirmRemoved(handle.getContainerId(),
+                active == null ? handle.getLogStream() : active.getLogStream(), 5, true);
+    }
+
+    /**
+     * Gives a cluster's container the name of the cluster's new identifier. It keeps running; under the old name it
+     * would be removed as a stale one when another cluster is created with the old identifier.
+     */
+    public void renameCluster(String containerId, String region, String clusterId) {
+        lifecycleManager.rename(containerId, containerName(regionResolver.getAccountId(), region, clusterId));
+    }
+
+    /**
+     * Removes a stored cluster's container, and its volume as a delete does, or throws when one of them may still be
+     * there. The container is looked for under the cluster's name too: a restore that failed clears it from the
+     * record, and may have left one of an earlier run of Floci. A cluster with none on record where no Docker daemon
+     * answers was made without one, as {@link #tryStart} says, or lost it to a restore that failed. Another's container
+     * under that name is left alone.
+     */
+    public void removeCluster(String accountId, String region, DocDbCluster cluster) {
+        if (cluster.getContainerId() != null) {
+            removeContainerStrict(cluster.getContainerId());
+        } else if (!isDockerReachable()) {
+            if (cluster.getVolumeId() != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
+                ContainerStorageHelper.warnVolumeNotLookedFor(config, volumeName(cluster.getVolumeId()),
+                        config.storage().mode());
+            }
+            return;
+        }
+        ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager,
+                        containerName(accountId, region, cluster.getDbClusterIdentifier()))
+                .ifPresent(id -> lifecycleManager.removeIfExistsStrict(id, true));
+        if (cluster.getVolumeId() != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager,
+                    volumeName(cluster.getVolumeId()));
+        }
+    }
+
+    /** As {@link #removeCluster}, unless a reset gives up the container of an earlier run of Floci. */
+    public void removeClusterForReset(String accountId, String region, DocDbCluster cluster) {
+        boolean held = cluster.getContainerId() != null && activeContainers.containsKey(cluster.getContainerId());
+        if (!lifecycleManager.givesUpForReset(containerName(accountId, region, cluster.getDbClusterIdentifier()),
+                held)) {
+            removeCluster(accountId, region, cluster);
+        }
+    }
+
+    /** Removes the containers this process still runs, for a reset, once those of the stored clusters are gone. */
+    public void removeContainersForReset() {
+        ContainerTeardowns.stopForReset(List.copyOf(activeContainers.keySet()), this::removeContainerStrict);
+    }
+
+    private void removeContainerStrict(String containerId) {
+        DocDbContainerHandle active = activeContainers.get(containerId);
+        lifecycleManager.stopAndRemoveStrict(containerId, active == null ? null : active.getLogStream(), 5, true);
+        activeContainers.remove(containerId);
     }
 
     /**
@@ -208,15 +269,19 @@ public class DocDbContainerManager implements ShutdownHook {
      */
     public void removeStorage(String volumeId) {
         if (volumeId != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, volumeName(volumeId));
+            ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, volumeName(volumeId));
         }
     }
 
     /** Removes the data volume of a cluster that never reached its caller, whatever the storage policy. */
     public void discardStorage(String volumeId) {
         if (volumeId != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
-            lifecycleManager.removeVolume(volumeName(volumeId));
+            lifecycleManager.removeOwnedVolume(volumeName(volumeId));
         }
+    }
+
+    private String containerName(String accountId, String region, String clusterId) {
+        return ContainerStorageHelper.resourceName(config, "docdb", null, clusterId, accountId, region);
     }
 
     private String volumeName(String volumeId) {
@@ -253,9 +318,7 @@ public class DocDbContainerManager implements ShutdownHook {
         if (!handles.isEmpty()) {
             LOG.infov("Stopping {0} DocumentDB container(s) on shutdown", handles.size());
         }
-        for (DocDbContainerHandle handle : handles) {
-            stop(handle);
-        }
+        ContainerTeardowns.stopContainers(handles, this::stop, "Could not stop every DocumentDB container");
     }
 
     /**
@@ -354,34 +417,9 @@ public class DocDbContainerManager implements ShutdownHook {
         }
     }
 
-    private static void waitForBackendReady(String clusterId, String host, int port) {
-        long deadline = System.currentTimeMillis() + BACKEND_READY_DEADLINE_MS;
-        int attempt = 0;
-        while (System.currentTimeMillis() < deadline) {
-            attempt++;
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(host, port), BACKEND_PROBE_CONNECT_MS);
-                if (attempt > 1) {
-                    LOG.infov("MongoDB backend ready for cluster {0} after {1} probe attempt(s)",
-                            clusterId, attempt);
-                }
-                return;
-            } catch (IOException e) {
-                if (LOG.isDebugEnabled()) {
-                    LOG.debugv("MongoDB probe for cluster {0} attempt {1}: {2}",
-                            clusterId, attempt, e.getMessage());
-                }
-            }
-            try {
-                Thread.sleep(BACKEND_READY_RETRY_MS);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException(
-                        "Interrupted while waiting for MongoDB backend " + clusterId, ie);
-            }
-        }
-        throw new RuntimeException(
-                "MongoDB backend for cluster " + clusterId + " did not become ready on "
-                        + host + ":" + port + " within " + BACKEND_READY_DEADLINE_MS + "ms");
+    /** The server accepts connections; another server's accept does not count, which the exit check rules out. */
+    private void waitForBackendReady(String clusterId, String host, int port, String containerId) {
+        BackendReadiness.await("MongoDB backend for cluster " + clusterId, host, port, BACKEND_READY_RETRY_MS,
+                socket -> true, BackendReadiness.exitedCheck(lifecycleManager, containerId));
     }
 }

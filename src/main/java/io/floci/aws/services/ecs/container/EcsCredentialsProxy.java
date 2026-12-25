@@ -3,11 +3,14 @@ package io.floci.aws.services.ecs.container;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
-import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
+import io.floci.aws.core.common.docker.RelayLogs;
+import io.floci.aws.core.common.docker.SocatProxyPreface;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
@@ -21,6 +24,7 @@ import org.jboss.logging.Logger;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -29,7 +33,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * needs its own address in 169.254.0.0/16 to reach this proxy at all, which
  * {@code EcsTaskLinkLocalAddresses} hands out: without a connected route for that range, the
  * kernel routes toward the default gateway instead of resolving the peer directly, and the
- * connection is refused before it reaches this proxy's socket.
+ * connection is refused before it reaches this proxy's socket. The proxy listens on every address
+ * it holds, so a task's namespace can also reach it at its in-subnet address, which is what keeps
+ * the credentials endpoint working on an {@code --internal} network (see
+ * {@link EcsCredentialsEndpointRouting}).
+ *
+ * <p>The proxy names its client to the server in a PROXY preface, on a port for the proxies alone: version 2 of the task
+ * metadata endpoint knows the task by nothing but its address. Where that port cannot be reached, the proxy connects to
+ * the server's first port without one, which serves everything but version 2.
  *
  * <p>Docker accepts a link-local address request even on a runtime that then does not honour it
  * (see the review discussion on #4063), so a bind is never trusted from the API call alone: after
@@ -47,6 +58,9 @@ public class EcsCredentialsProxy implements ContainerTeardown {
     private static final int VERIFY_ATTEMPTS = 30;
     private static final long VERIFY_INTERVAL_MILLIS = 200;
     private static final int EXEC_TIMEOUT_SECONDS = 10;
+    /** The script each connection of a proxy that names its clients runs, and the variable with where it connects to. */
+    private static final String PREFACE_SCRIPT = "/tmp/floci-ecs-connect.sh";
+    private static final String PREFACE_TARGET = "FLOCI_ECS_CREDENTIALS_SERVER";
 
     private final DockerClient dockerClient;
     private final ContainerBuilder containerBuilder;
@@ -54,6 +68,11 @@ public class EcsCredentialsProxy implements ContainerTeardown {
     private final DockerHostResolver dockerHostResolver;
     private final EmulatorConfig config;
     private final Map<String, String> proxyIdByNetwork = new ConcurrentHashMap<>();
+    /** Another Floci on the host may hold the port for the proxies, and answers whatever a proxy asks but this. */
+    private final String probePath = "/floci/" + UUID.randomUUID();
+
+    @Inject
+    RelayLogs relayLogs;
 
     @Inject
     public EcsCredentialsProxy(DockerClient dockerClient, ContainerBuilder containerBuilder,
@@ -93,7 +112,7 @@ public class EcsCredentialsProxy implements ContainerTeardown {
                                     .withLabelFilter(filter).exec(),
                             Container::getId).stream()
                     .filter(container -> ALIASES.consistent(container.getId(), container.getLabels())
-                            && ALIASES.matches(container.getLabels(), ContainerStorageHelper.OWNER_LABEL, owner()))
+                            && FlociOwnership.owns(config, container.getLabels()))
                     .forEach(container -> lifecycleManager.removeIfExists(container.getId()));
         } catch (Exception e) {
             LOG.warnv("Could not reap surviving ECS credentials proxy containers: {0}", e.getMessage());
@@ -145,36 +164,87 @@ public class EcsCredentialsProxy implements ContainerTeardown {
         // by hand. removeStaleContainerNamed is a no-op when nothing by that name exists, and does
         // not touch a same-named container another Floci instance owns.
         removeStaleContainerNamed(name);
-        // Floci itself may be containerized, in which case host.docker.internal names the Docker
-        // host, not Floci's own container: resolve() returns Floci's actual reachable address
-        // either way, the same helper EC2's own IMDS proxy uses for this.
-        String flociHost = dockerHostResolver.resolve();
-        int port = config.services().ecs().taskRoleCredentials().port();
-        ContainerSpec spec = containerBuilder.newContainer(config.services().ecs().taskRoleCredentials().proxyImage())
+        // A containerized Floci must be reached through its address on the workload network.
+        String flociHost = dockerHostResolver.resolveOn(network);
+        String proxyId;
+        try {
+            proxyId = launch(network, name, flociHost, true);
+        } catch (RuntimeException named) {
+            LOG.warnv("The ECS credentials proxy on network {0} does not reach port {1,number,#} of Floci, so version 2 of the"
+                    + " task metadata endpoint is not served there: {2}", network,
+                    config.services().ecs().taskRoleCredentials().proxiedPort(), named.getMessage());
+            try {
+                proxyId = launch(network, name, flociHost, false);
+            } catch (RuntimeException e) {
+                throw new IllegalStateException(
+                        "Cannot bind the ECS container-credentials address on network " + network
+                                + "; refusing to issue task-role credentials tasks there could not reach", e);
+            }
+        }
+        proxyIdByNetwork.put(network, proxyId);
+        LOG.infov("ECS task-role credentials proxy {0} holding {1} on network {2}",
+                proxyId, CREDENTIALS_ADDRESS, network);
+    }
+
+    /** The path at which {@link EcsTaskRoleCredentialsServer} tells a proxy, with a 204, that it reaches this Floci. */
+    String probePath() {
+        return probePath;
+    }
+
+    /** Starts a proxy and gives its id once the server answers through it; one that it does not is removed. */
+    private String launch(String network, String name, String flociHost, boolean namesClients) {
+        ContainerBuilder.Builder builder = containerBuilder
+                .newContainer(config.services().ecs().taskRoleCredentials().proxyImage())
                 .withName(name)
                 .withDockerNetwork(Optional.of(network))
                 .withLinkLocalIp(CREDENTIALS_ADDRESS)
                 .withHostDockerInternalOnLinux()
-                .withEntrypoint(List.of("socat"))
-                .withCmd(List.of(SocatTcpRelay.listen(80, CREDENTIALS_ADDRESS), SocatTcpRelay.connect(flociHost, port)))
-                .withLabels(Map.of(OWNS_NETWORK_LABEL, "true", ContainerStorageHelper.OWNER_LABEL, owner()))
-                .build();
-
-        String proxyId = null;
+                .withLabels(Map.of(OWNS_NETWORK_LABEL, "true", ContainerStorageHelper.OWNER_LABEL, owner()));
+        relay(builder, flociHost, namesClients);
+        String proxyId = lifecycleManager.createAndStart(builder.build()).containerId();
         try {
-            proxyId = lifecycleManager.createAndStart(spec).containerId();
-            requireEndpointReachable(proxyId);
-            proxyIdByNetwork.put(network, proxyId);
-            LOG.infov("ECS task-role credentials proxy {0} holding {1} on network {2}",
-                    proxyId, CREDENTIALS_ADDRESS, network);
-        } catch (RuntimeException e) {
-            if (proxyId != null) {
-                lifecycleManager.removeIfExists(proxyId);
+            if (relayLogs != null) {
+                relayLogs.follow(proxyId, "ecs-credentials");
             }
-            throw new IllegalStateException(
-                    "Cannot bind the ECS container-credentials address on network " + network
-                            + "; refusing to issue task-role credentials tasks there could not reach", e);
+            requireEndpointReachable(proxyId, namesClients);
+            return proxyId;
+        } catch (RuntimeException e) {
+            lifecycleManager.removeIfExists(proxyId);
+            throw e;
         }
+    }
+
+    /** What the proxy runs. No value is read as shell syntax: each is an argument or a variable of the script's. */
+    private void relay(ContainerBuilder.Builder builder, String flociHost, boolean namesClients) {
+        EmulatorConfig.EcsTaskRoleCredentialsConfig settings = config.services().ecs().taskRoleCredentials();
+        if (!namesClients) {
+            builder.withEntrypoint(List.of("socat"))
+                    .withCmd(List.of(SocatTcpRelay.listen(80), SocatTcpRelay.connect(flociHost, settings.port())));
+            return;
+        }
+        builder.withEnv(List.of(PREFACE_TARGET + "=" + SocatTcpRelay.connect(flociHost, settings.proxiedPort())))
+                .withEntrypoint(List.of("sh", "-c"))
+                .withCmd(List.of("printf '%s' \"$1\" > " + PREFACE_SCRIPT + " && exec socat \"$2\" \"$3\"", "sh",
+                        SocatProxyPreface.script("\"$" + PREFACE_TARGET + "\""), SocatTcpRelay.listen(80),
+                        SocatProxyPreface.run(PREFACE_SCRIPT)));
+    }
+
+    /** Whether the container is a proxy of this Floci's. */
+    boolean isProxy(String containerId) {
+        return proxyIdByNetwork.containsValue(containerId);
+    }
+
+    /**
+     * The proxy's own address on {@code network}, the one a task in that network's subnet can dial
+     * without leaving the subnet. Empty when no proxy runs there or Docker gives it no address.
+     */
+    public Optional<String> addressOn(String network) {
+        String proxyId = proxyIdByNetwork.get(network);
+        if (proxyId == null) {
+            return Optional.empty();
+        }
+        String address = lifecycleManager.resolveContainerNetworkIp(proxyId, network);
+        return address == null || address.isBlank() ? Optional.empty() : Optional.of(address);
     }
 
     /**
@@ -184,9 +254,8 @@ public class EcsCredentialsProxy implements ContainerTeardown {
      */
     @Override
     public void stopManagedContainers() {
-        for (String proxyId : proxyIdByNetwork.values()) {
-            lifecycleManager.removeIfExists(proxyId);
-        }
+        ContainerTeardowns.stopContainers(List.copyOf(proxyIdByNetwork.values()), lifecycleManager::removeIfExists,
+                "Could not remove every ECS credentials proxy");
         proxyIdByNetwork.clear();
     }
 
@@ -211,7 +280,7 @@ public class EcsCredentialsProxy implements ContainerTeardown {
                 }
                 boolean isOurProxy = ALIASES.matches(labels, OWNS_NETWORK_LABEL, "true");
                 boolean unowned = ALIASES.labelValue(labels, ContainerStorageHelper.OWNER_LABEL) == null;
-                if (isOurProxy && (unowned || ALIASES.matches(labels, ContainerStorageHelper.OWNER_LABEL, owner()))) {
+                if (isOurProxy && (unowned || FlociOwnership.owns(config, labels))) {
                     lifecycleManager.removeIfExists(candidate.getId());
                 }
             }
@@ -238,13 +307,15 @@ public class EcsCredentialsProxy implements ContainerTeardown {
      * socat has finished binding its listener. Only an actual HTTP round trip through the address,
      * socat, and the resolved Floci host to the real server proves a task can reach it.
      */
-    private void requireEndpointReachable(String containerId) {
+    private void requireEndpointReachable(String containerId, boolean namesClients) {
         for (int attempt = 0; attempt < VERIFY_ATTEMPTS; attempt++) {
             String status = execCapture(containerId, "curl", "-s", "-o", "/dev/null",
-                    "-w", "%{http_code}", "--max-time", "1", "http://" + CREDENTIALS_ADDRESS + "/");
-            // Any HTTP status, including a 404 for a path nothing serves, means the request made
+                    "-w", "%{http_code}", "--max-time", "1",
+                    "http://" + CREDENTIALS_ADDRESS + (namesClients ? probePath : "/"));
+            // On the first port any HTTP status, including a 404 for a path nothing serves, means the request made
             // it all the way through; curl reports "000" when it could not connect at all.
-            if (status != null && !status.isBlank() && !status.contains("000")) {
+            if (status != null && !status.isBlank()
+                    && (namesClients ? status.contains("204") : !status.contains("000"))) {
                 return;
             }
             try {

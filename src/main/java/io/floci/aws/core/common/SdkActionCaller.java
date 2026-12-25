@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.auth.LocalAwsSigningSession;
 import io.floci.aws.services.iam.IamService;
 import io.quarkus.vertx.http.HttpServer;
@@ -34,14 +35,16 @@ public class SdkActionCaller {
 
     private final IamService iam;
     private final HttpServer httpServer;
+    private final TlsProxyServer proxy;
     private final ObjectMapper mapper;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
             .followRedirects(HttpClient.Redirect.NEVER).build();
 
     @Inject
-    public SdkActionCaller(IamService iam, HttpServer httpServer, ObjectMapper mapper) {
+    public SdkActionCaller(IamService iam, HttpServer httpServer, TlsProxyServer proxy, ObjectMapper mapper) {
         this.iam = iam;
         this.httpServer = httpServer;
+        this.proxy = proxy;
         this.mapper = mapper;
     }
 
@@ -70,7 +73,7 @@ public class SdkActionCaller {
         JsonNode model = written(service, action)
                 .orElseThrow(() -> new IllegalArgumentException("No request is written for " + service + ":" + action));
         SdkJsonRequest call = SdkJsonRequest.of(model, action, request);
-        URI listener = httpServer.getLocalBaseUri();
+        URI listener = proxy.localApiEndpoint(httpServer.getLocalBaseUri());
         if (listener == null) {
             throw new AwsException("ServiceUnavailable", "The listener is not ready.", 503);
         }

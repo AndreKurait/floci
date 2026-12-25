@@ -44,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * The docker daemon drops connections mid-call under fan-out load, and docker-java surfaces the
@@ -491,6 +492,50 @@ class RetryingDockerHttpClientTest {
         assertEquals(1, volumeCreateAttempts("{\"Labels\":{}}"));
         assertEquals(1, volumeCreateAttempts("{\"Name\":\"\"}"));
         assertEquals(1, volumeCreateAttempts(null));
+    }
+
+    private static final String BUSY = "{\"message\":\"failed to create shim task: OCI runtime create failed: runc create failed: "
+            + "create mountpoint for /var/run mount: lookup mountpoint target: 2ms retry deadline exceeded: "
+            + "securejoin.OpenInRoot /var/run: openat2 /var/run: resource temporarily unavailable: unknown\"}";
+
+    private static Response answer(int status, String body) {
+        Response response = mock(Response.class);
+        when(response.getStatusCode()).thenReturn(status);
+        when(response.getBody()).thenReturn(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+        return response;
+    }
+
+    private static Request start(String path) {
+        return Request.builder().method(Request.Method.POST).path(path).build();
+    }
+
+    /** One such answer ended the start of a task, and with it a whole stack. */
+    @Test
+    void aStartIsMadeAgainWhenTheKernelToldTheRuntimeToTryAgain() {
+        FakeTransport delegate = new FakeTransport(attempt -> attempt < 3 ? answer(500, BUSY) : answer(204, ""));
+
+        Response response = onTheTestClock(delegate, 0L, null, 0L).execute(start("/v1.47/containers/abc/start"));
+
+        assertEquals(204, response.getStatusCode());
+        assertEquals(3, delegate.calls.get());
+        assertEquals(300, TimeUnit.NANOSECONDS.toMillis(clockNanos.get()), "100 ms, then 200 ms");
+    }
+
+    @Test
+    void aStartThatFailsForAnotherReasonOrToTheEndGivesDockersOwnAnswer() throws IOException {
+        String other = "{\"message\":\"exec: \\\"/start.sh\\\": no such file or directory\"}";
+        for (Map.Entry<String, Integer> refusal : Map.of(other, 1, BUSY, RetryingDockerHttpClient.START_ATTEMPTS).entrySet()) {
+            FakeTransport delegate = new FakeTransport(attempt -> answer(500, refusal.getKey()));
+
+            Response response = onTheTestClock(delegate, 0L, null, 0L).execute(start("/containers/abc/start"));
+
+            assertEquals(refusal.getValue(), delegate.calls.get(), refusal.getKey());
+            assertEquals(500, response.getStatusCode());
+            assertEquals(refusal.getKey(), new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8));
+        }
+        FakeTransport stop = new FakeTransport(attempt -> answer(500, BUSY));
+        onTheTestClock(stop, 0L, null, 0L).execute(start("/containers/abc/stop"));
+        assertEquals(1, stop.calls.get(), "only a start has done nothing when it fails so");
     }
 
     private static int volumeCreateAttempts(String json) {

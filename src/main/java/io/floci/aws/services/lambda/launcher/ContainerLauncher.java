@@ -2,38 +2,54 @@ package io.floci.aws.services.lambda.launcher;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ExecCreateCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.transport.DockerHttpClient;
+import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.AdditionalDockerNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
+import io.floci.aws.core.common.docker.DockerDaemon;
 import io.floci.aws.core.common.docker.DockerExitEvents;
+import io.floci.aws.core.common.docker.DockerFlags;
 import io.floci.aws.core.common.docker.DockerPlatforms;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.core.common.docker.StreamingDocker;
+import io.floci.aws.services.appconfig.AppConfigAgent;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.efs.EfsVolumeMount;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.aws.services.lambda.AwsManagedLayers;
 import io.floci.aws.services.lambda.HotReloadPathPolicy;
+import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaLogDestinations;
+import io.floci.aws.services.lambda.launcher.ExtensionShutdownWait.ExtensionExec;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
+import io.floci.aws.services.lambda.runtime.RuntimeApiPeers;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
+import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.docker.RetryingTarCopier;
 import jakarta.annotation.PostConstruct;
@@ -43,7 +59,6 @@ import jakarta.enterprise.inject.Typed;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
-import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
 
 import java.io.Closeable;
@@ -51,30 +66,30 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -94,6 +109,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     private static final int MEMORY_MB_PER_VCPU = 1769;
     private static final String TASK_DIR = "/var/task";
     private static final String RUNTIME_DIR = "/var/runtime";
+    /** How often one launch starts over when its function's code is replaced while it is being copied. */
+    private static final int MAX_CODE_ATTEMPTS = 3;
 
     /**
      * Default base prefix for the containers and code volumes Lambda spawns: the prefix this
@@ -131,10 +148,13 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     private final ContainerLifecycleManager lifecycleManager;
     private final DockerClient streamingDocker;
     private final DockerHttpClient controlPlaneHttp;
+    private final LambdaDnsResolver dnsResolver;
     private final ContainerLogStreamer logStreamer;
     private final ImageResolver imageResolver;
     private final RuntimeApiServerFactory runtimeApiServerFactory;
     private final DockerHostResolver dockerHostResolver;
+    /** Whether the daemon delivers containers' connections through loopback; null until read. */
+    private volatile Boolean throughLoopback;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final EcrRegistryManager ecrRegistryManager;
@@ -148,6 +168,109 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     private final LambdaContainerReconciler containerReconciler;
     /** The VPC address each VpcConfig function's container holds, returned once it is removed. */
     private final Map<String, VpcLease> vpcLeases = new ConcurrentHashMap<>();
+    private final LambdaImagePullService imagePulls;
+    private final LambdaFunctionStore functionStore;
+    private final LambdaVpcNetworkManager vpcNetworkManager;
+    /** Monotonic nanoseconds: every elapsed-time measurement in this class reads it. */
+    private final LongSupplier nanoTime;
+    private final Duration extensionShutdownBudget;
+
+    /** How long a stop waits for SHUTDOWN-subscribed extensions, matching AWS's 2000 ms budget. */
+    static final Duration EXTENSION_SHUTDOWN_BUDGET = Duration.ofSeconds(2);
+    /** The SIGTERM window the runtime always gets after the extensions, in Docker's whole seconds. */
+    private static final int RUNTIME_SHUTDOWN_GRACE_SECONDS = 1;
+
+    public ContainerLauncher(ContainerBuilder containerBuilder,
+                             ContainerLifecycleManager lifecycleManager,
+                             ContainerLogStreamer logStreamer,
+                             ImageResolver imageResolver,
+                             RuntimeApiServerFactory runtimeApiServerFactory,
+                             DockerHostResolver dockerHostResolver,
+                             EmulatorConfig config,
+                             EcrRegistryManager ecrRegistryManager,
+                             LambdaLayerService layerService,
+                             LaunchedContainerAwsEnv awsEnv,
+                             LambdaExecutionRoleCredentials executionRoleCredentials) {
+        this(containerBuilder, lifecycleManager, logStreamer, imageResolver, runtimeApiServerFactory,
+                dockerHostResolver, config, ecrRegistryManager, layerService, awsEnv,
+                executionRoleCredentials, null);
+    }
+
+    public ContainerLauncher(ContainerBuilder containerBuilder,
+                             ContainerLifecycleManager lifecycleManager,
+                             ContainerLogStreamer logStreamer,
+                             ImageResolver imageResolver,
+                             RuntimeApiServerFactory runtimeApiServerFactory,
+                             DockerHostResolver dockerHostResolver,
+                             EmulatorConfig config,
+                             EcrRegistryManager ecrRegistryManager,
+                             LambdaLayerService layerService,
+                             LaunchedContainerAwsEnv awsEnv,
+                             LambdaExecutionRoleCredentials executionRoleCredentials,
+                             LambdaFunctionStore functionStore) {
+        this(containerBuilder, lifecycleManager, logStreamer, imageResolver, runtimeApiServerFactory,
+                dockerHostResolver, config, ecrRegistryManager, layerService, awsEnv,
+                executionRoleCredentials, functionStore, null);
+    }
+
+    public ContainerLauncher(ContainerBuilder containerBuilder,
+                             ContainerLifecycleManager lifecycleManager,
+                             ContainerLogStreamer logStreamer,
+                             ImageResolver imageResolver,
+                             RuntimeApiServerFactory runtimeApiServerFactory,
+                             DockerHostResolver dockerHostResolver,
+                             EmulatorConfig config,
+                             EcrRegistryManager ecrRegistryManager,
+                             LambdaLayerService layerService,
+                             LaunchedContainerAwsEnv awsEnv,
+                             LambdaExecutionRoleCredentials executionRoleCredentials,
+                             LambdaFunctionStore functionStore,
+                             LambdaVpcNetworkManager vpcNetworkManager) {
+        this(containerBuilder, lifecycleManager, logStreamer, imageResolver, runtimeApiServerFactory,
+                dockerHostResolver, config, ecrRegistryManager, layerService, awsEnv,
+                executionRoleCredentials, functionStore, vpcNetworkManager, System::nanoTime, null);
+    }
+
+    ContainerLauncher(ContainerBuilder containerBuilder,
+                      ContainerLifecycleManager lifecycleManager,
+                      ContainerLogStreamer logStreamer,
+                      ImageResolver imageResolver,
+                      RuntimeApiServerFactory runtimeApiServerFactory,
+                      DockerHostResolver dockerHostResolver,
+                      EmulatorConfig config,
+                      EcrRegistryManager ecrRegistryManager,
+                      LambdaLayerService layerService,
+                      LaunchedContainerAwsEnv awsEnv,
+                      LambdaExecutionRoleCredentials executionRoleCredentials,
+                      LambdaFunctionStore functionStore,
+                      LambdaVpcNetworkManager vpcNetworkManager,
+                      LongSupplier nanoTime) {
+        this(containerBuilder, lifecycleManager, logStreamer, imageResolver, runtimeApiServerFactory,
+                dockerHostResolver, config, ecrRegistryManager, layerService, awsEnv,
+                executionRoleCredentials, functionStore, vpcNetworkManager, nanoTime, null);
+    }
+
+    public ContainerLauncher(ContainerBuilder containerBuilder,
+                             ContainerLifecycleManager lifecycleManager,
+                             DockerClient streamingDocker,
+                             DockerHttpClient controlPlaneHttp,
+                             ContainerLogStreamer logStreamer,
+                             ImageResolver imageResolver,
+                             RuntimeApiServerFactory runtimeApiServerFactory,
+                             DockerHostResolver dockerHostResolver,
+                             EmulatorConfig config,
+                             RegionResolver regionResolver,
+                             EcrRegistryManager ecrRegistryManager,
+                             LambdaLayerService layerService,
+                             LaunchedContainerAwsEnv awsEnv,
+                             LambdaExecutionRoleCredentials executionRoleCredentials,
+                             Ec2Service ec2Service,
+                             DockerExitEvents exitEvents) {
+        this(containerBuilder, lifecycleManager, streamingDocker, controlPlaneHttp, logStreamer,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
+                ecrRegistryManager, layerService, awsEnv, executionRoleCredentials, ec2Service, exitEvents,
+                null, null, null, System::nanoTime);
+    }
 
     @Inject
     public ContainerLauncher(ContainerBuilder containerBuilder,
@@ -165,8 +288,177 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                              LaunchedContainerAwsEnv awsEnv,
                              LambdaExecutionRoleCredentials executionRoleCredentials,
                              Ec2Service ec2Service,
+                             DockerExitEvents exitEvents,
+                             LambdaFunctionStore functionStore,
+                             LambdaVpcNetworkManager vpcNetworkManager,
+                             LambdaImagePullService imagePulls, EfsService efsService) {
+        this(containerBuilder, lifecycleManager, streamingDocker, controlPlaneHttp, logStreamer,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
+                ecrRegistryManager, layerService, awsEnv, executionRoleCredentials, ec2Service, exitEvents,
+                functionStore, vpcNetworkManager, imagePulls, System::nanoTime, efsService);
+    }
+
+    public ContainerLauncher(ContainerBuilder containerBuilder,
+                      ContainerLifecycleManager lifecycleManager,
+                      ContainerLogStreamer logStreamer,
+                      ImageResolver imageResolver,
+                      RuntimeApiServerFactory runtimeApiServerFactory,
+                      DockerHostResolver dockerHostResolver,
+                      EmulatorConfig config,
+                      EcrRegistryManager ecrRegistryManager,
+                      LambdaLayerService layerService,
+                      LaunchedContainerAwsEnv awsEnv,
+                      LambdaExecutionRoleCredentials executionRoleCredentials,
+                      LambdaFunctionStore functionStore,
+                      LambdaVpcNetworkManager vpcNetworkManager,
+                      LambdaImagePullService imagePulls) {
+        this(containerBuilder, lifecycleManager, logStreamer, imageResolver, runtimeApiServerFactory,
+                dockerHostResolver, config, ecrRegistryManager, layerService, awsEnv, executionRoleCredentials,
+                functionStore, vpcNetworkManager, System::nanoTime, imagePulls);
+    }
+
+    ContainerLauncher(ContainerBuilder containerBuilder,
+                      ContainerLifecycleManager lifecycleManager,
+                      ContainerLogStreamer logStreamer,
+                      ImageResolver imageResolver,
+                      RuntimeApiServerFactory runtimeApiServerFactory,
+                      DockerHostResolver dockerHostResolver,
+                      EmulatorConfig config,
+                      EcrRegistryManager ecrRegistryManager,
+                      LambdaLayerService layerService,
+                      LaunchedContainerAwsEnv awsEnv,
+                      LambdaExecutionRoleCredentials executionRoleCredentials,
+                      LambdaFunctionStore functionStore,
+                      LambdaVpcNetworkManager vpcNetworkManager,
+                      LongSupplier nanoTime, LambdaImagePullService imagePulls) {
+        this(containerBuilder, lifecycleManager, lifecycleManager.getDockerClient(), null, logStreamer,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config,
+                new RegionResolver(config.defaultRegion(), config.defaultAccountId()), ecrRegistryManager, layerService,
+                awsEnv, executionRoleCredentials, null, null, functionStore, vpcNetworkManager, imagePulls, nanoTime);
+    }
+
+    public ContainerLauncher(ContainerBuilder containerBuilder,
+                             ContainerLifecycleManager lifecycleManager,
+                             @StreamingDocker DockerClient streamingDocker,
+                             DockerHttpClient controlPlaneHttp,
+                             ContainerLogStreamer logStreamer,
+                             ImageResolver imageResolver,
+                             RuntimeApiServerFactory runtimeApiServerFactory,
+                             DockerHostResolver dockerHostResolver,
+                             EmulatorConfig config,
+                             RegionResolver regionResolver,
+                             EcrRegistryManager ecrRegistryManager,
+                             LambdaLayerService layerService,
+                             LaunchedContainerAwsEnv awsEnv,
+                             LambdaExecutionRoleCredentials executionRoleCredentials,
+                             Ec2Service ec2Service,
+                             DockerExitEvents exitEvents,
+                             LambdaFunctionStore functionStore,
+                             LambdaVpcNetworkManager vpcNetworkManager,
+                             LambdaImagePullService imagePulls) {
+        this(containerBuilder, lifecycleManager, streamingDocker, controlPlaneHttp, logStreamer,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
+                ecrRegistryManager, layerService, awsEnv, executionRoleCredentials, ec2Service, exitEvents,
+                functionStore, vpcNetworkManager, imagePulls, System::nanoTime, null);
+    }
+
+    public ContainerLauncher(ContainerBuilder containerBuilder,
+                             ContainerLifecycleManager lifecycleManager,
+                             @StreamingDocker DockerClient streamingDocker,
+                             DockerHttpClient controlPlaneHttp,
+                             ContainerLogStreamer logStreamer,
+                             ImageResolver imageResolver,
+                             RuntimeApiServerFactory runtimeApiServerFactory,
+                             DockerHostResolver dockerHostResolver,
+                             EmulatorConfig config,
+                             RegionResolver regionResolver,
+                             EcrRegistryManager ecrRegistryManager,
+                             LambdaLayerService layerService,
+                             LaunchedContainerAwsEnv awsEnv,
+                             LambdaExecutionRoleCredentials executionRoleCredentials,
+                             Ec2Service ec2Service,
                              EfsService efsService,
                              DockerExitEvents exitEvents) {
+        this(containerBuilder, lifecycleManager, streamingDocker, controlPlaneHttp, logStreamer,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
+                ecrRegistryManager, layerService, awsEnv, executionRoleCredentials, ec2Service, exitEvents,
+                null, null, null, System::nanoTime, efsService);
+    }
+
+    ContainerLauncher(ContainerBuilder containerBuilder,
+                             ContainerLifecycleManager lifecycleManager,
+                             DockerClient streamingDocker,
+                             DockerHttpClient controlPlaneHttp,
+                             ContainerLogStreamer logStreamer,
+                             ImageResolver imageResolver,
+                             RuntimeApiServerFactory runtimeApiServerFactory,
+                             DockerHostResolver dockerHostResolver,
+                             EmulatorConfig config,
+                             RegionResolver regionResolver,
+                             EcrRegistryManager ecrRegistryManager,
+                             LambdaLayerService layerService,
+                             LaunchedContainerAwsEnv awsEnv,
+                             LambdaExecutionRoleCredentials executionRoleCredentials,
+                             Ec2Service ec2Service,
+                             DockerExitEvents exitEvents,
+                             LambdaFunctionStore functionStore,
+                             LambdaVpcNetworkManager vpcNetworkManager,
+                             LambdaImagePullService imagePulls,
+                             LongSupplier nanoTime) {
+        this(containerBuilder, lifecycleManager, streamingDocker, controlPlaneHttp, logStreamer,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
+                ecrRegistryManager, layerService, awsEnv, executionRoleCredentials, ec2Service, exitEvents,
+                functionStore, vpcNetworkManager, imagePulls, nanoTime, null);
+    }
+
+    ContainerLauncher(ContainerBuilder containerBuilder,
+                             ContainerLifecycleManager lifecycleManager,
+                             DockerClient streamingDocker,
+                             DockerHttpClient controlPlaneHttp,
+                             ContainerLogStreamer logStreamer,
+                             ImageResolver imageResolver,
+                             RuntimeApiServerFactory runtimeApiServerFactory,
+                             DockerHostResolver dockerHostResolver,
+                             EmulatorConfig config,
+                             RegionResolver regionResolver,
+                             EcrRegistryManager ecrRegistryManager,
+                             LambdaLayerService layerService,
+                             LaunchedContainerAwsEnv awsEnv,
+                             LambdaExecutionRoleCredentials executionRoleCredentials,
+                             Ec2Service ec2Service,
+                             DockerExitEvents exitEvents,
+                             LambdaFunctionStore functionStore,
+                             LambdaVpcNetworkManager vpcNetworkManager,
+                             LambdaImagePullService imagePulls,
+                             LongSupplier nanoTime, EfsService efsService) {
+        this(containerBuilder, lifecycleManager, streamingDocker, controlPlaneHttp, logStreamer,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
+                ecrRegistryManager, layerService, awsEnv, executionRoleCredentials, ec2Service, exitEvents,
+                functionStore, vpcNetworkManager, imagePulls, nanoTime, efsService, EXTENSION_SHUTDOWN_BUDGET);
+    }
+
+    /** Lets tests set the extension shutdown budget; {@code nanoTime} measures it. */
+    ContainerLauncher(ContainerBuilder containerBuilder,
+                             ContainerLifecycleManager lifecycleManager,
+                             DockerClient streamingDocker,
+                             DockerHttpClient controlPlaneHttp,
+                             ContainerLogStreamer logStreamer,
+                             ImageResolver imageResolver,
+                             RuntimeApiServerFactory runtimeApiServerFactory,
+                             DockerHostResolver dockerHostResolver,
+                             EmulatorConfig config,
+                             RegionResolver regionResolver,
+                             EcrRegistryManager ecrRegistryManager,
+                             LambdaLayerService layerService,
+                             LaunchedContainerAwsEnv awsEnv,
+                             LambdaExecutionRoleCredentials executionRoleCredentials,
+                             Ec2Service ec2Service,
+                             DockerExitEvents exitEvents,
+                             LambdaFunctionStore functionStore,
+                             LambdaVpcNetworkManager vpcNetworkManager,
+                             LambdaImagePullService imagePulls,
+                             LongSupplier nanoTime, EfsService efsService,
+                             Duration extensionShutdownBudget) {
         this.exitEvents = exitEvents;
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
@@ -185,13 +477,21 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         this.ec2Service = ec2Service;
         this.efsService = efsService;
         this.containerReconciler = new LambdaContainerReconciler(config, lifecycleManager);
+        this.dnsResolver = new LambdaDnsResolver(containerBuilder, lifecycleManager, config);
+        this.functionStore = functionStore;
+        this.vpcNetworkManager = vpcNetworkManager;
+        this.nanoTime = nanoTime;
+        this.extensionShutdownBudget = extensionShutdownBudget;
+        this.imagePulls = imagePulls;
         this.populateSemaphore = new Semaphore(resolvePopulateConcurrency(config));
+        this.codeVolumes = new LambdaCodeVolumes(config, lifecycleManager, functionStore, nanoTime,
+                (volume, fn, image, tree) -> populateCodeVolume(volume, fn, image, tree));
     }
 
     @PostConstruct
     void init() {
-        volumeCleanupScheduler.scheduleAtFixedRate(this::cleanupSupersededVolumes,
-                VOLUME_CLEANUP_GRACE_MS, VOLUME_CLEANUP_GRACE_MS, TimeUnit.MILLISECONDS);
+        volumeCleanupScheduler.scheduleAtFixedRate(this::cleanupUnusedVolumes, LambdaCodeVolumes.CLEANUP_GRACE_MS,
+                LambdaCodeVolumes.CLEANUP_GRACE_MS, TimeUnit.MILLISECONDS);
     }
 
     @PreDestroy
@@ -213,6 +513,11 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     }
 
     @Override
+    public boolean givesNetworkInterface(LambdaFunction fn) {
+        return vpcNetworkManager != null && vpcNetworkManager.protects(fn);
+    }
+
+    @Override
     public ContainerHandle launchProvisioned(LambdaFunction fn) {
         return launch(fn, true);
     }
@@ -224,27 +529,47 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // Hot-reload functions use a bind-mount: the path is checked against the hot-reload
         // allow-list in force now, and the Docker daemon checks that it exists at start.
         // Image functions carry an imageUri rather than a local path.
-        String hotReloadMount = fn.isHotReload() ? HotReloadPathPolicy.launchPath(config, fn) : null;
-        if (!fn.isHotReload() && !"Image".equals(fn.getPackageType())) {
-            if (fn.getCodeLocalPath() == null) {
-                // A null path used to skip validation entirely, which made the one state that
-                // always means "no code" the one state never checked: the container started
-                // empty, the runtime logged an ImportModuleError nobody saw, and the caller
-                // waited out the whole function timeout. Failing here surfaces a dropped code
-                // field at its cause instead of as a timeout somewhere else (#1987).
-                throw new RuntimeException("No code location for function '"
-                        + fn.getFunctionName() + "'"
-                        + ("$LATEST".equals(fn.getVersion()) ? "" : " version " + fn.getVersion())
-                        + " (function has no deployed code)");
-            }
-            Path codePath = Path.of(fn.getCodeLocalPath());
-            if (!Files.exists(codePath)) {
-                throw new RuntimeException("Code directory not found for function '"
-                        + fn.getFunctionName() + "': " + fn.getCodeLocalPath()
-                        + " (function may have been deleted or updated)");
+        if (fn.isHotReload() || "Image".equals(fn.getPackageType())) {
+            return launch(fn, provisioned, null);
+        }
+        if (fn.getCodeLocalPath() == null) {
+            // A null path used to skip validation entirely, which made the one state that
+            // always means "no code" the one state never checked: the container started
+            // empty, the runtime logged an ImportModuleError nobody saw, and the caller
+            // waited out the whole function timeout. Failing here surfaces a dropped code
+            // field at its cause instead of as a timeout somewhere else (#1987).
+            throw new RuntimeException("No code location for function '"
+                    + fn.getFunctionName() + "'"
+                    + ("$LATEST".equals(fn.getVersion()) ? "" : " version " + fn.getVersion())
+                    + " (function has no deployed code)");
+        }
+        for (int attempt = 1; ; attempt++) {
+            try (CodeStore.Held code = holdCode(fn)) {
+                return launch(fn, provisioned, code.directory());
+            } catch (CodeChangedException e) {
+                if (attempt == MAX_CODE_ATTEMPTS) {
+                    throw e;
+                }
+                LOG.infov("Launching again with the code function {0} has now", fn.getFunctionName());
             }
         }
+    }
 
+    /** The function's code, whose package a deployment or a deletion leaves in place while this launch reads it. */
+    private CodeStore.Held holdCode(LambdaFunction fn) {
+        try {
+            return codeStore == null ? new CodeStore.Held(CodeTree.of(fn), () -> { })
+                    : codeStore.hold(Path.of(fn.getCodeLocalPath()));
+        } catch (IOException e) {
+            throw new RuntimeException("Code directory not found for function '"
+                    + fn.getFunctionName() + "': " + fn.getCodeLocalPath()
+                    + " (function may have been deleted or updated)", e);
+        }
+    }
+
+    /** @param code the function's files, null when it does not come from a .zip package */
+    private ContainerHandle launch(LambdaFunction fn, boolean provisioned, Path code) {
+        String hotReloadMount = fn.isHotReload() ? HotReloadPathPolicy.launchPath(config, fn) : null;
         removeLeftoverContainers();
         // Start Runtime API server first so container can connect on boot
         RuntimeApiServer runtimeApiServer = runtimeApiServerFactory.create();
@@ -252,20 +577,26 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 fn.getAccountId());
 
         // Everything after the runtime-api server is allocated runs inside one try/catch: a failure
-        // ANYWHERE below — image/host resolve, the code-volume populate (ensureCodeVolume), the spec
+        // ANYWHERE below — image/host resolve, the code-volume populate, the spec
         // build, or the create/copy/start — must release that runtime-api port (and reap any
         // half-built container). Otherwise a cold-start burst that trips the Docker daemon leaks one
         // runtime-api port per failed attempt and eventually exhausts the pool, so launches keep
         // failing even after the daemon recovers.
         String containerId = null;
+        Closeable logHandle = null;
+        ContainerExitWatcher exitWatcher = null;
+        boolean registeredForExitEvents = false;
+        String agentRelay = null;
         // Hoisted alongside containerId, for the same reason: the resolved volume name (if any)
         // must be visible in the catch block below to release its in-flight reference on any
-        // failure path, not just the one where useCodeVolume's block itself throws.
-        String reservedCodeVolume = null;
+        // failure path.
+        LambdaCodeVolumes.CodeVolume reservedCodeVolume = null;
+        String dnsResolverVolume = null;
         Optional<SessionCreds> roleCredentials = Optional.empty();
+        LambdaVpcNetworkManager.Attachment vpcNetwork = null;
         try {
 
-        LambdaDockerFlags dockerFlags = configuredDockerFlags();
+        DockerFlags dockerFlags = configuredDockerFlags();
         // Resolve the image for the same platform used by container creation.
         String image = "Image".equals(fn.getPackageType()) && fn.getImageUri() != null
                 ? fn.getImageUri()
@@ -300,9 +631,25 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             roleCredentials = executionRoleCredentials.forFunction(fn);
         }
         boolean useEmbeddedDns = dockerFlags.dnsServers().isEmpty();
-        env.addAll(awsEnv.sdkBaselineEnv(lambdaRegion,
-                awsConfigPath.isPresent() ? Optional.of("/opt/aws-config") : Optional.empty(),
-                awsEnv.flociEndpoint(useEmbeddedDns), roleCredentials, lambdaAccountId));
+        if (vpcNetworkManager != null) {
+            vpcNetwork = vpcNetworkManager.prepare(fn, containerName, hostAddress,
+                    runtimeApiServer.getPort(), dockerFlags).orElse(null);
+        }
+        Optional<String> awsConfigMount = awsConfigPath.isPresent() ? Optional.of("/opt/aws-config") : Optional.empty();
+        env.addAll(awsEnv.sdkBaselineEnv(lambdaRegion, awsConfigMount,
+                awsEnv.flociEndpointWithTls(useEmbeddedDns), roleCredentials, lambdaAccountId,
+                LaunchedContainerAwsEnv.Launch.of("Lambda")));
+        // The function reaches AWS by its regional names when Floci answers them and is its resolver: the one its
+        // protected namespace names, or the embedded DNS on its network. Never with the host's credentials in it.
+        LambdaVpcNetworkManager.Attachment namespace = vpcNetwork;
+        Optional<SessionCreds> sessionCredentials = roleCredentials;
+        if (WorkloadEndpointEnvironment.removesEndpointVariables(config, "Lambda", vpcNetwork != null,
+                () -> functionWithoutFlociResolver(namespace, useEmbeddedDns),
+                () -> !awsEnv.forwardsHostCredentials(awsConfigMount, sessionCredentials, lambdaAccountId) ? null
+                        : awsConfigMount.isPresent() ? WorkloadEndpointEnvironment.MOUNTED_AWS_CONFIG
+                        : WorkloadEndpointEnvironment.HOST_CREDENTIALS)) {
+            WorkloadEndpointEnvironment.strip(env);
+        }
         LambdaRuntimeEnv.addFunctionEnvironment(env, fn, roleCredentials.isPresent());
         if (provisioned) {
             env.removeIf(value -> value.startsWith("AWS_LAMBDA_INITIALIZATION_TYPE="));
@@ -318,10 +665,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 .withEnv(env)
                 .withMemoryBytes(memoryBytes)
                 .withMemorySwapBytes(memoryBytes)
+                .withInit()
                 .withDockerNetwork(config.services().lambda().dockerNetwork())
-                .withLogRotation()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "lambda", fn.getFunctionName(), lambdaAccountId, lambdaRegion));
+                .withQuickArpRetries()
+                .withLogRotation();
         List<String> configuredExtraHosts = config.services().lambda().extraHosts().orElse(List.of());
         if (config.services().lambda().scaleCpuWithMemory()) {
             if (memoryMb < LambdaFunction.MIN_MEMORY_MB || memoryMb > LambdaFunction.MAX_MEMORY_MB) {
@@ -335,12 +682,29 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             }
         }
         applyDockerFlags(specBuilder, dockerFlags);
+        // No raw sockets, as AWS Lambda gives a function none: without them a function cannot forge another
+        // container's address, which is what its Runtime API server tells its own runtime by.
+        specBuilder.withCapDrop("NET_RAW");
+        specBuilder.withLabels(ContainerStorageHelper.resourceIdentityLabels(
+                "lambda", fn.getFunctionName(), lambdaAccountId, lambdaRegion));
         specBuilder.withLabels(containerReconciler.ownershipLabels());
+        specBuilder.inVpcOf(lambdaAccountId, lambdaRegion, fn.getVpcId(), LambdaVpcNetworkManager.ids(fn, "SubnetIds"));
 
         specBuilder.withEmbeddedDns();
+        List<String> additionalNetworks = configuredAdditionalDockerNetworks();
+        if (vpcNetwork != null) {
+            specBuilder.withNetworkMode("container:" + vpcNetwork.helperId())
+                    .withLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_WORKLOAD_LABEL, "true",
+                            ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)));
+        }
         // A container image's runtime is its own, Java as likely as any.
-        if (isJavaRuntime(fn.getRuntime()) || "Image".equals(fn.getPackageType())) {
+        if ("Image".equals(fn.getPackageType())
+                || (isJavaRuntime(fn.getRuntime()) && !mountsRuntimeJavaTrustStore(dockerFlags, image))) {
             specBuilder.withJavaTrustStore();
+        }
+        // Its client may name the image's own CA file, and then reads none of the CA bundle's variables.
+        if ("Image".equals(fn.getPackageType())) {
+            specBuilder.withLabels(Map.of(ContainerCaBundle.SYSTEM_TRUST_LABEL, "true"));
         }
         // A managed runtime reads the CA bundle's variables, or the Java trust store above, so its SDK can name
         // Floci over https as it names AWS, and the URLs it presigns are https too. A custom runtime or a
@@ -362,26 +726,23 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         });
         specBuilder.withHostDockerInternalOnLinux();
 
-        // Whether /var/task is served from a shared read-only volume (large code) or copied
-        // directly into this container (small code). Decided once here so both the spec (below)
-        // and the create->start copy block agree.
-        boolean useCodeVolume = false;
+        // Large code is mounted read-only, as /var/task is on AWS, from a volume filled once for every
+        // function and container that runs it. Writing many small files into each container instead took
+        // tens of seconds per start and, run many at once, overloaded the daemon. Small code is copied
+        // into the container below, which is faster than a volume's helper round trip.
+        LambdaCodeVolumes.CodeVolume codeVolume = null;
+        // A package that stays where it is unpacked needs no copy at all, however small it is.
+        Optional<String> mountedCode = code == null || codeStore == null ? Optional.empty() : codeStore.mountable(code);
         if (hotReloadMount != null) {
             specBuilder.withReadOnlyBind(hotReloadMount, TASK_DIR);
-        } else if (fn.getCodeLocalPath() != null) {
-            useCodeVolume = shouldUseCodeVolume(Path.of(fn.getCodeLocalPath()));
-            if (useCodeVolume) {
-                // Large code: mount /var/task from a read-only volume that is populated ONCE per
-                // code version, instead of tar-copying its code (e.g. ~34k node_modules files) into
-                // every container. That copy cost ~95s per cold start on Docker Desktop (small-file
-                // overlay I/O) and, run many-at-once, saturated the daemon so even `docker create`
-                // ballooned to ~80s. A pre-populated volume mounts in ~0.2s and is shared read-only
-                // by all containers of the function — matching AWS, where /var/task is read-only.
-                reservedCodeVolume = ensureCodeVolume(fn, image);
-                specBuilder.withNamedVolume(reservedCodeVolume, TASK_DIR, true);
+        } else if (mountedCode.isPresent()) {
+            specBuilder.withReadOnlyBind(mountedCode.get(), TASK_DIR);
+        } else if (code != null && shouldUseCodeVolume(code)) {
+            codeVolume = codeVolumes.reserve(fn, image);
+            reservedCodeVolume = codeVolume;
+            if (codeVolume != null) {
+                specBuilder.withNamedVolume(codeVolume.name(), TASK_DIR, true);
             }
-            // Small code takes the original per-container direct copy below (no volume): it's fast
-            // enough that a shared volume's helper round-trip would only add cold-start latency.
         }
 
         if (fn.getFileSystemConfigs() != null && !fn.getFileSystemConfigs().isEmpty()) {
@@ -412,37 +773,38 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             specBuilder.withReadOnlyBind(hostPath, "/opt/aws-config");
         });
 
+        // The resolver helper runs the function's image, so it is created through the same authorized pull.
+        dnsResolverVolume = dnsResolver.prepare(specBuilder,
+                requestedDockerPlatform(fn, dockerFlags).orElse(null), helper -> createContainer(helper, fn, dockerFlags));
         ContainerSpec spec = specBuilder.build();
 
         // Create container without starting — provided.* runtimes exec
         // /var/runtime/bootstrap on start, so code must be copied first.
         containerId = createContainer(spec, fn, dockerFlags);
         LOG.infov("Created container {0} for function {1}", containerId, fn.getFunctionName());
-        // Docker now holds the real container-to-volume reference, which removeVolume's own in-use
-        // check protects from here on - release the in-flight marker that stood in for it before
-        // this point, and null it out so the catch block below doesn't release it a second time.
-        releaseCodeVolumeReference(reservedCodeVolume);
-        reservedCodeVolume = null;
+        // From here Docker keeps the volume, so what the container has mounted can be checked and the
+        // reservation given back; nulled so the catch block below does not give it back again.
+        if (codeVolume != null) {
+            codeVolumes.requireMounted(codeVolume, fn);
+            codeVolumes.release(codeVolume.name());
+            reservedCodeVolume = null;
+        }
 
         // Copy code into container via Docker API tar stream (works inside Docker too).
         // Hot-reload functions skip the tar-copy — the bind-mount already wires the host path.
         DockerClient dockerClient = lifecycleManager.getDockerClient();
-        if (!fn.isHotReload() && fn.getCodeLocalPath() != null) {
-            Path codePath = Path.of(fn.getCodeLocalPath());
-
-            // Large code (useCodeVolume): /var/task is supplied by the read-only named volume
-            // mounted on the spec above (populated once per code version) — no per-container copy.
-            // Small code: copy it directly into /var/task on this container (the original fast path,
-            // cheap enough that a shared volume's helper round-trip would only add cold-start latency).
-            if (!useCodeVolume) {
-                copyDirToContainer(dockerClient, containerId, codePath, TASK_DIR, fn.getFunctionName());
-            }
-
+        AdditionalDockerNetworks.attach(dockerClient, containerId, additionalNetworks);
+        if (code != null && codeVolume == null && mountedCode.isEmpty()) {
+            copyCodeToContainer(dockerClient, containerId, fn, code);
         }
 
         // 3. Copy layer contents into /opt (layers are merged in order)
         if (fn.getLayers() != null && !fn.getLayers().isEmpty()) {
             for (String layerArn : fn.getLayers()) {
+                if (AwsManagedLayers.find(layerArn).isPresent()) {
+                    // Floci has no content of a layer AWS publishes: its extension needs none, or the relay below serves it.
+                    continue;
+                }
                 LambdaLayerVersion layer = layerService.resolveLayerByArnForAccount(
                         layerArn, lambdaAccountId, lambdaRegion);
                 if (provisioned && (layer == null || layer.getCodeLocalPath() == null
@@ -481,41 +843,68 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             WorkingDirectoryAccess.requireLambdaUserCanEnter(dockerClient, controlPlaneHttp, containerId, mountPaths);
         }
 
-        // Now start the container with code in place
-        joinVpcNetwork(fn, containerId, lambdaAccountId, lambdaRegion);
-        boolean exitByEvents = exitEvents.enabled();
-        if (exitByEvents) {
-            // Events report only what happens after the subscription, so register before the start.
-            exitEvents.register(containerId, runtimeApiServer::handleRuntimeProcessExited);
-        }
-        try {
-            lifecycleManager.startCreated(containerId, spec);
-        } catch (RuntimeException e) {
-            if (exitByEvents) {
-                exitEvents.unregister(containerId);
-            }
-            throw e;
-        }
-        runtimeApiServer.markContainerStarted();
-        if (!exitByEvents) {
-            watchForUnexpectedExit(dockerClient, containerId, runtimeApiServer);
+        if (vpcNetwork == null) {
+            joinVpcNetwork(fn, containerId, lambdaAccountId, lambdaRegion);
         }
 
-        // Extensions can log as soon as they start, which is before the container's own log stream
-        // is attached below. Create the group/stream up front so those early lines are not dropped
-        // by CloudWatch; the call is idempotent, so attach() repeating it is harmless.
+        ContainerLogStreamer functionLogs = logStreamer.writingAs(LambdaLogDestinations.writer(fn, lambdaAccountId));
         LogDestination logDestination = new LogDestination(
+                functionLogs, lambdaAccountId, cwLogGroup, cwLogStream, lambdaRegion);
+        functionLogs.ensureLogGroupAndStreamForAccount(
                 lambdaAccountId, cwLogGroup, cwLogStream, lambdaRegion);
-        logStreamer.ensureLogGroupAndStreamForAccount(
-                lambdaAccountId, cwLogGroup, cwLogStream, lambdaRegion);
+        Duration readinessBudget = Duration.ofSeconds(config.docker().connectionRequestTimeoutSeconds());
+        long readinessDeadline = nanoTime.getAsLong() + readinessBudget.toNanos();
+        if (exitEvents != null && exitEvents.enabled()) {
+            registeredForExitEvents = true;
+            exitEvents.register(containerId, runtimeApiServer::handleRuntimeProcessExited);
+        } else {
+            exitWatcher = ContainerExitWatcher.watchBeforeStart(dockerClient, streamingDocker, containerId,
+                    runtimeApiServer::handleRuntimeProcessExited, readinessBudget);
+        }
+        logHandle = functionLogs.attachBeforeStartForAccount(
+                lambdaAccountId, containerId, cwLogGroup, cwLogStream, lambdaRegion,
+                "lambda:" + fn.getFunctionName(),
+                Duration.ofNanos(Math.max(0, readinessDeadline - nanoTime.getAsLong())));
+        Objects.requireNonNull(logHandle, "Lambda output stream was not attached before start");
+        if (exitWatcher != null) {
+            exitWatcher.requireHealthy();
+        }
 
+        // Output and NEXT_EXIT are acknowledged before a fast runtime can exit and be removed.
+        if (config.services().iam().lambdaIdentityVerificationEnabled() && roleCredentials.isPresent()) {
+            executionRoleCredentials.bindContainer(fn, roleCredentials.get().accessKeyId(), containerId);
+        }
+        lifecycleManager.startCreated(containerId, spec);
+        pinRuntimePeers(runtimeApiServer, containerId);
+        runtimeApiServer.markContainerStarted();
+        if (exitWatcher != null) {
+            exitWatcher.containerStarted();
+        }
+        if (config.services().iam().lambdaIdentityVerificationEnabled() && roleCredentials.isPresent()) {
+            try {
+                executionRoleCredentials.bindStartedContainer(fn, roleCredentials.get().accessKeyId(), containerId,
+                        dockerClient.inspectContainerCmd(containerId).exec().getState().getStartedAt());
+            } catch (RuntimeException unavailable) {
+                // Normal execution remains available; identity verification fails closed without this seal.
+                LOG.debug("Could not seal Lambda execution start time");
+            }
+        }
+        // The AppConfig agent is an extension AWS starts before the function's init, which may already read from it.
+        agentRelay = startAppConfigAgent(fn, containerId, vpcNetwork, runtimeApiServer, hostAddress,
+                new AppConfigAgent.Scope(lambdaAccountId, lambdaRegion, fn.getFunctionArn(),
+                        roleCredentials.map(SessionCreds::accessKeyId).orElse(null), fn.getEnvironment()));
+        // Initialization may make authenticated calls while invocation admission waits on the probe.
+        LambdaContainerReadiness.await(dockerClient, containerId,
+                config.services().lambda().containerReadinessCommand(),
+                config.services().lambda().containerReadinessTimeoutSeconds());
         // Real AWS's runtime interface client discovers and launches every binary under
         // /opt/extensions/ as a sibling process to the main entrypoint before the runtime is
         // considered ready; Floci only runs the image's own ENTRYPOINT/CMD, so extensions
         // (e.g. aws-lambda-web-adapter) never start without this. Best-effort: an extension
         // launch failure shouldn't fail the whole container launch, since a function with no
         // extensions is the common case and this must be a no-op for it.
-        launchExtensions(dockerClient, containerId, fn.getFunctionName(), runtimeApiServer, logDestination, provisioned);
+        Map<String, ExtensionExec> extensionExecs = launchExtensions(
+                dockerClient, containerId, fn.getFunctionName(), runtimeApiServer, logDestination, provisioned);
 
         // Init-readiness barrier: the execs above are detached, so without waiting here the caller
         // could enqueue the first invocation before an extension is ready to receive it — the
@@ -531,14 +920,14 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         ContainerHandle handle = new ContainerHandle(
                 containerId, fn.getFunctionName(), runtimeApiServer, ContainerState.WARM, fn.isHotReload(),
                 roleCredentials.map(SessionCreds::accessKeyId).orElse(null),
-                LambdaExecutionRoleCredentials.sessionAccountId(fn));
+                LambdaExecutionRoleCredentials.sessionAccountId(fn), vpcNetwork);
+        handle.setDnsResolverVolume(dnsResolverVolume);
+        handle.setAppConfigAgentRelay(agentRelay);
 
-        // Attach log streaming
-        Closeable logHandle = logStreamer.attachForAccount(
-                lambdaAccountId, containerId, cwLogGroup, cwLogStream,
-                lambdaRegion, "lambda:" + fn.getFunctionName());
         handle.setLogStream(logHandle);
         handle.setLogTailReader(initialization -> InvocationLogTail.captureDocker(dockerClient, handle.getContainerId(), initialization));
+        handle.setExitWatcher(exitWatcher);
+        handle.setExtensionExecs(extensionExecs);
 
         return handle;
         } catch (RuntimeException e) {
@@ -547,20 +936,55 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             // load, or the log-stream attach. Free the runtime-api port (else a cold-start burst
             // leaks one per attempt and exhausts the pool) and reap any half-built container (leaked
             // "Created" containers bog the daemon and starve reuse). containerId is null when we
-            // failed before the container was created (e.g. an ensureCodeVolume populate failure).
-            if (e instanceof DockerCapacityExceededException) {
-                // A full Docker budget is a throttle the caller sees, not a failed launch.
+            // failed before the container was created (e.g. a code-volume populate failure).
+            if (e instanceof DockerCapacityExceededException || e instanceof CodeChangedException) {
+                // A full Docker budget is a throttle the caller sees, and code that changed is launched again.
                 LOG.warnv("Not launching a container for function {0}: {1}", fn.getFunctionName(), e.getMessage());
             } else {
                 LOG.errorv("Container launch failed for function {0}; cleaning up: {1}",
                         fn.getFunctionName(), e.getMessage());
             }
+            runtimeApiServer.quiesce();
+            if (agentRelay != null) {
+                // The relay lives in the failed container's namespace and must not outlive it.
+                appConfigAgentRelay.stop(agentRelay);
+            }
+            if (registeredForExitEvents) {
+                exitEvents.unregister(containerId);
+            }
+            if (exitWatcher != null) {
+                exitWatcher.cancel();
+            }
+            boolean workloadRetained = false;
             if (containerId != null) {
                 try {
-                    lifecycleManager.stopAndRemoveStrict(containerId, null);
+                    if (vpcNetwork != null) {
+                        lifecycleManager.stopAndRemoveStrict(containerId, logHandle, 1);
+                    } else {
+                        lifecycleManager.stopAndRemoveStrict(containerId, logHandle);
+                    }
                     releaseVpcLease(containerId);
                 } catch (Exception cleanupError) {
                     LOG.warnv(cleanupError, "Could not remove failed Lambda container {0}", containerId);
+                    e.addSuppressed(cleanupError);
+                    workloadRetained = true;
+                }
+            }
+            if (dnsResolverVolume != null && !workloadRetained) {
+                try {
+                    dnsResolver.remove(dnsResolverVolume, containerId);
+                } catch (RuntimeException cleanupError) {
+                    if (cleanupError != e) {
+                        e.addSuppressed(cleanupError);
+                    }
+                }
+            }
+            if (vpcNetwork != null && !workloadRetained) {
+                try {
+                    vpcNetworkManager.release(vpcNetwork);
+                } catch (RuntimeException cleanupError) {
+                    LOG.warnv(cleanupError, "Could not release failed Lambda network {0}", vpcNetwork.eniId());
+                    e.addSuppressed(cleanupError);
                 }
             }
             if (roleCredentials.isPresent()) {
@@ -570,8 +994,14 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             }
             // No-op if create() already succeeded and released this above (reservedCodeVolume is
             // null by then); otherwise the failure happened before Docker ever saw the volume, so
-            // its in-flight reference must be released here or cleanup would wait on it forever.
-            releaseCodeVolumeReference(reservedCodeVolume);
+            // its reservation must be released here or cleanup would wait on it forever.
+            if (reservedCodeVolume != null) {
+                codeVolumes.release(reservedCodeVolume.name());
+            }
+            if (workloadRetained) {
+                // The old process still owns its namespace and Runtime API port, so no caller may retry.
+                throw new RetainedLaunchException(e);
+            }
             RuntimeApiServerFactory.stopBeforeRelease(runtimeApiServer);
             try {
                 runtimeApiServerFactory.release(runtimeApiServer);
@@ -594,143 +1024,191 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         return Optional.ofNullable(DockerPlatforms.forArchitecture(architectures.getFirst()));
     }
 
-    private Optional<String> requestedDockerPlatform(LambdaFunction fn, LambdaDockerFlags dockerFlags) {
+    private Optional<String> requestedDockerPlatform(LambdaFunction fn, DockerFlags dockerFlags) {
         if (dockerFlags.platform() != null) {
             return Optional.of(dockerFlags.platform());
         }
-        return config.services().lambda().honourArchitectures() ? dockerPlatform(fn) : Optional.empty();
+        EmulatorConfig.LambdaServiceConfig lambda = config.services().lambda();
+        if (!lambda.honourArchitectures()) {
+            return Optional.empty();
+        }
+        return fn.getRuntime() != null && lambda.hostArchitectureRuntimes().orElse(List.of()).contains(fn.getRuntime())
+                ? Optional.of(DockerPlatforms.host()) : dockerPlatform(fn);
     }
 
-    private String createContainer(ContainerSpec spec, LambdaFunction fn, LambdaDockerFlags dockerFlags) {
+    private String createContainer(ContainerSpec spec, LambdaFunction fn, DockerFlags dockerFlags) {
         Optional<String> platform = requestedDockerPlatform(fn, dockerFlags);
         if (platform.isEmpty() && config.services().lambda().honourArchitectures()) {
             throw new IllegalStateException("Invalid persisted architectures "
                     + fn.getArchitectures() + " for function '" + fn.getFunctionName() + "'");
         }
+        if ("Image".equals(fn.getPackageType()) && config.services().iam().enforcementEnabled()
+                && EcrRegistryManager.ecrImage(spec.image(), config).isPresent()) {
+            if (imagePulls == null) {
+                throw new IllegalStateException("The image-pull authorizer is unavailable");
+            }
+            return imagePulls.pull(fn, spec.image(),
+                    credentials -> lifecycleManager.createWithCredentials(spec, platform.orElse(null), credentials));
+        }
         return platform.map(value -> lifecycleManager.create(spec, value))
                 .orElseGet(() -> lifecycleManager.create(spec));
     }
 
-    private LambdaDockerFlags configuredDockerFlags() {
+    private List<String> configuredAdditionalDockerNetworks() {
+        return AdditionalDockerNetworks.validated(config.services().lambda().additionalDockerNetworks(), "Lambda");
+    }
+
+    private DockerFlags configuredDockerFlags() {
         Optional<String> configured = Optional.ofNullable(config.services().lambda().dockerFlags())
                 .orElse(Optional.empty());
         return configured.filter(value -> !value.isBlank())
-                .map(LambdaDockerFlags::parse)
-                .orElseGet(() -> LambdaDockerFlags.parse(null));
+                .map(DockerFlags::parse)
+                .orElseGet(() -> DockerFlags.none());
     }
 
-    private static void applyDockerFlags(ContainerBuilder.Builder builder, LambdaDockerFlags flags) {
-        builder.withEnv(flags.environment());
-        for (String volume : flags.volumes()) {
-            String[] parts = volume.split(":", -1);
-            if (parts.length < 2 || parts.length > 3 || parts[0].isBlank() || parts[1].isBlank()) {
-                throw new IllegalArgumentException("Invalid Lambda Docker volume: " + volume);
+    private static boolean mountsRuntimeJavaTrustStore(DockerFlags flags, String image) {
+        if (image == null
+                || !image.startsWith("public.ecr.aws/lambda/java:")) { // partition-literal: fixed public runtime image
+            return false;
+        }
+        List<String> stores = List.of("/var/lang/lib/security/cacerts",
+                "/etc/pki/ca-trust/extracted/java/cacerts");
+        return flags.volumes().stream()
+                .map(volume -> volume.split(":", -1))
+                .filter(parts -> parts.length > 1 && parts[1].startsWith("/"))
+                .map(parts -> normalizeContainerPath(parts[1]))
+                .anyMatch(target -> stores.stream().anyMatch(store -> store.equals(target)
+                        || store.startsWith(target.endsWith("/") ? target : target + "/")));
+    }
+
+    private static String normalizeContainerPath(String path) {
+        List<String> parts = new ArrayList<>();
+        for (String part : path.split("/")) {
+            if (part.isEmpty() || ".".equals(part)) {
+                continue;
             }
-            if (parts.length == 3 && "ro".equals(parts[2])) {
-                builder.withReadOnlyBind(parts[0], parts[1]);
-            } else if (parts.length == 2 || "rw".equals(parts[2])) {
-                builder.withBind(parts[0], parts[1]);
+            if ("..".equals(part)) {
+                if (!parts.isEmpty()) {
+                    parts.removeLast();
+                }
             } else {
-                throw new IllegalArgumentException("Invalid Lambda Docker volume mode: " + volume);
+                parts.add(part);
             }
         }
-        for (String mount : flags.tmpfs()) {
-            String[] parts = mount.split(":", 2);
-            if (parts[0].isBlank()) {
-                throw new IllegalArgumentException("Invalid Lambda Docker tmpfs target: " + mount);
-            }
-            builder.withTmpfs(parts[0], parts.length == 2 ? parts[1] : "");
-        }
-        flags.storageOpts().forEach(builder::withStorageOpt);
-        for (String publishedPort : flags.publishedPorts()) {
-            String[] parts = publishedPort.split(":", -1);
-            String hostIp = parts.length == 3 ? parts[0] : null;
-            String hostPort = parts.length == 2 ? parts[0] : parts.length == 3 ? parts[1] : "";
-            String containerPort = parts.length == 2 ? parts[1] : parts.length == 3 ? parts[2] : "";
-            if (hostPort.isBlank() || containerPort.isBlank()) {
-                throw new IllegalArgumentException("Invalid Lambda Docker published port: " + publishedPort);
-            }
-            int parsedHostPort = Integer.parseInt(hostPort);
-            int parsedContainerPort = Integer.parseInt(containerPort);
-            if (hostIp == null) {
-                builder.withPortBinding(parsedContainerPort, parsedHostPort);
-            } else if ("127.0.0.1".equals(hostIp)) {
-                builder.withLoopbackPortBinding(parsedContainerPort, parsedHostPort);
-            } else {
-                throw new IllegalArgumentException("Lambda Docker published ports only support "
-                        + "127.0.0.1 as an explicit host address: " + publishedPort);
-            }
-        }
-        for (String extraHost : flags.extraHosts()) {
-            int separator = extraHost.indexOf(':');
-            if (separator <= 0 || separator == extraHost.length() - 1) {
-                throw new IllegalArgumentException("Invalid Lambda Docker extra host: " + extraHost);
-            }
-            builder.withExtraHost(extraHost.substring(0, separator), extraHost.substring(separator + 1));
-        }
-        for (String dnsServer : flags.dnsServers()) {
-            builder.withDnsServer(dnsServer);
-        }
-        builder.withLabels(flags.labels());
-        if (flags.network() != null) {
-            builder.withNetworkMode(flags.network());
-        }
-        if (flags.user() != null) {
-            builder.withUser(flags.user());
-        }
-        builder.withPrivileged(flags.privileged());
+        return "/" + String.join("/", parts);
+    }
+
+    private static void applyDockerFlags(ContainerBuilder.Builder builder, DockerFlags flags) {
+        flags.applyTo(builder, "Lambda");
     }
 
     public void stop(ContainerHandle handle) {
+        synchronized (handle) {
+            stopOwnedContainer(handle);
+        }
+    }
+
+    private void stopOwnedContainer(ContainerHandle handle) {
         LOG.infov("Stopping container {0}", handle.getContainerId());
         handle.setState(ContainerState.STOPPED);
 
-        RuntimeApiServer server = handle.getRuntimeApiServer();
-
-        // Quiesce first: stop accepting new work, notify extensions, complete pending
-        // invocations. Existing runtime pollers on /invocation/next stay parked.
-        server.quiesce();
-
-        // Then SIGTERM the container. The runtime library's default SIGTERM handler exits
-        // the process while the runtime API socket is still up, matching real AWS Lambda's
-        // shutdown flow.
-        //
-        // stopTimeoutSeconds is the ceiling docker waits for PID 1 to exit before SIGKILL,
-        // not a grace floor: the runtime typically exits promptly, so `docker stop`
-        // returns shortly after and this value rarely matters end-to-end. Sized against
-        // AWS's documented Shutdown-phase tiers as a defensive upper bound only — 2s
-        // when at least one extension is registered (matching AWS's 2000ms
-        // external-extensions budget), else 1s. NOTE: extensions run as sibling
-        // `docker exec`s (not children of PID 1) and are killed when the container
-        // exits; the 2s ceiling does not provide a guaranteed grace window for
-        // extension shutdown work — only that we will not preempt PID 1 for at least
-        // that long if it happens to be slow.
-        int stopTimeoutSeconds = server.hasRegisteredExtensions() ? 2 : 1;
-        try {
-            lifecycleManager.stopAndRemoveStrict(handle.getContainerId(), handle.getLogStream(),
-                    stopTimeoutSeconds);
-        } finally {
-            executionRoleCredentials.unregister(
-                    handle.getExecutionRoleSessionAccountId(), handle.getExecutionRoleAccessKeyId());
+        if (handle.isRuntimeApiReleased()) {
+            removeResolver(handle);
+            return;
         }
-        // Only once the container is gone: a failed removal is retried, and until then Docker
-        // still holds the address.
-        releaseVpcLease(handle.getContainerId());
-
-        // Only now close the runtime API socket. Any pollers that were still parked when
-        // the container exited get terminated by their end of the connection closing;
-        // this call releases the port for reuse.
+        RuntimeApiServer server = handle.getRuntimeApiServer();
+        // An interrupt must not cut cleanup short; it is restored once cleanup is done.
+        boolean interrupted = Thread.interrupted();
         try {
-            server.close().get(5, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException | TimeoutException | CancellationException e) {
-            // CancellationException is unchecked; catch it so a cancelled close future
-            // is logged here instead of propagating out of stop().
-            LOG.warnv(e, "RuntimeApiServer did not close cleanly for container {0}",
-                    handle.getContainerId());
+            // Selected before SHUTDOWN is sent, so a process that had already ended is not taken
+            // for one answering it. A cleanup retry keeps the first deadline and selection.
+            long shutdownStarted = handle.beginExtensionShutdown(nanoTime.getAsLong());
+            ExtensionShutdownWait extensionWait = handle.extensionShutdownWait(
+                    execId -> extensionExecExited(handle.getContainerId(), execId));
+
+            // Quiesce first: stop accepting new work, notify extensions, complete pending
+            // invocations. Existing runtime pollers on /invocation/next stay parked.
+            server.quiesce();
+            handle.cancelExitWatcher();
+            if (exitEvents != null) {
+                exitEvents.unregister(handle.getContainerId());
+            }
+
+            // External extensions run as sibling execs and die when the container exits. Let
+            // those subscribed to SHUTDOWN finish its work and their final output, within AWS's
+            // extension budget. A cleanup retry after the deadline does not wait again.
+            long remainingNanos = extensionShutdownBudget.toNanos() - (nanoTime.getAsLong() - shutdownStarted);
+            if (!interrupted && remainingNanos > 0) {
+                try {
+                    if (!extensionWait.await(remainingNanos)) {
+                        LOG.debugv("Extensions of container {0} outlived their shutdown budget",
+                                handle.getContainerId());
+                    }
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+
+            // The container init forwards SIGTERM to the runtime while the runtime API socket
+            // stays up. Running the runtime directly as PID 1 would suppress the default
+            // SIGTERM action for runtimes without a handler, forcing the full kill timeout.
+            // The runtime always gets its own bounded chance to flush, even when extensions
+            // used their entire budget.
+            RuntimeException cleanupFailure = null;
+            if (appConfigAgentRelay != null) {
+                appConfigAgentRelay.stop(handle.getAppConfigAgentRelay());
+            }
+            try {
+                lifecycleManager.stopAndRemoveStrict(handle.getContainerId(), handle.getLogStream(),
+                        RUNTIME_SHUTDOWN_GRACE_SECONDS);
+            } catch (RuntimeException failure) {
+                cleanupFailure = failure;
+                throw failure;
+            } finally {
+                try {
+                    executionRoleCredentials.unregister(
+                            handle.getExecutionRoleSessionAccountId(), handle.getExecutionRoleAccessKeyId());
+                } catch (RuntimeException retirementFailure) {
+                    if (cleanupFailure == null) {
+                        throw retirementFailure;
+                    }
+                    if (retirementFailure != cleanupFailure) {
+                        cleanupFailure.addSuppressed(retirementFailure);
+                    }
+                }
+            }
+
+            if (handle.getVpcNetwork() != null) {
+                vpcNetworkManager.release(handle.getVpcNetwork());
+            }
+            // Only once the container is gone: a failed removal is retried, and until then Docker
+            // still holds the address.
+            releaseVpcLease(handle.getContainerId());
+
+            // Only now close the runtime API socket. Any pollers that were still parked when
+            // the container exited get terminated by their end of the connection closing;
+            // this call releases the port for reuse.
+            try {
+                server.close().get(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                interrupted = true;
+            } catch (ExecutionException | TimeoutException | CancellationException e) {
+                // CancellationException is unchecked; catch it so a cancelled close future
+                // is logged here instead of propagating out of stop().
+                LOG.warnv(e, "RuntimeApiServer did not close cleanly for container {0}",
+                        handle.getContainerId());
+            } finally {
+                try {
+                    runtimeApiServerFactory.release(server);
+                    handle.markRuntimeApiReleased();
+                } finally {
+                    removeResolver(handle);
+                }
+            }
         } finally {
-            runtimeApiServerFactory.release(server);
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -763,6 +1241,42 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         VpcLease lease = vpcLeases.remove(containerId);
         if (lease != null) {
             ec2Service.releaseVpcPrivateIp(lease.accountId(), lease.region(), lease.subnetId(), lease.address());
+        }
+    }
+
+    private void removeResolver(ContainerHandle handle) {
+        if (handle.getDnsResolverVolume() != null) {
+            dnsResolver.remove(handle.getDnsResolverVolume(), null);
+            handle.setDnsResolverVolume(null);
+        }
+    }
+
+    /**
+     * Whether the daemon reports an extension's process as gone. Asked only when its output
+     * stream failed. A question the daemon does not answer leaves the process its grace.
+     */
+    private boolean extensionExecExited(String containerId, String execId) {
+        DockerClient dockerClient = lifecycleManager.getDockerClient();
+        try {
+            if (Boolean.FALSE.equals(dockerClient.inspectExecCmd(execId).exec().isRunning())) {
+                return true;
+            }
+        } catch (NotFoundException e) {
+            // The daemon forgets an exec once it exited or its container was removed.
+            return true;
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "Could not inspect extension exec {0} of container {1}", execId, containerId);
+        }
+        try {
+            // No process outlives its container, whatever the exec reported.
+            InspectContainerResponse.ContainerState state =
+                    dockerClient.inspectContainerCmd(containerId).exec().getState();
+            return state != null && Boolean.FALSE.equals(state.getRunning());
+        } catch (NotFoundException e) {
+            return true;
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "Could not inspect container {0} for its extension exec {1}", containerId, execId);
+            return false;
         }
     }
 
@@ -841,384 +1355,195 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         }
     }
 
-    // Per-function-version code volumes: populated once, then mounted read-only into every
-    // container so cold starts skip the ~95s node_modules copy. Tracks which volumes are already
-    // populated and a per-volume lock so a concurrent cold-start storm populates only once - and so
-    // ensureCodeVolume's bookkeeping and cleanupSupersededVolumes' claim-and-delete for the same
-    // volume name can never interleave (see both call sites).
-    //
-    // This in-memory bookkeeping is a cache of Docker's actual state, not a source of truth: a
-    // volume manually removed mid-session (docker volume rm) or reclaimed by an out-of-band
-    // `docker volume prune` would otherwise still read as "populated" here even though Docker has
-    // nothing under that name, silently mounting an empty /var/task into the next container.
-    // ensureCodeVolume re-checks lifecycleManager.volumeExists() rather than trusting this alone.
-    private static final String CODE_VOLUME_MARKER_DIR = "lambda-codevol-markers";
-    private static final String NAMESPACE_LABEL = "floci_namespace";
-    private final Set<String> populatedCodeVolumes = ConcurrentHashMap.newKeySet();
-    // Deliberately never pruned: removing an entry while a caller elsewhere still held a reference
-    // to its lock object let a third caller's computeIfAbsent create a replacement lock for the same
-    // volume name, so the waiter (once granted the old lock) and the new caller (holding the new
-    // one) could run their supposedly-exclusive sections concurrently - the exact race this map
-    // exists to prevent. Bounded in practice by the number of distinct function+code-version
-    // combinations ever launched, each entry a single Object; negligible next to the disk space the
-    // rest of this fix reclaims.
-    private final ConcurrentHashMap<String, Object> codeVolumeLocks = new ConcurrentHashMap<>();
-    private final Object codeVolumeMarkerIoLock = new Object();
-
-    /** Each function's current code volume, so a redeploy can queue the superseded one for cleanup. */
-    private final ConcurrentHashMap<String, String> functionCurrentVolume =
-            new ConcurrentHashMap<>();
-
-    /**
-     * Serializes the functionCurrentVolume/volumesPendingCleanup transition below, keyed by function
-     * name rather than volume name. Two code versions of the same function resolve to two different
-     * volume names, so they hold two different codeVolumeLocks entries and can run that per-volume
-     * critical section concurrently - which is fine for the populate work, but not for this
-     * transition: without a shared lock, a rapid back-to-back redeploy (v2 then v3) can have v2's
-     * functionCurrentVolume.put land after v3's, leaving v3 - the actually-current volume - recorded
-     * as superseded and queued for cleanup while stale v2 is left marked current. Never pruned, for
-     * the same lock-identity reason as codeVolumeLocks, and bounded the same way (one entry per
-     * distinct function name ever launched).
-     */
-    private final ConcurrentHashMap<String, Object> functionVolumeTransitionLocks =
-            new ConcurrentHashMap<>();
-
-    /**
-     * Superseded code volumes queued for cleanup, mapped to the time they were superseded (millis
-     * since epoch). Deletion is deferred rather than immediate: Docker auto-creates an empty named
-     * volume for a container mount that doesn't reference an existing one rather than failing, so a
-     * launch that resolved the old volume name just before a redeploy, but hasn't created its
-     * container yet, could otherwise be handed an empty /var/task by an immediate delete. Waiting
-     * out a grace period comfortably longer than a single container launch takes crosses that
-     * window safely; removeVolume() also no-ops if the volume is still genuinely in use by then.
-     */
-    private final ConcurrentHashMap<String, Long> volumesPendingCleanup =
-            new ConcurrentHashMap<>();
-
-    /**
-     * Counts launches that hold a resolved volume name but haven't yet handed it to Docker via
-     * {@code create()} - i.e. no real container-to-volume reference exists yet for Docker's own
-     * in-use check to protect. The grace period in {@link #volumesPendingCleanup} assumes a launch
-     * completes create() well within it, but create() itself has no proven upper bound (observed
-     * up to ~80s under daemon load, longer than the default 60s grace period), so a slow launch can
-     * still be mid-flight when a sweep would otherwise delete its volume. cleanupSupersededVolumes
-     * re-queues rather than deletes while a volume's count here is nonzero, regardless of elapsed
-     * time. Entries are removed once their count returns to zero, so this stays bounded like the
-     * other per-volume maps.
-     */
-    private final ConcurrentHashMap<String, AtomicInteger> volumesInFlight =
-            new ConcurrentHashMap<>();
-    /** Non-final and package-private, like {@link #CODE_VOLUME_MIN_BYTES}, so tests can shrink it
-     *  instead of waiting out a real 60s window (restore it in a finally). */
-    static long VOLUME_CLEANUP_GRACE_MS = 60_000L;
+    private final LambdaCodeVolumes codeVolumes;
     private final ScheduledExecutorService volumeCleanupScheduler =
             Executors.newSingleThreadScheduledExecutor(
                     r -> { Thread t = new Thread(r, "floci-code-volume-cleanup"); t.setDaemon(true); return t; });
 
-    /**
-     * Returns the name of a read-only Docker volume holding this function's {@code /var/task} code,
-     * populating it once (per code version) on first use. Populating streams the code into a
-     * throwaway helper container that has the volume mounted read-write; every real container then
-     * just mounts the volume read-only, turning a ~95s per-container copy into a ~0.2s mount.
-     */
-    String ensureCodeVolume(LambdaFunction fn, String image) {
-        String volName = codeVolumeName(config, fn);
-        // Held for the whole resolve-and-reconcile, not just the populate branch: this is the same
-        // lock cleanupSupersededVolumes acquires before claiming a volume for deletion, so a launch
-        // that resolves a volume can never race a sweep that's about to delete that exact volume out
-        // from under it - whichever gets the lock first, the other reliably observes the result
-        // (rescued-from-cleanup, or actually-gone-and-needs-repopulating) rather than acting on
-        // stale state. Population itself is the only expensive part, and it happens at most once
-        // per code version regardless, so holding this for cheap map bookkeeping too costs nothing
-        // meaningful. codeVolumeLocks is never pruned (see the comment on that field): removing an
-        // entry while a waiter still held a reference to its lock object let a third caller create a
-        // replacement lock for the same name and run concurrently with the waiter once released,
-        // defeating this exclusion entirely.
-        Object lock = codeVolumeLocks.computeIfAbsent(volName, k -> new Object());
-        synchronized (lock) {
-            if (!(populatedCodeVolumes.contains(volName) && lifecycleManager.volumeExists(volName))) {
-                // Either never populated in this process, or the bookkeeping says populated but
-                // Docker disagrees (removed out of band). A completion marker from an earlier run
-                // is authoritative only while its independently persisted volume still exists.
-                if (reusePersistedCodeVolumeOrRemoveStaleMarker(volName)) {
-                    LOG.infov("Reusing code volume {0} populated by a previous run (marker present)",
-                            volName);
-                } else {
-                    long t0 = System.currentTimeMillis();
-                    LOG.infov("Populating code volume {0} for function {1} (one-time per code version)",
-                            volName, fn.getFunctionName());
-                    populateCodeVolume(volName, fn, image);
-                    writeCodeVolumeMarkerAndPruneOrphans(volName);
-                    LOG.infov("Populated code volume {0} in {1}ms; future cold starts mount it instead of copying",
-                            volName, System.currentTimeMillis() - t0);
-                }
-                populatedCodeVolumes.add(volName);
-            }
-            // Reconcile bookkeeping for the resolved volume even when the check above already found
-            // it populated: a redeploy rolled back to an older code version resolves a volume name
-            // that's already populated but may have been queued as superseded by the deploy this
-            // just rolled back. Without pulling it back out of volumesPendingCleanup and marking it
-            // current again, the next sweep would delete the volume this function is actively using.
-            //
-            // Under the per-function lock too: this specific read-modify-write (put, then queue
-            // whatever was previously current) must be atomic across different code versions of the
-            // same function, or two concurrent resolves can interleave their put()/queue steps and
-            // leave the actually-current volume queued for cleanup instead of the stale one - see the
-            // comment on functionVolumeTransitionLocks.
-            Object functionLock = functionVolumeTransitionLocks.computeIfAbsent(
-                    fn.getFunctionName(), k -> new Object());
-            synchronized (functionLock) {
-                volumesPendingCleanup.remove(volName);
-                String previous = functionCurrentVolume.put(fn.getFunctionName(), volName);
-                if (previous != null && !previous.equals(volName)) {
-                    volumesPendingCleanup.put(previous, System.currentTimeMillis());
-                }
-            }
-            // Mark this volume as having an unconfirmed reference before releasing the lock: the
-            // caller now holds this name but hasn't handed it to Docker yet, so a sweep that acquires
-            // this same lock next must see the increment and skip deleting it. The caller releases
-            // this via releaseCodeVolumeReference once create() succeeds (or the launch fails).
-            volumesInFlight.computeIfAbsent(volName, k -> new AtomicInteger())
-                    .incrementAndGet();
-        }
-        return volName;
+    @Override
+    public void retireFunctionCode(List<LambdaFunction> deletedFunctions) {
+        codeVolumes.retire(deletedFunctions);
     }
 
-    /**
-     * Releases the in-flight reference {@link #ensureCodeVolume} placed on {@code volName}. Safe to
-     * call with {@code null} (nothing was reserved) and idempotent bookkeeping-wise: the counter
-     * only ever reflects reservations actually made, since callers null out their local reference
-     * after releasing it (see {@link #launch}).
-     */
-    private void releaseCodeVolumeReference(String volName) {
-        if (volName == null) {
-            return;
-        }
-        volumesInFlight.computeIfPresent(volName, (k, count) -> count.decrementAndGet() > 0 ? count : null);
+    void cleanupUnusedVolumes() {
+        dnsResolver.retryCleanup();
+        codeVolumes.removeUnused();
     }
 
-    /**
-     * Whether a code volume carries this process's {@code floci_namespace} label (none when no
-     * namespace is set). The superseded sweep works from this process's own map of names, so it
-     * checks the label before deleting rather than trusting that a name it tracked is still its
-     * own. A volume whose labels cannot be read is left to {@code removeVolume}'s own checks.
-     */
-    private boolean inThisResourceNamespace(String volName) {
-        return lifecycleManager.tryVolumeLabels(volName)
-                .map(labels -> Objects.equals(labels.get(NAMESPACE_LABEL),
-                        ContainerStorageHelper.defaultLabels(config).get(NAMESPACE_LABEL)))
-                .orElse(true);
+    LambdaCodeVolumes codeVolumes() {
+        return codeVolumes;
     }
 
-    /**
-     * Removes superseded code volumes whose grace period has elapsed. Scheduled at the same
-     * interval as the grace period itself, so a volume is deleted within roughly one to two
-     * intervals of becoming superseded. Not a hard deadline, since this is best-effort cleanup,
-     * not a correctness requirement (a volume that outlives a few extra sweeps is still reclaimed by
-     * `docker volume prune --filter label=floci` same as before this existed).
-     */
-    void cleanupSupersededVolumes() {
-        long cutoff = System.currentTimeMillis() - VOLUME_CLEANUP_GRACE_MS;
-        for (String volName : new ArrayList<>(volumesPendingCleanup.keySet())) {
-            Long queuedAt = volumesPendingCleanup.get(volName);
-            if (queuedAt == null || queuedAt > cutoff) {
-                continue;
-            }
-            // Same lock ensureCodeVolume holds for this volume name: claiming and deleting it here
-            // must not interleave with a concurrent launch resolving (and possibly rescuing) it.
-            Object lock = codeVolumeLocks.computeIfAbsent(volName, k -> new Object());
-            synchronized (lock) {
-                // Re-check under the lock: a concurrent ensureCodeVolume may have rescued this
-                // volume (removed it from volumesPendingCleanup) or requeued it with a fresher
-                // timestamp between the check above and acquiring this lock.
-                Long stillQueuedAt = volumesPendingCleanup.get(volName);
-                if (stillQueuedAt == null || stillQueuedAt > cutoff) {
-                    continue;
-                }
-                AtomicInteger inFlight = volumesInFlight.get(volName);
-                if (inFlight != null && inFlight.get() > 0) {
-                    // A launch has resolved this volume but hasn't handed it to Docker yet, so no
-                    // real container-to-volume reference exists for removeVolume's own in-use check
-                    // to catch. The grace period alone isn't a safe upper bound on that launch's
-                    // duration (create() has been observed taking ~80s under daemon load), so requeue
-                    // for a later sweep instead of trusting elapsed time here.
-                    volumesPendingCleanup.put(volName, System.currentTimeMillis());
-                    continue;
-                }
-                volumesPendingCleanup.remove(volName, stillQueuedAt);
-                if (!inThisResourceNamespace(volName)) {
-                    LOG.debugv("Left superseded code volume {0} alone: it belongs to another resource namespace",
-                            volName);
-                    continue;
-                }
-                if (lifecycleManager.removeVolume(volName)) {
-                    populatedCodeVolumes.remove(volName);
-                    LOG.debugv("Removed superseded code volume {0}", volName);
-                } else {
-                    // Not confirmed gone: still in use (e.g. a slow-draining in-flight container
-                    // outlived the grace period), or the removal attempt itself failed for some
-                    // other reason (e.g. a transient daemon error). Either way, without this the
-                    // entry would be lost with no later sweep ever retrying it. Leave
-                    // populatedCodeVolumes alone too, since for all we know it's still there and
-                    // still valid.
-                    volumesPendingCleanup.put(volName, System.currentTimeMillis());
-                }
+    /** How the containers that code is copied into volumes through are used on this Docker. */
+    private enum CopyHelper {
+        /** Not known yet: no copy of this run has shown whether an upload needs a running container. */
+        UNPROVEN,
+        /** Docker writes an upload for a container that never started into its volumes. */
+        NEVER_STARTED,
+        /** It does not, so the container is started first. */
+        STARTED
+    }
+
+    /** Set once, under {@link #copyHelperCheck}. */
+    private volatile CopyHelper copyHelper = CopyHelper.UNPROVEN;
+    private final Object copyHelperCheck = new Object();
+    private final AtomicBoolean startedHelperReported = new AtomicBoolean();
+
+    private void settle(CopyHelper shown) {
+        synchronized (copyHelperCheck) {
+            if (copyHelper == CopyHelper.UNPROVEN) {
+                copyHelper = shown;
             }
         }
     }
 
-    /** Test-only: whether a per-volume lock object has ever been created for this volume name. */
-    boolean hasCodeVolumeLock(String volName) {
-        return codeVolumeLocks.containsKey(volName);
-    }
-
     /**
-     * Test-only: the same lock object ensureCodeVolume synchronizes on for this function's
-     * current-volume transition, so a test can hold it directly to prove a concurrent launch blocks
-     * on it rather than racing past it.
+     * Copies the function's code, whose {@link CodeTree#digest} is {@code tree}, into its new, empty volume. Docker
+     * takes files for a volume only through a container that has it. Each copy has a container of its own, as Docker
+     * holds a container's lock for the whole of an upload. It is not started, which saves its start and its stop.
      */
-    Object functionVolumeTransitionLockFor(String functionName) {
-        return functionVolumeTransitionLocks.computeIfAbsent(functionName, k -> new Object());
-    }
-
-    /** Test-only: the current in-flight reference count for this volume name (0 if none). */
-    int inFlightCount(String volName) {
-        AtomicInteger count = volumesInFlight.get(volName);
-        return count == null ? 0 : count.get();
-    }
-
-    void populateCodeVolume(String volName, LambdaFunction fn, String image) {
-        lifecycleManager.ensureVolume(volName);
-        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
-        // A minimal helper container (sleep) with the volume mounted read-write at /var/task; we
-        // tar-copy the code into it, then discard it — the data persists in the volume.
-        ContainerBuilder.Builder helperBuilder = containerBuilder.newContainer(image)
-                .withName(ContainerStorageHelper.prefixedDockerName(config, resolveContainerNamePrefix(config),
-                        "codevol-" + fn.getFunctionName() + "-" + shortId))
-                .withEnv(List.of())
-                .withEntrypoint(List.of("sleep"))
-                .withCmd(List.of("3600"))
-                .withLabels(containerReconciler.ownershipLabels())
-                .withNamedVolume(volName, TASK_DIR, false);
-        ContainerSpec helperSpec = helperBuilder.build();
+    void populateCodeVolume(String volName, LambdaFunction fn, String image, String tree) {
+        ContainerSpec helperSpec = copyHelperSpec(volName, fn, image, false);
+        long asked = nanoTime.getAsLong();
         // Gate the heavy work (helper create + ~90MB tar copy) so a burst of first-time populates
         // doesn't thrash the Docker daemon. Only populates are serialized — plain cold starts aren't.
         acquirePopulatePermit(fn.getFunctionName());
         String helperId = null;
+        boolean started = false;
+        boolean copied = false;
         try {
+            long admitted = nanoTime.getAsLong();
             helperId = createContainer(helperSpec, fn, configuredDockerFlags());
-            lifecycleManager.startCreated(helperId, helperSpec);
-            copyDirToContainerStrict(lifecycleManager.getDockerClient(), helperId,
-                    Path.of(fn.getCodeLocalPath()), TASK_DIR, fn.getFunctionName());
+            long created = nanoTime.getAsLong();
+            started = copyHelper == CopyHelper.STARTED
+                    || !copyWithoutStart(helperId, volName, fn, image, tree);
+            if (started) {
+                lifecycleManager.startCreated(helperId, helperSpec);
+                copyCode(helperId, volName, fn, tree);
+                settle(CopyHelper.STARTED);
+            }
+            copied = true;
+            LOG.infov("Copied the code of function {0} into volume {1}: waited {2} ms for a free copy slot, created the"
+                            + " copy container in {3} ms, copied the files in {4} ms", fn.getFunctionName(), volName,
+                    TimeUnit.NANOSECONDS.toMillis(admitted - asked), TimeUnit.NANOSECONDS.toMillis(created - admitted),
+                    TimeUnit.NANOSECONDS.toMillis(nanoTime.getAsLong() - created));
         } finally {
-            if (helperId != null) {
-                try {
-                    // This helper only sleeps while the copy runs; it has no runtime to drain.
-                    lifecycleManager.stopAndRemove(helperId, null, 0);
-                } catch (Exception e) {
-                    LOG.warnv("Could not remove code-volume helper {0}: {1}", helperId, e.getMessage());
-                }
+            if (copied && !started) {
+                removeLater(helperId);
+            } else if (helperId != null) {
+                removeCopyHelper(helperId, started);
+            } else {
+                // A create that threw may still have made the helper: the daemon can accept it while
+                // its response is lost. Left behind, it outlives this run and makes every later
+                // shutdown keep the Floci parent for cleanup. The name is unique to this call.
+                removeCopyHelper(helperSpec.name(), false);
             }
             populateSemaphore.release();
         }
     }
 
-    // A code volume survives an emulator restart, but the in-process populatedCodeVolumes set does not.
-    // A persisted completion marker lets a later run recognize an already-populated, content-addressed
-    // volume and skip re-copying its files. The marker is stored under storage.persistent-path
-    // regardless of storage mode; reuse still requires the independently persisted Docker volume.
-    private Path codeVolumeMarkerPath(String volName) {
-        return Path.of(config.storage().persistentPath(), CODE_VOLUME_MARKER_DIR, volName);
+    private ContainerSpec copyHelperSpec(String volName, LambdaFunction fn, String image, boolean readOnly) {
+        String shortId = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        return containerBuilder.newContainer(image)
+                .withName(ContainerStorageHelper.prefixedDockerName(config, resolveContainerNamePrefix(config),
+                        (readOnly ? "codevolcheck-" : "codevol-") + fn.getFunctionName() + "-" + shortId))
+                .withEnv(List.of())
+                .withEntrypoint(List.of("sleep"))
+                .withCmd(List.of("3600"))
+                .withNetworkMode("none")
+                .withLabels(containerReconciler.ownershipLabels())
+                .withNamedVolume(volName, TASK_DIR, readOnly)
+                .build();
+    }
+
+    /** Whether the code is in the volume without the helper having been started. */
+    private boolean copyWithoutStart(String helperId, String volName, LambdaFunction fn, String image, String tree) {
+        String reason;
+        try {
+            copyCode(helperId, volName, fn, tree);
+            if (uploadReachedVolume(volName, fn, image)) {
+                return true;
+            }
+            reason = "a second container did not find the files in the volume";
+        } catch (RuntimeException e) {
+            // Once an upload has worked, a refusal is this copy's own failure.
+            if (copyHelper == CopyHelper.NEVER_STARTED || !refusedByDocker(e)) {
+                throw e;
+            }
+            reason = e.getMessage();
+        }
+        if (startedHelperReported.compareAndSet(false, true)) {
+            LOG.warnv("Docker did not copy code into volume {0} through a container that never started: {1}. The"
+                    + " container is started for it, which takes longer", volName, reason);
+        }
+        return false;
+    }
+
+    private void copyCode(String helperId, String volName, LambdaFunction fn, String tree) {
+        AtomicReference<String> copied = new AtomicReference<>();
+        copyDirToContainerStrict(lifecycleManager.getDockerClient(), helperId,
+                Path.of(fn.getCodeLocalPath()), TASK_DIR, fn.getFunctionName(),
+                (sourceDir, out) -> copied.set(CodeTree.writeTarDigested(sourceDir.toRealPath(), out)));
+        if (!tree.equals(copied.get())) {
+            throw new IllegalStateException("What was copied into code volume " + volName
+                    + " is not the code of function '" + fn.getFunctionName() + "'");
+        }
     }
 
     /**
-     * Reuses a completed volume when both marker and volume exist. If the volume is absent or cannot
-     * be verified, removes the marker before repopulation so a failed copy cannot leave the old
-     * completion signal beside partial data.
+     * Whether a second container with the volume has a file of the code. Asked once per run: an engine that keeps an
+     * upload for a container that never started in that container would otherwise leave every volume empty.
      */
-    private boolean reusePersistedCodeVolumeOrRemoveStaleMarker(String volName) {
-        synchronized (codeVolumeMarkerIoLock) {
-            Path marker = codeVolumeMarkerPath(volName);
-            if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) {
-                return false;
+    private boolean uploadReachedVolume(String volName, LambdaFunction fn, String image) {
+        synchronized (copyHelperCheck) {
+            if (copyHelper != CopyHelper.UNPROVEN) {
+                return copyHelper == CopyHelper.NEVER_STARTED;
             }
-            Optional<Set<String>> volumeNames = lifecycleManager.tryListVolumeNames();
-            boolean inventoryUnavailable = volumeNames.isEmpty();
-            if (!inventoryUnavailable && volumeNames.get().contains(volName)) {
+            ContainerSpec spec = copyHelperSpec(volName, fn, image, true);
+            String checkId = null;
+            try {
+                checkId = createContainer(spec, fn, configuredDockerFlags());
+                boolean reached = ContainerFiles.read(lifecycleManager.getDockerClient(), checkId,
+                        TASK_DIR + "/" + CodeTree.anyFile(CodeTree.of(fn)), 1).isPresent();
+                settle(reached ? CopyHelper.NEVER_STARTED : CopyHelper.STARTED);
+                return reached;
+            } catch (IOException | RuntimeException e) {
+                LOG.debugv("Could not check code volume {0}: {1}", volName, e.getMessage());
+                return false;
+            } finally {
+                removeCopyHelper(checkId != null ? checkId : spec.name(), false);
+            }
+        }
+    }
+
+    private static boolean refusedByDocker(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            if (cause instanceof DockerException refusal && refusal.getHttpStatus() > 0) {
                 return true;
             }
-            try {
-                Files.deleteIfExists(marker);
-                if (inventoryUnavailable) {
-                    LOG.warnv("Could not verify backing volume {0}; removed its marker and re-populating",
-                            volName);
-                } else {
-                    LOG.debugv("Removed stale code-volume marker {0}; backing volume is absent", marker);
-                }
-            } catch (IOException e) {
-                throw new IllegalStateException("Could not invalidate code-volume marker " + marker, e);
-            }
-            return false;
+        }
+        return false;
+    }
+
+    /** No start waits for this. A shutdown removes the containers Floci never started, so one still queued then goes too. */
+    private void removeLater(String helperId) {
+        try {
+            volumeCleanupScheduler.execute(() -> removeCopyHelper(helperId, false));
+        } catch (RejectedExecutionException shuttingDown) {
+            removeCopyHelper(helperId, false);
         }
     }
 
-    private void writeCodeVolumeMarkerAndPruneOrphans(String volName) {
-        synchronized (codeVolumeMarkerIoLock) {
-            Path marker = codeVolumeMarkerPath(volName);
-            try {
-                Path markerDir = marker.getParent();
-                Files.createDirectories(markerDir);
-                Path tempMarker = Files.createTempFile(markerDir, marker.getFileName().toString(), ".tmp");
-                try {
-                    Files.writeString(tempMarker, "");
-                    try {
-                        Files.move(tempMarker, marker, StandardCopyOption.REPLACE_EXISTING,
-                                StandardCopyOption.ATOMIC_MOVE);
-                    } catch (AtomicMoveNotSupportedException e) {
-                        Files.move(tempMarker, marker, StandardCopyOption.REPLACE_EXISTING);
-                    }
-                } catch (IOException | RuntimeException e) {
-                    try {
-                        Files.deleteIfExists(tempMarker);
-                    } catch (IOException cleanupError) {
-                        e.addSuppressed(cleanupError);
-                    }
-                    throw e;
-                }
-            } catch (IOException e) {
-                // A missing marker only costs one re-populate on the next boot; never fail a launch over it.
-                LOG.warnv("Could not write code-volume marker {0}: {1}", marker, e.getMessage());
+    private void removeCopyHelper(String helper, boolean started) {
+        try {
+            if (started) {
+                // It only sleeps while the copy runs; it has no runtime to drain.
+                lifecycleManager.stopAndRemove(helper, null, 0);
+            } else {
+                lifecycleManager.removeIfExistsStrict(helper, true);
             }
-            pruneOrphanCodeVolumeMarkers(marker.getParent());
-        }
-    }
-
-    private void pruneOrphanCodeVolumeMarkers(Path markerDir) {
-        Optional<Set<String>> volumeNames = lifecycleManager.tryListVolumeNames();
-        if (volumeNames.isEmpty() || !Files.isDirectory(markerDir)) {
-            return;
-        }
-        // Markers are named after their volume, so the prune filter must track the configured
-        // name prefix and resource namespace. Markers written under a previously configured
-        // prefix or namespace are left alone: an orphaned marker file is harmless, and pruning
-        // only what this configuration could have written can never delete a concurrent
-        // process's live markers.
-        String markerPrefix = codeVolumeNamePrefix(config);
-        try (Stream<Path> markers = Files.list(markerDir)) {
-            markers.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
-                    .filter(path -> path.getFileName().toString().startsWith(markerPrefix))
-                    .filter(path -> !volumeNames.get().contains(path.getFileName().toString()))
-                    .forEach(path -> {
-                        try {
-                            Files.deleteIfExists(path);
-                            LOG.debugv("Pruned orphan code-volume marker {0}", path);
-                        } catch (IOException e) {
-                            LOG.warnv("Could not prune orphan code-volume marker {0}: {1}",
-                                    path, e.getMessage());
-                        }
-                    });
-        } catch (IOException e) {
-            LOG.warnv("Could not scan code-volume marker directory {0}: {1}", markerDir, e.getMessage());
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not remove code-volume helper {0}: {1}", helper, e.getMessage());
         }
     }
 
@@ -1258,60 +1583,9 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         return false;
     }
 
-    /**
-     * Docker-volume-safe name keyed by function + code version, so a redeploy yields a new volume.
-     * Prefers the code SHA-256; falls back to last-modified when the SHA is unavailable.
-     */
-    static String codeVolumeName(LambdaFunction fn) {
-        return codeVolumeName(DEFAULT_NAME_PREFIX, fn);
-    }
-
-    /** {@link #codeVolumeName(LambdaFunction)} with a configured base prefix in place of {@code floci}. */
-    static String codeVolumeName(String namePrefix, LambdaFunction fn) {
-        return namePrefix + "-code-" + codeVolumeSuffix(fn);
-    }
-
-    /**
-     * The code volume name this configuration uses: the configured base prefix plus the resource
-     * namespace when one is set ({@code <prefix>-<namespace>-code-<function>-<hash>-<namespace hash>}),
-     * matching the Lambda container names. Without a namespace it equals
-     * {@link #codeVolumeName(String, LambdaFunction)} with the resolved prefix.
-     */
-    static String codeVolumeName(EmulatorConfig config, LambdaFunction fn) {
-        return codeVolumeNamePrefix(config) + codeVolumeSuffix(fn) + namespaceDisambiguator(config);
-    }
-
-    /**
-     * A namespace and a function name may both contain dashes, so namespace {@code ci} with function
-     * {@code foo-code-bar} and namespace {@code ci-code-foo} with function {@code bar} would spell
-     * the same volume name for the same code. A short hash of the namespace keeps their volumes
-     * apart. Empty without a namespace, so those names are unchanged.
-     */
-    private static String namespaceDisambiguator(EmulatorConfig config) {
-        String namespace = config.docker() == null || config.docker().resourceNamespace() == null
-                ? "" : config.docker().resourceNamespace().orElse("").trim();
-        return namespace.isEmpty() ? "" : "-" + Digests.sha256Hex(namespace).substring(0, 12);
-    }
-
-    /** Leading part shared by every code volume (and completion marker) this configuration names. */
+    /** Leading part shared by every code volume, and the record of it, that this configuration names. */
     static String codeVolumeNamePrefix(EmulatorConfig config) {
         return ContainerStorageHelper.prefixedDockerName(config, resolveContainerNamePrefix(config), "code-");
-    }
-
-    private static String codeVolumeSuffix(LambdaFunction fn) {
-        String key = fn.getCodeSha256();
-        if (key == null || key.isBlank()) {
-            key = Long.toString(fn.getLastModified());
-        }
-        String h = key.replaceAll("[^a-zA-Z0-9]", "");
-        if (h.length() > 20) {
-            h = h.substring(0, 20);
-        }
-        if (h.isEmpty()) {
-            h = "0";
-        }
-        String fname = fn.getFunctionName().replaceAll("[^a-zA-Z0-9_.-]", "-");
-        return fname + "-" + h;
     }
 
     private void mountEfsVolume(ContainerBuilder.Builder specBuilder, LambdaFileSystemConfig fileSystem) {
@@ -1329,7 +1603,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
      * two access points sharing a resource id in different accounts or Regions stay distinct.
      */
     static String efsVolumeToken(String accessPointArn) {
-        int separator = Math.max(accessPointArn.lastIndexOf('/'), accessPointArn.lastIndexOf(':'));
+        int separator = Math.max(accessPointArn.lastIndexOf('/'), accessPointArn.lastIndexOf(':')); // partition-literal[arn-slice]: the access point's id, kept apart by the hash of the whole ARN
         String resourceId = separator >= 0 ? accessPointArn.substring(separator + 1) : accessPointArn;
         if (resourceId.isBlank()) {
             throw new IllegalArgumentException("File system access point ARN must include a resource id");
@@ -1366,10 +1640,36 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     static final int COPY_MAX_ATTEMPTS = 6;
     static final long COPY_RETRY_BACKOFF_MS = 500L;
 
+    /**
+     * Copies all of the function's code, and that of one deployment only: a function that misses a file, or has another
+     * deployment's, may fail long after its start.
+     */
+    private static void copyCodeToContainer(DockerClient dockerClient, String containerId, LambdaFunction fn,
+                                            Path code) {
+        RuntimeException failure = null;
+        try {
+            String copied = CodeTree.identity(code);
+            try {
+                copyDirToContainerStrict(dockerClient, containerId, code, TASK_DIR, fn.getFunctionName(),
+                        CodeTree::writeTar);
+            } catch (RuntimeException e) {
+                failure = e;
+            }
+            if (!copied.equals(CodeTree.identity(code))) {
+                throw new CodeChangedException(fn, failure);
+            }
+        } catch (IOException gone) {
+            throw new CodeChangedException(fn, gone);
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
     private void copyDirToContainer(DockerClient dockerClient, String containerId,
                                     Path sourceDir, String remotePath, String functionName) {
         copyDirToContainer(dockerClient, containerId, sourceDir, remotePath, functionName,
-                ContainerLauncher::createTarFromDir);
+                CodeTree::writeTar);
     }
 
     static void copyDirToContainer(DockerClient dockerClient, String containerId,
@@ -1383,13 +1683,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                             Path sourceDir, String remotePath, String functionName,
                             int maxAttempts, long backoffMillis) {
         copyDirToContainer(dockerClient, containerId, sourceDir, remotePath, functionName,
-                ContainerLauncher::createTarFromDir, false, maxAttempts, backoffMillis);
-    }
-
-    private void copyDirToContainerStrict(DockerClient dockerClient, String containerId,
-                                          Path sourceDir, String remotePath, String functionName) {
-        copyDirToContainerStrict(dockerClient, containerId, sourceDir, remotePath, functionName,
-                ContainerLauncher::createTarFromDir);
+                CodeTree::writeTar, false, maxAttempts, backoffMillis);
     }
 
     static void copyDirToContainerStrict(DockerClient dockerClient, String containerId,
@@ -1399,16 +1693,16 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 tarWriter, true, COPY_MAX_ATTEMPTS, COPY_RETRY_BACKOFF_MS);
     }
 
-    private static void copyDirToContainer(DockerClient dockerClient, String containerId,
-                                           Path sourceDir, String remotePath, String functionName,
-                                           DirectoryTarWriter tarWriter, boolean failOnTarFailure,
-                                           int maxAttempts, long backoffMillis) {
+    static void copyDirToContainer(DockerClient dockerClient, String containerId,
+                                   Path sourceDir, String remotePath, String functionName,
+                                   DirectoryTarWriter tarWriter, boolean failOnTarFailure,
+                                   int maxAttempts, long backoffMillis) {
         // No per-copy gating here: the heavy /var/task populate for large code already holds a
         // populateSemaphore permit; small-code direct copies and layer copies are light enough
         // to run unthrottled.
         AtomicReference<IOException> tarFailure = new AtomicReference<>();
         try {
-            RetryingTarCopier.copyStreamed(dockerClient, containerId, remotePath,
+            StreamedCopies.copyStreamed(dockerClient, containerId, remotePath,
                     "dir-" + functionName, out -> {
                         tarFailure.set(null);
                         try {
@@ -1465,6 +1759,44 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         return runtime != null && runtime.startsWith("java");
     }
 
+    /** Keeps a function's package on disk while a launch reads it. */
+    @Inject
+    CodeStore codeStore;
+
+    /** Starts the relay that serves the AWS AppConfig agent on the function's loopback, when it attaches that layer. */
+    @Inject
+    AppConfigAgentRelay appConfigAgentRelay;
+
+    private String startAppConfigAgent(LambdaFunction fn, String containerId,
+                                       LambdaVpcNetworkManager.Attachment vpcNetwork, RuntimeApiServer runtimeApi,
+                                       String runtimeHost, AppConfigAgent.Scope function) {
+        if (appConfigAgentRelay == null || fn.getLayers() == null || fn.getLayers().stream().noneMatch(layer ->
+                AwsManagedLayers.find(layer).filter(match -> match.kind() == AwsManagedLayers.Kind.APPCONFIG_AGENT)
+                        .isPresent())) {
+            return null;
+        }
+        Map<String, String> environment = fn.getEnvironment() == null ? Map.of() : fn.getEnvironment();
+        return appConfigAgentRelay.start(function, containerId, vpcNetwork != null ? vpcNetwork.helperId() : containerId,
+                runtimeApi, runtimeHost, environment.get("AWS_APPCONFIG_EXTENSION_HTTP_PORT"));
+    }
+
+    /**
+     * Why a function does not resolve names through Floci, null when it does: in its protected namespace the
+     * resolver Floci set there, outside one Floci's embedded DNS, reachable on its network, with no DNS server of its
+     * own.
+     */
+    private String functionWithoutFlociResolver(LambdaVpcNetworkManager.Attachment namespace, boolean useEmbeddedDns) {
+        if (namespace != null) {
+            return namespace.resolver() != null ? null : WorkloadEndpointEnvironment.NO_NAMESPACE_RESOLVER;
+        }
+        if (!useEmbeddedDns) {
+            return WorkloadEndpointEnvironment.OWN_DNS_SERVER;
+        }
+        Optional<String> network = config.services().lambda().dockerNetwork();
+        return containerBuilder.embeddedDnsServerIpReachableOn(network).isPresent() ? null
+                : WorkloadEndpointEnvironment.noResolverOn(containerBuilder.resolveDockerNetwork(network));
+    }
+
     /** Directory Lambda's real init system scans for extension binaries. */
     private static final String EXTENSIONS_DIR = "/opt/extensions";
 
@@ -1489,8 +1821,9 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
      * must be a silent no-op, and a failure launching one extension must not prevent the container
      * (or other extensions) from running.
      */
-    /** Where a container's output is sent: the CloudWatch log group/stream and its region. */
-    private record LogDestination(String accountId, String logGroup, String logStream, String region) { }
+    /** Where a container's output is sent, the CloudWatch log group/stream and its region, and who writes it. */
+    private record LogDestination(ContainerLogStreamer writer, String accountId, String logGroup, String logStream,
+                                  String region) { }
 
     private record VpcLease(String accountId, String region, String subnetId, String address) { }
 
@@ -1513,13 +1846,15 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 runtimeApiServer::handleRuntimeProcessExited);
     }
 
-    private void launchExtensions(DockerClient dockerClient, String containerId, String functionName,
+    private Map<String, ExtensionExec> launchExtensions(DockerClient dockerClient,
+                                  String containerId, String functionName,
                                   RuntimeApiServer runtimeApiServer, LogDestination logDestination, boolean strict) {
         List<String> extensionNames = listExtensionBinaries(dockerClient, containerId, functionName, strict);
         // Arm the readiness barrier before starting any extension process, so the latch already
         // exists when the first one starts polling /extension/event/next — otherwise a
         // fast-starting extension could become ready before there is anything to count it down.
         runtimeApiServer.expectExtensions(extensionNames.size());
+        Map<String, ExtensionExec> execs = new HashMap<>();
         for (String name : extensionNames) {
             try {
                 String path = EXTENSIONS_DIR + "/" + name;
@@ -1537,13 +1872,20 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 // the container log and an observability extension's output would vanish entirely.
                 // Draining is also required in its own right — an unread exec pipe fills up and
                 // stalls the extension process.
-                //
-                // The stream holds its connection while the extension runs, so it uses the
-                // streaming pool, where it cannot starve short control-plane calls.
-                streamingDocker.execStartCmd(execId).exec(logStreamer.execLogCallbackForAccount(
-                        logDestination.accountId(), logDestination.logGroup(), logDestination.logStream(),
-                        logDestination.region(),
-                        "lambda:" + functionName + ":" + name));
+                ExtensionLogCallback callback = new ExtensionLogCallback(logDestination.writer()
+                        .execLogCallbackForAccount(logDestination.accountId(), logDestination.logGroup(),
+                                logDestination.logStream(), logDestination.region(),
+                                "lambda:" + functionName + ":" + name));
+                // A synchronous connection error may occur after the daemon starts the exec.
+                // Keep the entry with a failed stream, so that shutdown asks the daemon
+                // whether the process runs instead of assuming either answer.
+                execs.put(name, new ExtensionExec(execId, callback.completion()));
+                try {
+                    streamingDocker.execStartCmd(execId).exec(callback);
+                } catch (RuntimeException e) {
+                    callback.completion().completeExceptionally(e);
+                    throw e;
+                }
                 LOG.infov("Launched extension {0} for function {1} (container {2})",
                         name, functionName, containerId);
             } catch (Exception e) {
@@ -1554,6 +1896,72 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                         name, functionName);
             }
         }
+        return execs;
+    }
+
+    /**
+     * Pins {@code server} to the addresses {@code containerId}'s runtime connects from, once the container runs: its
+     * addresses on each of its networks, or those of the namespace it shares, a VPC function's helper. Docker
+     * Desktop and the rootless engines deliver a container's connection to a natively running Floci through the
+     * host's loopback, so loopback is admitted there too: on those, containers cannot be told apart by address. When
+     * the addresses cannot be read the server takes loopback alone, so the environment fails rather than serving its
+     * invocations to another container.
+     */
+    private void pinRuntimePeers(RuntimeApiServer server, String containerId) {
+        try {
+            server.pinPeers(runtimePeers(lifecycleManager.getDockerClient(), containerId, deliversThroughLoopback()));
+        } catch (RuntimeException unreadable) {
+            LOG.warnv("Could not read the addresses of Lambda container {0}; its Runtime API answers loopback alone: {1}",
+                    containerId, unreadable.getMessage());
+            server.pinLoopbackOnly();
+        }
+    }
+
+    /** The addresses {@code containerId}'s runtime connects to its Runtime API from; see {@link #pinRuntimePeers}. */
+    static List<String> runtimePeers(DockerClient docker, String containerId, boolean throughLoopback) {
+        InspectContainerResponse container = docker.inspectContainerCmd(containerId).exec();
+        String mode = container.getHostConfig() == null ? null : container.getHostConfig().getNetworkMode();
+        if ("host".equals(mode)) {
+            return RuntimeApiPeers.LOOPBACK;
+        }
+        InspectContainerResponse owner = mode != null && mode.startsWith("container:")
+                ? docker.inspectContainerCmd(mode.substring("container:".length())).exec()
+                : container;
+        List<String> addresses = new ArrayList<>();
+        Map<String, ContainerNetwork> networks = owner.getNetworkSettings() == null ? null
+                : owner.getNetworkSettings().getNetworks();
+        if (networks != null) {
+            for (ContainerNetwork network : networks.values()) {
+                if (network == null) {
+                    continue;
+                }
+                for (String address : new String[] {network.getIpAddress(), network.getGlobalIPv6Address()}) {
+                    if (address != null && !address.isBlank()) {
+                        addresses.add(address);
+                    }
+                }
+            }
+        }
+        if (addresses.isEmpty()) {
+            throw new IllegalStateException("the container has no address on any network");
+        }
+        if (throughLoopback) {
+            addresses.addAll(RuntimeApiPeers.LOOPBACK);
+        }
+        return addresses;
+    }
+
+    /**
+     * Whether the daemon delivers a container's connection to this host through loopback, read once: Docker Desktop's
+     * host proxy, or a rootless engine's user-mode network.
+     */
+    private boolean deliversThroughLoopback() {
+        Boolean known = throughLoopback;
+        if (known == null) {
+            known = DockerDaemon.deliversThroughLoopback(lifecycleManager.getDockerClient());
+            throughLoopback = known;
+        }
+        return known;
     }
 
     /**
@@ -1624,31 +2032,6 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             LOG.debugv("Could not list {0} for function {1} ({2}); assuming no extensions",
                     EXTENSIONS_DIR, functionName, e.getMessage());
             return List.of();
-        }
-    }
-
-    /**
-     * Creates a TAR archive from all files in {@code sourceDir}, streaming to {@code out}.
-     * Uses GNU long-name extension (via Commons Compress) so file paths of any length
-     * are preserved without truncation.
-     */
-    private static void createTarFromDir(Path sourceDir, OutputStream out) throws IOException {
-        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out);
-             Stream<Path> stream = Files.walk(sourceDir)) {
-            for (Path path : (Iterable<Path>) stream::iterator) {
-                if (Files.isDirectory(path)) {
-                    continue;
-                }
-                String entryName = sourceDir.relativize(path).toString();
-                TarArchiveEntry entry = new TarArchiveEntry(entryName);
-                entry.setSize(Files.size(path));
-                entry.setMode(0755);
-                tar.putArchiveEntry(entry);
-                try (InputStream fis = Files.newInputStream(path)) {
-                    fis.transferTo(tar);
-                }
-                tar.closeArchiveEntry();
-            }
         }
     }
 }
