@@ -145,16 +145,23 @@ public class CfnResourceAccess {
      * @throws AwsException {@code AccessDenied} when it is not allowed on one of them
      */
     public void requireAction(String action, String operation, JsonNode body, String region) {
-        if (!enforces()) {
-            return;
+        if (enforces()) {
+            refuse(actionRefusal(action, operation, body, region));
         }
+    }
+
+    /**
+     * Why {@link #requireAction} refuses, or empty when it does not. Asked only where something is checked
+     * ({@link #enforces}).
+     */
+    Optional<String> actionRefusal(String action, String operation, JsonNode body, String region) {
         String partition = AwsRegions.partitionFor(region);
         String madeIn = requestRegion(operation, region);
         SentRequest request = SentRequest.json(body);
         RoleResourceAccessAuthorizer.CheckDecision decision = decision(partition, madeIn, request);
-        refuse(roleAccess.requestRefusalAs(operation, request, partition, madeIn, regionResolver.getAccountId(),
+        return roleAccess.requestRefusalAs(operation, request, partition, madeIn, regionResolver.getAccountId(),
                 (check, context) -> action.equals(check.action()) ? decision.refusal(check, context)
-                        : Optional.empty()));
+                        : Optional.empty());
     }
 
     /**

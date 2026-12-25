@@ -8,6 +8,8 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.FunctionStage;
@@ -109,6 +111,30 @@ class CloudFormationSwitchAccessIntegrationTest extends CloudFormationEnforcemen
             assertEquals("two", code(cloudFront, name, FunctionStage.LIVE));
         }
         deleteStack(root);
+    }
+
+    /** Deleting a domain name ends its mutual TLS, which needs its action as DeleteDomainName sent directly does. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::ApiGateway::DomainName   | "RegionalCertificateArn":"%s","EndpointConfiguration":{"Types":["REGIONAL"]}
+            AWS::ApiGatewayV2::DomainName | "DomainNameConfigurations":[{"CertificateArn":"%s"}]
+            """, quoteCharacter = '\'')
+    void aDomainNameWithMutualTlsIsDeletedOnlyByWhoMayTakeThatAway(String type, String certificate) {
+        String domain = "tls-" + suffix + ".example.com";
+        String arn = "arn:aws:apigateway:us-east-1::/domainnames/" + domain;
+        String remove = "apigateway:RemoveCertificateFromDomain";
+        deploy("CreateStack", root, resource(type, "\"DomainName\":\"" + domain + "\","
+                + certificate.formatted("arn:aws:acm:us-east-1:" + account + ":certificate/tls")
+                + ",\"MutualTlsAuthentication\":{\"TruststoreUri\":\"s3://tls-" + suffix + "/truststore.pem\"}"),
+                "CREATE_COMPLETE");
+        String deletes = statement("Allow", "apigateway:DELETE", arn);
+
+        cfn("DeleteStack", caller(STACKS_ONLY, deletes)).when().post("/").then().statusCode(200);
+        assertEquals("DELETE_FAILED", terminal());
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + remove + " on resource: " + arn));
+
+        deleteStack(caller(STACKS_ONLY, deletes, statement("Allow", remove, arn)));
     }
 
     private void assertUpdateRefused(String template, String action, String... statements) {

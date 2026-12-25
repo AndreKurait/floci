@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import tools.jackson.databind.JsonNode;
@@ -412,9 +413,24 @@ public final class CfnHandlerAccess {
             return refusal(further(delete, need, delete.call()), bodiesOfHeld(delete, known).stream()
                     .flatMap(body -> updated.requests(body, resourceType, need)), region);
         }
+        List<ObjectNode> bodies = bodiesOfHeld(need, known);
         return refusal(new Needed(need.action(), need.call(), null, on, need.apart() ? List.of() : arns, Map.of(),
-                leftOpen(need, updated)), bodiesOfHeld(need, known).stream()
-                .flatMap(body -> updated.requests(body, resourceType, need)), region);
+                leftOpen(need, updated)), bodies.stream()
+                .flatMap(body -> updated.requests(body, resourceType, need)), region)
+                .or(() -> heldRefusal(need, bodies, region));
+    }
+
+    /**
+     * Why another action the request of {@code need} calls for by what the resource it names holds is not allowed
+     * ({@link IamAuthorizedActions.Companion#held}), as it is of the request made directly: deleting a domain name that
+     * has mutual TLS set up needs {@code apigateway:RemoveCertificateFromDomain}.
+     */
+    private Optional<String> heldRefusal(Need need, List<ObjectNode> bodies, String region) {
+        return need.call() == null ? Optional.empty() : IamAuthorizedActions.companions(need.call()).stream()
+                .filter(companion -> companion.held() != null && !companion.action().equals(need.action()))
+                .flatMap(companion -> bodies.stream().flatMap(body ->
+                        access.actionRefusal(companion.action(), need.call(), body, region).stream()))
+                .findFirst();
     }
 
     /** The keys the request of an update may have beside those it is known to. */

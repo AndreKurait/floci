@@ -299,6 +299,27 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         assertEquals("SUCCESS", deleted.path("OperationStatus").asString(), deleted::toString);
     }
 
+    /** Mutual TLS that a domain name has set up needs its action when the domain name is deleted, as sent directly. */
+    @Test
+    void aDeleteNeedsTheActionsWhatIsDeletedCallsFor() {
+        String domain = uniqueName("cc-domain") + ".example.com";
+        ObjectNode properties = properties("DomainName", domain).put("RegionalCertificateArn",
+                "arn:aws:acm:us-east-1:" + ACCOUNT + ":certificate/cc");
+        properties.putObject("EndpointConfiguration").putArray("Types").add("REGIONAL");
+        properties.putObject("MutualTlsAuthentication").put("TruststoreUri", "s3://cc-truststore/truststore.pem");
+        JsonNode created = create("AWS::ApiGateway::DomainName", properties, null, ROOT);
+        assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        String arn = "arn:aws:apigateway:us-east-1::/domainnames/" + domain;
+        String deletes = statement("Allow", "apigateway:DELETE", arn);
+
+        JsonNode kept = delete("AWS::ApiGateway::DomainName", domain, role(cloudFormationTrust(), deletes), ROOT);
+        assertEquals("FAILED", kept.path("OperationStatus").asString(), kept::toString);
+
+        JsonNode deleted = delete("AWS::ApiGateway::DomainName", domain, role(cloudFormationTrust(), deletes + ","
+                + statement("Allow", "apigateway:RemoveCertificateFromDomain", arn)), ROOT);
+        assertEquals("SUCCESS", deleted.path("OperationStatus").asString(), deleted::toString);
+    }
+
     /** Of a type whose handler's own calls AWS does not say, at least what its work cannot do without is asked. */
     @Test
     void aCreateAndADeleteNeedTheActionThatDoesThem() {

@@ -578,6 +578,10 @@ it, and an `AWS::CloudFront::Function` with `AutoPublish: true` needs `cloudfron
 every update that changes it. An `AWS::Config::ConfigurationRecorder` needs `config:StartConfigurationRecorder` for its
 create unless `StartedOnCreate` is false. Without them nothing of the resource changes.
 
+An `AWS::ApiGateway::DomainName` or `AWS::ApiGatewayV2::DomainName` that has mutual TLS set up needs
+`apigateway:RemoveCertificateFromDomain` on the domain name for its delete, besides `apigateway:DELETE`, as the same
+[`DeleteDomainName` request](iam.md) made directly does, and so does a Cloud Control API delete of one.
+
 An `AWS::ElasticLoadBalancingV2::Listener` or `AWS::ElasticLoadBalancingV2::ListenerRule` with an
 `authenticate-cognito` action needs `cognito-idp:DescribeUserPoolClient` on the action's user pool for its create and
 every update that changes `DefaultActions` or `Actions`, as the same
