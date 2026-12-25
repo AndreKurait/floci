@@ -1244,7 +1244,8 @@ public class Ec2QueryHandler {
 
     // ─── Instance handlers ────────────────────────────────────────────────────
 
-    private Response handleRunInstances(MultivaluedMap<String, String> p, String region) {
+    private Response handleRunInstances(MultivaluedMap<String, String> request, String region) {
+        MultivaluedMap<String, String> p = Ec2LaunchTemplateInputs.primaryFirst(request);
         Reservation res;
         String token = p.getFirst("ClientToken");
         boolean dryRun = Boolean.parseBoolean(p.getFirst("DryRun"));
@@ -1475,7 +1476,7 @@ public class Ec2QueryHandler {
                 sgIds = new ArrayList<>(taken.getSecurityGroupIds());
             }
             instanceTags = withTemplateTags(taken.getInstanceTags(), instanceTags);
-            // Template interface tags are validated and applied only to a newly created primary below.
+            // Template interface tags are validated and applied only to newly created interfaces below.
             volumeTags = withTemplateTags(taken.tagsForResource(Ec2ResourceType.VOLUME.typeName()), volumeTags);
         }
 
@@ -1501,13 +1502,15 @@ public class Ec2QueryHandler {
                     "You can specify true for DeleteOnTermination only when creating a new network interface.", 400);
         }
 
-        if (launchTemplateData != null && !isSet(networkInterfaceId)) {
-            Ec2Service.validateNewResourceTags(launchTemplateData.tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName()));
-            Map<String, Tag> primaryInterfaceTags = new LinkedHashMap<>();
-            launchTemplateData.tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName())
-                    .forEach(tag -> primaryInterfaceTags.put(tag.getKey(), tag));
-            networkInterfaceTags.forEach(tag -> primaryInterfaceTags.put(tag.getKey(), tag));
-            Ec2Service.validateNewResourceTags(new ArrayList<>(primaryInterfaceTags.values()));
+        // Those the launch took from the template, which go to the interfaces it makes; none where it makes none.
+        List<Tag> templateInterfaceTags = taken == null ? List.of()
+                : taken.tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName());
+        if (!templateInterfaceTags.isEmpty()) {
+            Ec2Service.validateNewResourceTags(templateInterfaceTags);
+            Map<String, Tag> interfaceTags = new LinkedHashMap<>();
+            templateInterfaceTags.forEach(tag -> interfaceTags.put(tag.getKey(), tag));
+            networkInterfaceTags.forEach(tag -> interfaceTags.put(tag.getKey(), tag));
+            Ec2Service.validateNewResourceTags(new ArrayList<>(interfaceTags.values()));
         }
 
         String shutdownBehavior = p.getFirst("InstanceInitiatedShutdownBehavior");
@@ -1530,17 +1533,13 @@ public class Ec2QueryHandler {
                 "spot".equals(marketType), privateIpAddress, capacitySpecification,
                 networkInterfaceDeleteOnTermination, shutdownBehavior, launchAddresses, attempt);
 
-        if (launchTemplateData != null && !isSet(networkInterfaceId)) {
-            List<Tag> templateInterfaceTags = launchTemplateData.tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName());
-            if (!templateInterfaceTags.isEmpty()) {
-                List<String> primaryIds = res.getInstances().stream()
-                        .flatMap(instance -> instance.getNetworkInterfaces().stream())
-                        .filter(networkInterface -> networkInterface.getDeviceIndex() == 0)
-                        .map(InstanceNetworkInterface::getNetworkInterfaceId)
-                        .toList();
-                if (!primaryIds.isEmpty()) {
-                    service.tagRunInstancesInterfaces(region, primaryIds, templateInterfaceTags, attempt);
-                }
+        if (!templateInterfaceTags.isEmpty()) {
+            List<String> made = res.getInstances().stream()
+                    .flatMap(instance -> instance.getNetworkInterfaces().stream())
+                    .map(InstanceNetworkInterface::getNetworkInterfaceId).filter(res.getLaunchInterfaceIds()::contains)
+                    .toList();
+            if (!made.isEmpty()) {
+                service.tagRunInstancesInterfaces(region, made, templateInterfaceTags, attempt);
             }
         }
 
@@ -1558,7 +1557,13 @@ public class Ec2QueryHandler {
         if (!networkInterfaceTags.isEmpty()) {
             List<String> eniIds = new ArrayList<>();
             for (Instance inst : res.getInstances()) {
-                inst.getNetworkInterfaces().forEach(eni -> eniIds.add(eni.getNetworkInterfaceId()));
+                for (InstanceNetworkInterface eni : inst.getNetworkInterfaces()) {
+                    // The primary one also where it existed before, a further one only where the launch made it.
+                    if (eni.getDeviceIndex() == 0
+                            || res.getLaunchInterfaceIds().contains(eni.getNetworkInterfaceId())) {
+                        eniIds.add(eni.getNetworkInterfaceId());
+                    }
+                }
             }
             if (!eniIds.isEmpty()) {
                 if (attempt == null) {
@@ -6734,6 +6739,7 @@ public class Ec2QueryHandler {
             xml.start("attachment")
                     .elem("attachmentId", ni.getAttachment().getAttachmentId())
                     .elem("deviceIndex", String.valueOf(ni.getAttachment().getDeviceIndex()))
+                    .elem("networkCardIndex", String.valueOf(ni.getAttachment().getNetworkCardIndex()))
                     .elem("status", ni.getAttachment().getStatus())
                     .elem("attachTime", ni.getAttachment().getAttachTime())
                     .elem("deleteOnTermination", String.valueOf(ni.getAttachment().isDeleteOnTermination()))
@@ -7163,6 +7169,7 @@ public class Ec2QueryHandler {
             xml.start("attachment")
                     .elem("attachmentId", eni.getAttachmentId())
                     .elem("deviceIndex", String.valueOf(eni.getDeviceIndex()))
+                    .elem("networkCardIndex", String.valueOf(eni.getNetworkCardIndex()))
                     .elem("status", "attached");
             if (eni.getAttachTime() != null) {
                 xml.elem("attachTime", eni.getAttachTime());
@@ -8011,7 +8018,7 @@ public class Ec2QueryHandler {
         // docs/services/ec2.md's launch-template section.
         data.setSecurityGroupIds(getList(p, prefix + ".SecurityGroupId"));
         data.setBlockDeviceMappings(Ec2LaunchTemplateInputs.blockDeviceMappings(p, prefix));
-        data.setNetworkInterfaces(parseLaunchTemplateNetworkInterfaces(p, prefix));
+        data.setNetworkInterfaces(Ec2LaunchTemplateInputs.networkInterfaces(p, prefix + "."));
         data.setTagSpecifications(parseLaunchTemplateTagSpecifications(p, prefix));
 
         if (anyParamStartsWith(p, prefix + ".MetadataOptions.")) {
@@ -8196,54 +8203,6 @@ public class Ec2QueryHandler {
             return null;
         }
         return new LaunchTemplateData.DoubleRange(min, max);
-    }
-
-    private List<LaunchTemplateData.NetworkInterface> parseLaunchTemplateNetworkInterfaces(
-            MultivaluedMap<String, String> p, String prefix) {
-        List<LaunchTemplateData.NetworkInterface> interfaces = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String base = prefix + ".NetworkInterface." + i;
-            if (!anyParamStartsWith(p, base + ".")) {
-                break;
-            }
-            LaunchTemplateData.NetworkInterface networkInterface = new LaunchTemplateData.NetworkInterface();
-            networkInterface.setAssociatePublicIpAddress(boolParam(p, base + ".AssociatePublicIpAddress"));
-            networkInterface.setAssociateCarrierIpAddress(boolParam(p, base + ".AssociateCarrierIpAddress"));
-            networkInterface.setDeleteOnTermination(boolParam(p, base + ".DeleteOnTermination"));
-            networkInterface.setDescription(p.getFirst(base + ".Description"));
-            networkInterface.setDeviceIndex(intParam(p, base + ".DeviceIndex"));
-            networkInterface.setInterfaceType(p.getFirst(base + ".InterfaceType"));
-            networkInterface.setIpv6AddressCount(intParam(p, base + ".Ipv6AddressCount"));
-            networkInterface.setNetworkInterfaceId(p.getFirst(base + ".NetworkInterfaceId"));
-            networkInterface.setPrivateIpAddress(p.getFirst(base + ".PrivateIpAddress"));
-            networkInterface.setSecondaryPrivateIpAddressCount(intParam(p, base + ".SecondaryPrivateIpAddressCount"));
-            networkInterface.setSubnetId(p.getFirst(base + ".SubnetId"));
-            networkInterface.setNetworkCardIndex(intParam(p, base + ".NetworkCardIndex"));
-            networkInterface.setPrivateIpAddresses(AwsQueryLists.members(p, base + ".PrivateIpAddresses", null).stream()
-                    .map(entry -> new LaunchTemplateData.PrivateIpAddress(
-                            p.getFirst(entry.prefix() + ".PrivateIpAddress"),
-                            boolParam(p, entry.prefix() + ".Primary"))).toList());
-            networkInterface.setIpv6Addresses(fieldOfEach(p, base + ".Ipv6Addresses", "Ipv6Address").stream()
-                    .map(LaunchTemplateData.Ipv6Address::new).toList());
-            networkInterface.setIpv4Prefixes(fieldOfEach(p, base + ".Ipv4Prefix", "Ipv4Prefix").stream()
-                    .map(LaunchTemplateData.Ipv4Prefix::new).toList());
-            networkInterface.setIpv4PrefixCount(intParam(p, base + ".Ipv4PrefixCount"));
-            networkInterface.setIpv6Prefixes(fieldOfEach(p, base + ".Ipv6Prefix", "Ipv6Prefix").stream()
-                    .map(LaunchTemplateData.Ipv6Prefix::new).toList());
-            networkInterface.setIpv6PrefixCount(intParam(p, base + ".Ipv6PrefixCount"));
-            String trackingPrefix = base + ".ConnectionTrackingSpecification.";
-            if (anyParamStartsWith(p, trackingPrefix)) {
-                LaunchTemplateData.ConnectionTrackingSpecification tracking =
-                        new LaunchTemplateData.ConnectionTrackingSpecification();
-                tracking.setTcpEstablishedTimeout(intParam(p, trackingPrefix + "TcpEstablishedTimeout"));
-                tracking.setUdpTimeout(intParam(p, trackingPrefix + "UdpTimeout"));
-                tracking.setUdpStreamTimeout(intParam(p, trackingPrefix + "UdpStreamTimeout"));
-                networkInterface.setConnectionTrackingSpecification(tracking);
-            }
-            networkInterface.setGroups(getList(p, base + ".SecurityGroupId", base + ".Groups", base + ".GroupId"));
-            interfaces.add(networkInterface);
-        }
-        return interfaces;
     }
 
     private List<LaunchTemplateData.TagSpecification> parseLaunchTemplateTagSpecifications(

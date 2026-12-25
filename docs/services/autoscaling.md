@@ -184,7 +184,7 @@ Member instances carry the tags the
 [EC2 instance tagging lifecycle](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-tagging.html#tag-lifecycle)
 describes. An instance the group launches gets its launch template's instance tags, then the
 group's `PropagateAtLaunch` tags, which win a key both set, then `aws:autoscaling:groupName` with
-the group's name. Its volumes and network interface get the launch template's tags for their type; the
+the group's name. Its volumes and network interfaces get the launch template's tags for their type; the
 group's are not propagated to them. See [Tags](#tags) for Floci's omitted-flag default and stored-tag
 behavior.
 `AttachInstances` adds the same group tags and `aws:autoscaling:groupName`,

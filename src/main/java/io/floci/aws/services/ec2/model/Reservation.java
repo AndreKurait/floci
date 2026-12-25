@@ -18,6 +18,9 @@ public class Reservation {
     /** The volumes the launch created, kept for a caller that must undo it; never stored or returned. */
     @JsonIgnore
     private List<String> launchVolumeIds = new ArrayList<>();
+    /** The network interfaces the launch created, kept as its volumes are. */
+    @JsonIgnore
+    private List<String> launchInterfaceIds = new ArrayList<>();
     /** The instances the launch ended as it made them, which its answer still gives as pending; never stored. */
     @JsonIgnore
     private List<String> refusedInstanceIds = new ArrayList<>();
@@ -38,6 +41,9 @@ public class Reservation {
 
     @JsonIgnore
     public List<String> getLaunchVolumeIds() { return launchVolumeIds; }
+
+    @JsonIgnore
+    public List<String> getLaunchInterfaceIds() { return launchInterfaceIds; }
 
     @JsonIgnore
     public List<String> getRefusedInstanceIds() { return refusedInstanceIds; }

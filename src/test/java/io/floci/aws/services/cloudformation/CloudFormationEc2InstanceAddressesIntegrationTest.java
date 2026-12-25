@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.ec2.model.InstancePrivateIpAddress;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.NetworkInterfaceStatus;
 
+import java.util.Comparator;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -24,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** The addresses a stack's {@code AWS::EC2::Instance} gives its primary network interface. */
+/** The network interfaces of a stack's {@code AWS::EC2::Instance} and the addresses of its primary one. */
 @QuarkusTest
 class CloudFormationEc2InstanceAddressesIntegrationTest {
     private static final String ACCOUNT = "555566668173";
@@ -88,6 +89,41 @@ class CloudFormationEc2InstanceAddressesIntegrationTest {
         // DeleteOnTermination false: the interface outlives the instance that was replaced.
         assertEquals(NetworkInterfaceStatus.AVAILABLE, ec2.describeNetworkInterfaces(request -> request
                 .networkInterfaceIds(kept.networkInterfaceId())).networkInterfaces().getFirst().status());
+    }
+
+    @Test
+    void everyDeclaredInterfaceIsAttachedAndAChangeOfOneReplacesTheInstance() {
+        String name = "cfn-instance-interfaces";
+        String existing = ec2.createNetworkInterface(request -> request.subnetId(subnet)).networkInterface()
+                .networkInterfaceId();
+        cleanup.register(() -> ec2.deleteNetworkInterface(request -> request.networkInterfaceId(existing)));
+        String interfaces = """
+                "NetworkInterfaces": [
+                  {"DeviceIndex": "1", "NetworkInterfaceId": "%s"},
+                  {"DeviceIndex": "0", "SubnetId": "%s"},
+                  {"DeviceIndex": "2", "SubnetId": "%s", "SecondaryPrivateIpAddressCount": %%d}]
+                """.formatted(existing, subnet, subnet);
+        String first = CfnStackWaits.output(create(name, interfaces.formatted(1)), "InstanceId");
+        List<InstanceNetworkInterface> held = interfaces(first);
+        assertEquals(List.of(0, 1, 2), held.stream().map(each -> each.attachment().deviceIndex()).toList());
+        assertEquals(existing, held.get(1).networkInterfaceId());
+        assertEquals(2, ipv4(held.get(2)).size());
+
+        // The interface the new instance would take is still the old one's, so the update cannot replace it.
+        CfnStackWaits.updateStack(cfn, name, template(interfaces.formatted(2)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(held.toString(), interfaces(first).toString());
+        String second = CfnStackWaits.output(CfnStackWaits.updateStack(cfn, name, template("""
+                "NetworkInterfaces": [{"DeviceIndex": "0", "SubnetId": "%s"}, {"DeviceIndex": "2", "SubnetId": "%s"}]
+                """.formatted(subnet, subnet)), "UPDATE_COMPLETE"), "InstanceId");
+        assertNotEquals(first, second);
+        assertEquals(2, interfaces(second).size());
+        assertEquals(NetworkInterfaceStatus.AVAILABLE, ec2.describeNetworkInterfaces(request -> request
+                .networkInterfaceIds(existing)).networkInterfaces().getFirst().status());
+        String third = CfnStackWaits.output(CfnStackWaits.updateStack(cfn, name, template("""
+                "NetworkInterfaces": [{"DeviceIndex": "0", "SubnetId": "%s"}]
+                """.formatted(subnet)), "UPDATE_COMPLETE"), "InstanceId");
+        assertNotEquals(second, third);
+        assertEquals(1, interfaces(third).size());
     }
 
     @Test
@@ -183,8 +219,13 @@ class CloudFormationEc2InstanceAddressesIntegrationTest {
     }
 
     private InstanceNetworkInterface primaryInterface(String instance) {
+        return interfaces(instance).getFirst();
+    }
+
+    private List<InstanceNetworkInterface> interfaces(String instance) {
         return ec2.describeInstances(request -> request.instanceIds(instance)).reservations().getFirst().instances()
-                .getFirst().networkInterfaces().getFirst();
+                .getFirst().networkInterfaces().stream()
+                .sorted(Comparator.comparing(each -> each.attachment().deviceIndex())).toList();
     }
 
     private static List<String> ipv4(InstanceNetworkInterface held) {

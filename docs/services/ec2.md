@@ -1430,7 +1430,7 @@ naming different VPCs find nothing.
 
 | Action | Description |
 |--------|-------------|
-| RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. A retry with the same `ClientToken` and the same request returns the first call's reservation, its instances as they are now, and launches nothing; the same token with any other parameter, compared as sent (a launch template by name and version, not its contents), fails with `IdempotentParameterMismatch`. `Placement.AvailabilityZone` without a subnet launches in that zone's default subnet. With a `SubnetId` or `Placement.AvailabilityZone` the token is zonal, so another Availability Zone launches there. `DryRun` does not use a token up, and a call that fails does not record it. An implicit primary interface in an IPv6-enabled subnet receives an allocated IPv6 address, as described below. The interface the launch creates also gets the secondary private addresses, IPv6 addresses and [prefixes](#prefixes-of-network-interfaces) of `NetworkInterface.1` (`PrivateIpAddresses.N`, `SecondaryPrivateIpAddressCount`, `Ipv6Addresses.N`, `Ipv6AddressCount`, `Ipv4Prefix.N`, `Ipv4PrefixCount`, `Ipv6Prefix.N`, `Ipv6PrefixCount`), or the request's own `Ipv6Address.N` or `Ipv6AddressCount`; without an interface in the request, those of its launch template's primary interface. Named ones need a launch of one instance, and a launch whose instances cannot all have theirs makes none. |
+| RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. A retry with the same `ClientToken` and the same request returns the first call's reservation, its instances as they are now, and launches nothing; the same token with any other parameter, compared as sent (a launch template by name and version, not its contents), fails with `IdempotentParameterMismatch`. `Placement.AvailabilityZone` without a subnet launches in that zone's default subnet. With a `SubnetId` or `Placement.AvailabilityZone` the token is zonal, so another Availability Zone launches there. `DryRun` does not use a token up, and a call that fails does not record it. An implicit primary interface in an IPv6-enabled subnet receives an allocated IPv6 address, as described below. The interface the launch creates also gets the secondary private addresses, IPv6 addresses and [prefixes](#prefixes-of-network-interfaces) of `NetworkInterface.1` (`PrivateIpAddresses.N`, `SecondaryPrivateIpAddressCount`, `Ipv6Addresses.N`, `Ipv6AddressCount`, `Ipv4Prefix.N`, `Ipv4PrefixCount`, `Ipv6Prefix.N`, `Ipv6PrefixCount`), or the request's own `Ipv6Address.N` or `Ipv6AddressCount`; without an interface in the request, those of its launch template's primary interface. Named ones need a launch of one instance, and a launch whose instances cannot all have theirs makes none. The interfaces of other device indexes are attached [beside the primary one](#launches-with-several-network-interfaces). |
 | DescribeInstances | Lists or returns stored EC2 instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name the API reference does not list for DescribeInstances (`tag:<key>` is listed, and `tag-value` is taken too, as AWS takes it) is `InvalidParameterValue` ("The filter '<name>' is invalid"), and that is reported after the `InstanceId` and `MaxResults` combination but before a `MaxResults` below 5. |
 | TerminateInstances | Terminates instances and updates their stored lifecycle state. An instance whose `DisableApiTermination` attribute is set answers `OperationNotPermitted` and none of the request's instances is terminated; an instance-initiated shutdown set to terminate and the Auto Scaling teardown still end it, as on AWS. |
 | StartInstances | Starts stopped instances and their local runtime when applicable. |
@@ -2766,15 +2766,17 @@ Two behaviours worth calling out, because they are what Terraform reads back:
   requests and `CreateFleet` launches, so `aws_launch_template.iam_instance_profile.name` converges.
 - **`NetworkInterfaces` stays a `NetworkInterfaces` block.** Its `Groups` are not hoisted into
   top-level `SecurityGroupIds`; on AWS the two are mutually exclusive. A launch from the template
-  resolves its security groups from whichever of the two is populated. `RunInstances` and
+  resolves its security groups from whichever of the two is populated, the `Groups` of its other
+  interfaces staying with those. `RunInstances` and
   `CreateFleet` launches take their subnet and `AssociatePublicIpAddress` from the interface at
   device index 0; when that interface names no subnet, `CreateFleet` still uses the first
   interface that does. A `RunInstances` launch whose template interface at device index 0 names
   an existing `NetworkInterfaceId` launches on that interface, in its subnet, as a request
   naming it would. A launch also gives the interface it creates the addresses and prefixes the
   template's interface names or numbers, and its `DeleteOnTermination`; Fleet and Auto Scaling
-  launches leave out its primary private address. A group's `VPCZoneIdentifier`, not the template,
-  places its instances. Network interfaces, on the `RunInstances` request or
+  launches leave out its primary private address. The template's other interfaces are attached
+  [beside it](#launches-with-several-network-interfaces). A group's `VPCZoneIdentifier`, not the
+  template, places its instances. Network interfaces, on the `RunInstances` request or
   in its launch template, cannot be combined with an instance-level `SubnetId`
   (`InvalidParameterCombination`); place the subnet on the primary network interface instead.
 
@@ -2877,10 +2879,35 @@ DNS name with the attached instance interface. AWS-faithful private-address mode
 allocated address. Secondary private-address entries, tags, groups, and attachment identity
 are preserved.
 
-Launch-template `network-interface` tags apply to the primary interface created by
+Launch-template `network-interface` tags apply to the interfaces created by
 the launch. Request tags override matching template keys. Template interface tags
-do not retag a supplied interface or propagate to secondary interfaces. Tags stay
+do not retag a supplied interface. Tags stay
 visible through `DescribeTags` and `DescribeNetworkInterfaces` after retention.
+
+#### Launches with several network interfaces
+
+`RunInstances` gives each instance every interface it lists (`NetworkInterface.N`), or, where it lists
+none, those of its launch template; Fleet and Auto Scaling launches give theirs the template's. The one of
+`DeviceIndex` 0 is the primary interface, wherever the list has it. Each other one is created in its own
+`SubnetId`, else in the primary's, with its own security groups, else the default group of that subnet's
+VPC, and with its own description, addresses, prefixes and `DeleteOnTermination`; or, with a
+`NetworkInterfaceId`, it is an existing interface of the caller, as the primary one may be. Fleet and Auto
+Scaling launches leave out interfaces that exist already. IAM checks the subnet, the groups and the
+interface of each. As the EC2 pages on
+[attaching network interfaces](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/network-interface-attachments.html)
+and [IP addresses](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/working-with-ip-addresses.html) say:
+
+- each needs a device index of its own (`MissingParameter`, `InvalidParameterValue`), and all have to be in
+  the instance's Availability Zone (`InvalidParameterCombination`);
+- the instance type limits how many there are (`AttachmentLimitExceeded`), their network cards and the
+  addresses of each; a type that Floci's catalog doesn't have is not limited;
+- no instance gets an automatic public address, and `AssociatePublicIpAddress` `true` is refused
+  (`InvalidParameterCombination`).
+
+All of that is checked before the launch makes anything, and a launch that can't have an interface
+nonetheless leaves none. AWS documents no error code for some of these; Floci's are its own reading. In
+container mode an interface gets its device once the instance runs, as one that `AttachNetworkInterface`
+attaches. An `efa-only` interface, which has no IP address, is left out, and an `efa` one is a plain interface.
 
 #### Network interface permissions
 
@@ -4049,7 +4076,7 @@ For an address that reaches the instance itself, run it with a container (`FLOCI
 - As the
   [InstanceNetworkInterfaceSpecification reference](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_InstanceNetworkInterfaceSpecification.html)
   specifies, only an interface the launch creates gets an automatic address. An instance launched
-  on an existing network interface has none.
+  on an existing network interface, or with several, has none.
 - Outside pool mode, the address appears when the instance reaches `running`; pool mode reserves
   it on the accepted pending launch. It remains stable while the instance runs. A
   stop or termination releases it, and a restart assigns a new one (the same one again under

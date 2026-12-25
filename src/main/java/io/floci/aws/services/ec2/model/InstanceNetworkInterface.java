@@ -28,6 +28,7 @@ public class InstanceNetworkInterface {
     private List<String> vpcIpv6CidrBlocks = new ArrayList<>();
     private String attachmentId;
     private int deviceIndex;
+    private int networkCardIndex;
     private String attachTime;
     private boolean deleteOnTermination = true;
     private String sharedNetworkContainerId;
@@ -72,6 +73,9 @@ public class InstanceNetworkInterface {
 
     public int getDeviceIndex() { return deviceIndex; }
     public void setDeviceIndex(int deviceIndex) { this.deviceIndex = deviceIndex; }
+
+    public int getNetworkCardIndex() { return networkCardIndex; }
+    public void setNetworkCardIndex(int networkCardIndex) { this.networkCardIndex = networkCardIndex; }
 
     public String getAttachTime() { return attachTime; }
     public void setAttachTime(String attachTime) { this.attachTime = attachTime; }

@@ -20,6 +20,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -101,7 +102,7 @@ class Ec2RunInstancesPublicIpParamTest {
     }
 
     @Test
-    void templateTagsApplyOnlyToCreatedPrimaryBeforeRequestOverrides() {
+    void templateTagsApplyToCreatedInterfacesBeforeRequestOverrides() {
         assertTemplateTagTargets(false, false);
     }
 
@@ -218,6 +219,9 @@ class Ec2RunInstancesPublicIpParamTest {
         instance.setNetworkInterfaces(List.of(secondary, created));
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(instance));
+        boolean existing = templateExisting || requestExisting;
+        List<String> made = existing ? List.of() : List.of("eni-secondary", "eni-primary");
+        reservation.getLaunchInterfaceIds().addAll(made);
         when(service.runInstances(anyString(), nullable(String.class), nullable(String.class),
                 anyInt(), anyInt(), nullable(String.class), anyList(), nullable(String.class),
                 nullable(String.class), anyList(), nullable(String.class), nullable(String.class),
@@ -238,13 +242,14 @@ class Ec2RunInstancesPublicIpParamTest {
         Ec2QueryHandler handler = handler(service);
         handler.handle("RunInstances", p, REGION);
         InOrder order = inOrder(service);
-        if (templateExisting || requestExisting) {
-            verify(service, never()).tagRunInstancesInterfaces(REGION, List.of("eni-primary"), templateTags, null);
+        if (existing) {
+            verify(service, never()).tagRunInstancesInterfaces(anyString(), anyList(), anyList(), any());
         } else {
-            order.verify(service).tagRunInstancesInterfaces(REGION, List.of("eni-primary"), templateTags, null);
+            order.verify(service).tagRunInstancesInterfaces(REGION, made, templateTags, null);
         }
         ArgumentCaptor<List<Tag>> requestTags = ArgumentCaptor.forClass(List.class);
-        order.verify(service).createTags(eq(REGION), eq(List.of("eni-secondary", "eni-primary")), requestTags.capture());
+        order.verify(service).createTags(eq(REGION), eq(existing ? List.of("eni-primary") : made),
+                requestTags.capture());
         assertEquals(1, requestTags.getValue().size());
         assertEquals("request", requestTags.getValue().getFirst().getValue());
     }

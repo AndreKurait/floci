@@ -46,7 +46,9 @@ declare the subnet and security groups inside the interface when using
 `SecurityGroups` is rejected. So is a launch template
 that supplies security groups beside a declared primary interface, as
 `RunInstances` refuses network interfaces beside the template's instance-level
-groups. An interface with another `DeviceIndex` is not created.
+groups. The interfaces with another `DeviceIndex` are attached
+[beside the primary one](ec2.md#launches-with-several-network-interfaces), and changing one of
+them replaces the instance too.
 
 ## EC2 security group rule updates
 

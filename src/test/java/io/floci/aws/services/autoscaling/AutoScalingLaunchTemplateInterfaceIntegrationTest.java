@@ -50,11 +50,16 @@ class AutoScalingLaunchTemplateInterfaceIntegrationTest {
         String subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.175.0.0/24").ipv6CidrBlock(block))
                 .subnet().subnetId();
         cleanup.register(() -> ec2.deleteSubnet(request -> request.subnetId(subnet)));
+        String back = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.175.1.0/24")
+                .availabilityZoneId(ec2.describeSubnets(described -> described.subnetIds(subnet)).subnets().getFirst()
+                        .availabilityZoneId())).subnet().subnetId();
+        cleanup.register(() -> ec2.deleteSubnet(request -> request.subnetId(back)));
         String template = ec2.createLaunchTemplate(request -> request.launchTemplateName(GROUP)
                 .launchTemplateData(data -> data.imageId("ami-12345678").instanceType(InstanceType.T3_SMALL)
                         .instanceInitiatedShutdownBehavior(ShutdownBehavior.TERMINATE)
                         .networkInterfaces(specification -> specification.deviceIndex(0).ipv6AddressCount(1)
-                                .secondaryPrivateIpAddressCount(2).deleteOnTermination(false)))).launchTemplate()
+                                .secondaryPrivateIpAddressCount(2).deleteOnTermination(false),
+                                second -> second.deviceIndex(1).subnetId(back)))).launchTemplate()
                 .launchTemplateId();
         cleanup.register(() -> ec2.deleteLaunchTemplate(request -> request.launchTemplateId(template)));
         groups.createAutoScalingGroup(request -> request.autoScalingGroupName(GROUP).minSize(1).maxSize(1)
@@ -68,6 +73,8 @@ class AutoScalingLaunchTemplateInterfaceIntegrationTest {
         assertEquals(1, held.ipv6Addresses().size());
         assertEquals(3, held.privateIpAddresses().size());
         assertFalse(held.attachment().deleteOnTermination());
+        assertEquals(List.of(subnet, back), launched.networkInterfaces().stream()
+                .map(InstanceNetworkInterface::subnetId).toList());
         assertEquals("terminate", ec2.describeInstanceAttribute(request -> request.instanceId(launched.instanceId())
                 .attribute(InstanceAttributeName.INSTANCE_INITIATED_SHUTDOWN_BEHAVIOR))
                 .instanceInitiatedShutdownBehavior().value());

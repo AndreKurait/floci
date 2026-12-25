@@ -102,7 +102,11 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), eq("t3.micro"), eq(1), eq(1), isNull(),
                 anyList(), eq("subnet-primary"), isNull(), anyList(), isNull(), isNull(), eq(false), isNull(),
                 eq(0), isNull(), isNull(), isNull(), isNull(), eq(false), isNull(), isNull(), isNull(),
-                eq(false), isNull(), isNull(), isNull(), isNull(), eq(LaunchAddresses.NONE));
+                eq(false), isNull(), isNull(), isNull(), isNull(), any());
+        LaunchTemplateData.NetworkInterface second = launchedAddresses().further().getFirst();
+        assertEquals("subnet-secondary", second.getSubnetId());
+        assertEquals(1, second.getDeviceIndex());
+        assertEquals(1, launchedAddresses().further().size());
     }
 
     @ParameterizedTest

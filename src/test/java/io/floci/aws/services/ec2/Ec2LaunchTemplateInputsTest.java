@@ -61,10 +61,11 @@ class Ec2LaunchTemplateInputsTest {
         assertEquals("kp-template", taken.getKeyName());
         // The interfaces' groups are the launch's own groups, so they travel there and not on the interface.
         assertEquals(List.of("sg-template"), taken.getSecurityGroupIds());
-        assertEquals(1, taken.getNetworkInterfaces().size());
+        assertEquals(2, taken.getNetworkInterfaces().size());
         assertEquals("subnet-template", taken.primaryNetworkInterface().getSubnetId());
         assertTrue(taken.primaryNetworkInterface().getGroups().isEmpty());
-        // A secondary interface and a placement group the launch does not apply are not taken.
+        assertEquals("eni-secondary", taken.getNetworkInterfaces().getLast().getNetworkInterfaceId());
+        // A placement group the launch does not apply is not taken.
         assertNull(taken.getPlacement());
         assertEquals("arn:aws:resource-groups:us-east-1:000000000000:group/crg", taken
                 .getCapacityReservationSpecification().getCapacityReservationTarget()
@@ -151,6 +152,67 @@ class Ec2LaunchTemplateInputsTest {
         assertTrue(primary.getSecurityGroupIds().isEmpty());
     }
 
+    /** The groups of an interface are its own: those of another than the primary one are not the launch's. */
+    @Test
+    void eachInterfaceOfTheTemplateKeepsItsOwnGroups() {
+        LaunchTemplateData template = template();
+        LaunchTemplateData.NetworkInterface second = template.getNetworkInterfaces().getLast();
+        second.setNetworkInterfaceId(null);
+        second.setGroups(new ArrayList<>(List.of("sg-secondary")));
+        LaunchTemplateData.NetworkInterface withoutAddress = new LaunchTemplateData.NetworkInterface();
+        withoutAddress.setDeviceIndex(2);
+        withoutAddress.setInterfaceType("efa-only");
+        template.setNetworkInterfaces(new ArrayList<>(List.of(second, withoutAddress,
+                template.primaryNetworkInterface())));
+        for (LaunchTemplateData taken : List.of(Ec2LaunchTemplateInputs.taken(template, request()),
+                Ec2LaunchTemplateInputs.fleetTaken(template, Ec2LaunchTemplateInputs.FleetOverride.NONE))) {
+            assertEquals(List.of("sg-template"), taken.getSecurityGroupIds());
+            assertEquals(List.of("subnet-template", "subnet-secondary"), taken.getNetworkInterfaces().stream()
+                    .map(LaunchTemplateData.NetworkInterface::getSubnetId).toList());
+            assertEquals(List.of("sg-secondary"), taken.getNetworkInterfaces().getLast().getGroups());
+        }
+    }
+
+    /** A launch and its authorization find the primary interface at number 1, wherever the request lists it. */
+    @Test
+    void aRequestsPrimaryInterfaceIsReadFirst() {
+        MultivaluedMap<String, String> request = Ec2LaunchTemplateInputs.primaryFirst(request(
+                "NetworkInterface.1.DeviceIndex", "1", "NetworkInterface.1.SubnetId", "subnet-second",
+                "NetworkInterface.1.SecurityGroupId.1", "sg-second", "NetworkInterface.2.DeviceIndex", "0",
+                "NetworkInterface.2.SubnetId", "subnet-first", "NetworkInterface.3.DeviceIndex", "2",
+                "NetworkInterface.3.NetworkInterfaceId", "eni-third", "SubnetId", "subnet-own"));
+        assertEquals("subnet-first", request.getFirst("NetworkInterface.1.SubnetId"));
+        assertEquals("subnet-own", request.getFirst("SubnetId"));
+        List<LaunchTemplateData.NetworkInterface> further = Ec2LaunchTemplateInputs.furtherInterfaces(request);
+        assertEquals(Arrays.asList("subnet-second", null), further.stream()
+                .map(LaunchTemplateData.NetworkInterface::getSubnetId).toList());
+        assertEquals(List.of("sg-second"), further.getFirst().getGroups());
+        assertEquals("eni-third", further.getLast().getNetworkInterfaceId());
+        assertEquals(List.of(1, 2), Ec2LaunchTemplateInputs.furtherNetworkInterfaces(request).stream()
+                .map(LaunchTemplateData.NetworkInterface::getDeviceIndex).toList());
+        // An interface without an index at number 1 is the primary one.
+        assertEquals("subnet-plain", Ec2LaunchTemplateInputs.primaryFirst(request("NetworkInterface.1.SubnetId",
+                "subnet-plain", "NetworkInterface.2.DeviceIndex", "1")).getFirst("NetworkInterface.1.SubnetId"));
+    }
+
+    /** The authorization reads the interfaces from number 1 to the first missing one, and the launch no others. */
+    @Test
+    void aRequestsInterfacesEndAtTheFirstMissingNumber() {
+        for (String unread : List.of("NetworkInterface.3", "NetworkInterface.member.1", "NetworkInterface.member.2",
+                "NetworkInterface.0")) {
+            MultivaluedMap<String, String> request = Ec2LaunchTemplateInputs.primaryFirst(request(
+                    "NetworkInterface.1.DeviceIndex", "1", "NetworkInterface.1.SubnetId", "subnet-read",
+                    unread + ".DeviceIndex", "0", unread + ".SubnetId", "subnet-unread"));
+            assertEquals("subnet-read", request.getFirst("NetworkInterface.1.SubnetId"), unread);
+            assertEquals(List.of(), Ec2LaunchTemplateInputs.furtherInterfaces(request), unread);
+            assertEquals(List.of(), Ec2LaunchTemplateInputs.furtherNetworkInterfaces(request), unread);
+        }
+        MultivaluedMap<String, String> withoutFirst = Ec2LaunchTemplateInputs.primaryFirst(request(
+                "NetworkInterface.2.DeviceIndex", "0", "NetworkInterface.2.SubnetId", "subnet-unread"));
+        assertNull(withoutFirst.getFirst("NetworkInterface.1.SubnetId"));
+        assertEquals(List.of(), Ec2LaunchTemplateInputs.furtherInterfaces(withoutFirst));
+    }
+
     @Test
     void aLaunchOntoAnExistingInterfaceTakesNoGroupsNorSubnetFromTheTemplate() {
         // The request's existing interface brings its own groups.
@@ -182,6 +244,13 @@ class Ec2LaunchTemplateInputsTest {
         assertEquals(List.of("instance", "volume"), tagged(Ec2LaunchTemplateInputs.taken(template, request())));
         assertEquals(List.of("instance", "volume", "network-interface"), tagged(Ec2LaunchTemplateInputs.taken(
                 template, request("NetworkInterface.1.SubnetId", "subnet-own"))));
+        // An interface made beside the existing one gets them.
+        assertEquals(List.of("instance", "volume", "network-interface"), tagged(Ec2LaunchTemplateInputs.taken(
+                template, request("NetworkInterface.1.NetworkInterfaceId", "eni-own", "NetworkInterface.2.SubnetId",
+                        "subnet-own"))));
+        template.getNetworkInterfaces().getLast().setNetworkInterfaceId(null);
+        assertEquals(List.of("instance", "volume", "network-interface"),
+                tagged(Ec2LaunchTemplateInputs.taken(template, request())));
     }
 
     private static LaunchTemplateData.TagSpecification tags(String type) {

@@ -9,6 +9,7 @@ public class NetworkInterfaceAttachment {
 
     private String attachmentId;
     private int deviceIndex;
+    private int networkCardIndex;
     private String status = "attached";
     private String instanceId;
     private String instanceOwnerId;
@@ -22,6 +23,9 @@ public class NetworkInterfaceAttachment {
 
     public int getDeviceIndex() { return deviceIndex; }
     public void setDeviceIndex(int deviceIndex) { this.deviceIndex = deviceIndex; }
+
+    public int getNetworkCardIndex() { return networkCardIndex; }
+    public void setNetworkCardIndex(int networkCardIndex) { this.networkCardIndex = networkCardIndex; }
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }

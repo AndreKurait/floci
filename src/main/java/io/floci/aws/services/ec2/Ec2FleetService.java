@@ -610,8 +610,8 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
     private FleetLaunch fleetLaunch(String region, LaunchTemplateData template, FleetConfig config,
                                     FleetOverride override, Ec2FleetTags given) {
         LaunchTemplateData taken = Ec2LaunchTemplateInputs.fleetTaken(template, override);
-        String takenSubnetId = taken.getNetworkInterfaces().isEmpty() ? null
-                : taken.getNetworkInterfaces().getFirst().getSubnetId();
+        LaunchTemplateData.NetworkInterface placed = taken.primaryNetworkInterface();
+        String takenSubnetId = placed == null ? null : placed.getSubnetId();
         String availabilityZone = availabilityZone(region, Ec2LaunchTemplateInputs.fleetPlacement(template, override));
         return new FleetLaunch(new LaunchedFrom(config.launchTemplateId(), config.launchTemplateName(),
                 config.version(), Ec2LaunchTemplateInputs.fleetInstanceType(template, override),

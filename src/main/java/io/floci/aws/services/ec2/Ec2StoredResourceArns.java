@@ -23,10 +23,13 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -249,7 +252,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
         request.forEach(sent::putSingle);
         return ec2.heldLaunchTemplateData(region, names.get("LaunchTemplateId"), names.get("LaunchTemplateName"),
-                names.get("Version")).map(data -> MAPPER.valueToTree(Ec2LaunchTemplateInputs.taken(data, sent)));
+                names.get("Version")).map(data -> MAPPER.valueToTree(Ec2LaunchTemplateInputs.taken(data,
+                        Ec2LaunchTemplateInputs.primaryFirst(sent))));
     }
 
     /**
@@ -293,11 +297,11 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
     /**
      * A launch of a CreateFleet request with what it uses beside what it takes from its template, as a RunInstances
      * request naming that template would ({@link #used}, {@link #made}), as its handler launches it
-     * ({@link Ec2Service#runInstances}): the network interface it makes, a fleet's launch being placed on none its
-     * template names, in the subnet, VPC and zone it is placed in ({@link Ec2LaunchTemplateInputs#fleetPlacement}); the
-     * {@code default} security group of that VPC where its template gives it no group; and the volumes its image and
-     * its template give it in that zone, those of the devices its override maps aside, which are the request's own
-     * ({@link #fleetVolumes}).
+     * ({@link Ec2Service#runInstances}): the network interfaces it makes, a fleet's launch being given none its
+     * template names, the primary one in the subnet, VPC and zone it is placed in
+     * ({@link Ec2LaunchTemplateInputs#fleetPlacement}); the {@code default} security group of the VPC of each its
+     * template gives no group; and the volumes its image and its template give it in that zone, those of the devices
+     * its override maps aside, which are the request's own ({@link #fleetVolumes}).
      */
     private StoredResourceArns.Launch using(Map<String, String> names, JsonNode parameters, FleetLaunch launch,
                                             String region) {
@@ -307,12 +311,17 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
                 placed.availabilityZone(), null);
         Map<String, List<Used>> used = new LinkedHashMap<>();
         Map<String, List<Object>> made = new LinkedHashMap<>();
+        List<LaunchTemplateData.NetworkInterface> further = launch.template().furtherNetworkInterfaces().stream()
+                .filter(networkInterface -> !networkInterface.existing()).toList();
         used.put("network-interface", List.of(Used.made()));
-        made.put("network-interface", placement.<List<Object>>map(found -> List.of(Ec2Service.launchInterface(found)))
-                .orElse(List.of()));
+        made.put("network-interface", madeInterfaces(placement, further, region));
+        Set<String> defaults = new LinkedHashSet<>(furtherDefaultGroups(further, placement, region));
         if (Ec2LaunchTemplateInputs.fleetTaken(launch.template(), launch.override()).getSecurityGroupIds().isEmpty()) {
-            used.put("security-group", ec2.launchDefaultSecurityGroupId(region, placed.subnetId(),
-                    placed.availabilityZone(), null).map(Used::new).stream().toList());
+            ec2.launchDefaultSecurityGroupId(region, placed.subnetId(), placed.availabilityZone(), null)
+                    .ifPresent(defaults::add);
+        }
+        if (!defaults.isEmpty()) {
+            used.put("security-group", defaults.stream().map(Used::new).toList());
         }
         List<Object> volumes = fleetMappings(launch).<List<Object>>map(mappings -> ec2.launchVolumesBeside(
                 region, fleetImageId(launch), mappings,
@@ -336,7 +345,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
      * The resources RunInstances uses beside those its request names and those its launch template gives, as the
      * launch applies them ({@link Ec2Service#runInstances}): the {@code default} security group of the launch's VPC
      * where it has no group of its own or of its template's and is placed on no existing network interface, which
-     * brings its own; the network interface it makes where it is placed on none; and the root volume each launch makes
+     * brings its own, and that of the VPC of each further interface it makes without a group; the network interfaces
+     * it makes; and the root volume each launch makes
      * from its EBS-backed image; and the volumes a CreateFleet request's overrides define ({@link #fleetVolumes}). None
      * for another operation, or another type.
      */
@@ -352,26 +362,86 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         Launch launch = launch(request, region);
         return switch (ArnResourcePrefix.forStem(Ec2ResourceType.values(), type)) {
             case VOLUME -> List.of(Used.made());
-            case NETWORK_INTERFACE -> launch.existingInterface() != null ? List.of() : List.of(Used.made());
-            case SECURITY_GROUP -> launch.existingInterface() != null
-                    || !Ec2LaunchTemplateInputs.requestSecurityGroupIds(launch.sent()).isEmpty()
-                    || launch.taken() != null && !launch.taken().getSecurityGroupIds().isEmpty() ? List.of()
-                    : ec2.launchDefaultSecurityGroupId(region, launch.subnetId(),
-                            request.get("Placement.AvailabilityZone"), request.get("Placement.HostId"))
-                            .map(Used::new).stream().toList();
+            case NETWORK_INTERFACE -> launch.existingInterface() != null && launch.further().isEmpty() ? List.of()
+                    : List.of(Used.made());
+            case SECURITY_GROUP -> defaultGroups(launch, region).stream().map(Used::new).toList();
             case null, default -> List.of();
         };
+    }
+
+    private Set<String> defaultGroups(Launch launch, String region) {
+        Set<String> groups = new LinkedHashSet<>();
+        if (launch.existingInterface() == null
+                && Ec2LaunchTemplateInputs.requestSecurityGroupIds(launch.sent()).isEmpty()
+                && (launch.taken() == null || launch.taken().getSecurityGroupIds().isEmpty())) {
+            ec2.launchDefaultSecurityGroupId(region, launch.subnetId(),
+                    launch.sent().getFirst("Placement.AvailabilityZone"), launch.sent().getFirst("Placement.HostId"))
+                    .ifPresent(groups::add);
+        }
+        if (!launch.further().isEmpty()) {
+            groups.addAll(furtherDefaultGroups(launch.further(), placement(launch, region), region));
+        }
+        return groups;
+    }
+
+    /**
+     * Where a launch is placed. Placed on an existing interface, it is in that interface's subnet, and refused where it
+     * names one the caller holds none under, making nothing.
+     */
+    private Optional<Ec2Service.LaunchPlacement> placement(Launch launch, String region) {
+        String subnetId = launch.subnetId();
+        if (launch.existingInterface() != null) {
+            Optional<String> held = ec2.heldInterfaceSubnetId(region, launch.existingInterface());
+            if (held.isEmpty()) {
+                return Optional.empty();
+            }
+            subnetId = held.get();
+        }
+        return ec2.launchPlacement(region, subnetId, launch.sent().getFirst("Placement.AvailabilityZone"),
+                launch.sent().getFirst("Placement.HostId"));
+    }
+
+    /** The {@code default} group of the VPC of each interface of {@code further} that gives no group. */
+    private Set<String> furtherDefaultGroups(List<LaunchTemplateData.NetworkInterface> further,
+                                             Optional<Ec2Service.LaunchPlacement> placement, String region) {
+        return further.stream().filter(networkInterface -> networkInterface.getGroups().isEmpty())
+                .flatMap(networkInterface -> furtherSubnetId(networkInterface, placement).stream())
+                .flatMap(subnetId -> ec2.launchDefaultSecurityGroupId(region, subnetId, null, null).stream())
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    /** The subnet a launch makes a further interface in: the one that names, else that of the primary one. */
+    private static Optional<String> furtherSubnetId(LaunchTemplateData.NetworkInterface networkInterface,
+                                                    Optional<Ec2Service.LaunchPlacement> placement) {
+        return isSet(networkInterface.getSubnetId()) ? Optional.of(networkInterface.getSubnetId())
+                : placement.map(Ec2Service.LaunchPlacement::subnetId);
+    }
+
+    /** The interfaces a launch makes, as EC2 will hold them: the primary one, which {@code primary} places, first. */
+    private List<Object> madeInterfaces(Optional<Ec2Service.LaunchPlacement> primary,
+                                        List<LaunchTemplateData.NetworkInterface> further, String region) {
+        List<Object> made = new ArrayList<>();
+        primary.map(Ec2Service::launchInterface).ifPresent(made::add);
+        made.addAll(furtherMade(primary, further, region));
+        return List.copyOf(made);
+    }
+
+    private List<Object> furtherMade(Optional<Ec2Service.LaunchPlacement> placement,
+                                     List<LaunchTemplateData.NetworkInterface> further, String region) {
+        return further.stream().flatMap(networkInterface -> furtherSubnetId(networkInterface, placement).stream())
+                .flatMap(subnetId -> ec2.launchPlacement(region, subnetId, null, null).stream())
+                .<Object>map(Ec2Service::launchInterface).toList();
     }
 
     /**
      * The resources RunInstances makes, each as EC2 will hold it once made ({@link Ec2Service#runInstances}): its
      * instances, of the type and EBS optimization the request gives, else its launch template's, as the handler applies
      * them, in the zone it is placed in ({@link Ec2Service#launchPlacement}), of the tenancy it names
-     * ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network interface
-     * it makes where it is placed on none, in the subnet, VPC and zone it is placed in; and each volume its image and
-     * block device mappings give it, in that zone ({@link Ec2Service#launchVolumes}); the volume a CreateVolume
-     * makes; and the instances a CreateFleet request launches ({@link #fleetInstances}) and the volumes its overrides
-     * define ({@link #fleetVolumes}). None for another operation, or another type.
+     * ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network
+     * interfaces it makes, the primary one, where it is placed on none, in the subnet, VPC and zone it is placed in;
+     * and each volume its image and block device mappings give it, in that zone ({@link Ec2Service#launchVolumes}); the
+     * volume a CreateVolume makes; and the instances a CreateFleet request launches ({@link #fleetInstances}) and the
+     * volumes its overrides define ({@link #fleetVolumes}). None for another operation, or another type.
      */
     @Override
     public List<Object> made(String operation, String type, Map<String, String> request, String region) {
@@ -391,14 +461,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
             return List.of();
         }
         Launch launch = launch(request, region);
-        // Placed on an existing interface, the launch is in that interface's subnet, and refused where it names one the
-        // caller holds none under, making nothing.
-        Optional<String> held = launch.existingInterface() == null ? Optional.empty()
-                : ec2.heldInterfaceSubnetId(region, launch.existingInterface());
-        boolean refused = launch.existingInterface() != null && held.isEmpty();
-        Optional<Ec2Service.LaunchPlacement> placement = refused ? Optional.empty()
-                : ec2.launchPlacement(region, held.orElse(launch.subnetId()), request.get("Placement.AvailabilityZone"),
-                        request.get("Placement.HostId"));
+        Optional<Ec2Service.LaunchPlacement> placement = placement(launch, region);
+        boolean refused = launch.existingInterface() != null && placement.isEmpty();
         if (Ec2ResourceType.INSTANCE.stem().equals(type)) {
             // A launch onto a host it names is of host tenancy unless it names its tenancy (Ec2Service#runInstances).
             String tenancy = isSet(request.get("Placement.Tenancy")) ? request.get("Placement.Tenancy")
@@ -411,12 +475,12 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
                     Ec2LaunchTemplateInputs.launchMetadataOptions(launch.template(),
                             Ec2LaunchTemplateInputs.metadataOptions(launch.sent(), "MetadataOptions."))));
         }
-        if (Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type) && launch.existingInterface() != null
-                || refused) {
+        if (refused) {
             return List.of();
         }
         if (Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type)) {
-            return placement.<List<Object>>map(found -> List.of(Ec2Service.launchInterface(found))).orElse(List.of());
+            return launch.existingInterface() != null ? furtherMade(placement, launch.further(), region)
+                    : madeInterfaces(placement, launch.further(), region);
         }
         Optional<List<LaunchTemplateData.BlockDeviceMapping>> mappings = Ec2LaunchTemplateInputs.appliedMappings(
                 launch.template(), Ec2LaunchTemplateInputs.blockDeviceMappings(launch.sent(), ""));
@@ -604,25 +668,30 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
     /**
      * A launch request as the handler reads it: its own parameters ({@code sent}), its launch template's data and what
      * it takes from them ({@link Ec2LaunchTemplateInputs#taken}), null for none, the existing interface it is placed
-     * on, its own or its template's, null for none, and the subnet it names, its own else its template's primary
-     * interface's.
+     * on, its own or its template's, null for none, the subnet it names, its own else its template's primary
+     * interface's, and the interfaces it makes beside the primary one.
      */
     private record Launch(MultivaluedMap<String, String> sent, LaunchTemplateData template, LaunchTemplateData taken,
-                          String existingInterface, String subnetId) {
+                          String existingInterface, String subnetId,
+                          List<LaunchTemplateData.NetworkInterface> further) {
     }
 
     private Launch launch(Map<String, String> request, String region) {
-        MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
-        request.forEach(sent::putSingle);
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
+        request.forEach(parameters::putSingle);
+        MultivaluedMap<String, String> sent = Ec2LaunchTemplateInputs.primaryFirst(parameters);
         LaunchTemplateData template = ec2.heldLaunchTemplateData(region,
                 request.get("LaunchTemplate.LaunchTemplateId"), request.get("LaunchTemplate.LaunchTemplateName"),
                 request.get("LaunchTemplate.Version")).orElse(null);
         LaunchTemplateData taken = template == null ? null : Ec2LaunchTemplateInputs.taken(template, sent);
         LaunchTemplateData.NetworkInterface placed = taken == null ? null : taken.primaryNetworkInterface();
-        String existingInterface = isSet(request.get("NetworkInterface.1.NetworkInterfaceId"))
-                ? request.get("NetworkInterface.1.NetworkInterfaceId")
+        String named = sent.getFirst("NetworkInterface.1.NetworkInterfaceId");
+        String existingInterface = isSet(named) ? named
                 : placed != null && isSet(placed.getNetworkInterfaceId()) ? placed.getNetworkInterfaceId() : null;
-        return new Launch(sent, template, taken, existingInterface, launchSubnetId(sent, placed));
+        List<LaunchTemplateData.NetworkInterface> further = placed == null
+                ? Ec2LaunchTemplateInputs.furtherInterfaces(sent) : taken.furtherNetworkInterfaces();
+        return new Launch(sent, template, taken, existingInterface, launchSubnetId(sent, placed),
+                further.stream().filter(networkInterface -> !networkInterface.existing()).toList());
     }
 
     /** The subnet a launch names, as the handler reads it: its own, else its launch template's primary interface's. */

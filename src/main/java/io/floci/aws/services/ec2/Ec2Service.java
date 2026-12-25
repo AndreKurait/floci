@@ -7397,8 +7397,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 : availabilityZone != null && !availabilityZone.isBlank() ? availabilityZone : AvailabilityZones.first(region);
         String finalSubnetId = subnet != null ? subnet.getSubnetId() : null;
         LaunchTemplateData.PrivateDnsNameOptions hostNames = Ec2HostNames.atLaunch(launchAddresses.hostNames(), subnet);
-        boolean automaticPublicIp = suppliedEni == null && (associatePublicIp != null
-                ? associatePublicIp : subnet != null && subnet.isMapPublicIpOnLaunch());
+        // "You can't auto-assign a public IP address if you specify more than one network interface."
+        boolean automaticPublicIp = suppliedEni == null && launchAddresses.further().isEmpty()
+                && (associatePublicIp != null ? associatePublicIp : subnet != null && subnet.isMapPublicIpOnLaunch());
 
         // Resolve security groups
         List<GroupIdentifier> sgIdentifiers;
@@ -7433,6 +7434,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             privateIpAddress = validateRequestedPrivateIp(privateIpAddress, subnet, suppliedEni, maxCount);
         }
         launchAddresses.requireValid(suppliedEni != null, maxCount);
+        List<FurtherInterface> furtherInterfaces = furtherInterfaces(region, launchAddresses, subnet, az,
+                networkInterfaceId, suppliedEni != null ? networkInterfaceDeviceIndex : 0, associatePublicIp,
+                effectiveInstanceType, count);
         int capacityMaxCount = maxCount;
         if (capacityTargetId != null || "capacity-reservations-only".equals(capacityPreference)) {
             synchronized (capacityReservationLock) {
@@ -7748,7 +7752,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     : suppliedEni.getIpv6Prefixes()));
                             carrySubnetIpv6Blocks(region, finalSubnetId, eni);
                             inst.getNetworkInterfaces().add(eni);
-                            if (suppliedEni != null) {
+                            if (suppliedEni == null) {
+                                reservation.getLaunchInterfaceIds().add(eni.getNetworkInterfaceId());
+                            } else {
                                 // isTaken was already re-checked under attachmentTopologyLock at the top of
                                 // this block, before the tags above were persisted.
                                 // The standalone record stays authoritative rather than being folded into the
@@ -7865,13 +7871,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
 
         try {
+            giveFurtherInterfaces(region, reservation, furtherInterfaces, attempt);
             acquireCapacity(region, launched);
         } catch (RuntimeException failure) {
             try {
                 rollBackLaunch(region, reservation);
             } catch (RuntimeException cleanupFailure) {
                 failure.addSuppressed(cleanupFailure);
-                LOG.errorv(cleanupFailure, "Failed to clean up rejected capacity launch in {0}", region);
+                LOG.errorv(cleanupFailure, "Failed to clean up rejected launch in {0}", region);
             }
             throw failure;
         }
@@ -7896,12 +7903,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 String accountId = callerAccountId();
                 ResolvedAmiImage resolvedImage = dockerImage;
                 makeNatGatewaysAhead(region, inst.getVpcId(), inst.getSubnetId());
+                List<String> furtherAttachments = furtherInterfaces.isEmpty() ? List.of() : inst.getNetworkInterfaces()
+                        .stream().skip(1).map(InstanceNetworkInterface::getAttachmentId).toList();
                 containerManager.launch(inst, resolvedImage, publicKey, region, desiredPublishedPorts(region, inst),
                         policyGroups, policyPrefixLists(region, policyGroups),
                         () -> RequestScopes.callAs(accountId, region,
                                 () -> prepareInstanceMounts(region, inst, resolvedImage.volumeMounts())),
                         () -> RequestScopes.runAs(accountId, region, () -> restoreAttachedVolumesForInstance(region, inst)),
-                        () -> RequestScopes.runAs(accountId, region, () -> completeContainerStart(region, inst)));
+                        () -> RequestScopes.runAs(accountId, region, () -> {
+                            completeContainerStart(region, inst);
+                            plugLaunchedInterfaces(region, inst, furtherAttachments);
+                        }));
             }
         }
 
@@ -30273,8 +30285,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         primaryIp.setPrivateIpAddress(eni.getPrivateIpAddress());
         primaryIp.setPrivateDnsName(eni.getPrivateDnsName());
         primaryIp.setPrimary(true);
-        // Look up EIP association for this instance
-        addressForInstance(inst.getInstanceId()).ifPresent(addr ->
+        // Look up EIP association for this instance, which is on its primary interface
+        addressForInstance(inst.getInstanceId()).filter(addr -> eni.getDeviceIndex() == 0).ifPresent(addr ->
                 primaryIp.setAssociation(networkInterfaceAssociation(addr, eni.getOwnerId())));
         ni.getPrivateIpAddresses().add(primaryIp);
         return ni;
@@ -32029,7 +32041,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                                      String instanceId, int deviceIndex) {
         Instance pluggedInstance;
         InstanceNetworkInterface pluggedInterface;
-        List<SecurityGroup> pluggedGroups;
         String interfaceOwner;
         NetworkInterfaceAttachment result;
         synchronized (attachmentTopologyLock(region)) {
@@ -32045,50 +32056,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "The instance '" + instanceId + "' is not in a state from which an interface can be attached", 400);
             }
             boolean indexTaken = inst.getNetworkInterfaces().stream()
-                    .anyMatch(eni -> eni.getDeviceIndex() == deviceIndex);
+                    .anyMatch(eni -> eni.getDeviceIndex() == deviceIndex && eni.getNetworkCardIndex() == 0);
             if (indexTaken) {
                 throw new AwsException("InvalidParameterValue",
                         "Device index " + deviceIndex + " is already in use on instance '" + instanceId + "'", 400);
             }
 
-            NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
-            attachment.setAttachmentId("eni-attach-" + randomHex(17));
-            attachment.setDeviceIndex(deviceIndex);
-            attachment.setStatus("attached");
-            attachment.setInstanceId(instanceId);
-            attachment.setInstanceOwnerId(callerAccountId());
-            attachment.setAttachTime(ISO_FMT.format(clock.instant()));
-            attachment.setDeleteOnTermination(false);
-
-            ni.setAttachment(attachment);
-            ni.setStatus("in-use");
-            putNetworkInterface(held.account(), region, ni);
-
-            // The instance must carry it as well, or DescribeInstances would deny an attachment
-            // DescribeNetworkInterfaces reports, and the device-index check above, which reads this
-            // very list, would never see an interface attached by this method.
-            InstanceNetworkInterface attached = new InstanceNetworkInterface();
-            attached.setNetworkInterfaceId(ni.getNetworkInterfaceId());
-            attached.setSubnetId(ni.getSubnetId());
-            attached.setVpcId(ni.getVpcId());
-            attached.setDescription(ni.getDescription());
-            attached.setOwnerId(ni.getOwnerId());
-            attached.setStatus("in-use");
-            attached.setMacAddress(ni.getMacAddress());
-            attached.setPrivateIpAddress(ni.getPrivateIpAddress());
-            attached.setPrivateDnsName(ni.getPrivateDnsName());
-            attached.setGroups(new ArrayList<>(ni.getGroups()));
-            attached.setIpv4Prefixes(new ArrayList<>(ni.getIpv4Prefixes()));
-            attached.setIpv6Prefixes(new ArrayList<>(ni.getIpv6Prefixes()));
-            if (!ni.getIpv6Addresses().isEmpty()) {
-                attached.setIpv6Addresses(new ArrayList<>(ni.getIpv6Addresses()));
-                carrySubnetIpv6Blocks(held.account(), region, ni.getSubnetId(), attached);
-            }
-            attached.setAttachmentId(attachment.getAttachmentId());
-            attached.setDeviceIndex(deviceIndex);
-            attached.setAttachTime(attachment.getAttachTime());
-            attached.setDeleteOnTermination(attachment.isDeleteOnTermination());
-            inst.getNetworkInterfaces().add(attached);
+            InstanceNetworkInterface attached = recordAttachment(held.account(), region, ni, inst, deviceIndex, 0,
+                    false);
             storeInstance(region, inst);
             instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
             // IMDS lists the interface under network/interfaces/macs/ from now on, as EC2 does.
@@ -32097,23 +32072,186 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             pluggedInstance = inst;
             pluggedInterface = attached;
-            // A protected namespace enforces the attached interface's own groups on its device.
             interfaceOwner = held.account();
-            pluggedGroups = networkInterfacePolicyGroups(interfaceOwner, region, ni.getGroups());
-            result = attachment;
+            result = ni.getAttachment();
         }
         }
         // Outside the allocation lock: the device is a Docker call.
+        plugNetworkInterface(interfaceOwner, region, pluggedInstance, pluggedInterface);
+        return result;
+    }
+
+    /**
+     * Records that {@code inst} has {@code ni}, which {@code account} holds, on the interface, which this stores, and
+     * on the instance, which the caller does: or DescribeInstances would deny an attachment DescribeNetworkInterfaces
+     * reports, and the next attach would not see its device index taken.
+     */
+    private InstanceNetworkInterface recordAttachment(String account, String region, NetworkInterface ni, Instance inst,
+                                                      int deviceIndex, int networkCardIndex,
+                                                      boolean deleteOnTermination) {
+        NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
+        attachment.setAttachmentId("eni-attach-" + randomHex(17));
+        attachment.setDeviceIndex(deviceIndex);
+        attachment.setNetworkCardIndex(networkCardIndex);
+        attachment.setStatus("attached");
+        attachment.setInstanceId(inst.getInstanceId());
+        attachment.setInstanceOwnerId(callerAccountId());
+        attachment.setAttachTime(ISO_FMT.format(clock.instant()));
+        attachment.setDeleteOnTermination(deleteOnTermination);
+
+        ni.setAttachment(attachment);
+        ni.setStatus("in-use");
+        putNetworkInterface(account, region, ni);
+
+        InstanceNetworkInterface attached = new InstanceNetworkInterface();
+        attached.setNetworkInterfaceId(ni.getNetworkInterfaceId());
+        attached.setSubnetId(ni.getSubnetId());
+        attached.setVpcId(ni.getVpcId());
+        attached.setDescription(ni.getDescription());
+        attached.setOwnerId(ni.getOwnerId());
+        attached.setStatus("in-use");
+        attached.setMacAddress(ni.getMacAddress());
+        attached.setPrivateIpAddress(ni.getPrivateIpAddress());
+        attached.setPrivateDnsName(ni.getPrivateDnsName());
+        attached.setGroups(new ArrayList<>(ni.getGroups()));
+        attached.setIpv4Prefixes(new ArrayList<>(ni.getIpv4Prefixes()));
+        attached.setIpv6Prefixes(new ArrayList<>(ni.getIpv6Prefixes()));
+        if (!ni.getIpv6Addresses().isEmpty()) {
+            attached.setIpv6Addresses(new ArrayList<>(ni.getIpv6Addresses()));
+            carrySubnetIpv6Blocks(account, region, ni.getSubnetId(), attached);
+        }
+        attached.setAttachmentId(attachment.getAttachmentId());
+        attached.setDeviceIndex(deviceIndex);
+        attached.setNetworkCardIndex(networkCardIndex);
+        attached.setAttachTime(attachment.getAttachTime());
+        attached.setDeleteOnTermination(deleteOnTermination);
+        inst.getNetworkInterfaces().add(attached);
+        return attached;
+    }
+
+    /**
+     * Gives a running instance the device of an interface it was given ({@link #recordAttachment}), whose own security
+     * groups a protected namespace enforces on it.
+     */
+    private void plugNetworkInterface(String owner, String region, Instance instance,
+                                      InstanceNetworkInterface attached) {
         if (containerManager != null) {
-            containerManager.plugNetworkInterface(pluggedInstance, pluggedInterface, pluggedGroups,
-                    pluggedGroups.stream().anyMatch(Objects::isNull)
-                            ? Map.of() : policyPrefixLists(interfaceOwner, region, pluggedGroups));
-            if (pluggedInterface.getSharedNetworkContainerId() != null) {
-                instances.persistIfCurrent(key(region, instanceId), pluggedInstance);
+            List<SecurityGroup> groups = networkInterfacePolicyGroups(owner, region, attached.getGroups());
+            containerManager.plugNetworkInterface(instance, attached, groups, groups.stream().anyMatch(Objects::isNull)
+                    ? Map.of() : policyPrefixLists(owner, region, groups));
+            if (attached.getSharedNetworkContainerId() != null) {
+                instances.persistIfCurrent(key(region, instance.getInstanceId()), instance);
             }
         }
-        notifyInstanceInterfacesChanged(pluggedInstance, region);
-        return result;
+        notifyInstanceInterfacesChanged(instance, region);
+    }
+
+    /**
+     * The interfaces each instance of a launch gets beside its primary one, checked before the launch creates anything:
+     * {@code placed} is the subnet of the primary one, which one naming none is made in too.
+     */
+    private List<FurtherInterface> furtherInterfaces(String region, LaunchAddresses launch, Subnet placed, String zone,
+                                                     String primaryId, int primaryIndex, Boolean associatePublicIp,
+                                                     String instanceType, int count) {
+        List<LaunchTemplateData.NetworkInterface> asked = launch.further();
+        FurtherInterface.requireNoPublicAddress(asked, associatePublicIp);
+        FurtherInterface.requireDevices(asked, primaryIndex, instanceTypeCatalog.find(instanceType));
+        List<FurtherInterface> further = new ArrayList<>();
+        Set<String> named = new HashSet<>();
+        named.add(primaryId);
+        for (LaunchTemplateData.NetworkInterface each : asked) {
+            LaunchAddresses addresses = LaunchAddresses.of(each);
+            NetworkInterface held = null;
+            Subnet subnet = null;
+            if (each.existing()) {
+                if (Boolean.TRUE.equals(each.getDeleteOnTermination())) {
+                    throw new AwsException("InvalidParameterCombination",
+                            "DeleteOnTermination can only be true for a new network interface.", 400);
+                }
+                if (count > 1) {
+                    throw new AwsException("InvalidParameterCombination",
+                            "Network interfaces may only be specified for a single instance.", 400);
+                }
+                held = takeNetworkInterfaceForLaunch(region, each.getNetworkInterfaceId());
+                if (!named.add(each.getNetworkInterfaceId())) {
+                    throw new AwsException("InvalidNetworkInterface.InUse",
+                            "Interface: '" + each.getNetworkInterfaceId() + "' is currently in use.", 400);
+                }
+            } else {
+                subnet = isSet(each.getSubnetId()) ? requireSubnet(region, each.getSubnetId()) : placed;
+                if (subnet == null) {
+                    throw new AwsException("MissingParameter", "The request must contain the parameter SubnetId", 400);
+                }
+                resolveSecurityGroups(region, subnet.getVpcId(), each.getGroups(), subnet.getSubnetId());
+            }
+            FurtherInterface.requireZone(held == null ? subnet.getAvailabilityZone() : held.getAvailabilityZone(),
+                    zone);
+            String primaryAddress = LaunchAddresses.primary(each);
+            if (primaryAddress != null) {
+                validateRequestedPrivateIp(primaryAddress, subnet, held, count);
+            }
+            addresses.requireValid(held != null, count);
+            int limit = maxAddressesPerInterface(instanceType);
+            requireWithinIpv4Limit(1L + addresses.ipv4().size() + orZero(addresses.ipv4Count())
+                    + InterfacePrefixes.IPV4.added(addresses.ipv4Prefixes(), List.of()), limit);
+            requireWithinIpv6Limit((long) addresses.ipv6().size() + orZero(addresses.ipv6Count())
+                    + InterfacePrefixes.IPV6.added(addresses.ipv6Prefixes(), List.of()), limit,
+                    "an interface of type " + instanceType);
+            further.add(new FurtherInterface(each, addresses, subnet));
+        }
+        return further;
+    }
+
+    private static int orZero(Integer count) {
+        return count == null ? 0 : count;
+    }
+
+    /**
+     * Gives the instances of {@code launch} the interfaces they get beside their primary one, made or taken here. Their
+     * devices follow once the instance runs ({@link #plugLaunchedInterfaces}).
+     */
+    private void giveFurtherInterfaces(String region, Reservation launch, List<FurtherInterface> further,
+                                       Ec2RunInstancesReplay.Attempt attempt) {
+        for (Instance instance : launch.getInstances()) {
+            if (launch.getRefusedInstanceIds().contains(instance.getInstanceId())) {
+                continue;
+            }
+            for (FurtherInterface each : further) {
+                synchronized (attachmentTopologyLock(region)) {
+                    synchronized (privateIpAllocationLock) {
+                        if (!List.of("pending", "running").contains(instance.getState().getName())) {
+                            break;
+                        }
+                        NetworkInterface ni;
+                        if (each.asked().existing()) {
+                            ni = takeNetworkInterfaceForLaunch(region, each.asked().getNetworkInterfaceId());
+                        } else {
+                            LaunchAddresses own = each.addresses();
+                            ni = createNetworkInterface(region, each.subnet().getSubnetId(),
+                                    each.asked().getDescription(), LaunchAddresses.primary(each.asked()), own.ipv4(),
+                                    own.ipv6(), own.ipv6Count(), each.asked().getGroups(), List.of(), own.ipv4Count(),
+                                    own.ipv4Prefixes(), own.ipv6Prefixes());
+                            launch.getLaunchInterfaceIds().add(ni.getNetworkInterfaceId());
+                        }
+                        recordAttachment(callerAccountId(), region, ni, instance, each.asked().getDeviceIndex(),
+                                each.networkCardIndex(), each.deleteOnTermination());
+                        persistLaunchResource(instances, key(region, instance.getInstanceId()), instance, attempt);
+                    }
+                }
+            }
+        }
+    }
+
+    /** The devices of the interfaces {@code attachments} of a launch, which {@code instance} got before it ran. */
+    private void plugLaunchedInterfaces(String region, Instance instance, List<String> attachments) {
+        synchronized (interfaceDeviceLock(callerAccountId(), region, instance.getInstanceId())) {
+            for (InstanceNetworkInterface each : List.copyOf(instance.getNetworkInterfaces())) {
+                if (attachments.contains(each.getAttachmentId()) && "running".equals(instance.getState().getName())) {
+                    plugNetworkInterface(each.getOwnerId(), region, instance, each);
+                    instanceRoutesOfVpcChanged(each.getOwnerId(), region, each.getVpcId());
+                }
+            }
+        }
     }
 
     /**
@@ -32583,15 +32721,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Gives the volumes {@code launch} made {@code volumeTags}, and the network interfaces of its instances
+     * Gives the volumes {@code launch} made {@code volumeTags}, and the network interfaces it made
      * {@code interfaceTags}, both valid for a new resource ({@link #validateNewResourceTags}). One that is gone
      * already, with an instance that ended at once, gets none.
      */
     public void tagLaunch(String region, Reservation launch, List<Tag> volumeTags, List<Tag> interfaceTags) {
         tagLaunched(region, launch.getLaunchVolumeIds(), volumeTags);
-        tagLaunched(region, launch.getInstances().stream()
-                .flatMap(instance -> instance.getNetworkInterfaces().stream())
-                .map(InstanceNetworkInterface::getNetworkInterfaceId).toList(), interfaceTags);
+        tagLaunched(region, launch.getLaunchInterfaceIds(), interfaceTags);
     }
 
     private void tagLaunched(String region, List<String> resourceIds, List<Tag> given) {
@@ -32611,7 +32747,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Undoes a launch refused after its instances were stored: terminates them and deletes every
-     * volume the launch created, those it would keep on termination included, so nothing of the
+     * volume and network interface the launch created, those it would keep on termination included, so nothing of the
      * refused launch is left. The volumes are the ones the launch recorded as it created them, so
      * one whose attachment already ended, as a failed container's are when its launch is given
      * up, is still found. Only a volume termination left unattached is deleted: an
@@ -32622,12 +32758,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Set<String> rootVolumeIds = launch.getInstances().stream()
                 .map(Instance::getRootVolumeId).filter(Objects::nonNull).collect(Collectors.toSet());
         List<String> volumeIds = List.copyOf(launch.getLaunchVolumeIds());
-        Runnable cleanup = () -> deleteDetachedLaunchVolumes(region, volumeIds, rootVolumeIds);
+        List<String> interfaceIds = List.copyOf(launch.getLaunchInterfaceIds());
+        Runnable cleanup = () -> {
+            deleteDetachedLaunchVolumes(region, volumeIds, rootVolumeIds);
+            deleteReleasedLaunchInterfaces(region, interfaceIds);
+        };
         try {
             return terminateInstances(region, launch.getInstances().stream().map(Instance::getInstanceId).toList(),
                     cleanup);
         } finally {
             cleanup.run();
+        }
+    }
+
+    private void deleteReleasedLaunchInterfaces(String region, List<String> interfaceIds) {
+        synchronized (attachmentTopologyLock(region)) {
+            for (String interfaceId : interfaceIds) {
+                networkInterfaces.get(key(region, interfaceId)).filter(ni -> !isTaken(ni))
+                        .ifPresent(released -> deleteNetworkInterface(region, interfaceId));
+            }
         }
     }
 

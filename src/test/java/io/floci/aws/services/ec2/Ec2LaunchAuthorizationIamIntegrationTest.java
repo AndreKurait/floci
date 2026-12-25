@@ -5,6 +5,8 @@ import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.SignedRestRequests;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -18,11 +20,16 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
+import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
+import software.amazon.awssdk.services.ec2.model.InstanceNetworkInterface;
+import software.amazon.awssdk.services.ec2.model.InstanceNetworkInterfaceSpecification;
+import software.amazon.awssdk.services.ec2.model.NetworkInterfaceStatus;
 import software.amazon.awssdk.services.ec2.model.RunInstancesRequest;
 import software.amazon.awssdk.services.iam.IamClient;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -82,6 +89,146 @@ class Ec2LaunchAuthorizationIamIntegrationTest {
                     template -> template.launchTemplateId(fixture.template()).version("1"))
                     .networkInterfaces(network -> network.deviceIndex(0).subnetId(fixture.subnet()).groups(fixture.group()))));
         }
+    }
+
+    @Test
+    void everyInterfaceOfALaunchIsAskedFor() throws Exception {
+        Fixture fixture = fixture();
+        Fixture other = fixture();
+        Ec2Client admin = fixture.admin();
+        String existing = admin.createNetworkInterface(request -> request.subnetId(fixture.subnet())
+                .groups(fixture.group())).networkInterface().networkInterfaceId();
+        cleanup.register(() -> admin.deleteNetworkInterface(request -> request.networkInterfaceId(existing)));
+        Map<String, Object> grant = Map.of("Effect", "Allow", "Action", "ec2:RunInstances", "Resource", List.of(
+                "arn:aws:ec2:us-east-1::image/" + IMAGE, PREFIX + "instance/*", PREFIX + "volume/*",
+                PREFIX + "launch-template/*", PREFIX + "subnet/" + fixture.subnet(),
+                PREFIX + "security-group/" + fixture.group()));
+        Map<String, Object> made = Map.of("Effect", "Allow", "Action", "ec2:RunInstances",
+                "Resource", PREFIX + "network-interface/*", "Condition", Map.of("ArnEquals", Map.of("ec2:Subnet",
+                        PREFIX + "subnet/" + fixture.subnet())));
+        List<Consumer<InstanceNetworkInterfaceSpecification.Builder>> refused = List.of(
+                second -> second.deviceIndex(1).subnetId(other.subnet()).groups(fixture.group()),
+                second -> second.deviceIndex(1).subnetId(fixture.subnet()).groups(other.group()),
+                // Without a group it has the default one of its VPC.
+                second -> second.deviceIndex(1).subnetId(fixture.subnet()));
+        Consumer<InstanceNetworkInterfaceSpecification.Builder> allowed =
+                second -> second.deviceIndex(1).subnetId(fixture.subnet()).groups(fixture.group());
+        Consumer<InstanceNetworkInterfaceSpecification.Builder> taking =
+                second -> second.deviceIndex(1).networkInterfaceId(existing);
+        try (SignedIamUsers.User user = user(List.of(grant, made, pass(fixture)));
+             Ec2Client actor = client(user.accessKeyId(), user.secretAccessKey())) {
+            for (Consumer<InstanceNetworkInterfaceSpecification.Builder> each : refused) {
+                denied(() -> launch(fixture, actor, request -> beside(fixture, request, each)));
+                denied(() -> launch(fixture, actor, request -> from(templateWith(fixture, each), request)));
+            }
+            assertEquals(2, interfaces(fixture, launch(fixture, actor, request -> beside(fixture, request, allowed))));
+            assertEquals(2, interfaces(fixture, launch(fixture, actor,
+                    request -> from(templateWith(fixture, allowed), request))));
+
+            Map<String, Object> another = Map.of("Effect", "Deny", "Action", "ec2:RunInstances",
+                    "Resource", PREFIX + "network-interface/" + existing);
+            SignedIamUsers.iam(endpoint, "PutUserPolicy", Map.of("UserName", user.name(), "PolicyName", "launch",
+                    "PolicyDocument", policy(List.of(grant, made, pass(fixture), another)))).then().statusCode(200);
+            denied(() -> launch(fixture, actor, request -> beside(fixture, request, taking)));
+            denied(() -> launch(fixture, actor, request -> from(templateWith(fixture, taking), request)));
+            Map<String, Object> one = Map.of("Effect", "Allow", "Action", "ec2:RunInstances",
+                    "Resource", PREFIX + "network-interface/" + existing);
+            SignedIamUsers.iam(endpoint, "PutUserPolicy", Map.of("UserName", user.name(), "PolicyName", "launch",
+                    "PolicyDocument", policy(List.of(grant, made, pass(fixture), one)))).then().statusCode(200);
+            assertEquals(2, interfaces(fixture, launch(fixture, actor, request -> beside(fixture, request, taking))));
+        }
+    }
+
+    /** The launch takes the interfaces its authorization reads: from number 1 to the first one missing. */
+    @Test
+    void anInterfaceThatIsNotAskedForIsNotLaunched() throws Exception {
+        Fixture fixture = fixture();
+        Fixture other = fixture();
+        Ec2Client admin = fixture.admin();
+        String existing = admin.createNetworkInterface(request -> request.subnetId(other.subnet())
+                .groups(other.group())).networkInterface().networkInterfaceId();
+        cleanup.register(() -> admin.deleteNetworkInterface(request -> request.networkInterfaceId(existing)));
+        Map<String, Object> grant = Map.of("Effect", "Allow", "Action", "ec2:RunInstances", "Resource", List.of(
+                "arn:aws:ec2:us-east-1::image/" + IMAGE, PREFIX + "instance/*", PREFIX + "volume/*",
+                PREFIX + "network-interface/*", PREFIX + "subnet/" + fixture.subnet(),
+                PREFIX + "security-group/" + fixture.group()));
+        Map<String, String> primary = Map.of("NetworkInterface.1.DeviceIndex", "0", "NetworkInterface.1.SubnetId",
+                fixture.subnet(), "NetworkInterface.1.SecurityGroupId.1", fixture.group());
+        Map<String, String> placed = Map.of("SubnetId", fixture.subnet(), "SecurityGroupId.1", fixture.group());
+        try (SignedIamUsers.User user = user(List.of(grant))) {
+            for (Map<String, String> asked : List.of(
+                    Map.of("SubnetId", other.subnet(), "SecurityGroupId.1", fixture.group()),
+                    Map.of("SubnetId", fixture.subnet(), "SecurityGroupId.1", other.group()),
+                    Map.of("NetworkInterfaceId", existing))) {
+                assertEquals(1, launched(fixture, user, primary, "NetworkInterface.3", "1", asked));
+                assertEquals(1, launched(fixture, user, primary, "NetworkInterface.member.2", "1", asked));
+                for (String unread : List.of("NetworkInterface.2", "NetworkInterface.member.1")) {
+                    launched(fixture, user, placed, unread, "0", asked);
+                }
+            }
+        }
+        assertEquals(NetworkInterfaceStatus.AVAILABLE, admin.describeNetworkInterfaces(request -> request
+                .networkInterfaceIds(existing)).networkInterfaces().getFirst().status());
+    }
+
+    /**
+     * Sends a launch with {@code sent} and the interface {@code asked} under {@code prefix}, checks that nothing of
+     * it is outside the fixture's subnet and group, and returns the number of interfaces launched.
+     */
+    private int launched(Fixture fixture, SignedIamUsers.User user, Map<String, String> sent,
+                         String prefix, String device, Map<String, String> asked) throws Exception {
+        Map<String, String> form = new HashMap<>(sent);
+        form.putAll(Map.of("ImageId", IMAGE, "InstanceType", "t3.micro", "MinCount", "1", "MaxCount", "1",
+                prefix + ".DeviceIndex", device));
+        asked.forEach((member, value) -> form.put(prefix + "." + member, value));
+        List<String> instances = SignedRestRequests.query(endpoint, AwsRequestSigner.signedAs(user.accessKeyId(),
+                user.secretAccessKey(), "ec2"), "RunInstances", "2016-11-15", form).xmlPath()
+                .getList("RunInstancesResponse.instancesSet.item.instanceId");
+        if (instances.isEmpty()) {
+            return 0;
+        }
+        cleanup.register(() -> fixture.admin().terminateInstances(request -> request.instanceIds(instances)));
+        List<InstanceNetworkInterface> interfaces = fixture.admin().describeInstances(request -> request
+                .instanceIds(instances)).reservations().getFirst().instances().getFirst().networkInterfaces();
+        for (InstanceNetworkInterface each : interfaces) {
+            assertEquals(fixture.subnet(), each.subnetId(), prefix);
+            assertEquals(List.of(fixture.group()), each.groups().stream().map(GroupIdentifier::groupId).toList(),
+                    prefix);
+        }
+        return interfaces.size();
+    }
+
+    /** A launch with the fixture's primary interface and {@code second} beside it, the primary one listed last. */
+    private static void beside(Fixture fixture, RunInstancesRequest.Builder request,
+                               Consumer<InstanceNetworkInterfaceSpecification.Builder> second) {
+        request.imageId(IMAGE).instanceType("t3.micro").networkInterfaces(second,
+                primary -> primary.deviceIndex(0).subnetId(fixture.subnet()).groups(fixture.group()));
+    }
+
+    private static void from(String template, RunInstancesRequest.Builder request) {
+        request.launchTemplate(launch -> launch.launchTemplateId(template).version("1"));
+    }
+
+    /** A launch template with the fixture's primary interface and {@code second} beside it. */
+    private String templateWith(Fixture fixture, Consumer<InstanceNetworkInterfaceSpecification.Builder> second) {
+        InstanceNetworkInterfaceSpecification.Builder sent = InstanceNetworkInterfaceSpecification.builder();
+        second.accept(sent);
+        InstanceNetworkInterfaceSpecification asked = sent.build();
+        String template = fixture.admin().createLaunchTemplate(request -> request
+                .launchTemplateName("launch-" + UUID.randomUUID()).launchTemplateData(data -> data.imageId(IMAGE)
+                        .instanceType("t3.micro").networkInterfaces(
+                                value -> value.deviceIndex(0).subnetId(fixture.subnet()).groups(fixture.group()),
+                                value -> value.deviceIndex(asked.deviceIndex()).subnetId(asked.subnetId())
+                                        .networkInterfaceId(asked.networkInterfaceId())
+                                        .groups(asked.hasGroups() ? asked.groups() : null)))).launchTemplate()
+                .launchTemplateId();
+        cleanup.register(() -> fixture.admin().deleteLaunchTemplate(request -> request.launchTemplateId(template)));
+        return template;
+    }
+
+    private static int interfaces(Fixture fixture, String instance) {
+        return fixture.admin().describeInstances(request -> request.instanceIds(instance)).reservations().getFirst()
+                .instances().getFirst().networkInterfaces().size();
     }
 
     @Test

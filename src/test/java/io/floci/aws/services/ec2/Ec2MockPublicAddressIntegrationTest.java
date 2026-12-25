@@ -633,26 +633,30 @@ class Ec2MockPublicAddressIntegrationTest {
                 .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
     }
 
-    @Test
-    void fleetLaunchesIntoThePrimaryInterfaceSubnetWhateverTheInterfaceOrder() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void fleetLaunchesIntoThePrimaryInterfaceSubnetWhateverTheInterfaceOrder(boolean beside) {
         String owner = Long.toString(ACCOUNTS.incrementAndGet());
         String vpc = request("CreateVpc", owner).formParam("CidrBlock", "10.88.0.0/16")
                 .post("/").then().statusCode(200).extract().path("CreateVpcResponse.vpc.vpcId");
         String secondary = request("CreateSubnet", owner).formParam("VpcId", vpc)
-                .formParam("CidrBlock", "10.88.1.0/24").formParam("AvailabilityZone", REGION + "b")
+                .formParam("CidrBlock", "10.88.1.0/24").formParam("AvailabilityZone", REGION + "a")
                 .post("/").then().statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");
         String primary = request("CreateSubnet", owner).formParam("VpcId", vpc)
                 .formParam("CidrBlock", "10.88.2.0/24").formParam("AvailabilityZone", REGION + "a")
                 .post("/").then().statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");
-        String template = request("CreateLaunchTemplate", owner).formParam("LaunchTemplateName", "fleet-primary")
+        RequestSpecification launchTemplate = request("CreateLaunchTemplate", owner)
+                .formParam("LaunchTemplateName", "fleet-primary")
                 .formParam("LaunchTemplateData.ImageId", "ami-amazonlinux2023")
                 .formParam("LaunchTemplateData.InstanceType", "t3.micro")
-                .formParam("LaunchTemplateData.NetworkInterface.1.DeviceIndex", 1)
-                .formParam("LaunchTemplateData.NetworkInterface.1.SubnetId", secondary)
                 .formParam("LaunchTemplateData.NetworkInterface.2.DeviceIndex", 0)
                 .formParam("LaunchTemplateData.NetworkInterface.2.SubnetId", primary)
-                .formParam("LaunchTemplateData.NetworkInterface.2.AssociatePublicIpAddress", true)
-                .post("/").then().statusCode(200)
+                .formParam("LaunchTemplateData.NetworkInterface.2.AssociatePublicIpAddress", !beside);
+        if (beside) {
+            launchTemplate.formParam("LaunchTemplateData.NetworkInterface.1.DeviceIndex", 1)
+                    .formParam("LaunchTemplateData.NetworkInterface.1.SubnetId", secondary);
+        }
+        String template = launchTemplate.post("/").then().statusCode(200)
                 .extract().path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
         String instance = request("CreateFleet", owner).formParam("Type", "instant")
                 .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template)
@@ -664,7 +668,8 @@ class Ec2MockPublicAddressIntegrationTest {
 
         describe(owner, instance).body(INSTANCE + "subnetId", equalTo(primary))
                 .body(INSTANCE + "placement.availabilityZone", equalTo(REGION + "a"));
-        assertTrue(publicIp(owner, instance).matches(DOCUMENTATION_ADDRESS));
+        // Instances with several interfaces get no automatic public address.
+        assertTrue(publicIp(owner, instance).matches(beside ? "" : DOCUMENTATION_ADDRESS));
         request("TerminateInstances", owner).formParam("InstanceId.1", instance).post("/").then().statusCode(200);
         request("DeleteLaunchTemplate", owner).formParam("LaunchTemplateId", template).post("/").then().statusCode(200);
         request("DeleteSubnet", owner).formParam("SubnetId", primary).post("/").then().statusCode(200);

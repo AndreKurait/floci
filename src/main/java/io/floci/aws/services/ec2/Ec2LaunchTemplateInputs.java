@@ -2,12 +2,15 @@ package io.floci.aws.services.ec2;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -15,18 +18,21 @@ import java.util.Set;
 import java.util.function.ToDoubleFunction;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.anyParamStartsWith;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.boolParam;
+import static io.floci.aws.services.ec2.Ec2QueryProtocol.fieldOfEach;
+import static io.floci.aws.services.ec2.Ec2QueryProtocol.getList;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
 
 /**
  * What RunInstances takes from its launch template beside the request's own parameters, read by the launch and by its
  * authorization alike, so that IAM checks the resources the launch applies: the template's image, key pair, security
- * groups, primary network interface and capacity reservation, the snapshots its block device mappings make volumes
+ * groups, network interfaces and capacity reservation, the snapshots its block device mappings make volumes
  * from, and the instance type and EBS optimization of the instances it makes, each where the request gives none of
  * its own, and the tags it gives what the launch makes. A
- * template's other resources (its placement group, license configurations, other interfaces) are not applied by the
+ * template's other resources (its placement group, license configurations) are not applied by the
  * launch, and are not taken, nor are its security groups or subnet where the launch uses an existing interface, which
  * brings its own ({@code Ec2Service.runInstances}). And what each launch of a fleet takes from its config's launch
  * template beside the config's override, read by the fleet and by its authorization alike ({@link #fleetConfigs},
@@ -39,14 +45,14 @@ public final class Ec2LaunchTemplateInputs {
 
     /**
      * The parts of {@code template} a launch whose own parameters are {@code request} takes: the image and key pair
-     * where the request gives none that is not blank; the template's security groups (its own, else its interfaces')
-     * where the request gives none ({@link #requestSecurityGroupIds}) and the launch uses no existing interface; its
-     * primary interface, without its groups, which travel as the launch's, and without its subnet where it names an
-     * existing interface, where the request sends no interface; its capacity reservation where the request sends
-     * none; its block device mappings, as the launch applies them, for each device the request gives no snapshot of
-     * its own ({@link #takenMappings}); its instance type and EBS optimization where the request gives none that is
-     * not blank; and its tags, which the launch gives each resource of their type it makes, the request's own of that
-     * type over them: those of a network interface where the launch makes one.
+     * where the request gives none that is not blank; the template's security groups (its own, else its primary
+     * interface's) where the request gives none ({@link #requestSecurityGroupIds}) and the launch uses no existing
+     * interface; its interfaces where the request sends none, the primary one first, without its groups, which travel
+     * as the launch's, and without its subnet where it names an existing interface; its capacity reservation where the
+     * request sends none; its block device mappings, as the launch applies them, for each device the request gives no
+     * snapshot of its own ({@link #takenMappings}); its instance type and EBS optimization where the request gives
+     * none that is not blank; and its tags, which the launch gives each resource of their type it makes, the request's
+     * own of that type over them: those of a network interface where the launch makes one.
      */
     public static LaunchTemplateData taken(LaunchTemplateData template, MultivaluedMap<String, String> request) {
         LaunchTemplateData taken = new LaunchTemplateData();
@@ -79,7 +85,9 @@ public final class Ec2LaunchTemplateInputs {
             placed.setIpv6PrefixCount(primary.getIpv6PrefixCount());
             placed.setAssociatePublicIpAddress(primary.getAssociatePublicIpAddress());
             placed.setNetworkInterfaceId(primary.getNetworkInterfaceId());
-            taken.setNetworkInterfaces(new ArrayList<>(List.of(placed)));
+            List<LaunchTemplateData.NetworkInterface> interfaces = new ArrayList<>(List.of(placed));
+            interfaces.addAll(template.furtherNetworkInterfaces());
+            taken.setNetworkInterfaces(interfaces);
         }
         if (request.keySet().stream().noneMatch(name -> name.startsWith("CapacityReservationSpecification."))) {
             taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
@@ -91,7 +99,9 @@ public final class Ec2LaunchTemplateInputs {
             taken.setEbsOptimized(template.getEbsOptimized());
         }
         taken.setBlockDeviceMappings(takenMappings(template, blockDeviceMappings(request, "")));
-        taken.setTagSpecifications(template.getTagSpecifications().stream().filter(tags -> !existingInterface
+        boolean makesInterface = !existingInterface || (templateInterface ? template.furtherNetworkInterfaces().stream()
+                : furtherInterfaces(request).stream()).anyMatch(further -> !further.existing());
+        taken.setTagSpecifications(template.getTagSpecifications().stream().filter(tags -> makesInterface
                 || !Ec2ResourceType.NETWORK_INTERFACE.typeName().equals(tags.getResourceType())).toList());
         return taken;
     }
@@ -121,12 +131,12 @@ public final class Ec2LaunchTemplateInputs {
      * shape Terraform's {@code aws_instance} sends.
      */
     static List<String> requestSecurityGroupIds(MultivaluedMap<String, String> request) {
-        List<String> own = Ec2QueryProtocol.getList(request, "SecurityGroupId");
+        List<String> own = getList(request, "SecurityGroupId");
         if (!own.isEmpty()) {
             return own;
         }
         return primary(request.getFirst("NetworkInterface.1.DeviceIndex"))
-                ? Ec2QueryProtocol.getList(request, "NetworkInterface.1.SecurityGroupId") : List.of();
+                ? getList(request, "NetworkInterface.1.SecurityGroupId") : List.of();
     }
 
     /**
@@ -148,6 +158,107 @@ public final class Ec2LaunchTemplateInputs {
     static String requestSubnetId(MultivaluedMap<String, String> request) {
         String subnetId = request.getFirst("SubnetId");
         return subnetId != null ? subnetId : request.getFirst("NetworkInterface.1.SubnetId");
+    }
+
+    private static final String INTERFACES = "NetworkInterface";
+
+    /**
+     * A launch request with its primary interface as {@code NetworkInterface.1}, where a launch and its authorization
+     * read it: the one of device index 0 changes places with the first one where that has another index.
+     */
+    static MultivaluedMap<String, String> primaryFirst(MultivaluedMap<String, String> request) {
+        String first = INTERFACES + ".1";
+        if (primary(request.getFirst(first + ".DeviceIndex"))) {
+            return request;
+        }
+        String primary = sentInterfaces(request)
+                .filter(prefix -> "0".equals(request.getFirst(prefix + ".DeviceIndex"))).findFirst().orElse(first);
+        MultivaluedMap<String, String> ordered = new MultivaluedHashMap<>();
+        request.forEach((name, values) -> ordered.put(name.startsWith(primary + ".")
+                ? first + name.substring(primary.length()) : name.startsWith(first + ".")
+                ? primary + name.substring(first.length()) : name, values));
+        return ordered;
+    }
+
+    /**
+     * The interfaces a launch request, its primary one first ({@link #primaryFirst}), sends beside that, as far as they
+     * place one: its subnet, its security groups and the interface it names.
+     */
+    static List<LaunchTemplateData.NetworkInterface> furtherInterfaces(MultivaluedMap<String, String> request) {
+        return furtherPrefixes(request).map(prefix -> placement(request, prefix, "SecurityGroupId"))
+                .filter(networkInterface -> !networkInterface.efaOnly()).toList();
+    }
+
+    /** As {@link #furtherInterfaces}, with all that the request says about them. */
+    static List<LaunchTemplateData.NetworkInterface> furtherNetworkInterfaces(MultivaluedMap<String, String> request) {
+        return furtherPrefixes(request).map(prefix -> networkInterface(request, prefix, "SecurityGroupId"))
+                .filter(networkInterface -> !networkInterface.efaOnly()).toList();
+    }
+
+    private static Stream<String> furtherPrefixes(MultivaluedMap<String, String> request) {
+        return sentInterfaces(request).skip(1);
+    }
+
+    /**
+     * The interfaces a launch request sends, {@code NetworkInterface.N} from 1 to the first missing number, as its
+     * authorization reads them: one it doesn't ask for must not be launched.
+     */
+    private static Stream<String> sentInterfaces(MultivaluedMap<String, String> request) {
+        return IntStream.iterate(1, number -> number + 1).mapToObj(number -> INTERFACES + "." + number)
+                .takeWhile(prefix -> anyParamStartsWith(request, prefix + "."));
+    }
+
+    /** The network interfaces launch template data gives under {@code prefix}. */
+    static List<LaunchTemplateData.NetworkInterface> networkInterfaces(MultivaluedMap<String, String> p,
+                                                                       String prefix) {
+        return AwsQueryLists.members(p, prefix + INTERFACES, null).stream()
+                .map(entry -> networkInterface(p, entry.prefix(), "SecurityGroupId", "Groups", "GroupId")).toList();
+    }
+
+    private static LaunchTemplateData.NetworkInterface placement(MultivaluedMap<String, String> p, String base,
+                                                                 String... groups) {
+        LaunchTemplateData.NetworkInterface networkInterface = new LaunchTemplateData.NetworkInterface();
+        networkInterface.setNetworkInterfaceId(p.getFirst(base + ".NetworkInterfaceId"));
+        networkInterface.setSubnetId(p.getFirst(base + ".SubnetId"));
+        networkInterface.setInterfaceType(p.getFirst(base + ".InterfaceType"));
+        networkInterface.setGroups(getList(p, Arrays.stream(groups).map(list -> base + "." + list)
+                .toArray(String[]::new)));
+        return networkInterface;
+    }
+
+    private static LaunchTemplateData.NetworkInterface networkInterface(MultivaluedMap<String, String> p, String base,
+                                                                        String... groups) {
+        LaunchTemplateData.NetworkInterface networkInterface = placement(p, base, groups);
+        networkInterface.setAssociatePublicIpAddress(boolParam(p, base + ".AssociatePublicIpAddress"));
+        networkInterface.setAssociateCarrierIpAddress(boolParam(p, base + ".AssociateCarrierIpAddress"));
+        networkInterface.setDeleteOnTermination(boolParam(p, base + ".DeleteOnTermination"));
+        networkInterface.setDescription(p.getFirst(base + ".Description"));
+        networkInterface.setDeviceIndex(intParam(p, base + ".DeviceIndex"));
+        networkInterface.setIpv6AddressCount(intParam(p, base + ".Ipv6AddressCount"));
+        networkInterface.setPrivateIpAddress(p.getFirst(base + ".PrivateIpAddress"));
+        networkInterface.setSecondaryPrivateIpAddressCount(intParam(p, base + ".SecondaryPrivateIpAddressCount"));
+        networkInterface.setNetworkCardIndex(intParam(p, base + ".NetworkCardIndex"));
+        networkInterface.setPrivateIpAddresses(AwsQueryLists.members(p, base + ".PrivateIpAddresses", null).stream()
+                .map(entry -> new LaunchTemplateData.PrivateIpAddress(p.getFirst(entry.prefix() + ".PrivateIpAddress"),
+                        boolParam(p, entry.prefix() + ".Primary"))).toList());
+        networkInterface.setIpv6Addresses(fieldOfEach(p, base + ".Ipv6Addresses", "Ipv6Address").stream()
+                .map(LaunchTemplateData.Ipv6Address::new).toList());
+        networkInterface.setIpv4Prefixes(fieldOfEach(p, base + ".Ipv4Prefix", "Ipv4Prefix").stream()
+                .map(LaunchTemplateData.Ipv4Prefix::new).toList());
+        networkInterface.setIpv4PrefixCount(intParam(p, base + ".Ipv4PrefixCount"));
+        networkInterface.setIpv6Prefixes(fieldOfEach(p, base + ".Ipv6Prefix", "Ipv6Prefix").stream()
+                .map(LaunchTemplateData.Ipv6Prefix::new).toList());
+        networkInterface.setIpv6PrefixCount(intParam(p, base + ".Ipv6PrefixCount"));
+        String trackingPrefix = base + ".ConnectionTrackingSpecification.";
+        if (anyParamStartsWith(p, trackingPrefix)) {
+            LaunchTemplateData.ConnectionTrackingSpecification tracking =
+                    new LaunchTemplateData.ConnectionTrackingSpecification();
+            tracking.setTcpEstablishedTimeout(intParam(p, trackingPrefix + "TcpEstablishedTimeout"));
+            tracking.setUdpTimeout(intParam(p, trackingPrefix + "UdpTimeout"));
+            tracking.setUdpStreamTimeout(intParam(p, trackingPrefix + "UdpStreamTimeout"));
+            networkInterface.setConnectionTrackingSpecification(tracking);
+        }
+        return networkInterface;
     }
 
     /** Whether a launch request sends a network interface of its own, which the template's then do not place. */
@@ -430,11 +541,12 @@ public final class Ec2LaunchTemplateInputs {
 
     /**
      * The parts of {@code template} a fleet's launch with {@code override} takes: the image where the override gives
-     * none that is not blank; the key pair; the security groups (its own, else its interfaces'); the subnet it takes
-     * ({@link #fleetTemplateSubnetId}) where the override gives none that is not blank, as its primary interface's; its
-     * capacity reservation; and its block device mappings, as the launch merges its override's over them, for each
-     * device its override gives no snapshot of its own ({@link #takenMappings}), the snapshots of which the launch
-     * makes volumes from; and its tags. A fleet places no launch on an interface its template names.
+     * none that is not blank; the key pair; the security groups (its own, else its primary interface's); the subnet it
+     * takes ({@link #fleetTemplateSubnetId}) where the override gives none that is not blank, as its primary
+     * interface's; the interfaces it makes beside that one; its capacity reservation; and its block device mappings, as
+     * the launch merges its override's over them, for each device its override gives no snapshot of its own
+     * ({@link #takenMappings}), the snapshots of which the launch makes volumes from; and its tags. A fleet
+     * places no launch on an interface its template names.
      */
     static LaunchTemplateData fleetTaken(LaunchTemplateData template, FleetOverride override) {
         LaunchTemplateData taken = new LaunchTemplateData();
@@ -450,6 +562,8 @@ public final class Ec2LaunchTemplateInputs {
             placed.setSubnetId(subnetId);
             taken.setNetworkInterfaces(new ArrayList<>(List.of(placed)));
         }
+        template.furtherNetworkInterfaces().stream().filter(further -> !further.existing())
+                .forEach(taken.getNetworkInterfaces()::add);
         taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
         taken.setBlockDeviceMappings(takenMappings(template, override.blockDeviceMappings()));
         taken.setTagSpecifications(template.getTagSpecifications());

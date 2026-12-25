@@ -35,6 +35,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
@@ -76,6 +77,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     private static final String DECLARED_ENCLAVE_ATTR = "__FlociDeclaredEnclaveOptions";
     // Keep the resolved primary interface so removal and parameter-only changes replace it too.
     private static final String DECLARED_PRIMARY_INTERFACE_ATTR = "__FlociDeclaredPrimaryNetworkInterface";
+    private static final String DECLARED_FURTHER_INTERFACES_ATTR = "__FlociDeclaredFurtherNetworkInterfaces";
     // The instance profile declared last time, the instance's own or its launch template's, so an
     // update that drops it can be told from one that never declared one (the profile may have been
     // associated outside the stack).
@@ -197,6 +199,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         String subnetId = ctx.resolveOptional(engine.omitNoValue(props), "SubnetId");
         JsonNode primaryInterface = primaryNetworkInterface(props, engine);
+        String furtherInterfaces = furtherNetworkInterfaces(props, engine);
         if (primaryInterface != null && subnetId != null) {
             throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_SUBNET, 400);
         }
@@ -272,6 +275,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         Instance prior = ctx.isUpdate() ? findInstance(region, ctx.priorPhysicalId()) : null;
         if (prior != null && !createOnlyChanged(prior, imageId, subnetId, keyName)
                 && !primaryInterfaceChanged(attributesBefore, primaryInterface, ctx)
+                && !furtherInterfacesChanged(attributesBefore, furtherInterfaces, props, ctx)
                 && !declaredCreateOnlyChanged(attributesBefore, declaredCreateOnly)) {
             // A reused instance still has its mutable properties reconciled to the template rather
             // than left at their prior values; re-read it so the published attributes reflect them.
@@ -370,6 +374,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             storeDeclaredCreateOnly(r, declaredCreateOnly);
             putOrRemove(r, DECLARED_PRIMARY_INTERFACE_ATTR,
                     primaryInterface == null ? null : primaryInterface.toString());
+            putOrRemove(r, DECLARED_FURTHER_INTERFACES_ATTR, furtherInterfaces);
             putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
             putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
             Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
@@ -495,6 +500,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         storeDeclaredCreateOnly(r, declaredCreateOnly);
         putOrRemove(r, DECLARED_PRIMARY_INTERFACE_ATTR,
                 primaryInterface == null ? null : primaryInterface.toString());
+        putOrRemove(r, DECLARED_FURTHER_INTERFACES_ATTR, furtherInterfaces);
         putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
         putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
         Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
@@ -606,6 +612,26 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     "Network interfaces must include a primary interface with device index 0", 400);
         }
         return primary;
+    }
+
+    /** The declared interfaces beside the primary one as JSON text, null for none. */
+    private static String furtherNetworkInterfaces(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode interfaces = props != null ? engine.resolveNodeOmittingNoValue(props.get("NetworkInterfaces")) : null;
+        if (interfaces == null || !interfaces.isArray()) {
+            return null;
+        }
+        ArrayNode further = MAPPER.createArrayNode();
+        interfaces.valueStream().filter(each -> !"0".equals(JsonNodes.asText(each.path("DeviceIndex"))))
+                .forEach(further::add);
+        return further.isEmpty() ? null : further.toString();
+    }
+
+    /** A stack created before they were launched and recorded gets them once its template changes them. */
+    private static boolean furtherInterfacesChanged(Map<String, String> priorAttributes, String further,
+                                                    JsonNode props, ProvisionContext ctx) {
+        String previous = priorAttributes.get(DECLARED_FURTHER_INTERFACES_ATTR);
+        return previous != null ? !previous.equals(further) : further != null && ctx.priorProperties() != null
+                && ctx.changes(INSTANCE, props).kindOf("NetworkInterfaces") != PropertyChanges.Kind.UNCHANGED;
     }
 
     private static boolean primaryInterfaceChanged(Map<String, String> priorAttributes,

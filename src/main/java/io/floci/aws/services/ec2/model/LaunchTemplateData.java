@@ -340,6 +340,10 @@ public class LaunchTemplateData {
         if (!securityGroupIds.isEmpty()) {
             return List.copyOf(securityGroupIds);
         }
+        NetworkInterface primary = primaryNetworkInterface();
+        if (primary != null) {
+            return List.copyOf(primary.getGroups());
+        }
         List<String> fromInterfaces = new ArrayList<>();
         for (NetworkInterface networkInterface : networkInterfaces) {
             for (String group : networkInterface.getGroups()) {
@@ -358,6 +362,17 @@ public class LaunchTemplateData {
                 .filter(networkInterface -> Integer.valueOf(0).equals(networkInterface.getDeviceIndex()))
                 .findFirst()
                 .orElse(null);
+    }
+
+    /**
+     * The interfaces a launch from this template attaches beside its primary one, none where it names no primary. An
+     * {@code efa-only} one has no address, which Floci has no interface without, and is left out.
+     */
+    @JsonIgnore
+    public List<NetworkInterface> furtherNetworkInterfaces() {
+        NetworkInterface primary = primaryNetworkInterface();
+        return primary == null ? List.of() : networkInterfaces.stream()
+                .filter(networkInterface -> networkInterface != primary && !networkInterface.efaOnly()).toList();
     }
 
     @JsonIgnore
@@ -631,6 +646,11 @@ public class LaunchTemplateData {
 
         public String getNetworkInterfaceId() { return networkInterfaceId; }
         public void setNetworkInterfaceId(String networkInterfaceId) { this.networkInterfaceId = networkInterfaceId; }
+
+        /** Whether a launch attaches an interface that exists already rather than making one. */
+        public boolean existing() { return networkInterfaceId != null && !networkInterfaceId.isBlank(); }
+
+        public boolean efaOnly() { return "efa-only".equals(interfaceType); }
 
         public String getPrivateIpAddress() { return privateIpAddress; }
         public void setPrivateIpAddress(String privateIpAddress) { this.privateIpAddress = privateIpAddress; }
