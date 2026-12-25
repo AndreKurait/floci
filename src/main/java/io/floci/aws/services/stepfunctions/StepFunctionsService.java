@@ -2012,18 +2012,39 @@ public class StepFunctionsService
     }
 
     private boolean markAborted(String arn, Execution exec, String error, String cause) {
-        double stoppedAt;
-        synchronized (exec) {
-            if (!"RUNNING".equals(exec.getStatus())) {
+        if (!running(exec)) {
+            return false;
+        }
+        // A restart can leave a RUNNING execution without its worker and token future. Preserve all
+        // persisted events, then append the terminal event that explains the deterministic recovery.
+        ExecutionHistory history = cachedHistory(arn, exec);
+        // As HistoryChain.end: a client that reads ABORTED finds the event in the history it reads next.
+        synchronized (history) {
+            if (!writeAborted(exec, error, cause)) {
                 return false;
             }
-            exec.setError(error);
-            exec.setCause(cause);
-            stoppedAt = nowEpochSeconds();
-            exec.setStopDate(stoppedAt);
-            exec.setStatus("ABORTED");
+            exec.setHistory(history);
+            history.sealWith("ExecutionAborted", abortDetails(error, cause), exec.getStopDate());
         }
+        executionClosed(exec);
+        return true;
+    }
 
+    /** Writes ABORTED on a running execution, returning false when another outcome stands. */
+    private boolean writeAborted(Execution execution, String error, String cause) {
+        synchronized (execution) {
+            if (!"RUNNING".equals(execution.getStatus())) {
+                return false;
+            }
+            execution.setError(error);
+            execution.setCause(cause);
+            execution.setStopDate(nowEpochSeconds());
+            execution.setStatus("ABORTED");
+            return true;
+        }
+    }
+
+    private static Map<String, Object> abortDetails(String error, String cause) {
         Map<String, Object> details = new HashMap<>();
         if (error != null) {
             details.put("error", error);
@@ -2031,14 +2052,13 @@ public class StepFunctionsService
         if (cause != null) {
             details.put("cause", cause);
         }
-        // A restart can leave a RUNNING execution without its worker and token future. Preserve all
-        // persisted events, then append the terminal event that explains the deterministic recovery.
-        ExecutionHistory history = historyCache.computeIfAbsent(arn,
-                key -> new ExecutionHistory(exec.getHistory(), logged(exec), false));
-        exec.setHistory(history);
-        history.sealWith("ExecutionAborted", details, stoppedAt);
-        executionClosed(exec);
-        return true;
+        return details;
+    }
+
+    /** The history of an execution, that of one read back from storage taking no more events once it has ended. */
+    private ExecutionHistory cachedHistory(String arn, Execution exec) {
+        return historyCache.computeIfAbsent(arn,
+                key -> new ExecutionHistory(exec.getHistory(), logged(exec), isTerminal(exec.getStatus())));
     }
 
     private void executionClosed(Execution exec) {
@@ -2057,8 +2077,7 @@ public class StepFunctionsService
         if (child.isPresent()) {
             return child.get().history();
         }
-        return historyCache.computeIfAbsent(arn,
-                key -> new ExecutionHistory(exec.getHistory(), logged(exec), isTerminal(exec.getStatus())));
+        return cachedHistory(arn, exec);
     }
 
     private static boolean isTerminal(String status) {
@@ -2721,28 +2740,16 @@ public class StepFunctionsService
      */
     private boolean markChildAborted(MapRunChildren.Child child, String error, String cause) {
         Execution execution = child.execution();
-        double stoppedAt;
-        synchronized (execution) {
-            if (!"RUNNING".equals(execution.getStatus())) {
+        if (child.express()) {
+            return writeAborted(execution, error, cause);
+        }
+        synchronized (child.history()) {
+            if (!writeAborted(execution, error, cause)) {
                 return false;
             }
-            execution.setError(error);
-            execution.setCause(cause);
-            stoppedAt = nowEpochSeconds();
-            execution.setStopDate(stoppedAt);
-            execution.setStatus("ABORTED");
+            child.history().sealWith("ExecutionAborted", abortDetails(error, cause), execution.getStopDate());
+            return true;
         }
-        Map<String, Object> details = new HashMap<>();
-        if (error != null) {
-            details.put("error", error);
-        }
-        if (cause != null) {
-            details.put("cause", cause);
-        }
-        if (!child.express()) {
-            child.history().sealWith("ExecutionAborted", details, stoppedAt);
-        }
-        return true;
     }
 
     // ──────────────────────────── Tags ────────────────────────────

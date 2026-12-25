@@ -53,6 +53,7 @@ final class StepFunctionsTimeline implements AutoCloseable {
     private final TestTime time = TestTime.create();
     private final TimelineWaits waits = new TimelineWaits(time);
     private final Map<String, CompletableFuture<Void>> recorded = new ConcurrentHashMap<>();
+    private final StorageBackend<String, Execution> executions;
     private final AslExecutor executor;
     private final StepFunctionsService service;
     private final StepFunctionsJsonHandler handler;
@@ -101,7 +102,7 @@ final class StepFunctionsTimeline implements AutoCloseable {
         // ended it, so that write is where the execution is known to have no worker left. A worker
         // also stores the nested executions it starts (still RUNNING) and stops, which is why
         // awaitEnded is for the executions a test started itself.
-        StorageBackend<String, Execution> executions = new InMemoryStorage<>() {
+        executions = new InMemoryStorage<>() {
             @Override
             public synchronized void put(String key, Execution execution) {
                 super.put(key, execution);
@@ -134,6 +135,11 @@ final class StepFunctionsTimeline implements AutoCloseable {
 
     ObjectMapper mapper() {
         return mapper;
+    }
+
+    /** Stores {@code execution} as one read back after a restart, without a worker. */
+    void store(Execution execution) {
+        executions.put(execution.getExecutionArn(), execution);
     }
 
     /** One request through the JSON handler, answered with the response body. */

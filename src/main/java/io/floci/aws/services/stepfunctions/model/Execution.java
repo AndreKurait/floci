@@ -21,7 +21,8 @@ public class Execution {
     private ExecutionConfiguration stateMachineConfiguration;
     private StateMachine startedConfiguration;
     private String name;
-    private String status = "RUNNING"; // RUNNING, SUCCEEDED, FAILED, TIMED_OUT, ABORTED
+    // Written after everything else about the outcome, and read without the lock.
+    private volatile String status = "RUNNING"; // RUNNING, SUCCEEDED, FAILED, TIMED_OUT, ABORTED
     private String input;
     private String output;
     private double startDate;

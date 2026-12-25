@@ -30,7 +30,7 @@ class HistoryChainTest {
     void publishingAfterTheExecutionEndedRecordsNothingAndDoesNotCountTowardsTheLimit() {
         List<HistoryEvent> history = new ArrayList<>();
         HistoryChain chain = HistoryChain.of(history);
-        chain.end("ExecutionSucceeded", Map.of());
+        chain.end("ExecutionSucceeded", Map.of(), () -> true);
 
         assertDoesNotThrow(() -> {
             for (int i = 0; i < MAX_HISTORY_EVENTS; i++) {

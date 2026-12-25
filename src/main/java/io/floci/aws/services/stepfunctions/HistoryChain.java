@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -110,8 +111,10 @@ final class HistoryChain {
      */
     synchronized void endChild(String type, Map<String, Object> details, Runnable onEnd) {
         if (!isAbandoned()) {
-            onEnd.run();
-            end(type, details);
+            end(type, details, () -> {
+                onEnd.run();
+                return true;
+            });
         }
     }
 
@@ -332,16 +335,25 @@ final class HistoryChain {
         }
     }
 
-    /** The terminal event does not count towards the limit, and nothing is recorded after it. */
-    void end(String type, Map<String, Object> details) {
-        end(type, tailEventId, details);
+    /** As {@link #end(String, long, Map, BooleanSupplier)}, for an event that follows the chain's tail. */
+    void end(String type, Map<String, Object> details, BooleanSupplier outcome) {
+        end(type, tailEventId, details, outcome);
     }
 
-    /** ExecutionTimedOut points at 0. */
-    void end(String type, long previousEventId, Map<String, Object> details) {
+    /**
+     * Records the terminal event of the outcome that {@code outcome} writes, and none when it returns false because
+     * another outcome stands. The event does not count towards the limit, and nothing is recorded after it.
+     * ExecutionTimedOut points at 0.
+     *
+     * <p>Both are written under the history's lock, which GetExecutionHistory reads under, so the history a client
+     * reads after it has seen the execution ended has the event it ended with.
+     */
+    void end(String type, long previousEventId, Map<String, Object> details, BooleanSupplier outcome) {
         synchronized (history) {
-            append(type, previousEventId, details, false);
-            ended.set(true);
+            if (outcome.getAsBoolean()) {
+                append(type, previousEventId, details, false);
+                ended.set(true);
+            }
         }
     }
 

@@ -7323,9 +7323,7 @@ public class AslExecutor {
      * Cause, arrives here without one.
      */
     private void failExecution(Execution exec, HistoryChain chain, String error, String cause) {
-        if (markFailed(exec, error, cause)) {
-            chain.end("ExecutionFailed", failureDetails(error, cause));
-        }
+        chain.end("ExecutionFailed", failureDetails(error, cause), () -> markFailed(exec, error, cause));
     }
 
     /** The status write of {@link #failExecution}, false when an outcome already stands. */
@@ -7371,18 +7369,24 @@ public class AslExecutor {
      * and the history-event limit leaves the last slot free for exactly that.
      */
     private void timeOutExecution(Execution exec, HistoryChain chain) {
+        chain.end("ExecutionTimedOut", 0L, Map.of("error", "States.Timeout"), () -> markTimedOut(exec));
+    }
+
+    /** The status write of {@link #timeOutExecution}, false when an outcome other than the timeout already stands. */
+    private boolean markTimedOut(Execution exec) {
         synchronized (exec) {
             // A synchronous caller may have published the timeout already; the event still ends
             // the history. Any other outcome already published stands.
-            if (!"TIMED_OUT".equals(exec.getStatus())) {
-                if (hasEnded(exec)) {
-                    return;
-                }
-                exec.setStopDate(EpochSeconds.fromMillis(clock.millis()));
-                exec.setStatus("TIMED_OUT");
+            if ("TIMED_OUT".equals(exec.getStatus())) {
+                return true;
             }
+            if (hasEnded(exec)) {
+                return false;
+            }
+            exec.setStopDate(EpochSeconds.fromMillis(clock.millis()));
+            exec.setStatus("TIMED_OUT");
+            return true;
         }
-        chain.end("ExecutionTimedOut", 0L, Map.of("error", "States.Timeout"));
     }
 
     /**
@@ -7393,9 +7397,7 @@ public class AslExecutor {
      * a terminal execution with a null output, which real Step Functions never returns.
      */
     private void succeedExecution(Execution exec, HistoryChain chain, JsonNode output) {
-        if (markSucceeded(exec, output)) {
-            chain.end("ExecutionSucceeded", outputDetails(output));
-        }
+        chain.end("ExecutionSucceeded", outputDetails(output), () -> markSucceeded(exec, output));
     }
 
     /** The status write of {@link #succeedExecution}, false when an outcome already stands. */
