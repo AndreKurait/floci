@@ -415,7 +415,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
             Map<String, StorageBatch<String, MetricDatum>> batches = new HashMap<>();
             joined.forEach((account, entries) ->
                     batches.put(account, StorageBatch.of(entries, replaced.get(account))));
-            aware.applyAtomicallyForAccounts(batches);
+            aware.applyBetweenReadsForAccounts(batches);
         } else {
             joined.forEach((account, entries) ->
                     StorageOperations.applyAtomically(metricStore, entries, replaced.get(account)));
@@ -543,11 +543,9 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         if (oldestByAccount.isEmpty()) {
             return;
         }
-        if (metricStore instanceof AccountAwareStorageBackend<MetricDatum> aware) {
-            aware.deleteAllAtomicallyForAccounts(oldestByAccount);
-        } else {
-            oldestByAccount.values().forEach(metricStore::deleteAllAtomically);
-        }
+        // One by one: a batch copies the whole store, and every datapoint that is published waits for it.
+        oldestByAccount.forEach((account, oldest) ->
+                oldest.forEach(key -> AccountAwareStorageBackend.deleteInAccount(metricStore, account, key)));
         oldestByAccount.forEach((account, oldest) -> LOG.debugv(
                 "Dropped the {0} oldest {1} datapoint(s) of account {2} to stay within the ceiling of {3}",
                 oldest.size(), namespace, account, ceiling));

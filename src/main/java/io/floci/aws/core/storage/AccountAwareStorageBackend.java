@@ -952,6 +952,26 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
      * from before accounts ({@link #getLegacyForAccount}), which would be back after the next start.
      */
     public synchronized void applyAtomicallyForAccounts(Map<String, StorageBatch<String, V>> batches) {
+        delegate().apply(batchOfAccounts(batches));
+        batches.keySet().forEach(this::scopeWritten);
+    }
+
+    /**
+     * As {@link #applyAtomicallyForAccounts}, for a caller that lets nobody read these entries meanwhile. In memory it
+     * changes them one by one: a commit there copies the whole store, and every write to it waits for the copy.
+     */
+    public synchronized void applyBetweenReadsForAccounts(Map<String, StorageBatch<String, V>> batches) {
+        StorageBatch<String, V> batch = batchOfAccounts(batches);
+        if (isInMemory()) {
+            batch.puts().forEach(delegate()::put);
+            batch.deletes().forEach(delegate()::delete);
+        } else {
+            delegate().apply(batch);
+        }
+        batches.keySet().forEach(this::scopeWritten);
+    }
+
+    private StorageBatch<String, V> batchOfAccounts(Map<String, StorageBatch<String, V>> batches) {
         Map<String, V> puts = new LinkedHashMap<>();
         Set<String> deletes = new LinkedHashSet<>();
         batches.forEach((account, batch) -> {
@@ -963,8 +983,7 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
                 }
             }
         });
-        delegate().apply(StorageBatch.of(puts, deletes));
-        batches.keySet().forEach(this::scopeWritten);
+        return StorageBatch.of(puts, deletes);
     }
 
     /**
