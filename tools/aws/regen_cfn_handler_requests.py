@@ -248,6 +248,7 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",),
 # create has one when it makes this request, and `without` those of which it has none then. `elsewhere`: the
 # properties whose action is needed on another resource than the type's, with the members that name it. `writes`: the
 # actions of an update of which any one writes a property where no request says so, none where a part of it decides.
+# `reads`: the property giving a member of the request that a condition key reads, where the two are named apart.
 STORED_QUERY = {
     # "QueryName": "The name of the query."
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-config-storedquery.html",
@@ -913,6 +914,9 @@ PAGES = {
     ("AWS::RDS::DBCluster", UPDATE): reference("rds", by(
         "rds:ModifyDBCluster", "EnableCloudwatchLogsExports", "MasterUserSecret", "PerformanceInsightsEnabled")
         | GLOBAL_CLUSTER, **CLUSTER_ROLES),
+    # "Allow export of your certificate by specifying the ENABLED option."
+    ("AWS::CertificateManager::Certificate", CREATE): {
+        "page": TEMPLATE.format("certificatemanager-certificate"), "reads": {"Options.Export": "CertificateExport"}},
     ("AWS::Neptune::DBCluster", UPDATE): reference("rds", by(
         "rds:ModifyDBCluster", "DBPort", "EnableCloudwatchLogsExports", "IamAuthEnabled",
         "ServerlessScalingConfiguration"), **CLUSTER_ROLES),
@@ -1047,6 +1051,19 @@ def conditions(keys: dict[str, list[str]], named: Collection[str], properties: l
             found |= {member.replace(".*", LISTED): "/".join((given, *place)).replace("/*", LISTED)
                       for member, (_, place) in members.items()}
     return dict(sorted(found.items()))
+
+
+def members_read(keys: dict[str, list[str]], inputs: dict[str, str] | None) -> set[str]:
+    """The members the condition keys read, as `conditions` writes them, each also as the list it is in."""
+    paths = {each.replace(".*", LISTED) for found in keys.values() for path in found
+             for each in entry_members((inputs or {}).get(path, path))}
+    return paths | {path[:path.index(LISTED)] for path in paths if LISTED in path}
+
+
+def said_apart(resource_type: str, operation: str, read: set[str]) -> dict[str, str]:
+    """The property a page says gives each of the members `read` that it is not named as."""
+    return {member: name for member, name in PAGES.get((resource_type, operation), {}).get("reads", {}).items()
+            if member in read}
 
 
 def entry_members(path: str) -> list[str]:
@@ -1579,7 +1596,11 @@ class Needs:
         read, changed = (conditions({key: keys[key] for key in chosen}, named, properties, self.inputs.get(call),
                                     holding(self.shapes, resource_type)) if operation in (CREATE, UPDATE) else {}
                          for chosen in (always, keys.keys() - always))
+        apart = said_apart(resource_type, operation, members_read(keys, self.inputs.get(call)))
+        if operation == UPDATE:
+            changed = dict(sorted((changed | apart).items()))
         if operation == CREATE:
+            read = dict(sorted((read | apart).items()))
             # A service that is itself one of the values of a key its request gives makes nothing of another: the
             # `Engine` of the CreateDBInstance of a DocDB type, by `rds:DatabaseEngine`, is `docdb`.
             own = service_of(resource_type).lower()
@@ -1754,9 +1775,11 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             if isinstance(made, str):
                 left_out[f"{resource_type} {operation}"] = made
                 continue
-            read = conditions(condition_keys["members"].get(made["call"], {}), made["members"], entry["properties"],
-                              condition_keys.get("inputMembers", {}).get(made["call"]),
+            keys = condition_keys["members"].get(made["call"], {})
+            inputs = condition_keys.get("inputMembers", {}).get(made["call"])
+            read = conditions(keys, made["members"], entry["properties"], inputs,
                               holding(shapes or {}, resource_type)) if operation == CREATE else {}
+            read = dict(sorted((read | said_apart(resource_type, operation, members_read(keys, inputs))).items()))
             optional = set(made["members"].values()) - set(entry["required"]) if operation == CREATE else set()
             found[operation] = {**made, **({"conditions": read} if read else {}),
                                 **({"generated": sorted(optional)} if optional else {})}

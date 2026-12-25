@@ -770,6 +770,7 @@ class CfnHandlerAccessTest {
             AWS::BedrockAgentCore::BrowserCustom | bedrock-agentcore:CreateBrowser | bedrock-agentcore:subnets | {"NetworkConfiguration": {"VpcConfig": {"Subnets": ["other", "%s"]}}}
             AWS::BedrockAgentCore::CodeInterpreterCustom | bedrock-agentcore:CreateCodeInterpreter | bedrock-agentcore:securityGroups | {"NetworkConfiguration": {"VpcConfig": {"SecurityGroups": ["%s"]}}}
             AWS::BedrockAgentCore::Runtime | bedrock-agentcore:CreateAgentRuntime | bedrock-agentcore:subnets | {"AgentRuntimeName": "r", "NetworkConfiguration": {"NetworkModeConfig": {"Subnets": ["other", "%s"]}}}
+            AWS::CertificateManager::Certificate | acm:RequestCertificate | acm:Export | {"DomainName": "example.com", "CertificateExport": "%s"}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:buildBatchConfig.serviceRole | {"Name": "p", "BuildBatchConfig": {"ServiceRole": "%s"}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.environmentVariables/MODE.value | {"Name": "p", "Environment": {"EnvironmentVariables": [{"Name": "OTHER", "Value": "other"}, {"Name": "MODE", "Value": "%s"}]}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.image | {"Name": "p", "Environment": {"Image": "%s"}}

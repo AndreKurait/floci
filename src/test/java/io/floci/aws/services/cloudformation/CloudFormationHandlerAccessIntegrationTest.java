@@ -435,6 +435,7 @@ class CloudFormationHandlerAccessIntegrationTest {
     /** A policy on what a request has inside its structures holds for what a stack creates. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
+            AWS::CertificateManager::Certificate | acm:RequestCertificate | acm:Export | ENABLED | DISABLED | "DomainName": "%s.example.com", "CertificateExport": "VALUE"
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.privilegedMode | true | false | "Name": "%s", "ServiceRole": "arn:aws:iam::000000000000:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"}, "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"}, "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL", "Image": "busybox", "PrivilegedMode": "VALUE"}
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | true | false | "Name": "%s", "Type": "TEST", "ExportConfig": {"ExportConfigType": "S3", "S3Destination": {"Bucket": "reports", "EncryptionDisabled": "VALUE"}}
             AWS::ECS::Cluster | ecs:CreateCluster | ecs:capacity-provider | FARGATE_SPOT | FARGATE | "ClusterName": "%s", "CapacityProviders": ["FARGATE", "FARGATE_SPOT"], "DefaultCapacityProviderStrategy": [{"CapacityProvider": "VALUE"}]

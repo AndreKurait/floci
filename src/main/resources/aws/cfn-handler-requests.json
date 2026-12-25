@@ -5709,7 +5709,8 @@
             "action": "acm:RequestCertificate",
             "call": "acm:RequestCertificate",
             "conditions": {
-              "KeyAlgorithm": "KeyAlgorithm"
+              "KeyAlgorithm": "KeyAlgorithm",
+              "Options.Export": "CertificateExport"
             },
             "requestTags": true
           }
