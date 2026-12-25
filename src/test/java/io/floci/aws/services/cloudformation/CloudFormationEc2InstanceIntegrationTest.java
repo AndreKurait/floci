@@ -517,6 +517,45 @@ class CloudFormationEc2InstanceIntegrationTest {
         }
     }
 
+    /** The launch template tags what the launch makes, the instance's own tags over those it has for the instance. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theLaunchTemplateTagsWhatTheInstancesLaunchMakes(boolean propagated) {
+        String stackName = "cfn-ec2-lt-tags-" + Long.toString(System.nanoTime(), 36);
+        String tagged = """
+                {"ResourceType":"%1$s","Tags":[{"Key":"of","Value":"%1$s"},{"Key":"kept","Value":"yes"}]}""";
+        String template = """
+                {"Resources": {
+                  "Lt": {"Type": "AWS::EC2::LaunchTemplate", "Properties": {"LaunchTemplateData": {
+                    "ImageId": "ami-12345678", "InstanceType": "t3.micro", "TagSpecifications": [%s, %s, %s]}}},
+                  "Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                    "Tags": [{"Key": "of", "Value": "stack"}], "PropagateTagsToVolumeOnCreation": %s,
+                    "LaunchTemplate": {"LaunchTemplateId": {"Ref": "Lt"}, "Version": "1"}}}
+                }, "Outputs": {"InstanceId": {"Value": {"Ref": "Server"}}}}
+                """.formatted(tagged.formatted("instance"), tagged.formatted("volume"),
+                tagged.formatted("network-interface"), propagated);
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test",
+                Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template, "CREATE_COMPLETE"),
+                    "InstanceId");
+            assertEquals(List.of("kept=yes", "of=stack"), client.describeInstances(r -> r.instanceIds(id))
+                    .reservations().getFirst().instances().getFirst().tags().stream()
+                    .filter(tag -> !tag.key().startsWith("aws:"))
+                    .map(tag -> tag.key() + "=" + tag.value()).sorted().toList());
+            assertEquals(List.of("kept=yes", propagated ? "of=stack" : "of=volume"), client.describeVolumes(r -> r
+                    .filters(f -> f.name("attachment.instance-id").values(id))).volumes().stream()
+                    .flatMap(volume -> volume.tags().stream()).filter(tag -> !tag.key().startsWith("aws:"))
+                    .map(tag -> tag.key() + "=" + tag.value()).sorted().toList());
+            assertEquals(List.of("kept=yes", "of=network-interface"), client.describeNetworkInterfaces(r -> r
+                    .filters(f -> f.name("attachment.instance-id").values(id))).networkInterfaces().stream()
+                    .flatMap(made -> made.tagSet().stream())
+                    .map(tag -> tag.key() + "=" + tag.value()).sorted().toList());
+        } finally {
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+        }
+    }
+
     @Test
     void anInstanceTakesItsLaunchTemplatesInstanceProfileOnCreateUpdateAndRollback() {
         String stackName = "cfn-ec2-lt-profile-" + Long.toString(System.nanoTime(), 36);

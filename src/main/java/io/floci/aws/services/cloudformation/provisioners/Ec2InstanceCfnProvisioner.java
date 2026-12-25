@@ -13,6 +13,8 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.EbsKeyUser;
 import io.floci.aws.services.ec2.Ec2InstanceLaunchSettings;
 import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs;
+import io.floci.aws.services.ec2.Ec2QueryHandler;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
@@ -330,6 +332,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         ctx.requireCreateRequest("ec2:RunInstances", SentRequest.form(request));
         String existingInterface = request.getFirst("NetworkInterface.1.NetworkInterfaceId");
         Boolean deleteInterface = null;
+        List<Tag> instanceTags = tags;
+        List<Tag> templateVolumeTags = List.of();
+        List<Tag> templateInterfaceTags = List.of();
         if (ltData != null) {
             // What RunInstances takes from the template beside this request, its groups and its interface among it.
             LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(ltData, request);
@@ -348,6 +353,12 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 deleteInterface = placed.getDeleteOnTermination();
             }
             ebsOptimized = ebsOptimized != null ? ebsOptimized : taken.getEbsOptimized();
+            // Checked before the launch, as RunInstances checks them.
+            instanceTags = Ec2QueryHandler.withTemplateTags(taken.getInstanceTags(), tags);
+            templateVolumeTags = Ec2QueryHandler.withTemplateTags(
+                    taken.tagsForResource(Ec2ResourceType.VOLUME.typeName()), List.of());
+            templateInterfaceTags = Ec2QueryHandler.withTemplateTags(
+                    taken.tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName()), List.of());
         }
         // What the properties declare wins over the template's, whole setting by whole setting. Checked before
         // the launch creates anything, as RunInstances checks them.
@@ -358,7 +369,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         Reservation reservation;
         try (EbsKeyUser.Scope keys = Ec2VolumeCfnProvisioner.keyUser(access, region).enter()) {
             reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
-                    securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
+                    securityGroupIds, subnetId, null, instanceTags, userData, iamInstanceProfileArn,
                     associatePublicIp, existingInterface, 0, launchZone, metadataOptions, cpuCredits,
                     encodedUserData, false, null, tenancy, mappings, false, privateIpAddress, null, deleteInterface,
                     shutdownBehavior);
@@ -372,6 +383,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(instance.getInstanceId());
         r.getAttributes().put("InstanceId", instance.getInstanceId());
         r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+        ec2Service.tagLaunch(region, reservation, templateVolumeTags, templateInterfaceTags);
         ec2Service.applyInstanceLaunchSettings(region, instance.getInstanceId(), launchSettings);
         if (Boolean.FALSE.equals(sourceDestCheck)) {
             // RunInstances has no such member, so it takes a request of its own.

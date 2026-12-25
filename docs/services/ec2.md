@@ -1067,6 +1067,8 @@ CloudFormation `AWS::EC2::LaunchTemplate` stores `LaunchTemplateData.MetadataOpt
 
 An `AWS::EC2::Instance` that declares no `IamInstanceProfile` launches with the profile of the launch template it names, as `RunInstances` does, and its own `IamInstanceProfile` wins when it declares one. A template profile that IAM does not know fails the instance with `InvalidParameterValue`. A stack update that moves the instance to a template version naming another profile, or none, changes or removes the instance's profile in place, the same way it applies the version's `MetadataOptions`, and a stack rollback puts the previous profile back, whether the instance declared it or its launch template did.
 
+An `AWS::EC2::Instance` launched from a template gets the template's tags for the instance under its own `Tags`, and its volumes and network interface get those the template has for them, as with `RunInstances`. With `PropagateTagsToVolumeOnCreation` the instance's own `Tags` go over the volume tags. The template's tags are applied at launch only: an update to another template version leaves them as they are.
+
 ## Instance Metadata Service (IMDS)
 
 Floci runs an IMDS-compatible HTTP server on port `9169` of the host. The

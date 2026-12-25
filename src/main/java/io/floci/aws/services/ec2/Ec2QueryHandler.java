@@ -995,7 +995,7 @@ public class Ec2QueryHandler {
      * both, and a request tag replaces the template's tag of the same key. The two together count toward the
      * resource's tag limit, so the merged list is checked here, before the launch creates anything.
      */
-    static List<Tag> withTemplateTags(List<Tag> templateTags, List<Tag> requestTags) {
+    public static List<Tag> withTemplateTags(List<Tag> templateTags, List<Tag> requestTags) {
         if (templateTags.isEmpty()) {
             return requestTags;
         }
