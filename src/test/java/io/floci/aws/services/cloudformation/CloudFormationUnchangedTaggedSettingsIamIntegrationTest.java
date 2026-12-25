@@ -39,6 +39,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     private static final String LIST = ",'Tags':[{'Key':'team','Value':'red'}]";
     /** The version of the resource, which some services take with a change. */
     private static final Pattern VERSION = Pattern.compile("\"(?:Version|currentVersion)\":\"([^\"]+)\"");
+    private static final String MAP = ",'Tags':{'team':'red'}";
 
     @ParameterizedTest
     @MethodSource({"stores", "watchers", "devices", "networks", "deployments", "gateways", "others"})
@@ -290,6 +291,14 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .then("'SshPublicKeys':[]", "'SshPublicKeys':['ssh-ed25519 "
                                 + "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl']",
                                 "transfer:ImportSshPublicKey"),
+                kept("AWS::MSK::Cluster", """
+                        'ClusterName':'{name}','KafkaVersion':'3.6.0','NumberOfBrokerNodes':2,
+                        'EnhancedMonitoring':'DEFAULT','BrokerNodeGroupInfo':{'InstanceType':'kafka.m5.large',
+                        'ClientSubnets':['subnet-aaa','subnet-bbb'],
+                        'StorageInfo':{'EBSStorageInfo':{'VolumeSize':100}}}""" + MAP)
+                        .change(rest("kafka", "POST", "/v1/tags/{encoded}", "{'tags':{'team':'outside'}}"))
+                        .read(rest("kafka", "GET", "/v1/tags/{encoded}", null), "outside")
+                        .then("'VolumeSize':100", "'VolumeSize':200", "kafka:UpdateBrokerStorage"),
                 kept("AWS::Route53::HostedZone", """
                         'Name':'{name}.example.com','HostedZoneConfig':{'Comment':'first'},
                         'HostedZoneTags':[{'Key':'team','Value':'red'}]""")

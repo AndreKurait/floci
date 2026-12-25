@@ -82,7 +82,7 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         switch (r.getResourceType()) {
-            case CLUSTER -> cluster(r, values, tags, creates, ctx);
+            case CLUSTER -> cluster(r, props, values, tags, creates, ctx);
             case SERVERLESS_CLUSTER -> serverlessCluster(r, values, tags, creates);
             case CONFIGURATION -> configuration(r, values, creates, ctx);
             case SCRAM_SECRETS -> scramSecrets(r, values, creates, ctx);
@@ -92,8 +92,8 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
         settle(r, tags, digest);
     }
 
-    private void cluster(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
-                         ProvisionContext ctx) {
+    private void cluster(StackResource r, JsonNode props, JsonNode values, Map<String, String> tags,
+                         boolean creates, ProvisionContext ctx) {
         if (creates) {
             CreateClusterRequest request = MAPPER.convertValue(shape(take(values, "ClusterName", "KafkaVersion",
                     "NumberOfBrokerNodes", "BrokerNodeGroupInfo", "EncryptionInfo", "ClientAuthentication",
@@ -105,10 +105,24 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
             awaitActive(r.getPhysicalId());
         } else {
             String arn = r.getPhysicalId();
-            change(r, arn, tags, ctx, () -> converge(arn, changed(arn, values)));
+            // What the update does not change stays as the cluster has it: each group of settings has an action.
+            JsonNode written = changedMembers(ctx.written(CLUSTER, props, values), "BrokerNodeGroupInfo", ctx);
+            change(r, arn, tags, ctx, () -> converge(arn, changed(arn, written)));
         }
         r.getAttributes().put("Arn", r.getPhysicalId());
         r.getAttributes().put("CurrentVersion", msk.describeCluster(r.getPhysicalId()).getCurrentVersion());
+    }
+
+    /** {@code values} with those members of the structure {@code name} that the previous template gave otherwise. */
+    private static JsonNode changedMembers(JsonNode values, String name, ProvisionContext ctx) {
+        if (!(values.path(name) instanceof ObjectNode now) || ctx.priorProperties() == null) {
+            return values;
+        }
+        JsonNode before = CfnPropertyTypes.readValidated(CLUSTER, ctx.priorProperties(), ctx.priorEngine()).path(name);
+        ObjectNode changed = now.deepCopy();
+        before.properties().stream().filter(member -> member.getValue().equals(now.get(member.getKey())))
+                .forEach(member -> changed.remove(member.getKey()));
+        return ((ObjectNode) values.deepCopy()).set(name, changed);
     }
 
     /** What the cluster has, with what the template names in its place. */
@@ -120,7 +134,9 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
         settings.withObjectProperty("encryptionInfo").withObjectProperty("encryptionInTransit")
                 .setAll(shape(structure(values.path("EncryptionInfo"), "EncryptionInTransit")));
         ObjectNode software = settings.withObjectProperty("currentBrokerSoftwareInfo");
-        software.put("kafkaVersion", text(values, "KafkaVersion"));
+        if (values.hasNonNull("KafkaVersion")) {
+            software.put("kafkaVersion", text(values, "KafkaVersion"));
+        }
         JsonNode configuration = values.path("ConfigurationInfo");
         if (configuration.isObject()) {
             software.set("configurationArn", configuration.get("Arn"));
