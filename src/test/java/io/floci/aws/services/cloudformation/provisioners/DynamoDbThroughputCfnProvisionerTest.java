@@ -303,8 +303,10 @@ class DynamoDbThroughputCfnProvisionerTest {
     void aCreateThatFindsAnExistingTableDoesNotChangeItsThroughput() throws Exception {
         existingTable(table(9, 9, false));
 
-        provisioner.provision(resource("AWS::DynamoDB::Table"), props(RAISED), ctx());
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::DynamoDB::Table"), props(RAISED), ctx()));
 
+        assertEquals("AlreadyExists", refused.getErrorCode());
         verify(tableService, never()).updateThroughput(anyString(), any(), anyString());
     }
 

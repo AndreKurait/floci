@@ -117,8 +117,8 @@ class DynamoDbReplicaCfnProvisionerTest {
     }
 
     /**
-     * An update is refused before the first of its changes, here the table's tags, and so is a create that finds the
-     * table. A new table is there by then, as on AWS, and goes again.
+     * An update is refused before the first of its changes, here the table's tags. A new table is there by then, as on
+     * AWS, and goes again.
      */
     @Test
     void aGlobalTableStaysAsItWasWhenItsReplicaIsRefused() throws Exception {
@@ -137,7 +137,6 @@ class DynamoDbReplicaCfnProvisionerTest {
         assertReplicaRefused(provisioner.provision("Orders", "AWS::DynamoDB::GlobalTable", mapper.readTree(added),
                 engine(), "us-east-1", "000000000000", "my-stack", "orders", Map.of(), event -> { },
                 mapper.readTree(template.formatted("", ""))));
-        assertReplicaRefused(create(added));
         verify(dynamoDbService, atLeastOnce()).describeTable("orders", "us-east-1");
         verifyNoMoreInteractions(dynamoDbService);
 

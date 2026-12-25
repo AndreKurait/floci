@@ -209,12 +209,12 @@ class DynamoDbStreamSpecificationCfnProvisionerTest {
         when(dynamoDbService.enableStream(eq(TABLE), eq("NEW_AND_OLD_IMAGES"), eq("us-east-1")))
                 .thenReturn(streamed("NEW_AND_OLD_IMAGES"));
 
-        StackResource resource = provisionTable("""
+        StackResource resource = reprovisionTable("""
                 {"TableName":"stream-repro","BillingMode":"PAY_PER_REQUEST",
                  "KeySchema":[{"AttributeName":"id","KeyType":"HASH"}],
                  "AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"}],
                  "StreamSpecification":{"StreamViewType":"NEW_AND_OLD_IMAGES"}}
-                """);
+                """, Map.of("Arn", TABLE_ARN, "StreamArn", STREAM_ARN));
 
         verify(dynamoDbService, never()).disableStream(anyString(), anyString());
         assertEquals(STREAM_ARN, resource.getAttributes().get("StreamArn"));
