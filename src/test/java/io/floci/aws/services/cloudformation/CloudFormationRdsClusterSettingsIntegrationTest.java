@@ -1,10 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.rds.RdsClient;
@@ -29,6 +31,9 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-rds-cluster-settings");
+
+    @Inject
+    RdsService rdsService;
 
     @Test
     void aClusterTakesItsSettingsFromTheTemplateAndFollowsThemInPlace() {
@@ -101,6 +106,47 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
         stack.update(template(", \"CopyTagsToSnapshot\": false", false), "UPDATE_COMPLETE");
         assertFalse(describe(clusterId).copyTagsToSnapshot());
         assertTrue(describe(clusterId).iamDatabaseAuthenticationEnabled());
+    }
+
+    @Test
+    void aSettingChangedOutsideTheStackStaysUntilTheTemplateChangesIt() {
+        String declared = """
+                , "EnableIAMDatabaseAuthentication": false, "PreferredBackupWindow": "03:00-04:00",
+                  "PreferredMaintenanceWindow": "mon:05:00-mon:06:00", "CopyTagsToSnapshot": true,
+                  "ServerlessV2ScalingConfiguration": {"MinCapacity": 1, "MaxCapacity": 2},
+                  "BackupRetentionPeriod": """;
+        String clusterId = output(stack.create(template(declared + 3, false)), "ClusterId");
+        stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
+                .enableIAMDatabaseAuthentication(true).masterUserPassword("outside-Pw-1").copyTagsToSnapshot(false)
+                .preferredBackupWindow("07:00-08:00").preferredMaintenanceWindow("tue:09:00-tue:10:00")
+                .serverlessV2ScalingConfiguration(scaling -> scaling.minCapacity(2.0).maxCapacity(4.0)));
+
+        stack.update(template(declared + 5, true), "UPDATE_ROLLBACK_COMPLETE");
+        assertChangedOutside(clusterId, 3);
+        stack.update(template(declared + 5, false), "UPDATE_COMPLETE");
+        assertChangedOutside(clusterId, 5);
+
+        stack.update(template((declared + 5).replace("03:00-04:00", "01:00-02:00")
+                .replace("\"MaxCapacity\": 2", "\"MaxCapacity\": 3"), false), "UPDATE_COMPLETE");
+        DBCluster changed = describe(clusterId);
+        assertEquals("01:00-02:00", changed.preferredBackupWindow());
+        assertEquals("tue:09:00-tue:10:00", changed.preferredMaintenanceWindow());
+        assertEquals(1.0, changed.serverlessV2ScalingConfiguration().minCapacity());
+        assertEquals(3.0, changed.serverlessV2ScalingConfiguration().maxCapacity());
+        assertTrue(changed.iamDatabaseAuthenticationEnabled());
+    }
+
+    /** What was changed outside the stack is there, but for the copying of tags, which every update sends. */
+    private void assertChangedOutside(String clusterId, int retention) {
+        DBCluster cluster = describe(clusterId);
+        assertEquals(retention, cluster.backupRetentionPeriod());
+        assertTrue(cluster.copyTagsToSnapshot());
+        assertTrue(cluster.iamDatabaseAuthenticationEnabled());
+        assertEquals("07:00-08:00", cluster.preferredBackupWindow());
+        assertEquals("tue:09:00-tue:10:00", cluster.preferredMaintenanceWindow());
+        assertEquals(2.0, cluster.serverlessV2ScalingConfiguration().minCapacity());
+        assertEquals(4.0, cluster.serverlessV2ScalingConfiguration().maxCapacity());
+        assertEquals("outside-Pw-1", rdsService.getDbCluster(clusterId).getMasterPassword());
     }
 
     @Test

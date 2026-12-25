@@ -276,7 +276,11 @@ alone. Of the other cluster settings, `BackupRetentionPeriod` goes to `1` with e
 template leaves it out, one set outside the stack included. An update that drops `EnableCloudwatchLogsExports` turns
 off the log types the previous template named, and one that drops `ManageMasterUserPassword` ends the management of
 the password. A setting that the template leaves out otherwise keeps its stored value,
-`EnableIAMDatabaseAuthentication`, `DeletionProtection` and the two windows among them.
+`EnableIAMDatabaseAuthentication`, `DeletionProtection` and the two windows among them. An update sends
+`EnableIAMDatabaseAuthentication`, `MasterUserPassword`, the two windows, `ServerlessV2ScalingConfiguration` and
+`VpcSecurityGroupIds` only when the template changes them, so one changed outside the stack stays until then, also when
+the update fails and rolls back. The other settings that Floci changes in an update are sent every time when the
+template declares them, and go back to its value. `Port` and `EngineVersion` count for a create alone.
 When an update fails, the rollback puts back the cluster settings the previous template declared. Of the ones it
 left out, `BackupRetentionPeriod` goes to `1`, `EnableCloudwatchLogsExports` to what the cluster had, and
 `ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.

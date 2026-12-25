@@ -3625,14 +3625,46 @@ class RdsCfnProvisionerTest {
     }
 
     @ParameterizedTest
-    @CsvSource(value = {"true, null, null", "null, null, null", "true, false, false", "false, true, true"},
-            nullValues = "null")
-    void anUpdateSendsIamSignInOnlyWhenTheTemplateDeclaresIt(Boolean before, Boolean after, Boolean sent) {
+    @CsvSource(value = {"true, null, null", "null, null, null", "true, false, false", "false, true, true",
+            "true, true, null", "false, false, null"}, nullValues = "null")
+    void anUpdateSendsIamSignInOnlyWhenTheTemplateChangesItToAValue(Boolean before, Boolean after, Boolean sent) {
         updateClusterInPlace(mock(DbCluster.class), "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":7" + iam(before),
                 "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":14" + iam(after));
 
         verify(rdsService).modifyDbCluster(eq("mycluster"), isNull(), eq(sent), any(), any(), any(), any(), any(),
                 any(), anyBoolean(), anyBoolean(), any(), any());
+    }
+
+    /** A setting changed outside the stack stays when AWS's handler compares it, and else goes to the template's. */
+    @Test
+    void anUpdateAndItsRollbackLeaveTheComparedSettingsThatTheTemplateDoesNotChange() {
+        DbCluster drifted = mock(DbCluster.class);
+        when(drifted.getMasterPassword()).thenReturn("operator-changed");
+        when(drifted.isIamDatabaseAuthenticationEnabled()).thenReturn(true);
+        when(drifted.getPreferredBackupWindow()).thenReturn("07:00-08:00");
+        when(drifted.getPreferredMaintenanceWindow()).thenReturn("tue:09:00-tue:10:00");
+        when(drifted.getVpcSecurityGroupIds()).thenReturn(List.of("sg-outside"));
+        String kept = "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\",\"ManageMasterUserPassword\":false,"
+                + "\"EnableIAMDatabaseAuthentication\":false,\"PreferredBackupWindow\":\"03:00-04:00\","
+                + "\"PreferredMaintenanceWindow\":\"mon:05:00-mon:06:00\",\"VpcSecurityGroupIds\":[\"sg-declared\"],"
+                + "\"ServerlessV2ScalingConfiguration\":{\"MinCapacity\":1,\"MaxCapacity\":2},"
+                + "\"CopyTagsToSnapshot\":false,\"BackupRetentionPeriod\":";
+        StackResource r = updateClusterInPlace(drifted, kept + "7}", kept + "14}");
+
+        verify(rdsService).modifyDbCluster("mycluster", null, null, null, null, null, null, null, null, false, false,
+                "us-east-1", null);
+        verify(rdsService).setDbClusterRequestSettings("mycluster", "us-east-1", null, null, null);
+        verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", false, null, null);
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        Mockito.clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbCluster("mycluster", null, null, null, null, null, null, null, null, false, false,
+                "us-east-1", null);
+        verify(rdsService).setDbClusterRequestSettings("mycluster", "us-east-1", List.of("sg-outside"), null, null);
+        verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", false, null, null);
+        verify(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 7);
     }
 
     private static String iam(Boolean declared) {

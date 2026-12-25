@@ -51,6 +51,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -197,6 +198,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     /** The cluster properties that an update changes without ModifyDBCluster, each by actions of its own. */
     private static final String[] DB_CLUSTER_NOT_MODIFIED = {"AssociatedRoles", "DeleteAutomatedBackups",
             "EnableHttpEndpoint", "GlobalClusterIdentifier", "Tags"};
+
+    /**
+     * The cluster settings changed here that AWS's handler compares with the previous template and sends only when they
+     * differ. The others that an update changes here it sends every time, when the template declares them:
+     * https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
+     */
+    private static final List<String> DB_CLUSTER_COMPARED = List.of("EnableIAMDatabaseAuthentication",
+            "ManageMasterUserPassword", "MasterUserPassword", "PreferredBackupWindow", "PreferredMaintenanceWindow",
+            "ServerlessV2ScalingConfiguration", "VpcSecurityGroupIds");
 
     /** The instance properties that an update changes without ModifyDBInstance, each by actions of its own. */
     private static final String[] DB_INSTANCE_NOT_MODIFIED = {"AssociatedRoles", "AutomaticBackupReplicationKmsKeyId",
@@ -1709,22 +1719,22 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                          String maintenanceWindow, boolean deletionProtection,
                                          boolean httpEndpoint, String liveBackupWindow,
                                          String liveMaintenanceWindow, Boolean managed, String secretKmsKeyId,
-                                         DbClusterApiSettings settings) {
+                                         DbClusterApiSettings settings, Set<String> unsent) {
 
         private static final List<String> DECLARED_RESTORED = List.of("MasterUserPassword",
                 "EnableIAMDatabaseAuthentication", "DeletionProtection", "PreferredBackupWindow",
                 "PreferredMaintenanceWindow", "ManageMasterUserPassword", "MasterUserSecret");
 
-        /** The state of {@code c} before an update that makes {@code changes}, and may change the password, too. */
-        static DbClusterInPlaceState of(DbCluster c, boolean changesPassword, DbClusterApiSettings changes) {
-            return new DbClusterInPlaceState(changesPassword ? c.getMasterPassword() : null,
+        /** The state of {@code c} before an update that makes {@code changes} and leaves the {@code unsent} ones. */
+        static DbClusterInPlaceState of(DbCluster c, Set<String> unsent, DbClusterApiSettings changes) {
+            return new DbClusterInPlaceState(unsent.contains("MasterUserPassword") ? null : c.getMasterPassword(),
                     c.isIamDatabaseAuthenticationEnabled(),
                     c.getServerlessV2MinCapacity(), c.getServerlessV2MaxCapacity(),
                     c.getServerlessV2SecondsUntilAutoPause(), List.copyOf(c.getVpcSecurityGroupIds()),
                     c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(), c.isDeletionProtection(),
                     c.isHttpEndpointEnabled(), c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(),
                     c.getMasterUserSecretArn() != null, c.getMasterUserSecretKmsKeyId(),
-                    changes.undeclaredBefore(c));
+                    changes.undeclaredBefore(c), unsent);
         }
 
         /**
@@ -1744,7 +1754,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     protection != null ? protection : deletionProtection, endpoint,
                     liveBackupWindow, liveMaintenanceWindow,
                     manage != null ? manage : managed, secretKms != null ? secretKms : secretKmsKeyId,
-                    declaredSettings);
+                    declaredSettings, unsent);
         }
 
         ObjectNode record(String region, ProvisionContext ctx, List<DbRoleAssociation> rolesAdded,
@@ -1753,9 +1763,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     .put("otherChanges", false)
                     .put("iam", iamAuthentication).put("deletionProtection", deletionProtection)
                     .put("httpEndpoint", httpEndpoint);
-            // A property the previous template did not declare is not sent back on rollback.
+            // A property the previous template did not declare is not sent back on rollback, nor one the update left.
             for (String property : DECLARED_RESTORED) {
-                n.put("declared" + property, ctx.previouslyDeclared(property));
+                n.put("declared" + property, ctx.previouslyDeclared(property) && !unsent.contains(property));
             }
             n.put("managed", managed).put("secretKmsKeyId", secretKmsKeyId);
             settings.writeTo(n);
@@ -1950,11 +1960,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // means the default, which deletes the backups with the cluster.
         String deleteBackupsRecord = String.valueOf(!Boolean.FALSE.equals(
                 parseOptionalStrictBoolProp(props, "DeleteAutomatedBackups", engine)));
-        // An update the template leaves ManageMasterUserPassword out of sends the default, when the previous
-        // template declared it; a null leaves the stored setting alone, as a template that never declared it does.
         Boolean requestedManage = parseOptionalStrictBoolProp(props, "ManageMasterUserPassword", engine);
-        Boolean manageOnUpdate = requestedManage != null ? requestedManage
-                : ctx.previouslyDeclared("ManageMasterUserPassword") ? Boolean.FALSE : null;
         JsonNode clusterSecret = props != null && props.has("MasterUserSecret") ? props.get("MasterUserSecret") : null;
         String secretKmsKeyId = resolveOptional(clusterSecret, "KmsKeyId", engine);
         Map<String, String> declaredTags = declaredTags(props, engine);
@@ -1975,8 +1981,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // The settings all go to ModifyDBCluster, so an update that changes none of them leaves each as it is.
         boolean modifies = !created && !ctx.leavesAllBut(r.getResourceType(), props, DB_CLUSTER_NOT_MODIFIED);
         boolean setsHttpEndpoint = created || !ctx.leaves(r.getResourceType(), props, "EnableHttpEndpoint");
-        String backupWindow = resolveOptional(props, "PreferredBackupWindow", engine);
-        String maintenanceWindow = resolveOptional(props, "PreferredMaintenanceWindow", engine);
+        Set<String> unsent = created ? Set.of()
+                : unsentClusterSettings(r.getResourceType(), props, requestedManage, ctx);
+        // An update the template leaves ManageMasterUserPassword out of sends the default, when the previous
+        // template turned it on; a null leaves the stored setting alone, as a template that never declared it does.
+        Boolean manageOnUpdate = unsent.contains("ManageMasterUserPassword") ? null
+                : requestedManage != null ? requestedManage
+                : ctx.previouslyDeclared("ManageMasterUserPassword") && Boolean.TRUE.equals(parseOptionalStrictBoolProp(
+                        ctx.priorProperties(), "ManageMasterUserPassword", ctx.priorEngine())) ? Boolean.FALSE : null;
+        String backupWindow = unsent.contains("PreferredBackupWindow") ? null
+                : resolveOptional(props, "PreferredBackupWindow", engine);
+        String maintenanceWindow = unsent.contains("PreferredMaintenanceWindow") ? null
+                : resolveOptional(props, "PreferredMaintenanceWindow", engine);
         if (created) {
             // validated before the cluster exists, so a bad window leaves none behind
             String[] windows = BackupWindows.effectiveWindows(true, backupWindow, maintenanceWindow, null, null);
@@ -2002,9 +2018,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         Integer requestedPort = parseOptionalIntProp(props, "Port", engine);
         String globalClusterId = resolveOptional(props, "GlobalClusterIdentifier", engine);
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
-        boolean changesPassword = modifies && !ctx.leaves(r.getResourceType(), props, "MasterUserPassword");
+        boolean changesPassword = !created && !unsent.contains("MasterUserPassword");
         DbClusterInPlaceState stateBefore = cluster == null ? null
-                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, changesPassword, apiSettings), ctx,
+                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, unsent, apiSettings), ctx,
                         region, modifies, changesPassword, setsHttpEndpoint);
         String passwordReference = changesPassword ? previousPasswordReference(ctx) : null;
         // the role changes the update made and has not undone, so a failed update puts them back
@@ -2013,14 +2029,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         try {
             if (cluster != null) {
                 if (modifies) {
+                    // resolved when it is not sent, too: a reference that does not resolve fails the update
+                    String masterPassword = masterPassword(props, engine, region);
+                    boolean scales = !unsent.contains("ServerlessV2ScalingConfiguration");
                     cluster = rdsService.modifyDbCluster(
                             id,
-                            masterPassword(props, engine, region),
-                            // not sent when the template leaves it out, as AWS's handler does not send it then
-                            parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
-                            parseServerlessV2Capacity(props, "MinCapacity", engine),
-                            parseServerlessV2Capacity(props, "MaxCapacity", engine),
-                            parseServerlessV2SecondsUntilAutoPause(props, engine), manageOnUpdate, secretKmsKeyId,
+                            changesPassword ? masterPassword : null,
+                            unsent.contains("EnableIAMDatabaseAuthentication") ? null
+                                    : parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
+                            scales ? parseServerlessV2Capacity(props, "MinCapacity", engine) : null,
+                            scales ? parseServerlessV2Capacity(props, "MaxCapacity", engine) : null,
+                            scales ? parseServerlessV2SecondsUntilAutoPause(props, engine) : null,
+                            manageOnUpdate, secretKmsKeyId,
                             null, false, false, region, operationCaller.caller(region));
                 }
             } else if (restores) {
@@ -2063,10 +2083,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
-            if (!created && !modifies) {
+            if (unsent.contains("VpcSecurityGroupIds")) {
                 securityGroupIds = null;
-                backupWindow = null;
-                maintenanceWindow = null;
             } else if (securityGroupIds.isEmpty()) {
                 // A list the previous template declared and this one drops puts the cluster on its VPC's
                 // default group, as AWS's handler does, and leaves them when there is none. Groups the
@@ -2137,6 +2155,17 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if ("false".equals(DB_CLUSTER_DELETE_BACKUPS.read(attributesBefore))) {
             ReplacementCleanup.note(r, priorPhysicalId, KEEP_BACKUPS_NOTE, "false");
         }
+    }
+
+    /**
+     * The settings of {@link #DB_CLUSTER_COMPARED} that an update leaves, so that one changed outside the stack stays
+     * until the template changes it. The management of the password is sent with every update that asks for it.
+     */
+    private static Set<String> unsentClusterSettings(String resourceType, JsonNode props, Boolean managesPassword,
+                                                     ProvisionContext ctx) {
+        return DB_CLUSTER_COMPARED.stream().filter(name -> ctx.leaves(resourceType, props, name))
+                .filter(name -> !"ManageMasterUserPassword".equals(name) || !Boolean.TRUE.equals(managesPassword))
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /** Whether a new cluster gets the data of what the template names, a source cluster or a snapshot. */
