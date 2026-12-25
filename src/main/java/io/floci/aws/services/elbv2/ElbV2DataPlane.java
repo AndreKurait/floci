@@ -1967,7 +1967,13 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                         return;
                     }
                     long idleTimeoutMillis = tcpIdleTimeoutMillis(listener.arn(), listener.region());
-                    tunnel(socket, upstream, idleTimeoutMillis, ignored -> { }, ignored -> { }, () -> {
+                    AtomicBoolean answered = new AtomicBoolean();
+                    tunnel(socket, upstream, idleTimeoutMillis, ignored -> { }, ignored -> answered.set(true), byTarget -> {
+                        // The relay cannot say that the target refused it. It just ends.
+                        if (kept.isPresent() && byTarget && !answered.get()) {
+                            targetConnectFailed(listener.arn(), host, port, "caller's address",
+                                    new ConnectException("refused, or ended without an answer"));
+                        }
                         if (nativeNode) {
                             upstreamClient.close();
                         }
@@ -3509,7 +3515,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                                 req.toNetSocket()
                                         .onSuccess(clientSocket -> tunnel(clientSocket, targetSocket,
                                                 idleTimeoutMillis, bytes -> accessLog.tunnelled(true, bytes),
-                                                bytes -> accessLog.tunnelled(false, bytes), accessLog::finish))
+                                                bytes -> accessLog.tunnelled(false, bytes), ignored -> accessLog.finish()))
                                         .onFailure(err -> {
                                             LOG.debugv("WebSocket upgrade to {0}:{1} lost the client: {2}",
                                                     host, String.valueOf(port), err.getMessage());
@@ -3538,30 +3544,30 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
      * direction for the configured idle timeout (an ALB load balancer's
      * {@code idle_timeout.timeout_seconds} or an NLB listener's {@code tcp.idle_timeout.seconds}).
      * {@code fromClient} and {@code toClient} take the size of each buffer relayed that way, and
-     * {@code closed} runs once the tunnel closes.
+     * {@code closed} hears once the tunnel closes, and whether the target ended it.
      */
     private void tunnel(NetSocket client, NetSocket target, long idleTimeoutMillis, IntConsumer fromClient,
-                        IntConsumer toClient, Runnable closed) {
+                        IntConsumer toClient, Consumer<Boolean> closed) {
         AtomicLong lastActivity = new AtomicLong(System.nanoTime());
         AtomicLong timerId = new AtomicLong(-1);
         AtomicBoolean over = new AtomicBoolean();
-        Runnable close = () -> {
+        Consumer<Boolean> close = byTarget -> {
             if (over.compareAndSet(false, true)) {
                 vertx.cancelTimer(timerId.get());
                 client.close();
                 target.close();
-                closed.run();
+                closed.accept(byTarget);
             }
         };
         WebSocketUpgrades.relay(client, target, bytes -> {
             lastActivity.set(System.nanoTime());
             fromClient.accept(bytes);
-        }, close);
+        }, () -> close.accept(false));
         WebSocketUpgrades.relay(target, client, bytes -> {
             lastActivity.set(System.nanoTime());
             toClient.accept(bytes);
-        }, close);
-        scheduleIdleCheck(idleTimeoutMillis, idleTimeoutMillis, lastActivity, timerId, over, close);
+        }, () -> close.accept(true));
+        scheduleIdleCheck(idleTimeoutMillis, idleTimeoutMillis, lastActivity, timerId, over, () -> close.accept(false));
     }
 
     private void scheduleIdleCheck(long delayMillis, long idleTimeoutMillis, AtomicLong lastActivity,
