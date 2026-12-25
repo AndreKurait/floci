@@ -4,6 +4,7 @@ import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.Origin;
+import io.floci.aws.services.cloudfront.model.OriginAccessControl;
 import io.floci.aws.services.s3.S3Service;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
@@ -69,12 +70,31 @@ public final class CloudFrontPresignedS3Fixtures {
     public static Distribution distribution(CloudFrontService cloudFront, S3Service s3, String bucket,
                                      String originDomainName, String cachePolicyId, String originRequestPolicyId,
                                      String originPath) {
+        return distribution(cloudFront, s3, bucket, originDomainName, cachePolicyId, originRequestPolicyId, originPath,
+                null);
+    }
+
+    /** A distribution whose origin access control passes on the {@code Authorization} header a viewer sends. */
+    public static Distribution viewerSignedDistribution(CloudFrontService cloudFront, S3Service s3, String bucket) {
+        OriginAccessControl control = new OriginAccessControl();
+        control.setName(bucket);
+        control.setSigningBehavior("no-override");
+        control.setSigningProtocol("sigv4");
+        control.setOriginAccessControlOriginType("s3");
+        return distribution(cloudFront, s3, bucket, bucket + ".s3." + REGION + ".amazonaws.com", CACHING_DISABLED,
+                ALL_VIEWER_EXCEPT_HOST_HEADER, null, cloudFront.createOriginAccessControl(control).getId());
+    }
+
+    private static Distribution distribution(CloudFrontService cloudFront, S3Service s3, String bucket,
+                                     String originDomainName, String cachePolicyId, String originRequestPolicyId,
+                                     String originPath, String originAccessControlId) {
         s3.createBucket(bucket, REGION);
         s3.putBucketCors(bucket, CORS);
         Origin origin = new Origin();
         origin.setId("uploads");
         origin.setDomainName(originDomainName);
         origin.setOriginPath(originPath);
+        origin.setOriginAccessControlId(originAccessControlId);
         origin.setS3OriginConfig(new LinkedHashMap<>(Map.of("OriginAccessIdentity", "")));
         DefaultCacheBehavior behavior = new DefaultCacheBehavior();
         behavior.setTargetOriginId(origin.getId());

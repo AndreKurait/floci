@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
@@ -137,44 +138,19 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
         if (authorization == null || authorization.isBlank()) {
             return;
         }
-        boolean asymmetric = authorization.startsWith(SigV4aSignature.ALGORITHM + " ");
-        if (!asymmetric && !authorization.startsWith(ALGORITHM + " ")) {
-            abort(ctx, 400, "AuthorizationHeaderMalformed",
-                    "The authorization header you provided is invalid.");
+        HeaderSignature signed;
+        try {
+            signed = headerSignature(authorization);
+        } catch (AwsException e) {
+            abort(ctx, e.getHttpStatus(), e.getErrorCode(), e.getMessage());
             return;
         }
-
-        Map<String, String> components = parseComponents(authorization);
-        String credential = components != null ? components.get("Credential") : null;
-        String signedHeaders = components != null ? components.get("SignedHeaders") : null;
-        String signature = components != null ? components.get("Signature") : null;
-        if (components == null || credential == null || signedHeaders == null || signature == null) {
-            abort(ctx, 400, "AuthorizationHeaderMalformed", "The authorization header is malformed; "
-                    + "the authorization header requires three components: "
-                    + "Credential, SignedHeaders, and Signature.");
-            return;
-        }
-        // A SigV4A scope names no region: the regions the signature is good for travel in the
-        // signed x-amz-region-set header instead.
-        String[] scope = credential.split("/");
-        int terminatorIndex = asymmetric ? 3 : 4;
-        if (scope.length != terminatorIndex + 1 || !TERMINATOR.equals(scope[terminatorIndex])) {
-            abort(ctx, 400, "AuthorizationHeaderMalformed", "The authorization header is malformed; "
-                    + "the Credential is mal-formed; expecting "
-                    + (asymmetric ? "\"<YOUR-AKID>/YYYYMMDD/SERVICE/aws4_request\"."
-                    : "\"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\"."));
-            return;
-        }
-        String accessKeyId = scope[0];
-        String scopeDate = scope[1];
-        String region = asymmetric ? null : scope[2];
-        String scopeService = scope[terminatorIndex - 1];
-        if (!SIGNING_SERVICE.equals(scopeService)) {
-            abort(ctx, 400, "AuthorizationHeaderMalformed", "The authorization header is malformed; "
-                    + "incorrect service \"" + scopeService + "\". This endpoint belongs to \""
-                    + SIGNING_SERVICE + "\".");
-            return;
-        }
+        boolean asymmetric = signed.asymmetric();
+        String accessKeyId = signed.accessKeyId();
+        String scopeDate = signed.scopeDate();
+        String region = signed.region();
+        String signedHeaders = signed.signedHeaders();
+        String signature = signed.signature();
         if (asymmetric && (!SigV4RequestValidator.containsHeader(signedHeaders, REGION_SET_HEADER)
                 || isBlank(ctx.getHeaderString(REGION_SET_HEADER)))) {
             abort(ctx, 400, "AuthorizationHeaderMalformed", "The authorization header is malformed; "
@@ -244,6 +220,63 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
         if (!asymmetric) {
             ctx.setProperty(VERIFIED_SIGV4_PROPERTY, new VerifiedSigV4(accessKeyId));
         }
+    }
+
+    /** The signature a header carries for S3; {@code region} is null for SigV4A, whose scope has no region segment. */
+    private record HeaderSignature(boolean asymmetric, String accessKeyId, String scopeDate, String region,
+                                   String signedHeaders, String signature) { }
+
+    /**
+     * Refuses an AWS signature that is not made for S3, as a request sent to S3 itself is refused. A header another
+     * service passes on to S3 reaches no filter of S3's, so that service asks here. A header of another scheme is
+     * left to S3's access check.
+     *
+     * @throws AwsException {@code AuthorizationHeaderMalformed}, for a signature that names another service or
+     *         cannot be read
+     */
+    public static void refuseSignatureForAnotherService(String authorization) {
+        if (authorization.regionMatches(true, 0, "AWS4-", 0, 5)) {
+            headerSignature(authorization);
+        }
+    }
+
+    private static HeaderSignature headerSignature(String authorization) {
+        boolean asymmetric = authorization.startsWith(SigV4aSignature.ALGORITHM + " ");
+        if (!asymmetric && !authorization.startsWith(ALGORITHM + " ")) {
+            throw malformed("The authorization header you provided is invalid.");
+        }
+
+        Map<String, String> components = parseComponents(authorization);
+        String credential = components != null ? components.get("Credential") : null;
+        String signedHeaders = components != null ? components.get("SignedHeaders") : null;
+        String signature = components != null ? components.get("Signature") : null;
+        if (components == null || credential == null || signedHeaders == null || signature == null) {
+            throw malformed("The authorization header is malformed; "
+                    + "the authorization header requires three components: "
+                    + "Credential, SignedHeaders, and Signature.");
+        }
+        // A SigV4A scope names no region: the regions the signature is good for travel in the
+        // signed x-amz-region-set header instead.
+        String[] scope = credential.split("/");
+        int terminatorIndex = asymmetric ? 3 : 4;
+        if (scope.length != terminatorIndex + 1 || !TERMINATOR.equals(scope[terminatorIndex])) {
+            throw malformed("The authorization header is malformed; "
+                    + "the Credential is mal-formed; expecting "
+                    + (asymmetric ? "\"<YOUR-AKID>/YYYYMMDD/SERVICE/aws4_request\"."
+                    : "\"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\"."));
+        }
+        String scopeService = scope[terminatorIndex - 1];
+        if (!SIGNING_SERVICE.equals(scopeService)) {
+            throw malformed("The authorization header is malformed; "
+                    + "incorrect service \"" + scopeService + "\". This endpoint belongs to \""
+                    + SIGNING_SERVICE + "\".");
+        }
+        return new HeaderSignature(asymmetric, scope[0], scope[1], asymmetric ? null : scope[2],
+                signedHeaders, signature);
+    }
+
+    private static AwsException malformed(String message) {
+        return new AwsException("AuthorizationHeaderMalformed", message, 400);
     }
 
     /** A {@code null} {@code region} marks a SigV4A request, whose scope has no region segment. */

@@ -23,6 +23,7 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambdaweb.LambdaWebIamAuth;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.s3.ByteRange;
+import io.floci.aws.services.s3.S3HeaderSignatureFilter;
 import io.floci.aws.services.s3.S3PresignRelay;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
@@ -146,6 +147,7 @@ public class CloudFrontServingController {
     private final ApiGatewayExecuteApiHostFilter executeApiHostFilter;
     private final String flociHostname;
     private final int flociPort;
+    private final boolean validateSignatures;
     private final LambdaWebIamAuth lambdaWebIamAuth;
     private final CurrentVertxRequest currentVertxRequest;
     private final HttpServer httpServer;
@@ -179,6 +181,7 @@ public class CloudFrontServingController {
         this.executeApiHostFilter = executeApiHostFilter;
         this.flociHostname = emulatorConfig.hostname().orElse("localhost");
         this.flociPort = emulatorConfig.port();
+        this.validateSignatures = emulatorConfig.auth().validateSignatures();
         this.lambdaWebIamAuth = lambdaWebIamAuth;
         this.currentVertxRequest = currentVertxRequest;
         this.httpServer = httpServer;
@@ -823,6 +826,9 @@ public class CloudFrontServingController {
                 return Optional.of(object -> originKeys.mayDecrypt(object, "cloudfront", distributionArn, account));
             }
             if ("no-override".equalsIgnoreCase(signingBehavior) && viewerSigned) {
+                if (validateSignatures || s3Service.isAuthEnforced()) {
+                    S3HeaderSignatureFilter.refuseSignatureForAnotherService(viewerAuthorization);
+                }
                 // A viewer signing with temporary credentials sends the session token beside its signature.
                 s3Service.authorizeCloudFrontViewerGetObject(bucket, key, viewerAuthorization,
                         currentVertxRequest.getCurrent().request().getHeader("X-Amz-Security-Token"));
