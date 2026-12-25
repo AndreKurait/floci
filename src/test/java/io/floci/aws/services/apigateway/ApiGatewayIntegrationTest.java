@@ -245,7 +245,7 @@ class ApiGatewayIntegrationTest {
     }
 
     // Catches: a second CreateStage of the name replacing the stage and its settings.
-    @Test @Order(19)
+    @Test @Order(20)
     void createStageOfATakenNameIsRefused() {
         given()
                 .contentType(ContentType.JSON)
