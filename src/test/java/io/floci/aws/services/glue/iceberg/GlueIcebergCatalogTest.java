@@ -150,6 +150,15 @@ class GlueIcebergCatalogTest {
     }
 
     @Test
+    void aNamespaceWithANullLevelIsRefused() throws Exception {
+        IcebergRestException e = assertThrows(IcebergRestException.class, () -> catalog.createNamespace(":",
+                mapper.readTree("{\"namespace\":[null]}")));
+
+        assertEquals(400, e.code());
+        verify(glue, never()).createDatabase(any());
+    }
+
+    @Test
     void aNamespaceWhoseOneLevelHoldsTheSeparatorIsRefusedAsMultiLevel() throws Exception {
         IcebergRestException e = assertThrows(IcebergRestException.class, () -> catalog.createNamespace(":",
                 mapper.readTree("{\"namespace\":[\"lake\\u001fraw\"]}")));
