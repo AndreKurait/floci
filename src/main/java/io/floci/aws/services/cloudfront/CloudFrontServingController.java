@@ -1004,6 +1004,11 @@ public class CloudFrontServingController {
     private CustomOriginTarget customOriginTarget(Distribution distribution, Origin origin, String forwardUri,
                                                   CloudFrontOriginRequestBuilder.OriginRequest originRequest,
                                                   String viewerScheme, SocketAddress localAddress) {
+        if (origin.getVpcOriginConfig() != null) {
+            // Its domain name may resolve to what the VPC keeps from the internet, so it is never fetched as one.
+            LOG.debugv("CloudFront does not serve the VPC origin {0}", origin.getId());
+            return CustomOriginTarget.refused(OriginResponse.error(502, "Bad Gateway."));
+        }
         // Floci serves its own Web Function and execute-api endpoints, whatever port and protocol the origin names.
         String webEndpoint = webFunctionEndpoint(origin);
         String executeApiHost = webEndpoint == null ? executeApiHost(origin) : null;
@@ -1323,7 +1328,7 @@ public class CloudFrontServingController {
                 CloudFrontOriginTimeouts.MAX_CONNECTION_TIMEOUT_SECONDS,
                 CloudFrontOriginTimeouts.DEFAULT_CONNECTION_TIMEOUT_SECONDS);
         int readSeconds = clampToDefault(
-                intOrDefault(origin.getCustomOriginConfig(), "OriginReadTimeout",
+                intOrDefault(CloudFrontService.connectionSettings(origin), "OriginReadTimeout",
                         CloudFrontOriginTimeouts.DEFAULT_ORIGIN_READ_TIMEOUT_SECONDS),
                 CloudFrontOriginTimeouts.MIN_ORIGIN_READ_TIMEOUT_SECONDS,
                 CloudFrontOriginTimeouts.MAX_ORIGIN_READ_TIMEOUT_SECONDS,
@@ -1333,7 +1338,7 @@ public class CloudFrontServingController {
                 CloudFrontOriginTimeouts.MAX_CONNECTION_ATTEMPTS,
                 CloudFrontOriginTimeouts.DEFAULT_CONNECTION_ATTEMPTS);
         int keepAliveSeconds = clampToDefault(
-                intOrDefault(origin.getCustomOriginConfig(), "OriginKeepaliveTimeout",
+                intOrDefault(CloudFrontService.connectionSettings(origin), "OriginKeepaliveTimeout",
                         CloudFrontOriginTimeouts.DEFAULT_ORIGIN_KEEPALIVE_TIMEOUT_SECONDS),
                 CloudFrontOriginTimeouts.MIN_ORIGIN_KEEPALIVE_TIMEOUT_SECONDS,
                 CloudFrontOriginTimeouts.MAX_ORIGIN_KEEPALIVE_TIMEOUT_SECONDS,

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudfront.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
@@ -14,6 +15,7 @@ public class Origin {
     private String originAccessControlId;
     private Map<String, String> s3OriginConfig;
     private Map<String, Object> customOriginConfig;
+    private Map<String, Object> vpcOriginConfig;
     private int connectionAttempts = 3;
     private int connectionTimeout = 10;
     private Integer responseCompletionTimeout;
@@ -38,6 +40,10 @@ public class Origin {
 
     public Map<String, Object> getCustomOriginConfig() { return customOriginConfig; }
     public void setCustomOriginConfig(Map<String, Object> customOriginConfig) { this.customOriginConfig = customOriginConfig; }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Map<String, Object> getVpcOriginConfig() { return vpcOriginConfig; }
+    public void setVpcOriginConfig(Map<String, Object> vpcOriginConfig) { this.vpcOriginConfig = vpcOriginConfig; }
 
     public int getConnectionAttempts() { return connectionAttempts; }
     public void setConnectionAttempts(int connectionAttempts) { this.connectionAttempts = connectionAttempts; }

@@ -46,6 +46,8 @@ import io.floci.aws.services.cloudfront.model.RealtimeLogConfig;
 import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
 import io.floci.aws.services.cloudfront.model.StreamingDistribution;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
+import io.floci.aws.services.cloudfront.model.VpcOrigin;
+import io.floci.aws.services.cloudfront.model.VpcOriginEndpointConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
 import io.floci.aws.services.route53.Route53Service;
@@ -223,10 +225,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             managedOriginRequestPolicies();
     private static final Map<String, CachePolicy> MANAGED_CACHE_POLICIES = managedCachePolicies();
     private static final String MANAGED_POLICY_ETAG = "E23ZP02F085DFQ";
+    private static final List<String> ORIGIN_HTTP_VERSIONS = List.of("http1.1", "http2");
 
     private final AccountAwareStorageBackend<Distribution> distStore;
     private final AccountAwareStorageBackend<ConnectionGroup> connectionGroupStore;
     private final AccountAwareStorageBackend<DistributionTenant> tenantStore;
+    private final AccountAwareStorageBackend<VpcOrigin> vpcOriginStore;
     /** Copies a tenant's distribution for serving, the way storage writes and reads it back. */
     private final JsonMapper tenantViewMapper = JacksonConfig.jsonMapper();
     private final StorageBackend<String, List<Invalidation>> invalidationStore;
@@ -299,6 +303,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 new TypeReference<Map<String, ConnectionGroup>>() {});
         this.tenantStore = factory.create("cloudfront", "cloudfront-distribution-tenants.json",
                 new TypeReference<Map<String, DistributionTenant>>() {});
+        this.vpcOriginStore = factory.create("cloudfront", "cloudfront-vpc-origins.json",
+                new TypeReference<Map<String, VpcOrigin>>() {});
         this.invalidationStore = factory.create("cloudfront", "cloudfront-invalidations.json",
                 new TypeReference<Map<String, List<Invalidation>>>() {});
         this.tenantInvalidationStore = factory.create("cloudfront", "cloudfront-tenant-invalidations.json",
@@ -349,6 +355,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         validateResponseHeadersPolicyReferences(dist.getConfig(), null);
         validateTrustedKeyGroups(dist.getConfig());
         validateOriginAccessControls(dist.getConfig());
+        validateVpcOrigins(dist.getConfig());
         validateConnectionMode(dist.getConfig());
         validateTenantConfigRules(dist.getConfig());
         validateViewerCertificateSettings(dist.getConfig(), DistributionWrite.CREATE);
@@ -390,6 +397,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         validateResponseHeadersPolicyReferences(updated.getConfig(), id);
         validateTrustedKeyGroups(updated.getConfig());
         validateOriginAccessControls(updated.getConfig());
+        validateVpcOrigins(updated.getConfig());
         validateConnectionMode(updated.getConfig());
         // A distribution keeps the mode it was created in; an omitted mode reads as direct, as on the create.
         if (!effectiveConnectionMode(existing).equals(effectiveConnectionMode(updated))) {
@@ -877,18 +885,18 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     origin.getConnectionTimeout(),
                     CloudFrontOriginTimeouts.MIN_CONNECTION_TIMEOUT_SECONDS,
                     CloudFrontOriginTimeouts.MAX_CONNECTION_TIMEOUT_SECONDS, " seconds");
-            Map<String, Object> customOriginConfig = origin.getCustomOriginConfig();
+            Map<String, Object> connection = connectionSettings(origin);
             int originReadTimeout = CloudFrontOriginTimeouts.DEFAULT_ORIGIN_READ_TIMEOUT_SECONDS;
-            if (customOriginConfig != null) {
+            if (connection != null) {
                 requireRange("InvalidOriginReadTimeout", "OriginReadTimeout",
-                        asIntOrNull(customOriginConfig.get("OriginReadTimeout")),
+                        asIntOrNull(connection.get("OriginReadTimeout")),
                         CloudFrontOriginTimeouts.MIN_ORIGIN_READ_TIMEOUT_SECONDS,
                         CloudFrontOriginTimeouts.MAX_ORIGIN_READ_TIMEOUT_SECONDS, " seconds");
                 requireRange("InvalidOriginKeepaliveTimeout", "OriginKeepaliveTimeout",
-                        asIntOrNull(customOriginConfig.get("OriginKeepaliveTimeout")),
+                        asIntOrNull(connection.get("OriginKeepaliveTimeout")),
                         CloudFrontOriginTimeouts.MIN_ORIGIN_KEEPALIVE_TIMEOUT_SECONDS,
                         CloudFrontOriginTimeouts.MAX_ORIGIN_KEEPALIVE_TIMEOUT_SECONDS, " seconds");
-                Integer readTimeout = asIntOrNull(customOriginConfig.get("OriginReadTimeout"));
+                Integer readTimeout = asIntOrNull(connection.get("OriginReadTimeout"));
                 if (readTimeout != null) {
                     originReadTimeout = readTimeout;
                 }
@@ -928,6 +936,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     "The parameter " + field + " must be between " + min + " and " + max + unit + ".",
                     400);
         }
+    }
+
+    /** The part of an origin's configuration with its read and keep-alive timeouts; null for an S3 origin. */
+    static Map<String, Object> connectionSettings(Origin origin) {
+        return origin.getVpcOriginConfig() != null ? origin.getVpcOriginConfig() : origin.getCustomOriginConfig();
     }
 
     private static Integer asIntOrNull(Object value) {
@@ -1653,6 +1666,129 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             sb.append(CHARS.charAt(RANDOM.nextInt(CHARS.length())));
         }
         return sb.toString();
+    }
+
+    // ── VPC origins ───────────────────────────────────────────────────────────
+
+    /** Refuses a name another VPC origin of the account than {@code id} has. */
+    void requireFreeVpcOriginName(String name, String id) {
+        if (vpcOriginStore.scan(key -> true).stream().anyMatch(origin -> !origin.id().equals(id)
+                && origin.endpointConfig().name().equals(name))) {
+            throw new AwsException("EntityAlreadyExists", "The VPC origin " + name + " already exists.", 409);
+        }
+    }
+
+    synchronized VpcOrigin addVpcOrigin(VpcOriginEndpointConfig endpoint, String vpcId, String securityGroupId,
+                                        Map<String, String> tags) {
+        requireFreeVpcOriginName(endpoint.name(), null);
+        String id = "vo_" + randomIdSuffix(22);
+        Instant now = Instant.now();
+        VpcOrigin origin = new VpcOrigin(id, arn(CloudFrontResourceType.VPC_ORIGIN.prefix() + id),
+                regionResolver.getAccountId(), "Deployed", now, now, "E" + randomIdSuffix(12), endpoint, vpcId,
+                securityGroupId);
+        if (tags != null && !tags.isEmpty()) {
+            tagStore.put(origin.arn(), tags);
+        }
+        vpcOriginStore.put(id, origin);
+        return origin;
+    }
+
+    public VpcOrigin getVpcOrigin(String id) {
+        return vpcOriginStore.get(id).orElseThrow(() -> noSuchVpcOrigin(id));
+    }
+
+    /** The VPC origin {@code accountId} has under {@code id}, whichever account the calling thread acts as. */
+    Optional<VpcOrigin> findVpcOrigin(String accountId, String id) {
+        return id == null ? Optional.empty() : vpcOriginStore.getForAccount(accountId, id);
+    }
+
+    public List<VpcOrigin> listVpcOrigins(String marker, int maxItems) {
+        List<VpcOrigin> all = new ArrayList<>(vpcOriginStore.scan(key -> true));
+        all.sort(Comparator.comparing(VpcOrigin::id));
+        return paginate(all, marker, maxItems, VpcOrigin::id);
+    }
+
+    synchronized VpcOrigin replaceVpcOrigin(String id, String ifMatch, VpcOriginEndpointConfig endpoint,
+                                            String vpcId, String securityGroupId) {
+        VpcOrigin current = requireVpcOriginToChange(id, ifMatch, "CannotUpdateEntityWhileInUse");
+        requireFreeVpcOriginName(endpoint.name(), id);
+        VpcOrigin updated = new VpcOrigin(id, current.arn(), current.accountId(), current.status(),
+                current.createdTime(), Instant.now(), "E" + randomIdSuffix(12), endpoint, vpcId, securityGroupId);
+        vpcOriginStore.put(id, updated);
+        return updated;
+    }
+
+    synchronized VpcOrigin removeVpcOrigin(String id, String ifMatch) {
+        VpcOrigin current = requireVpcOriginToChange(id, ifMatch, "CannotDeleteEntityWhileInUse");
+        vpcOriginStore.delete(id);
+        tagStore.delete(current.arn());
+        return current;
+    }
+
+    /** The VPC origin as {@code ifMatch} has read it, refused with {@code inUse} while a distribution has it. */
+    synchronized VpcOrigin requireVpcOriginToChange(String id, String ifMatch, String inUse) {
+        requireIfMatch(ifMatch);
+        VpcOrigin current = getVpcOrigin(id);
+        if (!current.etag().equals(ifMatch)) {
+            throw new AwsException("PreconditionFailed",
+                    "The specified If-Match didn't match the ETag header.", 412);
+        }
+        if (!distributionsWithVpcOrigin(id).isEmpty()) {
+            throw new AwsException(inUse, "The VPC origin " + id + " is still used by a distribution.", 409);
+        }
+        return current;
+    }
+
+    private static AwsException noSuchVpcOrigin(String id) {
+        return new AwsException("EntityNotFound", "The VPC origin " + id + " does not exist.", 404);
+    }
+
+    public List<String> listDistributionsByVpcOriginId(String id, String marker, int maxItems) {
+        getVpcOrigin(id);
+        return paginate(distributionsWithVpcOrigin(id), marker, maxItems, Function.identity());
+    }
+
+    private List<String> distributionsWithVpcOrigin(String id) {
+        return distStore.scan(key -> true).stream()
+                .filter(distribution -> distribution.getConfig() != null
+                        && distribution.getConfig().getOrigins() != null
+                        && distribution.getConfig().getOrigins().stream().anyMatch(origin ->
+                                origin.getVpcOriginConfig() != null
+                                        && id.equals(origin.getVpcOriginConfig().get("VpcOriginId"))))
+                .map(Distribution::getId).sorted().toList();
+    }
+
+    /**
+     * Each VPC origin an origin names is one of the account, as Floci shares none between accounts, and is the
+     * origin's only configuration.
+     */
+    private void validateVpcOrigins(DistributionConfig config) {
+        if (config == null || config.getOrigins() == null) {
+            return;
+        }
+        for (Origin origin : config.getOrigins()) {
+            Map<String, Object> vpcOrigin = origin == null ? null : origin.getVpcOriginConfig();
+            if (vpcOrigin == null) {
+                continue;
+            }
+            if (origin.getS3OriginConfig() != null || origin.getCustomOriginConfig() != null) {
+                throw new AwsException("InvalidArgument", "The origin " + origin.getId()
+                        + " can have only one of S3OriginConfig, CustomOriginConfig and VpcOriginConfig.", 400);
+            }
+            Object version = vpcOrigin.get("OriginHttpVersion");
+            if (version != null && !ORIGIN_HTTP_VERSIONS.contains(version)) {
+                throw new AwsException("InvalidArgument", "The parameter OriginHttpVersion must be one of "
+                        + String.join(", ", ORIGIN_HTTP_VERSIONS) + ".", 400);
+            }
+            if (!(vpcOrigin.get("VpcOriginId") instanceof String id) || id.isBlank()) {
+                throw new AwsException("InvalidArgument", "The parameter VpcOriginId is required.", 400);
+            }
+            Object owner = vpcOrigin.get("OwnerAccountId");
+            if (owner != null && !owner.equals(regionResolver.getAccountId())) {
+                throw noSuchVpcOrigin(id);
+            }
+            getVpcOrigin(id);
+        }
     }
 
     // ── Distribution tenants ──────────────────────────────────────────────────

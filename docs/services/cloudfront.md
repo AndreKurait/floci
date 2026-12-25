@@ -2,7 +2,7 @@
 
 CloudFront management-plane and local content-delivery emulation. Supports distribution lifecycle,
 cache policies, origin request policies, response headers policies, origin access controls, origin
-access identities, public keys, trusted key groups, CloudFront Functions, key value stores, invalidations,
+access identities, VPC origins, public keys, trusted key groups, CloudFront Functions, key value stores, invalidations,
 tagging, and viewer delivery from S3 or custom origins for every CloudFront viewer method (GET, HEAD,
 OPTIONS, POST, PUT, PATCH and DELETE).
 
@@ -284,6 +284,29 @@ With IAM enforcement enabled, its permission can be scoped to the selected origi
 | `UpdateCloudFrontOriginAccessIdentity` | PUT | `/2020-05-31/origin-access-identity/cloudfront/{Id}/config` |
 | `DeleteCloudFrontOriginAccessIdentity` | DELETE | `/2020-05-31/origin-access-identity/cloudfront/{Id}` |
 | `ListCloudFrontOriginAccessIdentities` | GET | `/2020-05-31/origin-access-identity/cloudfront` |
+
+### VPC Origins
+
+| Operation | Method | Path |
+|---|---|---|
+| `CreateVpcOrigin` | POST | `/2020-05-31/vpc-origin` |
+| `GetVpcOrigin` | GET | `/2020-05-31/vpc-origin/{Id}` |
+| `UpdateVpcOrigin` | PUT | `/2020-05-31/vpc-origin/{Id}` |
+| `DeleteVpcOrigin` | DELETE | `/2020-05-31/vpc-origin/{Id}` |
+| `ListVpcOrigins` | GET | `/2020-05-31/vpc-origin` |
+| `ListDistributionsByVpcOriginId` | GET | `/2020-05-31/distributionsByVpcOriginId/{VpcOriginId}` |
+
+A VPC origin is an active Application or Network Load Balancer, or an EC2 instance, of the caller's account. As the
+[Developer Guide](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html)
+asks, it needs a security group, and its VPC an internet gateway; anything else is an `InvalidArgument`. The VPC gets
+a security group named `CloudFront-VPCOrigins-Service-SG` with its first VPC origin, for the rules of the load
+balancer or instance to name, and loses it with the last one unless a rule still names it. The first VPC origin also
+makes the service-linked role `AWSServiceRoleForCloudFrontVPCOrigin`. A VPC origin is `Deployed` at once.
+`UpdateVpcOrigin` and `DeleteVpcOrigin` require `If-Match`, and are refused with `CannotUpdateEntityWhileInUse` and
+`CannotDeleteEntityWhileInUse` while a distribution has the VPC origin.
+
+An origin of a distribution names one in its `VpcOriginConfig`, which replaces `S3OriginConfig` and
+`CustomOriginConfig`. Floci shares no VPC origins between accounts, so it has to be one of the distribution's own.
 
 ### CloudFront Functions
 
@@ -1105,7 +1128,8 @@ signatures must still return 403. Verify those cases through the proxy after con
 - Delivering real-time logs, and encrypting fields with field-level encryption
 - `TestFunction` execution (function is stored, not executed)
 - Serving RTMP for a streaming distribution (deprecated by AWS)
-- VPC origins, Anycast IP lists
+- Serving a distribution from a VPC origin: a request for one is answered 502
+- Anycast IP lists
 - Importing keys into a key value store from S3 through the API: `CreateKeyValueStore` with an `ImportSource` is
   rejected with `InvalidArgument`; a stack can do it
 - Running CloudFront Functions, so the key value store can only be read and written through its API, not

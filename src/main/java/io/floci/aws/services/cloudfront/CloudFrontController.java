@@ -2625,7 +2625,7 @@ public class CloudFrontController {
             xml.start("S3OriginConfig")
                     .elem("OriginAccessIdentity", s3Config.getOrDefault("OriginAccessIdentity", ""))
                     .end("S3OriginConfig");
-        } else if (o.getCustomOriginConfig() == null) {
+        } else if (o.getCustomOriginConfig() == null && o.getVpcOriginConfig() == null) {
             xml.start("S3OriginConfig").elem("OriginAccessIdentity", "").end("S3OriginConfig");
         }
 
@@ -2644,6 +2644,19 @@ public class CloudFrontController {
                                     .toString())
                     .raw(xmlOriginSslProtocols(coc.get("OriginSslProtocols")))
                     .end("CustomOriginConfig");
+        }
+
+        Map<String, Object> vpcOrigin = o.getVpcOriginConfig();
+        if (vpcOrigin != null) {
+            xml.start("VpcOriginConfig")
+                    .elem("VpcOriginId", (String) vpcOrigin.get("VpcOriginId"))
+                    .elem("OwnerAccountId", (String) vpcOrigin.get("OwnerAccountId"))
+                    .elem("OriginReadTimeout", vpcOrigin.getOrDefault("OriginReadTimeout",
+                            CloudFrontOriginTimeouts.DEFAULT_ORIGIN_READ_TIMEOUT_SECONDS).toString())
+                    .elem("OriginKeepaliveTimeout", vpcOrigin.getOrDefault("OriginKeepaliveTimeout",
+                            CloudFrontOriginTimeouts.DEFAULT_ORIGIN_KEEPALIVE_TIMEOUT_SECONDS).toString())
+                    .elem("OriginHttpVersion", (String) vpcOrigin.get("OriginHttpVersion"))
+                    .end("VpcOriginConfig");
         }
 
         List<Map<String, String>> customHeaders = o.getCustomHeaders();
@@ -3194,11 +3207,11 @@ public class CloudFrontController {
         return xml.end(wrapper).build();
     }
 
-    private static int paginationFetchLimit(int maxItems) {
+    static int paginationFetchLimit(int maxItems) {
         return maxItems > 0 && maxItems < Integer.MAX_VALUE ? maxItems + 1 : maxItems;
     }
 
-    private static <T> Page<T> page(List<T> candidates, int maxItems,
+    static <T> Page<T> page(List<T> candidates, int maxItems,
                                     Function<T, String> markerFunction) {
         boolean truncated = maxItems > 0 && candidates.size() > maxItems;
         List<T> items = truncated ? candidates.subList(0, maxItems) : candidates;
@@ -3207,9 +3220,9 @@ public class CloudFrontController {
         return new Page<>(items, truncated, nextMarker);
     }
 
-    private record Page<T>(List<T> items, boolean truncated, String nextMarker) {}
+    record Page<T>(List<T> items, boolean truncated, String nextMarker) {}
 
-    private Response xmlErrorResponse(AwsException e) {
+    static Response xmlErrorResponse(AwsException e) {
         String xml = new XmlBuilder()
                 .start("ErrorResponse", NS)
                 .start("Error")
@@ -3573,6 +3586,7 @@ public class CloudFrontController {
             boolean inOrigin = false;
             boolean inS3OriginConfig = false;
             boolean inCustomOriginConfig = false;
+            Map<String, Object> vpcOriginConfig = null;
             boolean inOriginSslProtocols = false;
             Origin current = null;
             Map<String, String> s3Config = null;
@@ -3629,6 +3643,16 @@ public class CloudFrontController {
                             if (inOrigin) {
                                 inCustomOriginConfig = true;
                                 customConfig = new LinkedHashMap<>();
+                            }
+                        }
+                        case "VpcOriginConfig" -> {
+                            if (inOrigin) {
+                                vpcOriginConfig = new LinkedHashMap<>();
+                            }
+                        }
+                        case "VpcOriginId", "OwnerAccountId", "OriginHttpVersion" -> {
+                            if (vpcOriginConfig != null) {
+                                vpcOriginConfig.put(local, r.getElementText());
                             }
                         }
                         case "OriginSslProtocols" -> {
@@ -3701,18 +3725,20 @@ public class CloudFrontController {
                             }
                         }
                         case "OriginKeepaliveTimeout" -> {
-                            if (inCustomOriginConfig && customConfig != null) {
-                                customConfig.put("OriginKeepaliveTimeout", parseNonNegativeTimeout(
+                            Map<String, Object> connection = vpcOriginConfig != null ? vpcOriginConfig : customConfig;
+                            if (connection != null) {
+                                connection.put("OriginKeepaliveTimeout", parseNonNegativeTimeout(
                                         "InvalidOriginKeepaliveTimeout", "OriginKeepaliveTimeout",
                                         r.getElementText()));
                             }
                         }
                         case "OriginReadTimeout" -> {
-                            if (inCustomOriginConfig && customConfig != null) {
+                            Map<String, Object> connection = vpcOriginConfig != null ? vpcOriginConfig : customConfig;
+                            if (connection != null) {
                                 originReadTimeoutSeconds = parseNonNegativeTimeout(
                                         "InvalidOriginReadTimeout", "OriginReadTimeout",
                                         r.getElementText());
-                                customConfig.put("OriginReadTimeout", originReadTimeoutSeconds);
+                                connection.put("OriginReadTimeout", originReadTimeoutSeconds);
                             }
                         }
                         case "CustomHeaders" -> {
@@ -3789,6 +3815,12 @@ public class CloudFrontController {
                             }
                             inCustomOriginConfig = false;
                             customConfig = null;
+                        }
+                        case "VpcOriginConfig" -> {
+                            if (vpcOriginConfig != null && current != null) {
+                                current.setVpcOriginConfig(vpcOriginConfig);
+                            }
+                            vpcOriginConfig = null;
                         }
                         case "OriginCustomHeader" -> {
                             if (inCustomHeaders && currentHeader != null && customHeaders != null) {

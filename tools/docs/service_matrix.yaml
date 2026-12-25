@@ -182,6 +182,7 @@ action_count_sources:
   cloudfront:
     sources:
       - { path: services/cloudfront/CloudFrontController.java, mode: rest }
+      - { path: services/cloudfront/CloudFrontVpcOriginController.java, mode: rest }
     rename_actions:
       CreateDistribution: [CreateDistribution, CreateDistributionWithTags]   # WithTags
       Tagging: [TagResource, UntagResource]                                  # Operation=Tag|Untag
