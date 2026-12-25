@@ -315,10 +315,31 @@ class ElbV2ForwardedHeadersIntegrationTest {
             OutputStream out = socket.getOutputStream();
             out.write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
             out.flush();
-            String status = new BufferedReader(
-                    new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII)).readLine();
-            // Closing the connection is also a refusal: the preface is not taken up either way.
-            assertTrue(status == null || status.startsWith("HTTP/1.1 "), "the status line was " + status);
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+            String status = reader.readLine();
+            assertTrue(status != null && status.split(" ")[1].equals("505"), "the status line was " + status);
+            // The connection ends after the answer; a connection left open would time out here.
+            reader.lines().toList();
+        }
+    }
+
+    @Test
+    void aPlainListenerAnswersAnUnknownHttpVersionWith505() throws Exception {
+        // Catches: a plain listener forwarding a request line whose version is neither HTTP/1.0 nor HTTP/1.1.
+        startHttpListener();
+        try (Socket socket = new Socket("127.0.0.1", listenerPort)) {
+            socket.setSoTimeout(5_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("GET /headers HTTP/2.0\r\nHost: 127.0.0.1:" + listenerPort + "\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+            String status = reader.readLine();
+            assertTrue(status != null && status.split(" ")[1].equals("505"), "the status line was " + status);
+            // The connection ends after the answer; a connection left open would time out here.
+            reader.lines().toList();
         }
     }
 

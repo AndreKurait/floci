@@ -67,6 +67,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.ClientSSLOptions;
@@ -1654,6 +1655,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     private void handleOwnedRequest(HttpServerRequest request, String arn, OwnedListener selected) {
+        if (refusedVersion(request, selected.secure())) {
+            return;
+        }
         PortState state = portStates.get(selected.port());
         RoutedListener listener = state == null ? null : state.routing.listeners().get(arn);
         if (stopping || ownedListeners.get(arn) != selected || listener == null) {
@@ -2538,7 +2542,24 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         handleRequest(req, port, false);
     }
 
+    /**
+     * A plain listener serves HTTP/1.0 and HTTP/1.1. Any other request line, such as the HTTP/2 connection preface, is
+     * answered with 505 and closed: it is neither forwarded to a target nor matched against rules. A TLS listener
+     * serves HTTP/2 through ALPN, so its requests are not refused here.
+     */
+    private static boolean refusedVersion(HttpServerRequest request, boolean secure) {
+        if (secure || request.version() == HttpVersion.HTTP_1_0 || request.version() == HttpVersion.HTTP_1_1) {
+            return false;
+        }
+        request.response().setStatusCode(505).putHeader("Connection", "close").end()
+                .onComplete(ignored -> request.connection().close());
+        return true;
+    }
+
     private void handleRequest(HttpServerRequest req, int port, boolean behindProxy) {
+        if (refusedVersion(req, portIsSecure(port))) {
+            return;
+        }
         PortState state = portStates.get(port);
         RoutingView routing = state == null ? null : state.routing;
         RoutedListener listener = null;
