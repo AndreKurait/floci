@@ -17,6 +17,7 @@ import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.RecordingVpcAdmission;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.floci.aws.testutil.FreePorts;
+import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -257,9 +258,12 @@ class OpenSearchDataPlaneTest {
     }
 
     private static Answered answer(HttpClient client, RequestOptions options) throws Exception {
-        return client.request(options)
-                .compose(request -> request.send(Buffer.buffer(BODY)))
-                .compose(response -> response.body().map(body -> new Answered(response.statusCode(), body.toString())))
-                .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        return client.request(options).compose(request -> {
+            // Asks for the body before the request is sent. On a pooled connection this is the test's own thread, and
+            // what a response has received by the time it is asked for its body is not in it.
+            Future<Answered> answered = request.response().compose(response -> response.body()
+                    .map(body -> new Answered(response.statusCode(), body.toString())));
+            return request.end(Buffer.buffer(BODY)).compose(sent -> answered);
+        }).toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
 }
