@@ -68,7 +68,10 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
      * each other's attributes, so the one that repeats a rule of its stack learns it here.
      */
     private final Map<String, String> stackByRuleId = new ConcurrentHashMap<>();
-    /** Held from a rule's creation until its stack is noted, so whoever meets the rule finds its stack too. */
+    /**
+     * Held while a resource adds its rule to a group, takes one over and revokes the group's default ones, so whoever
+     * meets a rule finds its stack too, and none is revoked while another resource takes it over.
+     */
     private final StripedLocks ruleCreation = new StripedLocks(64);
 
     @Inject
@@ -168,7 +171,24 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
             }
         }
 
+        synchronized (ruleCreation.lockFor(String.valueOf(groupId))) {
+            authorizeAndName(r, ingress, groupId, perm, hadPrevious ? previousRuleId : null, ctx);
+        }
+    }
+
+    /**
+     * Authorizes the rule, or names the equal one that the stack has already, in the place of the previous one. The
+     * first separate egress rule of a stack's group takes the place of the default ones too, as in CloudFormation.
+     */
+    private void authorizeAndName(StackResource r, boolean ingress, String groupId, IpPermission perm,
+                                  String previousRuleId, ProvisionContext ctx) {
+        boolean hadPrevious = previousRuleId != null;
+        List<SecurityGroupRule> otherDefaults = ingress
+                ? List.of() : otherDefaults(r, groupId, perm, previousRuleId, ctx);
+        otherDefaults.forEach(rule -> requireRevoke(ctx.region(), rule.getSecurityGroupRuleId()));
         List<SecurityGroupRule> rules;
+        boolean created = true;
+        boolean groupsDefault = false;
         try {
             rules = authorize(ingress, ctx, groupId, perm);
         } catch (AwsException e) {
@@ -195,21 +215,8 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                     .stream().filter(rule -> rule.isEgress() != ingress && matchesPermission(rule, perm, ctx, groupId))
                     .filter(rule -> madeByStack(groupId, rule.getSecurityGroupRuleId(), r, ctx))
                     .findFirst().orElseThrow(() -> e);
-            String standingId = standing.getSecurityGroupRuleId();
-            boolean groupsDefault = isGroupsDefault(standing, r, ctx);
-            if (groupsDefault) {
-                // Nothing else declares it, so it is this resource's now, as it declares it.
-                describe(ctx.region(), groupId, standing, perm);
-            }
-            if (ctx.isUpdate() && hadPrevious && !previousRuleId.equals(standingId)
-                    && !isHeldByAnother(previousRuleId, r, ctx)) {
-                // The update can still fail, so the previous rule stands until it commits. A rule that something else
-                // of the stack has stays when it fails, and the group's default one goes with this resource.
-                Map<String, String> priorAttributes = new HashMap<>(r.getAttributes());
-                name(r, standingId);
-                ReplacementCleanup.record(r, ctx, priorAttributes, true, groupsDefault);
-                return;
-            }
+            created = false;
+            groupsDefault = isGroupsDefault(standing, r, ctx);
             rules = List.of(standing);
         }
 
@@ -219,10 +226,32 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         String ruleId = !rules.isEmpty() && rules.get(0).getSecurityGroupRuleId() != null
                 ? rules.get(0).getSecurityGroupRuleId()
                 : r.getLogicalId();
-        if (hadPrevious && !previousRuleId.equals(ruleId) && !isHeldByAnother(previousRuleId, r, ctx)) {
-            revoke(ctx.region(), previousRuleId);
+        boolean leavesPrevious = hadPrevious && !previousRuleId.equals(ruleId)
+                && !isHeldByAnother(previousRuleId, r, ctx);
+        Map<String, String> priorAttributes = new HashMap<>(r.getAttributes());
+        if (groupsDefault) {
+            // Nothing else declares it, so it is this resource's now, as it declares it. The other default goes first:
+            // a failure here leaves this one to the group.
+            otherDefaults.forEach(rule -> remove(ctx.region(), rule.getSecurityGroupRuleId()));
+            describe(ctx.region(), groupId, rules.getFirst(), perm);
+            stackByRuleId.put(ruleId, stackKey(ctx));
         }
         name(r, ruleId);
+        if (created && !otherDefaults.isEmpty()) {
+            CfnRollback.guarded(r, ctx, true, () -> remove(ctx.region(), ruleId), () -> { },
+                    () -> otherDefaults.forEach(rule -> remove(ctx.region(), rule.getSecurityGroupRuleId())));
+        }
+        if (!leavesPrevious) {
+            return;
+        }
+        boolean allTraffic = rules.stream().anyMatch(Ec2SecurityGroupRuleCfnProvisioner::isAllTrafficEgress);
+        if (ctx.isUpdate() && (!created || allTraffic)) {
+            // The update can still fail, so the previous rule stands until it commits. A rule that something else
+            // of the stack has stays when it fails, and the group's default one goes with this resource.
+            ReplacementCleanup.record(r, ctx, priorAttributes, true, created || groupsDefault);
+        } else {
+            revoke(ctx.region(), previousRuleId);
+        }
     }
 
     /**
@@ -322,6 +351,10 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
 
     private void revoke(String region, String ruleId) {
         requireRevoke(region, ruleId);
+        remove(region, ruleId);
+    }
+
+    private void remove(String region, String ruleId) {
         ec2Service.deleteSecurityGroupRule(region, ruleId);
         stackByRuleId.remove(ruleId);
     }
@@ -387,15 +420,40 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     }
 
     /**
+     * The default rules of the stack's group, IPv4 and IPv6, but for the one that {@code perm} declares. A group
+     * outside the stack has none here: another stack may declare the rule, which this one cannot see.
+     */
+    private List<SecurityGroupRule> otherDefaults(StackResource resource, String groupId, IpPermission perm,
+                                                  String previousRuleId, ProvisionContext ctx) {
+        if (groupId == null || ctx.engine().attributesOf(GROUP, groupId).isEmpty()) {
+            return List.of();
+        }
+        return ec2Service.describeSecurityGroupRules(ctx.region(), List.of(groupId), List.of()).stream()
+                .filter(rule -> isGroupsDefault(rule, resource, ctx)
+                        && !rule.getSecurityGroupRuleId().equals(previousRuleId)
+                        && !matchesPermission(rule, perm, ctx, groupId))
+                .toList();
+    }
+
+    /**
      * Whether the rule is one EC2 gives each new group, all traffic to every address without a description, and no
-     * resource of the stack declares it yet, on its own or in the group.
+     * resource of the stack declares it yet, on its own or in the group. A rule that this update replaced is none
+     * either: a rollback puts it back.
      */
     private boolean isGroupsDefault(SecurityGroupRule rule, StackResource resource, ProvisionContext ctx) {
-        return rule.isEgress() && rule.getDescription() == null && "-1".equals(rule.getIpProtocol())
-                && ("0.0.0.0/0".equals(rule.getCidrIpv4()) || "::/0".equals(rule.getCidrIpv6()))
-                && !stackByRuleId.containsKey(rule.getSecurityGroupRuleId())
-                && !isNamedByAnother(rule.getSecurityGroupRuleId(), resource, ctx)
+        String ruleId = rule.getSecurityGroupRuleId();
+        return isAllTrafficEgress(rule) && rule.getDescription() == null
+                && !stackByRuleId.containsKey(ruleId)
+                && !isNamedByAnother(ruleId, resource, ctx)
+                && !ReplacementCleanup.owesDelete(resource.getAttributes(), ruleId)
+                && CfnWrittenPolicy.peersOf(ctx, resource).stream()
+                        .noneMatch(attributes -> ReplacementCleanup.owesDelete(attributes, ruleId))
                 && !isDeclaredInline(rule, ctx);
+    }
+
+    private static boolean isAllTrafficEgress(SecurityGroupRule rule) {
+        return rule.isEgress() && "-1".equals(rule.getIpProtocol())
+                && ("0.0.0.0/0".equals(rule.getCidrIpv4()) || "::/0".equals(rule.getCidrIpv6()));
     }
 
     /** Whether the rule stays when this resource leaves it: another names it, or its group declares it inline. */

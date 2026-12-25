@@ -121,6 +121,30 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         assertEquals(Set.of(), sources(id, egress));
     }
 
+    /** The group's first separate egress rule takes the place of the default one, which is revoked on the group too. */
+    @Test
+    void aSeparateEgressRuleIsMadeOnlyWhereItsCallerMayRevokeTheDefault() {
+        String authorize = "ec2:AuthorizeSecurityGroupEgress";
+        String revoke = "ec2:RevokeSecurityGroupEgress";
+        String template = """
+                {"Resources": {
+                  "Group": {"Type": "AWS::EC2::SecurityGroup", "Properties": {"GroupName": "apart-%s",
+                    "GroupDescription": "apart"}},
+                  "Rule": {"Type": "AWS::EC2::SecurityGroupEgress", "Properties": {"GroupId": {"Ref": "Group"},
+                    "IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "CidrIp": "10.3.0.0/16"}}}}""".formatted(suffix);
+
+        // May delete the group too, so that the stack takes it away again when the rule is refused.
+        assertCreateRefused(caller(STACKS_ONLY, CREATE_GROUP, allow(authorize, "ec2:DeleteSecurityGroup")), template,
+                revoke, "security-group/sg-");
+        deleteStack(root);
+
+        deploy("CreateStack", caller(STACKS_ONLY, CREATE_GROUP, allow(authorize, revoke)), template, "CREATE_COMPLETE");
+        String id = ec2.describeSecurityGroups(request -> request.filters(filter("group-name", "apart-" + suffix)))
+                .securityGroups().getFirst().groupId();
+        assertEquals(Set.of("10.3.0.0/16"), sources(id, true));
+        deleteStack(root);
+    }
+
     /** Of two sources that are groups, neither has a CIDR the rules could be told apart by. */
     @Test
     void aRuleTakesAnotherSourceGroupOnlyWhereTheOldRuleMayBeRevoked() {

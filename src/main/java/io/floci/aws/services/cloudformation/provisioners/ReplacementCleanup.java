@@ -284,6 +284,16 @@ public final class ReplacementCleanup {
         return cleanup != null && cleanup.path("displaced").size() > 0;
     }
 
+    /** Whether the resource with these attributes still owes the entity of this id a delete. */
+    static boolean owesDelete(Map<String, String> attributes, String physicalId) {
+        if (attributes == null) {
+            return false;
+        }
+        StackResource resource = new StackResource();
+        resource.setAttributes(new HashMap<>(attributes));
+        return owedPhysicalIds(resource).contains(physicalId);
+    }
+
     /** The physical ids still owed a delete. */
     static Set<String> owedPhysicalIds(StackResource r) {
         Set<String> owed = new HashSet<>();
