@@ -1446,15 +1446,16 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     /**
      * With the addresses its {@code SubnetMappings} give the subnets and the IP settings the request can carry, which
-     * change together with the subnets or not at all.
+     * change together with the subnets or not at all. Returns the load balancer it changed, which another request may
+     * have deleted by then.
      */
-    void setSubnetsFromRequest(String region, String arn, List<String> subnets,
-                               Map<String, SubnetAddresses> addresses, IpSettings settings) {
+    LoadBalancer setSubnetsFromRequest(String region, String arn, List<String> subnets,
+                                       Map<String, SubnetAddresses> addresses, IpSettings settings) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         if (subnets.isEmpty()) {
             requireSubnets(region, lb.getType(), subnets);
         }
-        setSubnets(region, arn, subnets, addresses, settings, false);
+        return setSubnets(region, arn, subnets, addresses, settings, false);
     }
 
     /** What a request says of a load balancer's IP addresses, null for each setting it leaves as it is. */
@@ -1524,8 +1525,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      * A subnet that the load balancer keeps and that is named without addresses keeps those it has. AWS documents no
      * way to take them, and a static address is not given up unasked. A snapshot is restored as it is.
      */
-    private void setSubnets(String region, String arn, List<String> subnets, Map<String, SubnetAddresses> addresses,
-                            IpSettings settings, boolean restoreSnapshot) {
+    private LoadBalancer setSubnets(String region, String arn, List<String> subnets,
+                                    Map<String, SubnetAddresses> addresses, IpSettings settings,
+                                    boolean restoreSnapshot) {
         LoadBalancer balancer = requireLoadBalancer(region, arn);
         Set<String> subnetsLeft;
         synchronized (balancer) {
@@ -1554,6 +1556,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             }
         }
         serveNodes(region, arn, subnetsLeft);
+        return balancer;
     }
 
     /** Another resource may have been given an address that the load balancer left: it does not lose it again. */

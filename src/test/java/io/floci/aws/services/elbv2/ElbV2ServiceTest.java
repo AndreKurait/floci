@@ -666,6 +666,29 @@ class ElbV2ServiceTest {
         assertTrue(xml.contains("<Code>LoadBalancerNotFound</Code>"), xml);
     }
 
+    /** The response tells what the request did, whatever happens to the load balancer before it is written. */
+    @Test
+    void setSubnetsAnswersForABalancerDeletedOnceItIsChanged() {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "set-then-deleted", "internal", "network", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(1).run();
+            service.deleteLoadBalancer(REGION, lb.getLoadBalancerArn());
+            return null;
+        }).when(ec2Service).runWithSubnetReferencesHeld(anyString(), any());
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("LoadBalancerArn", lb.getLoadBalancerArn());
+        params.add("Subnets.member.1", ALB_SUBNETS.getFirst());
+        params.add("Subnets.member.2", ALB_SUBNETS.getLast());
+
+        Response response = new ElbV2QueryHandler(service).handle("SetSubnets", params, REGION);
+
+        String xml = (String) response.getEntity();
+        assertEquals(200, response.getStatus(), xml);
+        ALB_SUBNETS.forEach(subnet -> assertTrue(xml.contains("<SubnetId>" + subnet + "</SubnetId>"), xml));
+        assertNull(service.getLoadBalancer(REGION, lb.getLoadBalancerArn()));
+    }
+
     /**
      * A taken name is reported before missing subnets: a CloudFormation stack update finds the
      * balancer it keeps through DuplicateLoadBalancerName, whatever subnets its template names.
