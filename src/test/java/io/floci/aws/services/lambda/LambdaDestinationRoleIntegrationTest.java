@@ -15,6 +15,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.time.Duration;
 import java.util.List;
@@ -212,6 +214,25 @@ class LambdaDestinationRoleIntegrationTest {
 
         assertEquals("RetriesExhausted",
                 queue.awaitJson(DELIVERY_TIMEOUT).at("/requestContext/condition").asString());
+    }
+
+    /** Floci finds the queue by the account, Region and name an ARN gives or leaves out, whatever its partition. */
+    @ParameterizedTest
+    @CsvSource({"arn:aws:, arn:aws-cn:", ":us-east-1:, ::"})
+    void aDenyOfTheQueueHoldsHoweverTheTargetSpellsItsArn(String part, String spelled) {
+        SqsTestQueue queue = SqsTestQueue.create(sqsService, ACCOUNT, REGION, "denied-");
+        String target = queue.arn().replace(part, spelled);
+        function.setDeadLetterTargetArn(target);
+        iam.putRolePolicy(name, "Write", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
+                {"Effect":"Deny","Action":"sqs:SendMessage","Resource":"%s"}]}""".formatted(queue.arn()));
+
+        router.route(function, request(), failure(), 0);
+        boolean sent = failures.sendToOnFailureDestination(mappingTo(target), function.getRole(), BATCH,
+                new InvokeResult(), 1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
+
+        assertFalse(sent);
+        assertTrue(queue.receive().isEmpty());
     }
 
     @Test

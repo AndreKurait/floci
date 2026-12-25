@@ -373,12 +373,18 @@ public class ServiceRoleCallAuthorizer {
      * off the operation runs with no caller.
      *
      * @throws AwsException AccessDenied when the role is not the account's, does not trust the service, or does not
-     *         allow the action
+     *         allow the action, or when {@code resourceArn} names no account, not {@code region} or another partition
+     *         than that Region's: the operation could then reach a resource whose own ARN, which a policy names, is
+     *         another
      */
     public void runWithServiceRole(String service, String roleArn, String action, String resourceArn, String account,
                                    String region, Runnable operation) {
-        runAsRole(service, roleArn, account, region, session -> evaluateSession(action, resourceArn, session.role(),
-                        session.principal(), session.caller(), session.now(), region, Map.of()) == Decision.ALLOW,
+        AwsArnUtils.Arn resource = AwsArnUtils.parse(resourceArn);
+        boolean ownArn = resource.partition().equals(AwsRegions.partitionFor(region))
+                && resource.region().equals(region) && !resource.accountId().isEmpty();
+        runAsRole(service, roleArn, account, region, session -> ownArn && evaluateSession(action, resourceArn,
+                        session.role(), session.principal(), session.caller(), session.now(), region, Map.of())
+                                == Decision.ALLOW,
                 operation, "The role " + roleArn + " is not authorized to perform " + action + " on resource "
                         + resourceArn + ".");
     }
