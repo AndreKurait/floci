@@ -347,6 +347,26 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         }
     }
 
+    /** Gives a target the bounds, the role, the suspended state and the tags it had {@code before} an update. */
+    public void restoreScalableTarget(ScalableTarget before, String region) {
+        String namespace = before.getServiceNamespace();
+        String resourceId = before.getResourceId();
+        String dimension = before.getScalableDimension();
+        synchronized (targetLock(region, namespace, resourceId, dimension)) {
+            String key = targetKey(region, namespace, resourceId, dimension);
+            boolean suspended = targets.get(key).map(target -> target.getSuspendedState().isScheduledScalingSuspended())
+                    .orElse(before.getSuspendedState().isScheduledScalingSuspended());
+            if (suspended != before.getSuspendedState().isScheduledScalingSuspended()) {
+                runTargetScheduledActions(namespace, resourceId, dimension, region, Instant.now());
+            }
+            if (lambdaCapacity != null && lambdaCapacity.supports(dimension)) {
+                lambdaCapacity.reconcileRegistration(resourceId, before.getMinCapacity(), before.getMaxCapacity(),
+                        region);
+            }
+            publishRegistration(key, before, region);
+        }
+    }
+
     private ScalableTarget registerDynamoDbTarget(String namespace, String resourceId, String dimension,
                                                    Integer min, Integer max, String roleArn,
                                                    SuspendedState suspended, Map<String, String> tags, String region) {

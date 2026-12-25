@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.autoscaling.AutoScalingService;
+import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -15,7 +16,7 @@ import java.util.Set;
  * {@link AutoScalingService}. The physical id is the hook name, as in AWS.
  */
 @ApplicationScoped
-public class AutoScalingLifecycleHookCfnProvisioner implements CfnResourceProvisioner {
+public class AutoScalingLifecycleHookCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final String TYPE = "AWS::AutoScaling::LifecycleHook";
     private static final int DEFAULT_HEARTBEAT_TIMEOUT = 3600;
@@ -35,6 +36,7 @@ public class AutoScalingLifecycleHookCfnProvisioner implements CfnResourceProvis
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        begin(r, ctx);
         String existingName = r.getPhysicalId();
         String hookName = ctx.resolveOptional(props, "LifecycleHookName");
         if (hookName == null || hookName.isBlank()) {
@@ -73,16 +75,54 @@ public class AutoScalingLifecycleHookCfnProvisioner implements CfnResourceProvis
         if (asgName != null && !asgName.isBlank()) {
             r.getAttributes().put("AutoScalingGroupName", asgName);
         }
-        autoScalingService.putLifecycleHook(ctx.region(),
+        String name = hookName;
+        Integer timeout = heartbeat;
+        String result = defaultResult;
+        Runnable put = () -> autoScalingService.putLifecycleHook(ctx.region(),
                 asgName,
-                hookName,
+                name,
                 ctx.resolveOptional(props, "LifecycleTransition"),
                 ctx.resolveOptional(props, "NotificationTargetARN"),
                 ctx.resolveOptional(props, "RoleARN"),
                 ctx.resolveOptional(props, "NotificationMetadata"),
-                heartbeat,
-                defaultResult);
+                timeout,
+                result);
+        if (held) {
+            change(r, ctx, put);
+        } else {
+            put.run();
+        }
         r.setPhysicalId(hookName);
+    }
+
+    /** The hook with the group that has it: the physical ID names a hook only within its group. */
+    @Override
+    Object heldOf(StackResource owner, String region) {
+        String group = owner.getAttributes().get("AutoScalingGroupName");
+        LifecycleHook hook = autoScalingService.describeLifecycleHooks(region, group, List.of(owner.getPhysicalId()))
+                .stream().findFirst().orElse(null);
+        return MAPPER.createObjectNode().put("group", group).set("hook", MAPPER.valueToTree(hook));
+    }
+
+    @Override
+    Object held(String resourceType, String physicalId, String region) {
+        throw new UnsupportedOperationException("A hook is found by its group: heldOf");
+    }
+
+    @Override
+    void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        if (held.path("hook").isNull()) {
+            // It was gone, and the update made it again.
+            autoScalingService.deleteLifecycleHook(region, text(held, "group"), physicalId);
+        } else {
+            autoScalingService.restoreLifecycleHook(region,
+                    MAPPER.convertValue(held.path("hook"), LifecycleHook.class));
+        }
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return undoUpdate(resource);
     }
 
     /** Rejects a change to a createOnly property rather than stranding the resource it names. */

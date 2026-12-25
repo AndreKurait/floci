@@ -161,6 +161,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
     void anUpdateKeepingItsOwnTargetStillRegistersIt() throws Exception {
         aTargetIsRegistered("service/my-cluster/my-service");
         StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALABLE_TARGET, "Target");
+        r.setPhysicalId(TARGET_ID);
 
         provisioner.provision(r, targetProps().put("MaxCapacity", 8),
                 ProvisionContexts.update("us-east-1", "000000000000", "my-stack", TARGET_ID, targetProps().toString()));
@@ -437,6 +438,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
     @ValueSource(booleans = {true, false})
     void aDroppedSuspendedStateResumesScaling(boolean declaredBefore) throws Exception {
         StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALABLE_TARGET, "Target");
+        r.setPhysicalId(TARGET_ID);
         ObjectNode before = targetProps();
         if (declaredBefore) {
             before.putObject("SuspendedState").put("DynamicScalingInSuspended", true);

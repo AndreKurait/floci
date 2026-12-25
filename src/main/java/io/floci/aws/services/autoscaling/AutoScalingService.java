@@ -2665,6 +2665,15 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
+    /** Gives a group the hook as it was {@code before} an update. The target gets no test notification again. */
+    public void restoreLifecycleHook(String region, LifecycleHook before) {
+        String asgName = before.getAutoScalingGroupName();
+        synchronized (lockFor(asgKey(region, asgName))) {
+            requireGroup(region, asgName);
+            hooks.put(hookKey(region, asgName, before.getLifecycleHookName()), before);
+        }
+    }
+
     private void storeLifecycleHook(String region, String asgName, String hookName, LifecycleHook hook,
                                     String transition, String notificationTargetArn, String roleArn,
                                     String notificationMetadata, Integer heartbeatTimeout, String defaultResult) {

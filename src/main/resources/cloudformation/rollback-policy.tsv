@@ -54,7 +54,7 @@ AWS::AppSync::FunctionConfiguration	own
 AWS::AppSync::GraphQLApi	own
 AWS::AppSync::GraphQLSchema	unchecked:replaying the previous properties is not checked yet
 AWS::AppSync::Resolver	own
-AWS::ApplicationAutoScaling::ScalableTarget	none:the update cannot clear every property
+AWS::ApplicationAutoScaling::ScalableTarget	own
 AWS::ApplicationAutoScaling::ScalingPolicy	replay
 AWS::Athena::DataCatalog	own
 AWS::Athena::NamedQuery	own
@@ -62,7 +62,7 @@ AWS::Athena::PreparedStatement	own
 AWS::Athena::WorkGroup	own
 AWS::AutoScaling::AutoScalingGroup	own
 AWS::AutoScaling::LaunchConfiguration	own
-AWS::AutoScaling::LifecycleHook	none:the update cannot clear every property
+AWS::AutoScaling::LifecycleHook	own
 AWS::AutoScaling::ScalingPolicy	replay
 AWS::AutoScaling::ScheduledAction	own
 AWS::AutoScaling::WarmPool	own
