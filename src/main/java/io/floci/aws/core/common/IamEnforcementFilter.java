@@ -256,13 +256,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this.currentVertxRequest = currentVertxRequest;
         this.catalog = catalog;
         this.sessionAccountLookup = sessionAccountLookup;
-        this.resourcePolicyProviders = resourcePolicyProviders;
+        this.resourcePolicyProviders = BeansOnce.of(resourcePolicyProviders);
         this.passedRoleLookups = passedRoleLookups;
         this.clock = clock;
         this.resourceInfo = resourceInfo;
         this.s3ServiceProvider = s3ServiceProvider;
         this.requestEndpoints = requestEndpoints;
-        this.serviceCalls = new ServiceCallAuthorizer(config, evaluator, resourcePolicyProviders);
+        this.serviceCalls = new ServiceCallAuthorizer(config, evaluator, this.resourcePolicyProviders);
         this.operationResolver =
                 new RequestOperationResolver(actionRegistry, queryServiceResolver, arnBuilder, catalog);
     }

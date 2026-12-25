@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.BeansOnce;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
@@ -79,7 +80,7 @@ public class RoleResourceAccessAuthorizer {
                                         PassedRoleLookups passedRoles) {
         this.iamService = iamService;
         this.evaluator = evaluator;
-        this.resourcePolicies = resourcePolicies;
+        this.resourcePolicies = BeansOnce.of(resourcePolicies);
         this.scpProvider = scpProvider;
         this.resourceArns = resourceArns;
         this.conditionContext = conditionContext;

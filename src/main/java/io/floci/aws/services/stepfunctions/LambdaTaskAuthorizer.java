@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.BeansOnce;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestConditionSpelling;
@@ -84,7 +85,7 @@ public class LambdaTaskAuthorizer {
         this.iamService = iamService;
         this.evaluator = evaluator;
         this.trustEvaluator = trustEvaluator;
-        this.resourcePolicies = resourcePolicies;
+        this.resourcePolicies = BeansOnce.of(resourcePolicies);
         this.access = access;
         this.roleSessions = roleSessions;
     }
