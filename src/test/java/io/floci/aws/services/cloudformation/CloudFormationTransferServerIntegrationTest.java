@@ -24,6 +24,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -48,6 +49,7 @@ class CloudFormationTransferServerIntegrationTest {
     private static final String VPC_STACK = "cfn-transfer-server-vpc-integration";
     private static final String VPC_ROLLBACK_STACK = "cfn-transfer-server-vpc-rollback-integration";
     private static final String SETTINGS_STACK = "cfn-transfer-server-settings-integration";
+    private static final String DOMAIN_STACK = "cfn-transfer-server-domain-integration";
 
     private static final String TEMPLATE = """
             {
@@ -248,6 +250,38 @@ class CloudFormationTransferServerIntegrationTest {
         cloudFormation(SETTINGS_STACK, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(SETTINGS_STACK);
         describeServer(serverId).statusCode(404);
+    }
+
+    @Test
+    void anotherDomainReplacesTheServerAndItsUserAndAFailedUpdateKeepsThem() {
+        String user = """
+                , "User": {"Type":"AWS::Transfer::User", "Properties":{"UserName":"first", "Role":"role-1",
+                    "ServerId":{"Fn::GetAtt":["Server","ServerId"]}}}
+                """;
+        cloudFormation(DOMAIN_STACK, "CreateStack", SETTINGS_TEMPLATE.formatted("\"Domain\":\"S3\"", user));
+        String serverId = outputs(DOMAIN_STACK, "CREATE_COMPLETE").get("ServerId");
+
+        String efs = "\"Domain\":\"EFS\"";
+        cloudFormation(DOMAIN_STACK, "UpdateStack", SETTINGS_TEMPLATE.formatted(efs, user + """
+                , "BadServer": {
+                    "Type":"AWS::Transfer::Server", "DependsOn":"User",
+                    "Properties":{"CreateWithHostKey":"key"}
+                  }
+                """));
+        assertEquals(serverId, outputs(DOMAIN_STACK, "UPDATE_ROLLBACK_COMPLETE").get("ServerId"));
+        describeServer(serverId).statusCode(200).body("Server.Domain", equalTo("S3"))
+                .body("Server.UserCount", equalTo(1));
+
+        cloudFormation(DOMAIN_STACK, "UpdateStack", SETTINGS_TEMPLATE.formatted(efs, user));
+        String other = outputs(DOMAIN_STACK, "UPDATE_COMPLETE").get("ServerId");
+        assertNotEquals(serverId, other);
+        describeServer(serverId).statusCode(404);
+        describeServer(other).statusCode(200).body("Server.Domain", equalTo("EFS"))
+                .body("Server.UserCount", equalTo(1));
+
+        cloudFormation(DOMAIN_STACK, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(DOMAIN_STACK);
+        describeServer(other).statusCode(404);
     }
 
     @Test

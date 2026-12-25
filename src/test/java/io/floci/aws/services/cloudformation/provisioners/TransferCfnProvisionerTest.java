@@ -155,18 +155,30 @@ class TransferCfnProvisionerTest {
     }
 
     @Test
-    void immutablePropertyChangeFailsBeforeMutation() throws Exception {
+    void anotherDomainMakesAnotherServerAndARollbackDeletesIt() throws Exception {
         Server server = server();
         server.setDomain("S3");
         server.setIdentityProviderType("SERVICE_MANAGED");
         when(transfer.getServer(server.getServerId())).thenReturn(server);
+        Server other = new Server();
+        other.setServerId("s-22222222222222222");
+        other.setArn(server.getArn().replace(server.getServerId(), other.getServerId()));
+        when(transfer.createServer(any(), eq("EFS"), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(other);
+        StackResource resource = resource();
+        resource.setPhysicalId(server.getArn());
 
-        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
-                mapper.readTree("{\"Domain\":\"EFS\"}"), context(server.getServerId())));
+        provisioner.provision(resource, mapper.readTree("{\"Domain\":\"EFS\"}"), context(server.getArn()));
 
-        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals(other.getArn(), resource.getPhysicalId());
         verify(transfer, never()).replaceServerConfiguration(any(), any(), any(), any(), any(), any(), any(), any(),
                 any());
+        verify(transfer, never()).deleteServer(any());
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(transfer).deleteServer(other.getServerId());
+        verify(transfer, never()).deleteServer(server.getServerId());
+        assertEquals(server.getArn(), resource.getPhysicalId());
     }
 
     @Test

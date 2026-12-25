@@ -27,7 +27,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 /** CloudFormation lifecycle for Transfer Family servers and users. */
@@ -70,6 +69,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         resource.getAttributes().remove(UPDATE_SNAPSHOT);
+        ReplacementCleanup.endRollbackRetry(resource);
+        Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         validateProperties(TYPE, SUPPORTED_PROPERTIES, props);
         String domain = ctx.resolveOrDefault(props, "Domain", "S3");
         JsonNode protocolNode = props != null ? props.get("Protocols") : null;
@@ -96,9 +97,10 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         ServerSettings settings = ServerSettings.of(resolvedProps);
 
         Server server;
-        if (ctx.isUpdate()) {
-            Server existing = transferService.getServer(serverId(ctx.priorPhysicalId()));
-            rejectUnsupportedChange("Domain", existing.getDomain(), domain);
+        Server existing = ctx.isUpdate() && !ctx.changes(TYPE, props).requiresReplacement()
+                ? transferService.getServer(serverId(ctx.priorPhysicalId())) : null;
+        boolean inPlace = existing != null && domain.equals(existing.getDomain());
+        if (inPlace) {
             Map<String, String> previousTags = transferService.listTagsForResource(existing.getArn());
             String previousTemplateTagKeys = resource.getAttributes().get(TEMPLATE_TAG_KEYS);
             ConfigurationSnapshot previous = new ConfigurationSnapshot(existing.getServerId(),
@@ -133,11 +135,16 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                 throw failure;
             }
         } else {
+            ctx.requireCreate(resource, props);
             server = transferService.createServer(ctx.region(), domain, protocols, endpointType, endpointDetails,
                     identityProviderType, identityProviderDetails, loggingRole, securityPolicyName, tags, settings);
         }
         recordServer(resource, server);
         resource.getAttributes().put(TEMPLATE_TAG_KEYS, MAPPER.valueToTree(tags.keySet()).toString());
+        // Not by the physical ID alone: a server that an older stack holds by its ID gets its ARN in place.
+        if (!inPlace) {
+            ReplacementCleanup.record(resource, ctx, attributesBefore);
+        }
     }
 
     @Override
@@ -154,16 +161,11 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        if (USER_TYPE.equals(resource.getResourceType())) {
-            if ("UPDATE_COMPLETE".equals(resource.getStatus())) {
-                resource.getAttributes().remove(USER_UPDATE_SNAPSHOT);
-            }
-            return ReplacementCleanup.complete(resource, this::delete);
-        }
         if ("UPDATE_COMPLETE".equals(resource.getStatus())) {
-            resource.getAttributes().remove(UPDATE_SNAPSHOT);
+            resource.getAttributes().remove(
+                    USER_TYPE.equals(resource.getResourceType()) ? USER_UPDATE_SNAPSHOT : UPDATE_SNAPSHOT);
         }
-        return UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
@@ -176,7 +178,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             return ReplacementCleanup.rollback(resource, this::delete);
         }
         String saved = resource.getAttributes().get(UPDATE_SNAPSHOT);
-        if (saved == null) {
+        if (ReplacementCleanup.rollback(resource, this::delete) || saved == null) {
             return true;
         }
         ConfigurationSnapshot previous;
@@ -571,12 +573,5 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", "AWS::Transfer::Server " + name + " must be an object", 400);
         }
         return MAPPER.convertValue(resolved, type);
-    }
-
-    private static void rejectUnsupportedChange(String name, String current, String requested) {
-        if (!Objects.equals(current, requested)) {
-            throw new AwsException("ValidationError",
-                    "Updating " + name + " is not supported by Floci.", 400);
-        }
     }
 }
