@@ -15,8 +15,9 @@ import java.util.Map;
  * <p>The overrides, and who relies on them:
  * <ul>
  *   <li>{@code floci.services.ecs.mock=false} runs ECS tasks as Docker containers.
- *   {@code EcsImagePullDockerIntegrationTest}, {@code EcsEssentialContainerExitDockerNightlyIntegrationTest}
- *   and {@code EcsLinuxParametersDockerNightlyIntegrationTest} rely on it.
+ *   {@code EcsImagePullDockerIntegrationTest}, {@code EcsEssentialContainerExitDockerNightlyIntegrationTest},
+ *   {@code EcsLinuxParametersDockerNightlyIntegrationTest} and
+ *   {@code CloudFormationEcsContainerPoliciesDockerNightlyIntegrationTest} rely on it.
  *   {@code floci.network.security-group-enforcement.enabled=false} puts security-group enforcement
  *   back to its shipped default of off, and {@code floci.services.ecs.image-pull-behavior=default}
  *   back to the shipped pull on every launch, which the shared test config swaps for
@@ -66,13 +67,13 @@ import java.util.Map;
  *   stop the other classes there; that test does not run on Windows.</li>
  * </ul>
  *
- * <p>Each is inert for the other classes. The three ECS classes, Lambda leftovers class and Lambda
+ * <p>Each is inert for the other classes. The four ECS classes, Lambda leftovers class and Lambda
  * EFS volume class use the namespace for their Docker resources. The leftovers class sweeps only Lambda
  * environments, which no other class here starts, and drives the Lambda launcher directly, without
  * sending a request, so none of the ECS, CORS, partition or EC2 settings reaches it. The ECS tasks
  * run in bridge mode, which security-group enforcement never protects, and only the Linux
  * parameters class asks for a device or privilege. The pull on every launch reaches
- * the other two ECS classes' tasks too, and changes nothing they check: their busybox tasks run
+ * the other three ECS classes' tasks too, and changes nothing they check: their busybox tasks run
  * the same way on the image the tag names now, and a failed pull runs the cached image. Only
  * {@code GlobalCorsFilterIntegrationTest} sends an {@code Origin} header, the only request the CORS
  * settings answer differently. Every other class signs its requests for the commercial partition,

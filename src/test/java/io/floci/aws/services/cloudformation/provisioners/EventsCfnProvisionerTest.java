@@ -3,15 +3,20 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.eventbridge.EventBusKeyAuthorizer;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.EcsParameters;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.eventbridge.model.HttpParameters;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -20,6 +25,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.stubbing.OngoingStubbing;
 import tools.jackson.databind.JsonNode;
@@ -42,12 +48,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** The Events CFN provisioner in isolation, with only {@link EventBridgeService} mocked. */
@@ -58,7 +66,11 @@ class EventsCfnProvisionerTest {
 
     private final EventBridgeService events = mock(EventBridgeService.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final EventsCfnProvisioner provisioner = new EventsCfnProvisioner(events);
+    private final EventBusKeyAuthorizer busKeys = AllowingAuthorizers.allowBusKeys();
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final CfnResourceAccess access = mock(CfnResourceAccess.class);
+    private final EventsCfnProvisioner provisioner =
+            new EventsCfnProvisioner(events, busKeys, operationCaller, access);
 
     private ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -92,6 +104,7 @@ class EventsCfnProvisionerTest {
     }
 
     private void stubPutRule() {
+        when(events.ruleExists(anyString(), any(), anyString())).thenReturn(true);
         Rule rule = new Rule();
         rule.setArn(RULE_ARN);
         when(events.putRule(anyString(), any(), any(), any(), any(), any(), any(), any(), anyString()))
@@ -104,6 +117,49 @@ class EventsCfnProvisionerTest {
 
     private static Target storedTarget(String id) {
         return new Target(id, "arn:aws:sqs:us-east-1:000000000000:q-" + id, null, null);
+    }
+
+    // ── an encrypted bus's key ────────────────────────────────────────────────
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PutRule", "PutTargets"})
+    void whoeverRunsTheStackNeedsTheBusKeyBeforeTheRuleIsTouched(String refused) {
+        Caller caller = Caller.role("arn:aws:iam::000000000000:role/stacks");
+        when(operationCaller.caller(REGION)).thenReturn(caller);
+        AwsException denied = new AwsException("AccessDeniedException", "no kms:Decrypt", 400);
+        doThrow(denied).when(busKeys).require(caller, refused, "orders", REGION);
+        ObjectNode props = mapper.createObjectNode().put("EventBusName", "orders");
+        props.putArray("Targets").add(target("q", "arn:aws:sqs:us-east-1:000000000000:q"));
+
+        assertSame(denied, assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::Events::Rule", "Rule"), props, ctx(null))));
+
+        verifyNoInteractions(events);
+    }
+
+    @Test
+    void aRuleLeftAsItWasNeedsTheBusKeyAgainOnlyWhenAValueItNamesChanged() {
+        stubPutRule();
+        Caller caller = Caller.role("arn:aws:iam::000000000000:role/stacks");
+        when(operationCaller.caller(REGION)).thenReturn(caller);
+        StackResource r = resource("AWS::Events::Rule", "Rule");
+        ObjectNode props = mapper.createObjectNode().put("Name", "nightly").put("EventBusName", "orders");
+        props.putObject("Description").put("Fn::ImportValue", "text");
+        provisioner.provision(r, props, importing("first", props, null));
+        clearInvocations(busKeys);
+
+        provisioner.provision(r, props, importing("first", props, "orders|nightly"));
+        verifyNoInteractions(busKeys);
+
+        provisioner.provision(r, props, importing("second", props, "orders|nightly"));
+        verify(busKeys).require(caller, "PutRule", "orders", REGION);
+    }
+
+    /** A context whose template is the previous one and whose {@code Fn::ImportValue} reads {@code value}. */
+    private ProvisionContext importing(String value, ObjectNode props, String priorPhysicalId) {
+        CloudFormationTemplateEngine engine = ctx(null).engine();
+        when(engine.resolve(props.get("Description"))).thenReturn(value);
+        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId, event -> {}, props);
     }
 
     // ── the rule keeps its identity across an update ──────────────────────────
@@ -590,6 +646,240 @@ class EventsCfnProvisionerTest {
         assertTrue(thrown.getMessage().contains("StatementId"));
     }
 
+    // ── a statement is put on a bus or taken off it only where the stack's role or caller may ──
+
+    @Test
+    void aStatementIsAskedForBeforeItIsPutOnTheBus() {
+        provisioner.provision(resource("AWS::Events::EventBusPolicy", "Policy"), policyProps("sid-1"), ctx(null));
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require("events:PutPermission", statementAsk("sid-1"), REGION);
+        order.verify(events).putPermission("orders-bus", "events:PutEvents", "111122223333", "sid-1", null, null,
+                REGION);
+    }
+
+    @Test
+    void aStatementOfTheStatementFormIsAskedForBeforeItIsPutOnTheBus() {
+        ObjectNode props = mapper.createObjectNode().put("EventBusName", "orders-bus").put("StatementId", "sid-1");
+        props.set("Statement", mapper.createObjectNode().put("Effect", "Allow").put("Principal", "*"));
+
+        provisioner.provision(resource("AWS::Events::EventBusPolicy", "Policy"), props, ctx(null));
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require("events:PutPermission", statementAsk("sid-1"), REGION);
+        order.verify(events).putPolicyStatement(eq("orders-bus"), eq("sid-1"), any(ObjectNode.class), eq(REGION));
+    }
+
+    @Test
+    void aRefusedPutTouchesNeitherTheBusNorItsPolicy() {
+        AwsException refused = new AwsException("AccessDenied", "may not put", 403);
+        doThrow(refused).when(access).require(eq("events:PutPermission"), any(), any());
+        StackResource policy = resource("AWS::Events::EventBusPolicy", "Policy");
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> provisioner.provision(policy, policyProps("sid-1"), ctx(null)));
+
+        assertSame(refused, thrown);
+        verifyNoInteractions(events);
+        assertNull(policy.getPhysicalId());
+    }
+
+    @Test
+    void aStatementIsAskedForBeforeItIsTakenOffTheBus() {
+        provisioner.delete("AWS::Events::EventBusPolicy", "orders-bus|sid-1", REGION);
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require("events:RemovePermission", statementAsk("sid-1"), REGION);
+        order.verify(events).removePermission("orders-bus", "sid-1", false, REGION);
+    }
+
+    @Test
+    void aRefusedRemovalLeavesTheStatementOnTheBus() {
+        AwsException refused = new AwsException("AccessDenied", "may not remove", 403);
+        doThrow(refused).when(access).require(eq("events:RemovePermission"), any(), any());
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::Events::EventBusPolicy", "orders-bus|sid-1", REGION));
+
+        assertSame(refused, thrown);
+        verifyNoInteractions(events);
+    }
+
+    // ── a changed StatementId or EventBusName replaces the statement: the old one comes off at the commit ──
+
+    @ParameterizedTest
+    @CsvSource({"orders-bus|sid-0, orders-bus, sid-0", "other-bus|sid-1, other-bus, sid-1"})
+    void aReplacedStatementIsAskedToBeTakenOffBeforeTheNewOneIsPut(String prior, String bus, String statementId) {
+        StackResource policy = priorPolicy(prior);
+
+        provisioner.provision(policy, policyProps("sid-1"), ctx(prior));
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require(action("PutPermission"), statementAsk("orders-bus", "sid-1"), REGION);
+        order.verify(access).require(action("RemovePermission"), statementAsk(bus, statementId), REGION);
+        order.verify(events).putPermission("orders-bus", "events:PutEvents", "111122223333", "sid-1", null, null,
+                REGION);
+        assertEquals("orders-bus|sid-1", policy.getPhysicalId());
+    }
+
+    @Test
+    void aRefusedRemovalOfTheOldStatementPutsNothingOnTheBus() {
+        AwsException refused = new AwsException("AccessDenied", "may not remove", 403);
+        doThrow(refused).when(access).require(eq(action("RemovePermission")), any(), any());
+        StackResource policy = priorPolicy("orders-bus|sid-0");
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> provisioner.provision(policy, policyProps("sid-1"), ctx("orders-bus|sid-0")));
+
+        assertSame(refused, thrown);
+        verifyNoInteractions(events);
+        assertEquals("orders-bus|sid-0", policy.getPhysicalId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"orders-bus|sid-1", "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus|sid-1"})
+    void aStatementKeptOnTheSameBusIsNotAskedToBeTakenOffAndIsRolledBackByReplay(String prior) {
+        StackResource policy = priorPolicy(prior);
+        ProvisionContext context = ctx(prior);
+        HashMap<String, String> before = new HashMap<>(policy.getAttributes());
+
+        provisioner.provision(policy, policyProps("sid-1"), context);
+        ReplacementCleanup.record(policy, context, before);
+
+        verify(access, never()).require(eq(action("RemovePermission")), any(), any());
+        verify(events).putPermission("orders-bus", "events:PutEvents", "111122223333", "sid-1", null, null, REGION);
+        assertEquals(prior, policy.getPhysicalId());
+        // Nothing was replaced, so the engine replays the previous properties instead of this provisioner
+        // taking a statement off.
+        assertFalse(provisioner.rollbackUpdate(policy));
+        verify(events, never()).removePermission(anyString(), anyString(), ArgumentMatchers.anyBoolean(), anyString());
+    }
+
+    @Test
+    void anUpdateOfAStubbedPolicyIsNotAskedToTakeAnythingOff() {
+        StackResource policy = resource("AWS::Events::EventBusPolicy", "Policy");
+        policy.setPhysicalId("Policy-0123abcd");
+        policy.getAttributes().put("Arn", "arn:aws:stub:::Policy");
+
+        provisioner.provision(policy, policyProps("sid-1"), ctx("Policy-0123abcd"));
+
+        verify(access, never()).require(eq(action("RemovePermission")), any(), any());
+        assertEquals("orders-bus|sid-1", policy.getPhysicalId());
+    }
+
+    @Test
+    void theOldStatementIsTakenOffOnceTheUpdateCommits() {
+        StackResource policy = replacedPolicy("orders-bus|sid-0");
+
+        UpdateCleanupResult result = provisioner.completeUpdate(policy);
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require(action("RemovePermission"), statementAsk("orders-bus", "sid-0"), REGION);
+        order.verify(events).removePermission("orders-bus", "sid-0", false, REGION);
+        verify(events, never()).removePermission(eq("orders-bus"), eq("sid-1"), ArgumentMatchers.anyBoolean(),
+                anyString());
+        assertTrue(result.complete());
+        assertEquals("orders-bus|sid-1", policy.getPhysicalId());
+    }
+
+    @Test
+    void theOldStatementOfADeletedStackIsTakenOffWithTheStatement() {
+        StackResource policy = replacedPolicy("orders-bus|sid-0");
+
+        provisioner.completeDeleteCleanup(policy);
+
+        verify(events).removePermission("orders-bus", "sid-0", false, REGION);
+    }
+
+    @Test
+    void anOldDebtOnTheStatementTheResourceStandsOnIsNotTakenOff() {
+        StackResource policy = priorPolicy("orders-bus|sid-1");
+        ReplacementCleanup.recordOrphan(policy,
+                "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus|sid-1", "AWS::Events::EventBusPolicy",
+                REGION);
+
+        provisioner.completeUpdate(policy);
+
+        verify(events, never()).removePermission(anyString(), anyString(), ArgumentMatchers.anyBoolean(), anyString());
+    }
+
+    @Test
+    void aRollbackTakesTheNewStatementOffAndLeavesTheOldOneOnTheBus() {
+        StackResource policy = replacedPolicy("orders-bus|sid-0");
+
+        assertTrue(provisioner.rollbackUpdate(policy));
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require(action("RemovePermission"), statementAsk("orders-bus", "sid-1"), REGION);
+        order.verify(events).removePermission("orders-bus", "sid-1", false, REGION);
+        verify(events, never()).removePermission(eq("orders-bus"), eq("sid-0"), ArgumentMatchers.anyBoolean(),
+                anyString());
+        assertEquals("orders-bus|sid-0", policy.getPhysicalId());
+    }
+
+    @Test
+    void aRollbackThatMayNotTakeTheNewStatementOffFailsAndPointsBackAtTheOldOne() {
+        StackResource policy = replacedPolicy("orders-bus|sid-0");
+        AwsException refused = new AwsException("AccessDenied", "may not remove", 403);
+        doThrow(refused).when(access).require(eq(action("RemovePermission")), any(), any());
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(policy));
+
+        assertSame(refused, thrown);
+        verifyNoInteractions(events);
+        assertEquals("orders-bus|sid-0", policy.getPhysicalId());
+    }
+
+    private StackResource priorPolicy(String physicalId) {
+        StackResource policy = resource("AWS::Events::EventBusPolicy", "Policy");
+        policy.setPhysicalId(physicalId);
+        return policy;
+    }
+
+    /** A policy this update replaced: provisioned over {@code prior} and recorded, as the dispatcher does for an engine row. */
+    private StackResource replacedPolicy(String prior) {
+        StackResource policy = priorPolicy(prior);
+        ProvisionContext context = ctx(prior);
+        HashMap<String, String> before = new HashMap<>(policy.getAttributes());
+        provisioner.provision(policy, policyProps("sid-1"), context);
+        ReplacementCleanup.record(policy, context, before);
+        clearInvocations(access, events);
+        return policy;
+    }
+
+    private static String action(String operation) {
+        return "events:" + operation;
+    }
+
+    private ObjectNode statementAsk(String statementId) {
+        return statementAsk("orders-bus", statementId);
+    }
+
+    private ObjectNode statementAsk(String bus, String statementId) {
+        return mapper.createObjectNode().put("EventBusName", bus).put("StatementId", statementId);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{}",
+        "{\"Type\":\"StringEquals\",\"Key\":\"aws:PrincipalOrgID\"}",
+        "{\"Type\":\"StringEquals\",\"Value\":\"o-1234567890\"}",
+        "{\"Type\":\"StringEquals\",\"Key\":\"aws:PrincipalOrgID\",\"Value\":\"\"}",
+        "\"\"",
+        "null",
+    })
+    void aPolicyWhoseConditionIsIncompleteIsRefused(String condition) throws Exception {
+        ObjectNode props = mapper.createObjectNode().put("StatementId", "sid-1")
+                .put("Action", "events:PutEvents").put("Principal", "*");
+        props.set("Condition", mapper.readTree(condition));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::Events::EventBusPolicy", "Policy"), props, ctx(null)));
+
+        assertEquals("EventBusPolicy Condition requires Type, Key and Value.", thrown.getMessage());
+        verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
+    }
+
     // ── the event bus reads its prior identity from the provision context ─────
 
     @Test
@@ -614,7 +904,7 @@ class EventsCfnProvisionerTest {
 
         assertEquals("ValidationError", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains("Invalid AWS::Events::EventBus EventSourceName"));
-        verify(events, never()).createEventBus(any(), any(), any(), any(), any());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -628,7 +918,7 @@ class EventsCfnProvisionerTest {
 
         assertEquals("ValidationError", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains("Policy is not supported on a partner event bus"));
-        verify(events, never()).createEventBus(any(), any(), any(), any(), any());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
         verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -641,7 +931,7 @@ class EventsCfnProvisionerTest {
                 """;
         ObjectNode props = mapper.createObjectNode().put("Name", "orders-bus");
         props.set("Policy", text ? mapper.getNodeFactory().textNode(policy) : mapper.readTree(policy));
-        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), eq(REGION)))
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
                 .thenReturn(new EventBus("orders-bus",
                         "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus", null, Instant.now()));
 
@@ -661,7 +951,7 @@ class EventsCfnProvisionerTest {
                 resource("AWS::Events::EventBus", "Bus"), props, ctx(null)));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        verify(events, never()).createEventBus(any(), any(), any(), any(), any());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
         verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -671,7 +961,7 @@ class EventsCfnProvisionerTest {
         props.set("Policy", mapper.createObjectNode().put("Ref", "AWS::NoValue"));
         ProvisionContext context = ctx(null);
         when(context.engine().resolveNode(props.get("Policy"))).thenReturn(mapper.nullNode());
-        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), eq(REGION)))
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
                 .thenReturn(new EventBus("orders-bus",
                         "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus", null, Instant.now()));
         StackResource bus = resource("AWS::Events::EventBus", "Bus");
@@ -682,7 +972,133 @@ class EventsCfnProvisionerTest {
         verify(events, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
     }
 
+    // ── the event bus KMS key, dead-letter queue and log configuration ───────
+
+    private static final String OLD_DEAD_LETTER = "{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:old-dlq\"}";
+    private static final String OLD_LOG = "{\"IncludeDetail\":\"NONE\",\"Level\":\"ERROR\"}";
+
+    private ObjectNode busSettings() {
+        ObjectNode props = mapper.createObjectNode().put("Name", "orders-bus").put("KmsKeyIdentifier", "alias/new");
+        props.putObject("DeadLetterConfig").put("Arn", "arn:aws:sqs:us-east-1:000000000000:new-dlq");
+        props.putObject("LogConfig").put("IncludeDetail", "FULL").put("Level", "INFO");
+        return props;
+    }
+
+    private EventBus busWithSettings(boolean configured) {
+        EventBus bus = new EventBus("orders-bus", "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus",
+                null, Instant.now());
+        if (configured) {
+            bus.setKmsKeyIdentifier("alias/old");
+            bus.setDeadLetterConfig(OLD_DEAD_LETTER);
+            bus.setLogConfig(OLD_LOG);
+        }
+        return bus;
+    }
+
+    private void existingBus(EventBus bus) {
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                .thenThrow(new AwsException("ResourceAlreadyExistsException", "exists", 400));
+        when(events.describeEventBus("orders-bus", REGION)).thenReturn(bus);
+    }
+
+    @Test
+    void eventBusCreatePassesItsKmsKeyDeadLetterQueueAndLogConfigToTheService() throws Exception {
+        when(events.createEventBus(eq("orders-bus"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                .thenReturn(busWithSettings(false));
+        ArgumentCaptor<String> deadLetter = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> log = ArgumentCaptor.forClass(String.class);
+
+        provisioner.provision(resource("AWS::Events::EventBus", "Bus"), busSettings(), ctx(null));
+
+        verify(events).createEventBus(eq("orders-bus"), any(), any(), eq("alias/new"), deadLetter.capture(),
+                log.capture(), any(), eq(REGION));
+        assertEquals(mapper.readTree("{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:new-dlq\"}"),
+                mapper.readTree(deadLetter.getValue()));
+        assertEquals(mapper.readTree("{\"IncludeDetail\":\"FULL\",\"Level\":\"INFO\"}"),
+                mapper.readTree(log.getValue()));
+    }
+
+    @Test
+    void eventBusUpdateAppliesTheSettingsInPlaceAfterSnapshottingTheOnesItReplaces() throws Exception {
+        existingBus(busWithSettings(true));
+        StackResource bus = resource("AWS::Events::EventBus", "Bus");
+        ArgumentCaptor<String> deadLetter = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> log = ArgumentCaptor.forClass(String.class);
+
+        provisioner.provision(bus, busSettings(), ctx("orders-bus"));
+
+        verify(events).updateEventBus(eq("orders-bus"), any(), eq("alias/new"), deadLetter.capture(),
+                log.capture(), eq(REGION));
+        assertEquals(mapper.readTree("{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:new-dlq\"}"),
+                mapper.readTree(deadLetter.getValue()));
+        assertEquals(mapper.readTree("{\"IncludeDetail\":\"FULL\",\"Level\":\"INFO\"}"),
+                mapper.readTree(log.getValue()));
+        JsonNode snapshot = mapper.readTree(bus.getAttributes().get(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR));
+        assertEquals("alias/old", snapshot.get("kmsKeyIdentifier").asString());
+        assertEquals(OLD_DEAD_LETTER, snapshot.get("deadLetterConfig").asString());
+        assertEquals(OLD_LOG, snapshot.get("logConfig").asString());
+    }
+
+    @Test
+    void eventBusUpdateLeavesASettingTheTemplateNoLongerGivesAsItIs() {
+        existingBus(busWithSettings(true));
+        StackResource bus = resource("AWS::Events::EventBus", "Bus");
+
+        provisioner.provision(bus, mapper.createObjectNode().put("Name", "orders-bus"), ctx("orders-bus"));
+
+        verify(events, never()).updateEventBus(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void rollingBackAnEventBusUpdatePutsTheSettingsItReplacedBack() {
+        existingBus(busWithSettings(true));
+        StackResource bus = resource("AWS::Events::EventBus", "Bus");
+        provisioner.provision(bus, busSettings(), ctx("orders-bus"));
+
+        assertTrue(provisioner.retainsFailedUpdateState(bus));
+        assertTrue(provisioner.rollbackUpdate(bus));
+
+        verify(events).restoreEventBusConfiguration("orders-bus", "alias/old", OLD_DEAD_LETTER, OLD_LOG, REGION);
+        assertFalse(bus.getAttributes().containsKey(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void rollingBackAnEventBusUpdateRemovesSettingsTheUpdateAdded() {
+        existingBus(busWithSettings(false));
+        StackResource bus = resource("AWS::Events::EventBus", "Bus");
+        provisioner.provision(bus, busSettings(), ctx("orders-bus"));
+
+        assertTrue(provisioner.rollbackUpdate(bus));
+
+        verify(events).restoreEventBusConfiguration("orders-bus", null, null, null, REGION);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "LogConfig|{\"Level\":\"LOUD\"}|LogConfig.Level must be one of",
+            "LogConfig|{\"IncludeDetail\":\"SOME\"}|LogConfig.IncludeDetail must be one of",
+            "LogConfig|{\"Mode\":\"FULL\"}|Unsupported AWS::Events::EventBus LogConfig member: Mode",
+            "LogConfig|{\"Level\":true}|LogConfig.Level must be a string",
+            "DeadLetterConfig|\"queue\"|DeadLetterConfig must be an object",
+            "DeadLetterConfig|{\"Arn\":7}|DeadLetterConfig.Arn must be a string",
+            "DeadLetterConfig|{\"Queue\":\"q\"}|Unsupported AWS::Events::EventBus DeadLetterConfig member: Queue"})
+    void invalidEventBusSettingsAreValidationErrorsBeforeTheBusIsTouched(String property, String json, String message)
+            throws Exception {
+        ObjectNode props = mapper.createObjectNode().put("Name", "orders-bus");
+        props.set(property, mapper.readTree(json));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::Events::EventBus", "Bus"), props, ctx(null)));
+
+        assertEquals("ValidationError", thrown.getErrorCode());
+        assertTrue(thrown.getMessage().contains(message), thrown.getMessage());
+        verify(events, never()).createEventBus(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
     // ── the policy statement id is held to the modeled pattern ────────────────
+
+
+
 
     @Test
     void aStatementIdCarryingTheIdSeparatorIsRejected() {

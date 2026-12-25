@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -13,11 +14,10 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for ECS capacity: {@code AWS::ECS::CapacityProvider} and
@@ -82,48 +82,34 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void provisionCapacityProvider(StackResource r, JsonNode props, ProvisionContext ctx) {
-        String existingName = r.getPhysicalId();
-        String declaredName = ctx.resolveOptional(props, "Name");
-        // An unnamed provider keeps the name its first execution generated. Minting a fresh one on
-        // every pass left the previous provider behind with nothing referencing it.
-        String name = declaredName != null && !declaredName.isBlank()
-                ? declaredName
-                : (existingName != null && !existingName.isBlank()
-                        ? existingName
-                        : ctx.generatePhysicalName(r.getLogicalId(), 255, false));
-
-        if (existingName != null && !existingName.isBlank() && !existingName.equals(name)) {
-            throw new AwsException("ValidationError",
-                    "Updating Name requires resource replacement, which is not supported.", 400);
-        }
-
-        Map<String, Object> asgProvider = asgProvider(props, ctx);
+        // Name, ClusterName and the Auto Scaling group's ARN are create-only. A change to one replaces
+        // the provider: an unnamed one gets a new generated name and the old one is deleted when the
+        // update completes, or the new one when it rolls back. With a Name given and kept, CloudFormation
+        // cannot replace the provider under the same name and refuses. An unnamed provider that is not
+        // replaced keeps the name its first execution generated.
+        NamedChange change = ctx.changes(CAPACITY_PROVIDER, props, ctx.resolveOptional(props, "Name"),
+                r.getLogicalId(), 255, false, UnaryOperator.identity());
+        String name = change.name();
+        Map<String, Object> asgProvider = apiShape(props, "AutoScalingGroupProvider", ctx);
+        Map<String, Object> managedInstancesProvider = apiShape(props, "ManagedInstancesProvider", ctx);
+        String clusterName = ctx.resolveOptional(props, "ClusterName");
         Map<String, String> tags = tags(props, ctx);
 
-        // Reuse the live provider on update, or recreate it if it was deleted out of band.
-        CapacityProvider existing = existingName == null || existingName.isBlank()
-                ? null
-                : ecsService.findActiveCapacityProvider(existingName, ctx.region());
+        // Reuse the live provider on an in-place update, or recreate it if it was deleted out of band.
+        CapacityProvider existing = ctx.isUpdate() && !change.replaces()
+                ? ecsService.findActiveCapacityProvider(name, ctx.region())
+                : null;
 
         if (existing == null) {
-            ecsService.createCapacityProvider(name, asgProvider, tags, ctx.region());
+            ctx.requireCreate(r, props);
+            ecsService.createCapacityProvider(name, clusterName, asgProvider, managedInstancesProvider, tags,
+                    ctx.region());
         } else {
-            if (!Objects.equals(asgArn(existing.getAutoScalingGroupProvider()), asgArn(asgProvider))) {
-                throw new AwsException("ValidationError",
-                        "Updating AutoScalingGroupArn requires resource replacement, which is not "
-                        + "supported.", 400);
-            }
-            ecsService.updateCapacityProvider(name, asgProvider, ctx.region());
+            ecsService.updateCapacityProvider(name, asgProvider, managedInstancesProvider, ctx.region());
             applyTags(existing, tags);
         }
         // Ref returns the capacity provider name; AWS exposes no Fn::GetAtt attributes here.
         r.setPhysicalId(name);
-    }
-
-    /** AutoScalingGroupArn is createOnly, so a change to it is a replacement rather than an update. */
-    private static String asgArn(Map<String, Object> asgProvider) {
-        Object arn = asgProvider == null ? null : asgProvider.get("autoScalingGroupArn");
-        return arn == null ? null : arn.toString();
     }
 
     /**
@@ -178,21 +164,22 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Carries {@code AutoScalingGroupProvider} across verbatim, resolving intrinsics and
-     * decapitalizing keys so the stored shape matches {@code CreateCapacityProvider}'s.
+     * Carries a property's whole object across verbatim ({@code AutoScalingGroupProvider},
+     * {@code ManagedInstancesProvider}), resolving intrinsics and decapitalizing keys so the stored
+     * shape matches {@code CreateCapacityProvider}'s. Null when the template leaves the property out.
      */
-    private Map<String, Object> asgProvider(JsonNode props, ProvisionContext ctx) {
-        JsonNode asg = props != null ? props.path("AutoScalingGroupProvider") : null;
-        if (asg == null || !asg.isObject()) {
-            return new LinkedHashMap<>();
+    private Map<String, Object> apiShape(JsonNode props, String property, ProvisionContext ctx) {
+        JsonNode node = props != null ? props.path(property) : null;
+        if (node == null || !node.isObject()) {
+            return null;
         }
-        Object converted = ApiShapeConverter.convertToJava(ctx.engine().resolveNode(asg));
+        Object converted = ApiShapeConverter.convertToJava(ctx.engine().resolveNode(node));
         if (converted instanceof Map<?, ?> map) {
             @SuppressWarnings("unchecked")
             Map<String, Object> typed = (Map<String, Object>) map;
             return typed;
         }
-        return new LinkedHashMap<>();
+        return null;
     }
 
     private Map<String, String> tags(JsonNode props, ProvisionContext ctx) {

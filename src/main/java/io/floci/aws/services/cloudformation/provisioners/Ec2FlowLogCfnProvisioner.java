@@ -3,11 +3,14 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
 import io.floci.aws.services.ec2.model.FlowLog;
+import io.floci.aws.services.ec2.model.FlowLogExtras;
+import io.floci.aws.services.ec2.model.FlowLogTagFieldSpecification;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -15,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -46,11 +50,13 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
 
     private final FlowLogService flowLogService;
     private final Ec2Service ec2Service;
+    private final CfnResourceAccess access;
 
     @Inject
-    public Ec2FlowLogCfnProvisioner(FlowLogService flowLogService, Ec2Service ec2Service) {
+    public Ec2FlowLogCfnProvisioner(FlowLogService flowLogService, Ec2Service ec2Service, CfnResourceAccess access) {
         this.flowLogService = flowLogService;
         this.ec2Service = ec2Service;
+        this.access = access;
     }
 
     @Override
@@ -92,6 +98,13 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         JsonNode options = destinationOptionsBlock(props, ctx);
+        String deliverLogsPermissionArn = ctx.resolveOptional(props, "DeliverLogsPermissionArn");
+        ctx.requireCreate(r, props);
+        if (access.enforces() && FlowLogService.isLogDelivery(FlowLogService.effectiveLogDestinationType(
+                ctx.resolveOptional(props, "LogDestinationType"), ctx.resolveOptional(props, "LogDestination"),
+                ctx.resolveOptional(props, "LogGroupName")))) {
+            access.requireAllowed(FlowLogService.CREATE_LOG_DELIVERY, "*", Map.of(), region);
+        }
         FlowLog fl = flowLogService.createFlowLog(ctx.region(),
                 ctx.resolveOptional(props, "ResourceId"),
                 ctx.resolveOptional(props, "ResourceType"),
@@ -99,12 +112,15 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "LogDestinationType"),
                 ctx.resolveOptional(props, "LogDestination"),
                 ctx.resolveOptional(props, "LogGroupName"),
-                ctx.resolveOptional(props, "DeliverLogsPermissionArn"),
+                deliverLogsPermissionArn,
                 ctx.resolveOptional(props, "LogFormat"),
                 maxAggregationInterval(props, ctx),
                 ctx.resolveOptional(options, "FileFormat"),
                 ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
-                ctx.resolveOptionalBoolean(options, "PerHourPartition"));
+                ctx.resolveOptionalBoolean(options, "PerHourPartition"),
+                new FlowLogExtras(ctx.resolveOptional(props, "DeliverCrossAccountRole"),
+                        tagFieldSpecifications(props, ctx)),
+                (action, bucketArn) -> access.requireAllowed(action, bucketArn, Map.of(), region));
         String flowLogId = fl.getFlowLogId();
         r.setPhysicalId(flowLogId);
         r.getAttributes().put("Id", flowLogId);
@@ -211,6 +227,10 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         rejectIfChanged("DeliverLogsPermissionArn", existing.getDeliverLogsPermissionArn(),
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"));
         rejectIfChanged("LogFormat", existing.getLogFormat(), ctx.resolveOptional(props, "LogFormat"));
+        rejectIfChanged("DeliverCrossAccountRole", existing.getDeliverCrossAccountRole(),
+                ctx.resolveOptional(props, "DeliverCrossAccountRole"));
+        rejectIfChanged("TagFieldSpecifications", describe(existing.getTagFieldSpecifications()),
+                describe(tagFieldSpecifications(props, ctx)));
         // Only an s3 log stored before its options were kept has none to compare, so any template
         // reuses it. A non-s3 log stores none unless sent, so its absence is a real default.
         if (!"s3".equals(existing.getLogDestinationType()) || existing.getDestinationFileFormat() != null) {
@@ -248,6 +268,37 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         return block;
     }
 
+    /** The TagFieldSpecifications list, resolved whole first because an intrinsic such as Fn::If can supply it. */
+    private static List<FlowLogTagFieldSpecification> tagFieldSpecifications(JsonNode props, ProvisionContext ctx) {
+        JsonNode block = ctx.engine().resolvePropertyShape(props == null ? null : props.get("TagFieldSpecifications"));
+        List<FlowLogTagFieldSpecification> specifications = new ArrayList<>();
+        if (block == null || block.isNull() || block.isMissingNode()) {
+            return specifications;
+        }
+        if (CloudFormationTemplateEngine.callsIntrinsic(block)) {
+            block = ctx.engine().resolveNode(block);
+        }
+        CfnPropertyTypes.requireType("TagFieldSpecifications", block, JsonNodeType.ARRAY);
+        for (JsonNode item : block) {
+            CfnPropertyTypes.requireType("TagFieldSpecifications", item, JsonNodeType.OBJECT);
+            specifications.add(new FlowLogTagFieldSpecification(ctx.resolveOptional(item, "ResourceType"),
+                    ctx.resolveStringList(item, "TagKeys")));
+        }
+        return specifications;
+    }
+
+    /** The specifications as one string, so a stored list and a requested one compare as the template wrote them. */
+    private static String describe(List<FlowLogTagFieldSpecification> specifications) {
+        StringBuilder described = new StringBuilder();
+        if (specifications != null) {
+            for (FlowLogTagFieldSpecification specification : specifications) {
+                described.append(specification.getResourceType()).append(':')
+                        .append(String.join(",", specification.getTagKeys())).append(';');
+            }
+        }
+        return described.toString();
+    }
+
     /** The three options with createFlowLog's defaults applied, so omitted and default compare equal. */
     private static String destinationOptions(String fileFormat, Boolean hive, Boolean perHour) {
         return FlowLogService.effectiveFileFormat(fileFormat) + "/" + Boolean.TRUE.equals(hive) + "/"
@@ -272,11 +323,18 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 "Updating " + property + " requires resource replacement, which is not supported.", 400);
     }
 
-    /** Without this the flow log outlives its stack and keeps showing up in DescribeFlowLogs. */
+    /**
+     * Without this the flow log outlives its stack and keeps showing up in DescribeFlowLogs. Ending the delivery of
+     * one to Amazon S3 or Amazon Data Firehose needs the right its own DeleteFlowLogs asks its caller for.
+     */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         if (physicalId == null || physicalId.isBlank()) {
             return;
+        }
+        if (access.enforces() && flowLogService.describeFlowLogs(region, List.of(physicalId)).stream()
+                .anyMatch(log -> FlowLogService.isLogDelivery(log.getLogDestinationType()))) {
+            access.requireAllowed(FlowLogService.DELETE_LOG_DELIVERY, "*", Map.of(), region);
         }
         flowLogService.deleteFlowLogs(region, List.of(physicalId));
     }

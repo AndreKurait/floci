@@ -18,13 +18,17 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -61,12 +65,28 @@ class EcsCapacityCfnProvisionerTest {
         return new ProvisionContext(engine, region, "000000000000", "my-stack");
     }
 
-    private StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
+    /** An update whose previous template declared {@code prior}, of the provider the stack holds as {@code priorPhysicalId}. */
+    private ProvisionContext update(String region, String priorPhysicalId, ObjectNode prior) {
+        return new ProvisionContext(ProvisionContexts.passthroughEngine(), region, "000000000000", "my-stack",
+                priorPhysicalId, event -> { }, prior);
+    }
+
+    private ProvisionContext update(String priorPhysicalId, ObjectNode prior) {
+        return update("us-east-1", priorPhysicalId, prior);
+    }
+
+    /** Properties of a provider with the Auto Scaling group {@link #ASG_ARN}, named when {@code name} is given. */
+    private ObjectNode providerProps(String name) {
+        return providerProps(name, ASG_ARN);
+    }
+
+    private ObjectNode providerProps(String name, String asgArn) {
+        ObjectNode props = mapper.createObjectNode();
+        if (name != null) {
+            props.put("Name", name);
+        }
+        props.putObject("AutoScalingGroupProvider").put("AutoScalingGroupArn", asgArn);
+        return props;
     }
 
     @Test
@@ -79,7 +99,8 @@ class EcsCapacityCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals("the-provider", r.getPhysicalId());
-        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), eq("us-east-1"));
+        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), any(), any(),
+                eq("us-east-1"));
     }
 
     @Test
@@ -110,18 +131,15 @@ class EcsCapacityCfnProvisionerTest {
         r.setPhysicalId("the-provider");
         when(ecs.findActiveCapacityProvider("the-provider", "us-east-1"))
                 .thenReturn(stored("the-provider", ASG_ARN, Map.of()));
-        ObjectNode props = mapper.createObjectNode();
-        props.put("Name", "the-provider");
-        ObjectNode asg = props.putObject("AutoScalingGroupProvider");
-        asg.put("AutoScalingGroupArn", ASG_ARN);
-        asg.put("ManagedDraining", "ENABLED");
+        ObjectNode props = providerProps("the-provider");
+        ((ObjectNode) props.get("AutoScalingGroupProvider")).put("ManagedDraining", "ENABLED");
 
-        provisioner.provision(r, props, ctx());
+        provisioner.provision(r, props, update("the-provider", providerProps("the-provider")));
 
         assertEquals("the-provider", r.getPhysicalId());
-        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), anyString());
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
         ArgumentCaptor<Map<String, Object>> asgCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(ecs).updateCapacityProvider(eq("the-provider"), asgCaptor.capture(), eq("us-east-1"));
+        verify(ecs).updateCapacityProvider(eq("the-provider"), asgCaptor.capture(), any(), eq("us-east-1"));
         assertEquals("ENABLED", asgCaptor.getValue().get("managedDraining"));
     }
 
@@ -132,15 +150,13 @@ class EcsCapacityCfnProvisionerTest {
         CapacityProvider existing = stored("the-provider", ASG_ARN, Map.of());
         existing.setCapacityProviderArn("arn:aws:ecs:eu-west-1:000000000000:capacity-provider/the-provider");
         when(ecs.findActiveCapacityProvider("the-provider", "eu-west-1")).thenReturn(existing);
-        ObjectNode props = mapper.createObjectNode();
-        props.put("Name", "the-provider");
-        props.putObject("AutoScalingGroupProvider").put("AutoScalingGroupArn", ASG_ARN);
+        ObjectNode props = providerProps("the-provider");
 
-        provisioner.provision(r, props, ctx("eu-west-1"));
+        provisioner.provision(r, props, update("eu-west-1", "the-provider", providerProps("the-provider")));
         provisioner.delete(PROVIDER_TYPE, "the-provider", "eu-west-1");
 
-        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), anyString());
-        verify(ecs).updateCapacityProvider(eq("the-provider"), any(), eq("eu-west-1"));
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+        verify(ecs).updateCapacityProvider(eq("the-provider"), any(), any(), eq("eu-west-1"));
         verify(ecs).deleteCapacityProvider("the-provider", "eu-west-1");
         verify(ecs, never()).findActiveCapacityProvider(anyString(), eq("us-east-1"));
     }
@@ -153,11 +169,13 @@ class EcsCapacityCfnProvisionerTest {
         when(ecs.findActiveCapacityProvider("my-stack-Provider-abcdef123456", "us-east-1"))
                 .thenReturn(stored("my-stack-Provider-abcdef123456", null, Map.of()));
 
-        provisioner.provision(r, mapper.createObjectNode(), ctx());
+        provisioner.provision(r, mapper.createObjectNode(),
+                update("my-stack-Provider-abcdef123456", mapper.createObjectNode()));
 
         assertEquals("my-stack-Provider-abcdef123456", r.getPhysicalId());
-        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), anyString());
-        verify(ecs).updateCapacityProvider(eq("my-stack-Provider-abcdef123456"), any(), eq("us-east-1"));
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+        verify(ecs).updateCapacityProvider(eq("my-stack-Provider-abcdef123456"), any(), any(),
+                eq("us-east-1"));
     }
 
     @Test
@@ -165,45 +183,85 @@ class EcsCapacityCfnProvisionerTest {
         StackResource r = resource(PROVIDER_TYPE, "Provider");
         r.setPhysicalId("the-provider");
         when(ecs.findActiveCapacityProvider("the-provider", "us-east-1")).thenReturn(null);
-        ObjectNode props = mapper.createObjectNode();
-        props.put("Name", "the-provider");
-        props.putObject("AutoScalingGroupProvider").put("AutoScalingGroupArn", ASG_ARN);
 
-        provisioner.provision(r, props, ctx());
+        provisioner.provision(r, providerProps("the-provider"),
+                update("the-provider", providerProps("the-provider")));
 
-        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), eq("us-east-1"));
-        verify(ecs, never()).updateCapacityProvider(anyString(), any(), anyString());
+        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), any(), any(),
+                eq("us-east-1"));
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
     }
 
     @Test
-    void changingNameIsRejectedAsAReplacement() {
-        StackResource r = resource(PROVIDER_TYPE, "Provider");
-        r.setPhysicalId("the-provider");
-        ObjectNode props = mapper.createObjectNode();
-        props.put("Name", "a-different-provider");
-
-        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
-
-        assertEquals("ValidationError", failure.getErrorCode());
-        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), anyString());
-        verify(ecs, never()).updateCapacityProvider(anyString(), any(), anyString());
-    }
-
-    @Test
-    void changingAutoScalingGroupArnIsRejectedAsAReplacement() {
+    void aNewNameReplacesTheProviderAndTheOldOneIsDeletedWhenTheUpdateCompletes() {
         StackResource r = resource(PROVIDER_TYPE, "Provider");
         r.setPhysicalId("the-provider");
         when(ecs.findActiveCapacityProvider("the-provider", "us-east-1"))
                 .thenReturn(stored("the-provider", ASG_ARN, Map.of()));
-        ObjectNode props = mapper.createObjectNode();
-        props.put("Name", "the-provider");
-        props.putObject("AutoScalingGroupProvider")
-                .put("AutoScalingGroupArn", ASG_ARN.replace("asg-x", "asg-y"));
 
-        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r,
+                providerProps("a-different-provider"), update("the-provider", providerProps("the-provider")));
 
-        assertEquals("ValidationError", failure.getErrorCode());
-        verify(ecs, never()).updateCapacityProvider(anyString(), any(), anyString());
+        assertEquals("a-different-provider", updated.getPhysicalId());
+        verify(ecs).createCapacityProvider(eq("a-different-provider"), any(), any(), any(), any(),
+                eq("us-east-1"));
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
+        verify(ecs, never()).deleteCapacityProvider(anyString(), anyString());
+        assertTrue(provisioner.hasReplacementUpdate(updated));
+        assertEquals("the-provider", provisioner.updateCleanupPhysicalId(updated));
+
+        provisioner.completeUpdate(updated);
+
+        verify(ecs).deleteCapacityProvider("the-provider", "us-east-1");
+        verify(ecs, never()).deleteCapacityProvider(eq("a-different-provider"), anyString());
+    }
+
+    @Test
+    void changingAutoScalingGroupArnReplacesAnUnnamedProviderUnderANewGeneratedName() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("my-stack-Provider-abcdef123456");
+        ObjectNode props = providerProps(null, ASG_ARN.replace("asg-x", "asg-y"));
+
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r, props,
+                update("my-stack-Provider-abcdef123456", providerProps(null)));
+
+        String replacement = updated.getPhysicalId();
+        assertTrue(replacement.startsWith("my-stack-Provider-"), replacement);
+        assertNotEquals("my-stack-Provider-abcdef123456", replacement);
+        verify(ecs).createCapacityProvider(eq(replacement), any(), any(), any(), any(), eq("us-east-1"));
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
+        assertEquals("my-stack-Provider-abcdef123456", provisioner.updateCleanupPhysicalId(updated));
+    }
+
+    @Test
+    void aProviderWithANameOfItsOwnCannotBeReplacedUnderThatName() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("the-provider");
+        ObjectNode props = providerProps("the-provider", ASG_ARN.replace("asg-x", "asg-y"));
+
+        StackResource failed = ProvisionContexts.provisionUpdate(provisioner, r, props,
+                update("the-provider", providerProps("the-provider")));
+
+        assertEquals("CREATE_FAILED", failed.getStatus());
+        assertEquals("CloudFormation cannot update a stack when a custom-named resource requires replacing. "
+                + "Rename the-provider and update the stack again.", failed.getStatusReason());
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    void rollingBackAReplacementDeletesTheNewProviderAndKeepsTheOldOne() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("the-provider");
+        when(ecs.findActiveCapacityProvider("a-different-provider", "us-east-1"))
+                .thenReturn(stored("a-different-provider", ASG_ARN, Map.of()));
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r,
+                providerProps("a-different-provider"), update("the-provider", providerProps("the-provider")));
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        verify(ecs).deleteCapacityProvider("a-different-provider", "us-east-1");
+        verify(ecs, never()).deleteCapacityProvider(eq("the-provider"), anyString());
     }
 
     @Test
@@ -215,13 +273,11 @@ class EcsCapacityCfnProvisionerTest {
         String arn = "arn:aws:ecs:us-east-1:000000000000:capacity-provider/the-provider";
         when(ecs.findActiveCapacityProvider("the-provider", "us-east-1"))
                 .thenReturn(stored("the-provider", ASG_ARN, Map.of("keep", "1", "drop", "2")));
-        ObjectNode props = mapper.createObjectNode();
-        props.put("Name", "the-provider");
-        props.putObject("AutoScalingGroupProvider").put("AutoScalingGroupArn", ASG_ARN);
+        ObjectNode props = providerProps("the-provider");
         ArrayNode tags = props.putArray("Tags");
         tags.addObject().put("Key", "keep").put("Value", "1");
 
-        provisioner.provision(r, props, ctx());
+        provisioner.provision(r, props, update("the-provider", providerProps("the-provider")));
 
         verify(ecs).untagResource(arn, List.of("drop"));
         verify(ecs).tagResource(arn, Map.of("keep", "1"));
@@ -248,7 +304,8 @@ class EcsCapacityCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(ecs).createCapacityProvider(eq("the-provider"), captor.capture(), any(), eq("us-east-1"));
+        verify(ecs).createCapacityProvider(eq("the-provider"), any(), captor.capture(), any(), any(),
+                eq("us-east-1"));
         Map<String, Object> asgProvider = captor.getValue();
 
         // Stored in the ECS JSON API's camelCase shape, the same one CreateCapacityProvider writes.
@@ -278,8 +335,152 @@ class EcsCapacityCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(ecs).createCapacityProvider(eq("the-provider"), any(), captor.capture(), eq("us-east-1"));
+        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), any(), captor.capture(),
+                eq("us-east-1"));
         assertEquals(Map.of("env", "prod", "team", "platform"), captor.getValue());
+    }
+
+    private static ObjectNode managedInstancesProvider(ObjectNode props, String propagateTags) {
+        ObjectNode managed = props.putObject("ManagedInstancesProvider");
+        managed.put("InfrastructureRoleArn", "arn:aws:iam::000000000000:role/infra");
+        managed.put("PropagateTags", propagateTags);
+        ObjectNode template = managed.putObject("InstanceLaunchTemplate");
+        template.put("Ec2InstanceProfileArn", "arn:aws:iam::000000000000:instance-profile/ecs");
+        template.putObject("NetworkConfiguration").putArray("Subnets").add("subnet-1");
+        return managed;
+    }
+
+    @Test
+    void createCarriesTheClusterNameAndTheManagedInstancesProviderInApiShape() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+        props.put("ClusterName", "the-cluster");
+        managedInstancesProvider(props, "CAPACITY_PROVIDER");
+
+        provisioner.provision(r, props, ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> managedCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(ecs).createCapacityProvider(eq("the-provider"), eq("the-cluster"), any(),
+                managedCaptor.capture(), any(), eq("us-east-1"));
+        Map<String, Object> managed = managedCaptor.getValue();
+        assertEquals("arn:aws:iam::000000000000:role/infra", managed.get("infrastructureRoleArn"));
+        assertEquals("CAPACITY_PROVIDER", managed.get("propagateTags"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> template = (Map<String, Object>) managed.get("instanceLaunchTemplate");
+        assertEquals("arn:aws:iam::000000000000:instance-profile/ecs", template.get("ec2InstanceProfileArn"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> network = (Map<String, Object>) template.get("networkConfiguration");
+        assertEquals(List.of("subnet-1"), network.get("subnets"));
+    }
+
+    @Test
+    void aTemplateWithoutAutoScalingGroupProviderOrManagedInstancesProviderPassesNeither() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+
+        provisioner.provision(r, props, ctx());
+
+        verify(ecs).createCapacityProvider(eq("the-provider"), isNull(), isNull(), isNull(), any(),
+                eq("us-east-1"));
+    }
+
+    @Test
+    void updateCarriesTheManagedInstancesProviderToTheService() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("the-provider");
+        CapacityProvider existing = stored("the-provider", null, Map.of());
+        existing.setCluster("the-cluster");
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1")).thenReturn(existing);
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+        props.put("ClusterName", "the-cluster");
+        managedInstancesProvider(props, "NONE");
+        ObjectNode prior = mapper.createObjectNode();
+        prior.put("Name", "the-provider");
+        prior.put("ClusterName", "the-cluster");
+        managedInstancesProvider(prior, "CAPACITY_PROVIDER");
+
+        provisioner.provision(r, props, update("the-provider", prior));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> managedCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(ecs).updateCapacityProvider(eq("the-provider"), any(), managedCaptor.capture(),
+                eq("us-east-1"));
+        assertEquals("NONE", managedCaptor.getValue().get("propagateTags"));
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+    }
+
+    @Test
+    void changingClusterNameReplacesAnUnnamedProviderUnderANewGeneratedName() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("my-stack-Provider-abcdef123456");
+        ObjectNode prior = mapper.createObjectNode().put("ClusterName", "the-cluster");
+        ObjectNode props = mapper.createObjectNode().put("ClusterName", "another-cluster");
+
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r, props,
+                update("my-stack-Provider-abcdef123456", prior));
+
+        String replacement = updated.getPhysicalId();
+        assertNotEquals("my-stack-Provider-abcdef123456", replacement);
+        verify(ecs).createCapacityProvider(eq(replacement), eq("another-cluster"), any(), any(), any(),
+                eq("us-east-1"));
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
+        assertTrue(provisioner.hasReplacementUpdate(updated));
+        assertEquals("my-stack-Provider-abcdef123456", provisioner.updateCleanupPhysicalId(updated));
+    }
+
+    @Test
+    void droppingClusterNameReplacesAnUnnamedProvider() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("my-stack-Provider-abcdef123456");
+        ObjectNode prior = mapper.createObjectNode().put("ClusterName", "the-cluster");
+
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r, mapper.createObjectNode(),
+                update("my-stack-Provider-abcdef123456", prior));
+
+        assertNotEquals("my-stack-Provider-abcdef123456", updated.getPhysicalId());
+        verify(ecs).createCapacityProvider(eq(updated.getPhysicalId()), isNull(), any(), any(), any(),
+                eq("us-east-1"));
+        assertEquals("my-stack-Provider-abcdef123456", provisioner.updateCleanupPhysicalId(updated));
+    }
+
+    @Test
+    void aProviderWithANameOfItsOwnIsRefusedAChangedClusterName() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("the-provider");
+        ObjectNode prior = mapper.createObjectNode().put("Name", "the-provider").put("ClusterName", "the-cluster");
+        ObjectNode props = mapper.createObjectNode().put("Name", "the-provider")
+                .put("ClusterName", "another-cluster");
+
+        StackResource failed = ProvisionContexts.provisionUpdate(provisioner, r, props,
+                update("the-provider", prior));
+
+        assertEquals("CREATE_FAILED", failed.getStatus());
+        assertEquals("CloudFormation cannot update a stack when a custom-named resource requires replacing. "
+                + "Rename the-provider and update the stack again.", failed.getStatusReason());
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    void anUnchangedClusterNameIsUpdatedInPlace() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("my-stack-Provider-abcdef123456");
+        CapacityProvider existing = stored("my-stack-Provider-abcdef123456", null, Map.of());
+        existing.setCluster("the-cluster");
+        when(ecs.findActiveCapacityProvider("my-stack-Provider-abcdef123456", "us-east-1")).thenReturn(existing);
+        ObjectNode props = mapper.createObjectNode().put("ClusterName", "the-cluster");
+
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r, props,
+                update("my-stack-Provider-abcdef123456", props.deepCopy()));
+
+        assertEquals("my-stack-Provider-abcdef123456", updated.getPhysicalId());
+        verify(ecs).updateCapacityProvider(eq("my-stack-Provider-abcdef123456"), any(), any(), eq("us-east-1"));
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+        assertFalse(provisioner.hasReplacementUpdate(updated));
     }
 
     @Test
