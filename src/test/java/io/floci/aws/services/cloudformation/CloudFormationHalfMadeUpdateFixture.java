@@ -118,7 +118,11 @@ abstract class CloudFormationHalfMadeUpdateFixture {
             if (field.endsWith(ADDED)) {
                 return field.equals(left.field + ADDED) && left.text.contains(ADDED + " one more record: ");
             }
-            return field.contains(" =") ? left.text.strip().endsWith(field) : left.field.startsWith(field);
+            if (field.contains(" =")) {
+                // An added record in brackets has nothing but this value.
+                return left.text.strip().endsWith(field) || left.text.strip().endsWith("[" + field + "]");
+            }
+            return left.field.startsWith(field);
         }
     }
 
