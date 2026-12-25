@@ -109,6 +109,9 @@ class CloudFormationKmsKeyAccessIntegrationTest {
         assertStays(DISABLE);
         deploy(CREATES_AND_DELETES, "\"Enabled\": false", "," + keyStatement("Deny", DELETE), "ROLLBACK_FAILED");
         assertStays(DISABLE);
+        // Nothing fails once it may be turned off. The tear-down deletes this stack.
+        String key = create(CREATES + "," + statement("Allow", DISABLE, "*"), "\"Enabled\": false", "");
+        assertEquals(KeyState.DISABLED, state(key));
     }
 
     /** CreateKey takes what the switches are when they are off, or on, by default. */
