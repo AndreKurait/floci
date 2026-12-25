@@ -99,6 +99,9 @@ class CfnReplacementIntegrationTest {
     /** The two topics the SNS subscription rows point at. */
     private static final String SNS_TOPICS = json("'TopicA': {'Type': 'AWS::SNS::Topic'}, 'TopicB': {'Type': 'AWS::SNS::Topic'}");
 
+    private static final String PIPE_TO_QUEUE_A = "'Target': {'Fn::GetAtt': ['QueueA', 'Arn']},"
+            + " 'RoleArn': 'arn:aws:iam::000000000000:role/repl-pipe', 'DesiredState': 'STOPPED'";
+
     /** The cluster names a subnet group whose own name comes from a parameter that changes in the update. */
     private static final Row SUBNET_GROUP_REPLACED = createOnlyRow("ElastiCache cluster in a replaced subnet group",
             json(vpcAndSubnet("10.73")
@@ -348,6 +351,10 @@ class CfnReplacementIntegrationTest {
                 createOnlyRow("backup vault BackupVaultName", "", "", "AWS::Backup::BackupVault",
                         json("'BackupVaultName': 'repl-vault-@V@'"), json("'BackupVaultName': 'repl-vault-@V@'"),
                         "True", false, null),
+                createOnlyRow("pipe Source",
+                        json("'QueueA': {'Type': 'AWS::SQS::Queue'}, 'QueueB': {'Type': 'AWS::SQS::Queue'}"), "",
+                        "AWS::Pipes::Pipe", json("'Source': {'Fn::GetAtt': ['QueueA', 'Arn']}, " + PIPE_TO_QUEUE_A),
+                        json("'Source': {'Fn::GetAtt': ['QueueB', 'Arn']}, " + PIPE_TO_QUEUE_A), "True", false, null),
                 createOnlyRow("network ACL VpcId",
                         json("'VpcA': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.72.0.0/16'}},"
                                 + " 'VpcB': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.73.0.0/16'}}"),
