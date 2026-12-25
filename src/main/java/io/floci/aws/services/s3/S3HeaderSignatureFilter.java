@@ -3,6 +3,7 @@ package io.floci.aws.services.s3;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4aSignature;
@@ -321,7 +322,8 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
         String credential = components != null ? components.get("Credential") : null;
         String signedHeaders = components != null ? components.get("SignedHeaders") : null;
         String signature = components != null ? components.get("Signature") : null;
-        if (components == null || credential == null || signedHeaders == null || signature == null) {
+        if (components == null || credential == null || signedHeaders == null || signature == null
+                || !SigV4AuthorizationHeader.namesOnly(authorization, credential)) {
             throw malformed("The authorization header is malformed; "
                     + "the authorization header requires three components: "
                     + "Credential, SignedHeaders, and Signature.");

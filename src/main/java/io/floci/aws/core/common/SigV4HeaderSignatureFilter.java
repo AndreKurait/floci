@@ -153,6 +153,9 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
     private static final String MISMATCH_MESSAGE = "The request signature we calculated does not match "
             + "the signature you provided. Check your AWS Secret Access Key and signing method. "
             + "Consult the service documentation for details.";
+    private static final String INCOMPLETE_HEADER_MESSAGE = "Authorization header requires 'Credential' (in the form "
+            + "<access key>/<date>/<region>/<service>/aws4_request), 'SignedHeaders' and "
+            + "'Signature' parameters.";
     private static final String INVALID_TOKEN_MESSAGE = "The security token included in the request is invalid.";
 
     // Lazily resolved: JAX-RS providers are instantiated before runtime config mappings exist
@@ -250,14 +253,20 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             return;
         }
         SigV4AuthorizationHeader signed;
+        // What the account, the caller and IAM enforcement read the credential from.
+        String credentialText;
         if (presigned) {
             if (!"AWS4-HMAC-SHA256".equals(query.getFirst("X-Amz-Algorithm"))) {
                 incompleteSignature(ctx, resource, "Presigned request requires X-Amz-Algorithm=AWS4-HMAC-SHA256.");
                 return;
             }
-            signed = new SigV4AuthorizationHeader(query.getFirst("X-Amz-Credential"),
+            credentialText = IamEnforcementFilter.requestAuthorization(null, query);
+            String credential = query.getFirst("X-Amz-Credential");
+            signed = new SigV4AuthorizationHeader(credentialText != null
+                    && SigV4AuthorizationHeader.namesOnly(credentialText, credential) ? credential : null,
                     query.getFirst("X-Amz-SignedHeaders"), query.getFirst("X-Amz-Signature"), false);
         } else {
+            credentialText = authorization;
             if (authorization != null && authorization.trim().startsWith(SigV4aSignature.ALGORITHM + " ")) {
                 incompleteSignature(ctx, resource, "The authorization mechanism you have provided is not supported.");
                 return;
@@ -272,6 +281,11 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         }
 
         CredentialScope scope = CredentialScope.parse(signed.credential());
+        if (scope == null && SigV4CredentialScope.accessKeyId(credentialText).isPresent()) {
+            // The request would be served as a key nothing verifies, whichever requests are verified.
+            incompleteSignature(ctx, resource, INCOMPLETE_HEADER_MESSAGE);
+            return;
+        }
         SessionCredential nativeSession = null;
         if (scope != null) {
             if (ec2Registration) {
@@ -292,9 +306,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             return;
         }
         if (scope == null || isBlank(signed.signedHeaders()) || isBlank(signed.signature())) {
-            incompleteSignature(ctx, resource, "Authorization header requires 'Credential' (in the form "
-                    + "<access key>/<date>/<region>/<service>/aws4_request), 'SignedHeaders' and "
-                    + "'Signature' parameters.");
+            incompleteSignature(ctx, resource, INCOMPLETE_HEADER_MESSAGE);
             return;
         }
         if (defaultAgent && !"codedeploy-commands".equals(scope.service())) {

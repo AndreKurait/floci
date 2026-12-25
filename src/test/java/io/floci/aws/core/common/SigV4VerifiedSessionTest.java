@@ -14,6 +14,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.auth.signer.Aws4Signer;
 import software.amazon.awssdk.auth.signer.params.Aws4SignerParams;
@@ -186,6 +189,29 @@ class SigV4VerifiedSessionTest {
         ContainerRequestContext request = signed(SECRET, TOKEN, "sts", Instant.now());
         filter.filter(request);
         verify(request).abortWith(any(Response.class));
+        assertFalse(context.isSignatureVerifiedFor(KEY));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "Credential=%s, Credential=%1$s, SignedHeaders=host;x-amz-date, Signature=ab",
+            "Credential=%s/more, SignedHeaders=host;x-amz-date, Signature=ab"
+    })
+    void aSessionsKeyInAHeaderThatCannotBeVerifiedIsRefusedWhenOnlySessionsAreVerified(String parameters)
+            throws Exception {
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+        when(config.services().iam().lambdaIdentityVerificationEnabled()).thenReturn(true);
+        when(iam.lambdaIdentitySession(KEY)).thenReturn(Optional.of(session));
+        MultivaluedMap<String, String> headers = new MultivaluedHashMap<>();
+        headers.putSingle("Authorization", "AWS4-HMAC-SHA256 "
+                + parameters.formatted(KEY + "/20261225/us-east-1/sts/aws4_request"));
+        ContainerRequestContext request = request(headers);
+
+        filter.filter(request);
+
+        ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
+        verify(request).abortWith(refusal.capture());
+        assertEquals(400, refusal.getValue().getStatus());
         assertFalse(context.isSignatureVerifiedFor(KEY));
     }
 
