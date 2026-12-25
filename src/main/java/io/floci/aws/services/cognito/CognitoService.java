@@ -1561,13 +1561,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     public void deleteUserPoolClient(String clientId) {
-        describeUserPoolClient(clientId);
-        clientStore.delete(clientId);
+        synchronized (poolLock(describeUserPoolClient(clientId).getUserPoolId())) {
+            describeUserPoolClient(clientId);
+            clientStore.delete(clientId);
+        }
     }
 
+    /** Under the pool lock, as the other delete, so that a change which has read the client cannot store it again. */
     public void deleteUserPoolClient(String userPoolId, String clientId) {
-        describeUserPoolClient(userPoolId, clientId);
-        clientStore.delete(clientId);
+        synchronized (poolLock(userPoolId)) {
+            describeUserPoolClient(userPoolId, clientId);
+            clientStore.delete(clientId);
+        }
     }
 
     public UserPoolClient updateUserPoolClient(String userPoolId, String clientId, String clientName,
@@ -1851,51 +1856,58 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     public UserPoolClientSecret addUserPoolClientSecret(String clientId, String clientSecret, String userPoolId) {
-        UserPoolClient client = clientInPool(userPoolId, clientId);
+        synchronized (poolLock(userPoolId)) {
+            UserPoolClient client = copyOf(clientInPool(userPoolId, clientId));
 
-        if (client.getUserPoolClientSecrets().size() >= 2) {
-            throw new AwsException("LimitExceededException", "Client secrets cannot exceed limit of 2 secrets.", 400);
+            if (client.getUserPoolClientSecrets().size() >= 2) {
+                throw new AwsException("LimitExceededException",
+                        "Client secrets cannot exceed limit of 2 secrets.", 400);
+            }
+
+            if (clientSecret == null) {
+                clientSecret = generateSecretValue();
+            } else if (!clientSecret.matches("\\w{24,64}")) {
+                throw new AwsException("InvalidParameterException",
+                        "Client secret format is invalid.", 400);
+            }
+            long epochMillis = System.currentTimeMillis();
+            UserPoolClientSecret userPoolClientSecret = new UserPoolClientSecret(
+                    clientId + "--" + epochMillis,
+                    epochMillis / 1000,
+                    clientSecret
+            );
+
+            client.getUserPoolClientSecrets().add(userPoolClientSecret);
+            clientStore.put(clientId, client);
+
+            return userPoolClientSecret;
         }
-
-        if (clientSecret == null) {
-            clientSecret = generateSecretValue();
-        } else if (!clientSecret.matches("\\w{24,64}")) {
-            throw new AwsException("InvalidParameterException",
-                    "Client secret format is invalid.", 400);
-        }
-        long epochMillis = System.currentTimeMillis();
-        UserPoolClientSecret userPoolClientSecret = new UserPoolClientSecret(
-                clientId + "--" + epochMillis,
-                epochMillis / 1000,
-                clientSecret
-        );
-
-        client.getUserPoolClientSecrets().add(userPoolClientSecret);
-
-        return userPoolClientSecret;
     }
 
     public void deleteUserPoolClientSecret(String clientId, String clientSecretId, String userPoolId) {
-        UserPoolClient client = clientInPool(userPoolId, clientId);
+        synchronized (poolLock(userPoolId)) {
+            UserPoolClient client = copyOf(clientInPool(userPoolId, clientId));
 
-        UserPoolClientSecret userPoolClientSecret = client.getUserPoolClientSecrets().stream()
-                .filter(s -> s.getClientSecretId().equals(clientSecretId))
-                .findFirst()
-                .orElseThrow(() -> new AwsException(
-                        "ResourceNotFoundException", "Client secret does not exist", 400));
+            UserPoolClientSecret userPoolClientSecret = client.getUserPoolClientSecrets().stream()
+                    .filter(s -> s.getClientSecretId().equals(clientSecretId))
+                    .findFirst()
+                    .orElseThrow(() -> new AwsException(
+                            "ResourceNotFoundException", "Client secret does not exist", 400));
 
-        if (client.getUserPoolClientSecrets().size() <= 1) {
-            throw new AwsException(
-                    "InvalidParameterException", "Cannot delete the only " +
-                    "client secret.", 400
-            );
+            if (client.getUserPoolClientSecrets().size() <= 1) {
+                throw new AwsException(
+                        "InvalidParameterException", "Cannot delete the only " +
+                        "client secret.", 400
+                );
+            }
+
+            if (userPoolClientSecret.getClientSecretValue().equals(client.getClientSecret())) {
+                client.setClientSecret(null);
+            }
+
+            client.getUserPoolClientSecrets().remove(userPoolClientSecret);
+            clientStore.put(clientId, client);
         }
-
-        if (userPoolClientSecret.getClientSecretValue().equals(client.getClientSecret())) {
-            client.setClientSecret(null);
-        }
-
-        client.getUserPoolClientSecrets().remove(userPoolClientSecret);
     }
 
     // ──────────────────────────── Resource Servers ────────────────────────────
