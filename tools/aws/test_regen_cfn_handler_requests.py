@@ -132,6 +132,27 @@ def test_a_condition_member_inside_a_structure_is_matched_letter_case_aside_and_
         "variables[].value": "Variables[]/Value"}
 
 
+def test_every_type_that_names_what_a_condition_key_reads_inside_a_structure_has_its_shapes():
+    keys = json.loads(r.CONDITIONS.read_text())
+    shapes = r.property_shapes()
+    # Types whose schema has none of those members at the place and by the name the request has them.
+    named_otherwise = {
+        "AWS::ApiGateway::DomainName", "AWS::CertificateManager::Certificate", "AWS::EC2::NetworkInterface",
+        "AWS::EC2::NetworkInterfaceAttachment", "AWS::EC2::Subnet", "AWS::EC2::VPC", "AWS::EC2::Volume",
+        "AWS::ElasticLoadBalancing::LoadBalancer", "AWS::Lambda::WebFunction", "AWS::Route53::HostedZone",
+        "AWS::Route53::RecordSet", "AWS::S3::Bucket", "AWS::SSO::Instance", "AWS::SecretsManager::Secret",
+        "AWS::ServiceDiscovery::Service", "AWS::WAFv2::LoggingConfiguration"}
+    unread = set()
+    for resource_type, entry in json.loads(r.OUTPUT.read_text())["types"].items():
+        for need in (each for work in ("create", "update") for each in entry.get("needs", {}).get(work, [])):
+            inputs = keys["inputMembers"].get(need.get("call"), {})
+            if resource_type not in shapes and any(
+                    "." in inputs.get(path, path).removesuffix(".*")
+                    for paths in keys["members"].get(need.get("call"), {}).values() for path in paths):
+                unread.add(resource_type)
+    assert unread == named_otherwise
+
+
 def test_a_stacks_load_balancer_is_checked_with_its_subnets_and_security_groups():
     types = json.loads(r.OUTPUT.read_text())["types"]
     network = {"Scheme": "Scheme", "SecurityGroups[]": "SecurityGroups", "Subnets[]": "Subnets"}

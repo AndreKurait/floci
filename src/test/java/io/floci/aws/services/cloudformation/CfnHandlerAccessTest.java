@@ -769,6 +769,7 @@ class CfnHandlerAccessTest {
     @CsvSource(delimiter = '|', textBlock = """
             AWS::BedrockAgentCore::BrowserCustom | bedrock-agentcore:CreateBrowser | bedrock-agentcore:subnets | {"NetworkConfiguration": {"VpcConfig": {"Subnets": ["other", "%s"]}}}
             AWS::BedrockAgentCore::CodeInterpreterCustom | bedrock-agentcore:CreateCodeInterpreter | bedrock-agentcore:securityGroups | {"NetworkConfiguration": {"VpcConfig": {"SecurityGroups": ["%s"]}}}
+            AWS::BedrockAgentCore::Runtime | bedrock-agentcore:CreateAgentRuntime | bedrock-agentcore:subnets | {"AgentRuntimeName": "r", "NetworkConfiguration": {"NetworkModeConfig": {"Subnets": ["other", "%s"]}}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:buildBatchConfig.serviceRole | {"Name": "p", "BuildBatchConfig": {"ServiceRole": "%s"}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.environmentVariables/MODE.value | {"Name": "p", "Environment": {"EnvironmentVariables": [{"Name": "OTHER", "Value": "other"}, {"Name": "MODE", "Value": "%s"}]}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.image | {"Name": "p", "Environment": {"Image": "%s"}}
@@ -776,10 +777,13 @@ class CfnHandlerAccessTest {
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:vpcConfig.subnets | {"Name": "p", "VpcConfig": {"Subnets": ["other", "%s"]}}
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionKey | {"ExportConfig": {"S3Destination": {"EncryptionKey": "%s"}}}
             AWS::DSQL::Cluster | dsql:CreateCluster | dsql:WitnessRegion | {"MultiRegionProperties": {"WitnessRegion": "%s"}}
+            AWS::ECS::Cluster | ecs:CreateCluster | ecs:capacity-provider | {"ClusterName": "c", "DefaultCapacityProviderStrategy": [{"CapacityProvider": "arn:aws:ecs:us-east-1:000000000000:capacity-provider/%s"}]}
+            AWS::ECS::Service | ecs:CreateService | ecs:subnet | {"ServiceName": "s", "NetworkConfiguration": {"AwsvpcConfiguration": {"Subnets": ["other", "%s"]}}}
             AWS::ECS::TaskSet | ecs:CreateTaskSet | ecs:capacity-provider | {"CapacityProviderStrategy": [{"CapacityProvider": "other"}, {"CapacityProvider": "arn:aws:ecs:us-east-1:000000000000:capacity-provider/%s"}]}
             AWS::EKS::Cluster | eks:CreateCluster | eks:authenticationMode | {"Name": "c", "AccessConfig": {"AuthenticationMode": "%s"}}
             AWS::EKS::Cluster | eks:CreateCluster | eks:supportType | {"Name": "c", "UpgradePolicy": {"SupportType": "%s"}}
             AWS::EKS::IdentityProviderConfig | eks:AssociateIdentityProviderConfig | eks:issuerUrl | {"ClusterName": "c", "Oidc": {"IssuerUrl": "%s"}}
+            AWS::Lambda::NetworkConnector | lambda:CreateNetworkConnector | lambda:SecurityGroupIds | {"Name": "n", "Configuration": {"VpcEgressConfiguration": {"SecurityGroupIds": ["%s"]}}}
             AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:KMSKeyArn | {"TableBucketName": "b", "EncryptionConfiguration": {"SSEAlgorithm": "aws:kms", "KMSKeyArn": "arn:aws:kms:us-east-1:000000000000:key/%s"}}
             AWS::S3Tables::TableBucket | s3tables:CreateTableBucket | s3tables:SSEAlgorithm | {"TableBucketName": "b", "EncryptionConfiguration": {"SSEAlgorithm": "%s"}}
             AWS::S3Vectors::Index | s3vectors:CreateIndex | s3vectors:kmsKeyArn | {"VectorBucketName": "b", "IndexName": "i", "EncryptionConfiguration": {"SseType": "aws:kms", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/%s"}}

@@ -1846,6 +1846,9 @@
           {
             "action": "apigateway:POST",
             "call": "apigateway:CreateDomainName",
+            "conditions": {
+              "domainNameConfigurations[].endpointType": "DomainNameConfigurations[]/EndpointType"
+            },
             "requestTags": true,
             "tagsIncluded": true
           }
@@ -1856,6 +1859,9 @@
             "call": "apigateway:UpdateDomainName",
             "members": {
               "DomainName": "DomainName"
+            },
+            "changed": {
+              "domainNameConfigurations[].endpointType": "DomainNameConfigurations[]/EndpointType"
             }
           }
         ],
@@ -5371,6 +5377,10 @@
           {
             "action": "bedrock-agentcore:CreateAgentRuntime",
             "call": "bedrock-agentcore:CreateAgentRuntime",
+            "conditions": {
+              "networkConfiguration.networkModeConfig.securityGroups[]": "NetworkConfiguration/NetworkModeConfig/SecurityGroups",
+              "networkConfiguration.networkModeConfig.subnets[]": "NetworkConfiguration/NetworkModeConfig/Subnets"
+            },
             "requestTags": true
           }
         ],
@@ -5381,6 +5391,10 @@
             "members": {
               "workloadIdentityTemplateArn": "WorkloadIdentityTemplateArn",
               "agentRuntimeId": "AgentRuntimeId"
+            },
+            "changed": {
+              "networkConfiguration.networkModeConfig.securityGroups[]": "NetworkConfiguration/NetworkModeConfig/SecurityGroups",
+              "networkConfiguration.networkModeConfig.subnets[]": "NetworkConfiguration/NetworkModeConfig/Subnets"
             }
           }
         ],
@@ -15114,6 +15128,10 @@
             "members": {
               "name": "Name"
             },
+            "conditions": {
+              "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "ManagedInstancesProvider/InstanceLaunchTemplate/InstanceMetadataTagsPropagation",
+              "managedInstancesProvider.propagateTags": "ManagedInstancesProvider/PropagateTags"
+            },
             "requestTags": true
           }
         ],
@@ -15123,6 +15141,10 @@
             "call": "ecs:UpdateCapacityProvider",
             "members": {
               "name": "Name"
+            },
+            "changed": {
+              "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "ManagedInstancesProvider/InstanceLaunchTemplate/InstanceMetadataTagsPropagation",
+              "managedInstancesProvider.propagateTags": "ManagedInstancesProvider/PropagateTags"
             }
           },
           {
@@ -15180,6 +15202,9 @@
             "members": {
               "clusterName": "ClusterName"
             },
+            "conditions": {
+              "defaultCapacityProviderStrategy[].capacityProvider": "DefaultCapacityProviderStrategy[]/CapacityProvider"
+            },
             "requestTags": true
           }
         ],
@@ -15211,6 +15236,9 @@
             "call": "ecs:PutClusterCapacityProviders",
             "members": {
               "cluster": "ClusterName"
+            },
+            "changed": {
+              "defaultCapacityProviderStrategy[].capacityProvider": "DefaultCapacityProviderStrategy[]/CapacityProvider"
             }
           }
         ],
@@ -15268,6 +15296,9 @@
             "call": "ecs:PutClusterCapacityProviders",
             "members": {
               "cluster": "Cluster"
+            },
+            "conditions": {
+              "defaultCapacityProviderStrategy[].capacityProvider": "DefaultCapacityProviderStrategy[]/CapacityProvider"
             }
           }
         ],
@@ -15277,6 +15308,9 @@
             "call": "ecs:PutClusterCapacityProviders",
             "members": {
               "cluster": "Cluster"
+            },
+            "changed": {
+              "defaultCapacityProviderStrategy[].capacityProvider": "DefaultCapacityProviderStrategy[]/CapacityProvider"
             }
           }
         ],
@@ -15334,8 +15368,11 @@
               "serviceName": "ServiceName"
             },
             "conditions": {
+              "capacityProviderStrategy[].capacityProvider": "CapacityProviderStrategy[]/CapacityProvider",
               "enableECSManagedTags": "EnableECSManagedTags",
               "enableExecuteCommand": "EnableExecuteCommand",
+              "networkConfiguration.awsvpcConfiguration.subnets[]": "NetworkConfiguration/AwsvpcConfiguration/Subnets",
+              "serviceConnectConfiguration.namespace": "ServiceConnectConfiguration/Namespace",
               "taskDefinition": "TaskDefinition"
             },
             "requestTags": true
@@ -15354,8 +15391,11 @@
               "service": "ServiceName"
             },
             "changed": {
+              "capacityProviderStrategy[].capacityProvider": "CapacityProviderStrategy[]/CapacityProvider",
               "enableECSManagedTags": "EnableECSManagedTags",
               "enableExecuteCommand": "EnableExecuteCommand",
+              "networkConfiguration.awsvpcConfiguration.subnets[]": "NetworkConfiguration/AwsvpcConfiguration/Subnets",
+              "serviceConnectConfiguration.namespace": "ServiceConnectConfiguration/Namespace",
               "taskDefinition": "TaskDefinition"
             }
           }
@@ -23644,6 +23684,10 @@
           {
             "action": "lambda:CreateNetworkConnector",
             "call": "lambda:CreateNetworkConnector",
+            "conditions": {
+              "Configuration.VpcEgressConfiguration.SecurityGroupIds[]": "Configuration/VpcEgressConfiguration/SecurityGroupIds",
+              "Configuration.VpcEgressConfiguration.SubnetIds[]": "Configuration/VpcEgressConfiguration/SubnetIds"
+            },
             "requestTags": true
           }
         ],
@@ -35974,14 +36018,18 @@
             "action": "states:CreateStateMachineAlias",
             "call": "states:CreateStateMachineAlias",
             "conditions": {
-              "name": "Name"
+              "name": "Name",
+              "routingConfiguration[].stateMachineVersionArn": "RoutingConfiguration[]/StateMachineVersionArn"
             }
           }
         ],
         "update": [
           {
             "action": "states:UpdateStateMachineAlias",
-            "call": "states:UpdateStateMachineAlias"
+            "call": "states:UpdateStateMachineAlias",
+            "changed": {
+              "routingConfiguration[].stateMachineVersionArn": "RoutingConfiguration[]/StateMachineVersionArn"
+            }
           }
         ],
         "delete": [

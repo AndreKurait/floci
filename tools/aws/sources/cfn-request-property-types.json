@@ -6,12 +6,771 @@
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
+    "AWS::ApiGatewayV2::DomainName": "AWS::ApiGatewayV2::DomainName",
+    "AWS::BedrockAgentCore::Runtime": "AWS::BedrockAgentCore::Runtime",
     "AWS::CodeBuild::Project": "AWS::CodeBuild::Project",
+    "AWS::ECS::CapacityProvider": "AWS::ECS::CapacityProvider",
+    "AWS::ECS::Cluster": "AWS::ECS::Cluster",
+    "AWS::ECS::ClusterCapacityProviderAssociations": "AWS::ECS::ClusterCapacityProviderAssociations",
+    "AWS::ECS::Service": "AWS::ECS::Service",
+    "AWS::Lambda::NetworkConnector": "AWS::Lambda::NetworkConnector",
     "AWS::S3Tables::TableBucket": "AWS::S3Tables::TableBucket",
     "AWS::S3Vectors::Index": "AWS::S3Vectors::Index",
-    "AWS::S3Vectors::VectorBucket": "AWS::S3Vectors::VectorBucket"
+    "AWS::S3Vectors::VectorBucket": "AWS::S3Vectors::VectorBucket",
+    "AWS::StepFunctions::StateMachineAlias": "AWS::StepFunctions::StateMachineAlias"
   },
   "shapes": {
+    "AWS::ApiGatewayV2::DomainName": {
+      "type": "structure",
+      "members": {
+        "MutualTlsAuthentication": "AWS::ApiGatewayV2::DomainName/MutualTlsAuthentication",
+        "RegionalHostedZoneId": "String",
+        "RegionalDomainName": "String",
+        "DomainNameArn": "String",
+        "DomainName": "String",
+        "DomainNameConfigurations": "AWS::ApiGatewayV2::DomainName.DomainNameConfigurations",
+        "RoutingMode": "String",
+        "Tags": "AWS::ApiGatewayV2::DomainName.Tags"
+      },
+      "required": [
+        "DomainName"
+      ]
+    },
+    "AWS::ApiGatewayV2::DomainName.DomainNameConfigurations": {
+      "type": "list",
+      "member": "AWS::ApiGatewayV2::DomainName/DomainNameConfiguration",
+      "uniqueItems": false
+    },
+    "AWS::ApiGatewayV2::DomainName.Tags": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::ApiGatewayV2::DomainName/DomainNameConfiguration": {
+      "type": "structure",
+      "members": {
+        "OwnershipVerificationCertificateArn": "String",
+        "EndpointType": "String",
+        "CertificateName": "String",
+        "SecurityPolicy": "String",
+        "CertificateArn": "String",
+        "IpAddressType": "String"
+      }
+    },
+    "AWS::ApiGatewayV2::DomainName/MutualTlsAuthentication": {
+      "type": "structure",
+      "members": {
+        "TruststoreVersion": "String",
+        "TruststoreUri": "String"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime": {
+      "type": "structure",
+      "members": {
+        "AgentRuntimeArn": "AWS::BedrockAgentCore::Runtime/AgentRuntimeArn",
+        "AgentRuntimeId": "AWS::BedrockAgentCore::Runtime/AgentRuntimeId",
+        "AgentRuntimeName": "AWS::BedrockAgentCore::Runtime/AgentRuntimeName",
+        "Description": "AWS::BedrockAgentCore::Runtime/Description",
+        "AgentRuntimeArtifact": "AWS::BedrockAgentCore::Runtime/AgentRuntimeArtifact",
+        "RoleArn": "AWS::BedrockAgentCore::Runtime/RoleArn",
+        "NetworkConfiguration": "AWS::BedrockAgentCore::Runtime/NetworkConfiguration",
+        "ProtocolConfiguration": "AWS::BedrockAgentCore::Runtime/ProtocolConfiguration",
+        "PlatformVersion": "AWS::BedrockAgentCore::Runtime/PlatformVersion",
+        "EnvironmentVariables": "AWS::BedrockAgentCore::Runtime/EnvironmentVariablesMap",
+        "AuthorizerConfiguration": "AWS::BedrockAgentCore::Runtime/AuthorizerConfiguration",
+        "LifecycleConfiguration": "AWS::BedrockAgentCore::Runtime/LifecycleConfiguration",
+        "RequestHeaderConfiguration": "AWS::BedrockAgentCore::Runtime/RequestHeaderConfiguration",
+        "FilesystemConfigurations": "AWS::BedrockAgentCore::Runtime/FilesystemConfigurations",
+        "CapacityProviderConfiguration": "AWS::BedrockAgentCore::Runtime/CapacityProviderConfiguration",
+        "HooksConfiguration": "AWS::BedrockAgentCore::Runtime/RuntimeHooksConfiguration",
+        "ResourceConfigurations": "AWS::BedrockAgentCore::Runtime/ResourceConfigurations",
+        "WorkloadIdentityTemplateArn": "AWS::BedrockAgentCore::Runtime/WorkloadIdentityTemplateArn",
+        "CpuConfigurations": "AWS::BedrockAgentCore::Runtime/CpuConfigurations",
+        "AgentRuntimeVersion": "AWS::BedrockAgentCore::Runtime/AgentRuntimeVersion",
+        "WorkloadIdentityDetails": "AWS::BedrockAgentCore::Runtime/WorkloadIdentityDetails",
+        "CreatedAt": "AWS::BedrockAgentCore::Runtime/CreatedAt",
+        "LastUpdatedAt": "AWS::BedrockAgentCore::Runtime/LastUpdatedAt",
+        "Status": "AWS::BedrockAgentCore::Runtime/AgentStatus",
+        "Tags": "AWS::BedrockAgentCore::Runtime/TagsMap",
+        "FailureReason": "String"
+      },
+      "required": [
+        "AgentRuntimeName",
+        "AgentRuntimeArtifact",
+        "RoleArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/AgentManagedRuntimeType": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/AgentRuntimeArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^arn:(aws(?:-cn|-us-gov|-iso(?:-[bef])?)?):bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:runtime/[a-zA-Z][a-zA-Z0-9_]{0,99}-[a-zA-Z0-9]{10}$"
+    },
+    "AWS::BedrockAgentCore::Runtime/AgentRuntimeArtifact": {
+      "type": "structure",
+      "members": {
+        "ContainerConfiguration": "AWS::BedrockAgentCore::Runtime/ContainerConfiguration",
+        "CodeConfiguration": "AWS::BedrockAgentCore::Runtime/CodeConfiguration"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/AgentRuntimeId": {
+      "type": "string",
+      "pattern": "[a-zA-Z][a-zA-Z0-9_]{0,99}-[a-zA-Z0-9]{10}"
+    },
+    "AWS::BedrockAgentCore::Runtime/AgentRuntimeName": {
+      "type": "string",
+      "pattern": "[a-zA-Z][a-zA-Z0-9_]{0,47}"
+    },
+    "AWS::BedrockAgentCore::Runtime/AgentRuntimeVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 5,
+      "pattern": "([1-9][0-9]{0,4})"
+    },
+    "AWS::BedrockAgentCore::Runtime/AgentStatus": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/AllowedAudience": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/AllowedAudienceList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/AllowedAudience",
+      "minItems": 1
+    },
+    "AWS::BedrockAgentCore::Runtime/AllowedClient": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/AllowedClientsList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/AllowedClient",
+      "minItems": 1
+    },
+    "AWS::BedrockAgentCore::Runtime/AllowedScope": {
+      "type": "string",
+      "pattern": "[\\x21\\x23-\\x5B\\x5D-\\x7E]+"
+    },
+    "AWS::BedrockAgentCore::Runtime/AllowedScopesList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/AllowedScope",
+      "minItems": 1
+    },
+    "AWS::BedrockAgentCore::Runtime/AllowedWorkloadConfiguration": {
+      "type": "structure",
+      "members": {
+        "HostingEnvironments": "AWS::BedrockAgentCore::Runtime/HostingEnvironmentsList",
+        "WorkloadIdentities": "AWS::BedrockAgentCore::Runtime/WorkloadIdentitiesList"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/AuthorizerConfiguration": {
+      "type": "structure",
+      "members": {
+        "CustomJWTAuthorizer": "AWS::BedrockAgentCore::Runtime/CustomJWTAuthorizerConfiguration"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/AuthorizingClaimMatchValueType": {
+      "type": "structure",
+      "members": {
+        "ClaimMatchOperator": "AWS::BedrockAgentCore::Runtime/ClaimMatchOperator",
+        "ClaimMatchValue": "AWS::BedrockAgentCore::Runtime/ClaimMatchValueType"
+      },
+      "required": [
+        "ClaimMatchOperator",
+        "ClaimMatchValue"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/BuildLifecycleHooks": {
+      "type": "structure",
+      "members": {
+        "Warmup": "AWS::BedrockAgentCore::Runtime/LifecycleHook"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/CapacityProviderArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:capacity-provider/[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$"
+    },
+    "AWS::BedrockAgentCore::Runtime/CapacityProviderConfiguration": {
+      "type": "structure",
+      "members": {
+        "CapacityProviderArn": "AWS::BedrockAgentCore::Runtime/CapacityProviderArn",
+        "OperatingSystemConfiguration": "AWS::BedrockAgentCore::Runtime/OperatingSystemConfiguration"
+      },
+      "required": [
+        "CapacityProviderArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/CapacityProviderVolumeConfiguration": {
+      "type": "structure",
+      "members": {
+        "VolumeName": "AWS::BedrockAgentCore::Runtime/CapacityProviderVolumeName",
+        "MountPath": "AWS::BedrockAgentCore::Runtime/MountPath"
+      },
+      "required": [
+        "VolumeName",
+        "MountPath"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/CapacityProviderVolumeName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48,
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"
+    },
+    "AWS::BedrockAgentCore::Runtime/CertificateConfiguration": {
+      "type": "structure",
+      "members": {
+        "S3": "AWS::BedrockAgentCore::Runtime/S3CertificateConfiguration",
+        "SecretsManager": "AWS::BedrockAgentCore::Runtime/SecretsManagerCertificateConfiguration"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/CertificateConfigurationsList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/CertificateConfiguration",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::BedrockAgentCore::Runtime/ClaimMatchOperator": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/ClaimMatchValueType": {
+      "type": "structure",
+      "members": {
+        "MatchValueString": "AWS::BedrockAgentCore::Runtime/MatchValueString",
+        "MatchValueStringList": "AWS::BedrockAgentCore::Runtime/MatchValueStringList"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/Code": {
+      "type": "structure",
+      "members": {
+        "S3": "AWS::BedrockAgentCore::Runtime/S3Location"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/CodeConfiguration": {
+      "type": "structure",
+      "members": {
+        "Code": "AWS::BedrockAgentCore::Runtime/Code",
+        "Runtime": "AWS::BedrockAgentCore::Runtime/AgentManagedRuntimeType",
+        "EntryPoint": "AWS::BedrockAgentCore::Runtime/EntryPoints"
+      },
+      "required": [
+        "Code",
+        "Runtime",
+        "EntryPoint"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/ContainerConfiguration": {
+      "type": "structure",
+      "members": {
+        "ContainerUri": "AWS::BedrockAgentCore::Runtime/RuntimeContainerUri"
+      },
+      "required": [
+        "ContainerUri"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/CpuArchitecture": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/CpuConfiguration": {
+      "type": "structure",
+      "members": {
+        "Architecture": "AWS::BedrockAgentCore::Runtime/CpuArchitecture"
+      },
+      "required": [
+        "Architecture"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/CpuConfigurations": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/CpuConfiguration",
+      "minItems": 0,
+      "maxItems": 1
+    },
+    "AWS::BedrockAgentCore::Runtime/CreatedAt": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/CustomClaimValidationType": {
+      "type": "structure",
+      "members": {
+        "AuthorizingClaimMatchValue": "AWS::BedrockAgentCore::Runtime/AuthorizingClaimMatchValueType",
+        "InboundTokenClaimName": "AWS::BedrockAgentCore::Runtime/InboundTokenClaimName",
+        "InboundTokenClaimValueType": "AWS::BedrockAgentCore::Runtime/InboundTokenClaimValueType"
+      },
+      "required": [
+        "AuthorizingClaimMatchValue",
+        "InboundTokenClaimName",
+        "InboundTokenClaimValueType"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/CustomClaimsList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/CustomClaimValidationType",
+      "minItems": 1
+    },
+    "AWS::BedrockAgentCore::Runtime/CustomJWTAuthorizerConfiguration": {
+      "type": "structure",
+      "members": {
+        "DiscoveryUrl": "AWS::BedrockAgentCore::Runtime/DiscoveryUrl",
+        "AllowedAudience": "AWS::BedrockAgentCore::Runtime/AllowedAudienceList",
+        "AllowedClients": "AWS::BedrockAgentCore::Runtime/AllowedClientsList",
+        "AllowedScopes": "AWS::BedrockAgentCore::Runtime/AllowedScopesList",
+        "CustomClaims": "AWS::BedrockAgentCore::Runtime/CustomClaimsList",
+        "AllowedWorkloadConfiguration": "AWS::BedrockAgentCore::Runtime/AllowedWorkloadConfiguration",
+        "PrivateEndpoint": "AWS::BedrockAgentCore::Runtime/PrivateEndpoint",
+        "PrivateEndpointOverrides": "AWS::BedrockAgentCore::Runtime/PrivateEndpointOverridesList",
+        "CertificateConfigurations": "AWS::BedrockAgentCore::Runtime/CertificateConfigurationsList"
+      },
+      "required": [
+        "DiscoveryUrl"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1200
+    },
+    "AWS::BedrockAgentCore::Runtime/DiscoveryUrl": {
+      "type": "string",
+      "pattern": "^[^\\s?#]+/\\.well-known/(openid-configuration|oauth-authorization-server)(/[^\\s?#]+)?$"
+    },
+    "AWS::BedrockAgentCore::Runtime/EfsAccessPointArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:aws[-a-z]*:elasticfilesystem:[0-9a-z-:]+:access-point/fsap-[0-9a-f]{8,40}$"
+    },
+    "AWS::BedrockAgentCore::Runtime/EfsAccessPointConfiguration": {
+      "type": "structure",
+      "members": {
+        "AccessPointArn": "AWS::BedrockAgentCore::Runtime/EfsAccessPointArn",
+        "MountPath": "AWS::BedrockAgentCore::Runtime/MountPath"
+      },
+      "required": [
+        "AccessPointArn",
+        "MountPath"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/EntryPoints": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 2
+    },
+    "AWS::BedrockAgentCore::Runtime/EnvironmentVariablesMap": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::Runtime/EnvironmentVariablesMap.*"
+    },
+    "AWS::BedrockAgentCore::Runtime/EnvironmentVariablesMap.*": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::Runtime/FilesystemConfiguration": {
+      "type": "structure",
+      "members": {
+        "SessionStorage": "AWS::BedrockAgentCore::Runtime/SessionStorageConfiguration",
+        "EfsAccessPoint": "AWS::BedrockAgentCore::Runtime/EfsAccessPointConfiguration",
+        "S3FilesAccessPoint": "AWS::BedrockAgentCore::Runtime/S3FilesAccessPointConfiguration",
+        "CapacityProviderVolume": "AWS::BedrockAgentCore::Runtime/CapacityProviderVolumeConfiguration",
+        "S3BucketMount": "AWS::BedrockAgentCore::Runtime/S3BucketMountConfiguration"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/FilesystemConfigurations": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/FilesystemConfiguration",
+      "minItems": 0,
+      "maxItems": 5
+    },
+    "AWS::BedrockAgentCore::Runtime/HeaderName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,255}$"
+    },
+    "AWS::BedrockAgentCore::Runtime/HostingEnvironment": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::BedrockAgentCore::Runtime/HostingEnvironment.Arn"
+      },
+      "required": [
+        "Arn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/HostingEnvironment.Arn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 1011
+    },
+    "AWS::BedrockAgentCore::Runtime/HostingEnvironmentsList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/HostingEnvironment",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::BedrockAgentCore::Runtime/HttpPostLifecycleHookAction": {
+      "type": "structure",
+      "members": {
+        "Path": "AWS::BedrockAgentCore::Runtime/LifecycleHookPath",
+        "Port": "Integer"
+      },
+      "required": [
+        "Path"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/InboundTokenClaimName": {
+      "type": "string",
+      "pattern": "[A-Za-z0-9_.-:]+"
+    },
+    "AWS::BedrockAgentCore::Runtime/InboundTokenClaimValueType": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/LastUpdatedAt": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/LifecycleConfiguration": {
+      "type": "structure",
+      "members": {
+        "IdleRuntimeSessionTimeout": "Integer",
+        "MaxLifetime": "Integer"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/LifecycleHook": {
+      "type": "structure",
+      "members": {
+        "Action": "AWS::BedrockAgentCore::Runtime/LifecycleHookAction"
+      },
+      "required": [
+        "Action"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/LifecycleHookAction": {
+      "type": "structure",
+      "members": {
+        "HttpPost": "AWS::BedrockAgentCore::Runtime/HttpPostLifecycleHookAction"
+      },
+      "required": [
+        "HttpPost"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/LifecycleHookPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^/[A-Za-z0-9._~/-]*$"
+    },
+    "AWS::BedrockAgentCore::Runtime/LinuxOperatingSystemConfiguration": {
+      "type": "structure",
+      "members": {
+        "PrivilegeMode": "AWS::BedrockAgentCore::Runtime/PrivilegeMode"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/MatchValueString": {
+      "type": "string",
+      "pattern": "[A-Za-z0-9_.-]+"
+    },
+    "AWS::BedrockAgentCore::Runtime/MatchValueStringList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/MatchValueString",
+      "minItems": 1,
+      "maxItems": 255
+    },
+    "AWS::BedrockAgentCore::Runtime/MountPath": {
+      "type": "string",
+      "minLength": 6,
+      "maxLength": 200,
+      "pattern": "^/mnt/[a-zA-Z0-9._-]+/?$"
+    },
+    "AWS::BedrockAgentCore::Runtime/NetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "NetworkMode": "AWS::BedrockAgentCore::Runtime/NetworkMode",
+        "NetworkModeConfig": "AWS::BedrockAgentCore::Runtime/VpcConfig"
+      },
+      "required": [
+        "NetworkMode"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/NetworkMode": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/OperatingSystemConfiguration": {
+      "type": "structure",
+      "members": {
+        "Linux": "AWS::BedrockAgentCore::Runtime/LinuxOperatingSystemConfiguration"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/PlatformVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\s]+$"
+    },
+    "AWS::BedrockAgentCore::Runtime/PrivateEndpoint": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::Runtime/PrivateEndpointOverride": {
+      "type": "structure",
+      "members": {
+        "Domain": "AWS::BedrockAgentCore::Runtime/PrivateEndpointOverride.Domain",
+        "PrivateEndpoint": "AWS::BedrockAgentCore::Runtime/PrivateEndpoint"
+      },
+      "required": [
+        "Domain",
+        "PrivateEndpoint"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/PrivateEndpointOverride.Domain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253
+    },
+    "AWS::BedrockAgentCore::Runtime/PrivateEndpointOverridesList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/PrivateEndpointOverride",
+      "minItems": 0,
+      "maxItems": 5
+    },
+    "AWS::BedrockAgentCore::Runtime/PrivilegeMode": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/ProtocolConfiguration": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Runtime/RequestHeaderAllowlist": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/HeaderName",
+      "minItems": 1,
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::BedrockAgentCore::Runtime/RequestHeaderConfiguration": {
+      "type": "structure",
+      "members": {
+        "RequestHeaderAllowlist": "AWS::BedrockAgentCore::Runtime/RequestHeaderAllowlist"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/ResourceConfiguration": {
+      "type": "structure",
+      "members": {
+        "MinimumMemoryInMiB": "Integer"
+      },
+      "required": [
+        "MinimumMemoryInMiB"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/ResourceConfigurations": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/ResourceConfiguration",
+      "minItems": 0,
+      "maxItems": 1
+    },
+    "AWS::BedrockAgentCore::Runtime/RoleArn": {
+      "type": "string",
+      "pattern": "arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+"
+    },
+    "AWS::BedrockAgentCore::Runtime/RuntimeContainerUri": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\.([a-z0-9-]+(?:\\.[a-z0-9-]+)+)|public\\.ecr\\.aws)/((?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*)(?::([^:@]{1,300}))?(?:@(.+))?$"
+    },
+    "AWS::BedrockAgentCore::Runtime/RuntimeHooksConfiguration": {
+      "type": "structure",
+      "members": {
+        "Build": "AWS::BedrockAgentCore::Runtime/BuildLifecycleHooks"
+      }
+    },
+    "AWS::BedrockAgentCore::Runtime/S3BucketMountConfiguration": {
+      "type": "structure",
+      "members": {
+        "Bucket": "AWS::BedrockAgentCore::Runtime/S3BucketMountConfiguration.Bucket",
+        "MountPath": "AWS::BedrockAgentCore::Runtime/MountPath",
+        "Prefix": "AWS::BedrockAgentCore::Runtime/S3BucketMountConfiguration.Prefix",
+        "S3BucketOwner": "AWS::BedrockAgentCore::Runtime/S3BucketMountConfiguration.S3BucketOwner",
+        "S3BucketRegion": "AWS::BedrockAgentCore::Runtime/S3BucketMountConfiguration.S3BucketRegion"
+      },
+      "required": [
+        "Bucket",
+        "MountPath"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/S3BucketMountConfiguration.Bucket": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 63
+    },
+    "AWS::BedrockAgentCore::Runtime/S3BucketMountConfiguration.Prefix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^[a-zA-Z0-9{][a-zA-Z0-9!_.*'()/{}-]*$"
+    },
+    "AWS::BedrockAgentCore::Runtime/S3BucketMountConfiguration.S3BucketOwner": {
+      "type": "string",
+      "pattern": "^[0-9]{12}$"
+    },
+    "AWS::BedrockAgentCore::Runtime/S3BucketMountConfiguration.S3BucketRegion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^([a-z]+-){2,3}\\d+$"
+    },
+    "AWS::BedrockAgentCore::Runtime/S3CertificateConfiguration": {
+      "type": "structure",
+      "members": {
+        "Uri": "AWS::BedrockAgentCore::Runtime/S3CertificateConfiguration.Uri",
+        "BucketOwnerAccountId": "AWS::BedrockAgentCore::Runtime/S3CertificateConfiguration.BucketOwnerAccountId"
+      },
+      "required": [
+        "Uri"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/S3CertificateConfiguration.BucketOwnerAccountId": {
+      "type": "string",
+      "pattern": "^[0-9]{12}$"
+    },
+    "AWS::BedrockAgentCore::Runtime/S3CertificateConfiguration.Uri": {
+      "type": "string",
+      "pattern": "^s3://.{1,2043}$"
+    },
+    "AWS::BedrockAgentCore::Runtime/S3FilesAccessPointArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^arn:aws[-a-z]*:s3files:[0-9a-z-:]+:file-system/fs-[0-9a-f]{17,40}/access-point/fsap-[0-9a-f]{17,40}$"
+    },
+    "AWS::BedrockAgentCore::Runtime/S3FilesAccessPointConfiguration": {
+      "type": "structure",
+      "members": {
+        "AccessPointArn": "AWS::BedrockAgentCore::Runtime/S3FilesAccessPointArn",
+        "MountPath": "AWS::BedrockAgentCore::Runtime/MountPath"
+      },
+      "required": [
+        "AccessPointArn",
+        "MountPath"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/S3Location": {
+      "type": "structure",
+      "members": {
+        "Bucket": "AWS::BedrockAgentCore::Runtime/S3Location.Bucket",
+        "Prefix": "AWS::BedrockAgentCore::Runtime/S3Location.Prefix",
+        "VersionId": "AWS::BedrockAgentCore::Runtime/S3Location.VersionId"
+      },
+      "required": [
+        "Bucket",
+        "Prefix"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/S3Location.Bucket": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    },
+    "AWS::BedrockAgentCore::Runtime/S3Location.Prefix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::BedrockAgentCore::Runtime/S3Location.VersionId": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 1024
+    },
+    "AWS::BedrockAgentCore::Runtime/SecretsManagerCertificateConfiguration": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::BedrockAgentCore::Runtime/SecretsManagerCertificateConfiguration.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/SecretsManagerCertificateConfiguration.SecretArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[^:]+)?:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$"
+    },
+    "AWS::BedrockAgentCore::Runtime/SecurityGroupId": {
+      "type": "string",
+      "pattern": "^sg-[0-9a-zA-Z]{8,17}$"
+    },
+    "AWS::BedrockAgentCore::Runtime/SecurityGroups": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/SecurityGroupId",
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "AWS::BedrockAgentCore::Runtime/SessionStorageConfiguration": {
+      "type": "structure",
+      "members": {
+        "MountPath": "AWS::BedrockAgentCore::Runtime/MountPath"
+      },
+      "required": [
+        "MountPath"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/SubnetId": {
+      "type": "string",
+      "pattern": "^subnet-[0-9a-zA-Z]{8,17}$"
+    },
+    "AWS::BedrockAgentCore::Runtime/Subnets": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/SubnetId",
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "AWS::BedrockAgentCore::Runtime/TagsMap": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::Runtime/TagsMap.*"
+    },
+    "AWS::BedrockAgentCore::Runtime/TagsMap.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s._:/=+@-]*$"
+    },
+    "AWS::BedrockAgentCore::Runtime/VpcConfig": {
+      "type": "structure",
+      "members": {
+        "SecurityGroups": "AWS::BedrockAgentCore::Runtime/SecurityGroups",
+        "Subnets": "AWS::BedrockAgentCore::Runtime/Subnets"
+      },
+      "required": [
+        "SecurityGroups",
+        "Subnets"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/WorkloadIdentitiesList": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Runtime/WorkloadIdentitiesList[]",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::BedrockAgentCore::Runtime/WorkloadIdentitiesList[]": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 255,
+      "pattern": "^[A-Za-z0-9_.-]+$"
+    },
+    "AWS::BedrockAgentCore::Runtime/WorkloadIdentityArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::BedrockAgentCore::Runtime/WorkloadIdentityDetails": {
+      "type": "structure",
+      "members": {
+        "WorkloadIdentityArn": "AWS::BedrockAgentCore::Runtime/WorkloadIdentityArn"
+      },
+      "required": [
+        "WorkloadIdentityArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Runtime/WorkloadIdentityTemplateArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1011,
+      "pattern": "^arn:aws(-[^:]+)?:iam::([0-9]{12}|o-[a-z0-9]{10,32}):workload-identity-template/[a-zA-Z0-9_+=,.@/-]+$"
+    },
     "AWS::CodeBuild::Project": {
       "type": "structure",
       "members": {
@@ -397,6 +1156,1152 @@
         "Type",
         "Pattern"
       ]
+    },
+    "AWS::ECS::CapacityProvider": {
+      "type": "structure",
+      "members": {
+        "AutoScalingGroupProvider": "AWS::ECS::CapacityProvider/AutoScalingGroupProvider",
+        "ClusterName": "String",
+        "Tags": "AWS::ECS::CapacityProvider.Tags",
+        "Name": "String",
+        "ManagedInstancesProvider": "AWS::ECS::CapacityProvider/ManagedInstancesProvider"
+      }
+    },
+    "AWS::ECS::CapacityProvider.Tags": {
+      "type": "list",
+      "member": "AWS::ECS::CapacityProvider/Tag"
+    },
+    "AWS::ECS::CapacityProvider/AcceleratorCountRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::ECS::CapacityProvider/AcceleratorTotalMemoryMiBRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::ECS::CapacityProvider/AutoRepairConfiguration": {
+      "type": "structure",
+      "members": {
+        "ActionsStatus": "String"
+      }
+    },
+    "AWS::ECS::CapacityProvider/AutoScalingGroupProvider": {
+      "type": "structure",
+      "members": {
+        "ManagedScaling": "AWS::ECS::CapacityProvider/ManagedScaling",
+        "AutoScalingGroupArn": "String",
+        "ManagedTerminationProtection": "String",
+        "ManagedDraining": "String"
+      },
+      "required": [
+        "AutoScalingGroupArn"
+      ]
+    },
+    "AWS::ECS::CapacityProvider/BaselineEbsBandwidthMbpsRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::ECS::CapacityProvider/CapacityReservationRequest": {
+      "type": "structure",
+      "members": {
+        "ReservationGroupArn": "String",
+        "ReservationPreference": "String"
+      }
+    },
+    "AWS::ECS::CapacityProvider/InstanceLaunchTemplate": {
+      "type": "structure",
+      "members": {
+        "Ec2InstanceProfileArn": "String",
+        "CapacityOptionType": "String",
+        "FipsEnabled": "Boolean",
+        "InstanceMetadataTagsPropagation": "Boolean",
+        "NitroEnclavesEnabled": "Boolean",
+        "StorageConfiguration": "AWS::ECS::CapacityProvider/ManagedInstancesStorageConfiguration",
+        "NetworkConfiguration": "AWS::ECS::CapacityProvider/ManagedInstancesNetworkConfiguration",
+        "InstanceRequirements": "AWS::ECS::CapacityProvider/InstanceRequirementsRequest",
+        "CapacityReservations": "AWS::ECS::CapacityProvider/CapacityReservationRequest",
+        "LocalStorageConfiguration": "AWS::ECS::CapacityProvider/ManagedInstancesLocalStorageConfiguration",
+        "Monitoring": "AWS::ECS::CapacityProvider/ManagedInstancesMonitoringOptions"
+      },
+      "required": [
+        "Ec2InstanceProfileArn",
+        "NetworkConfiguration"
+      ]
+    },
+    "AWS::ECS::CapacityProvider/InstanceRequirementsRequest": {
+      "type": "structure",
+      "members": {
+        "LocalStorageTypes": "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.LocalStorageTypes",
+        "InstanceGenerations": "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.InstanceGenerations",
+        "NetworkInterfaceCount": "AWS::ECS::CapacityProvider/NetworkInterfaceCountRequest",
+        "MemoryGiBPerVCpu": "AWS::ECS::CapacityProvider/MemoryGiBPerVCpuRequest",
+        "AcceleratorTypes": "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.AcceleratorTypes",
+        "VCpuCount": "AWS::ECS::CapacityProvider/VCpuCountRangeRequest",
+        "ExcludedInstanceTypes": "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.ExcludedInstanceTypes",
+        "AcceleratorManufacturers": "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.AcceleratorManufacturers",
+        "AllowedInstanceTypes": "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.AllowedInstanceTypes",
+        "LocalStorage": "String",
+        "CpuManufacturers": "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.CpuManufacturers",
+        "NetworkBandwidthGbps": "AWS::ECS::CapacityProvider/NetworkBandwidthGbpsRequest",
+        "AcceleratorCount": "AWS::ECS::CapacityProvider/AcceleratorCountRequest",
+        "BareMetal": "String",
+        "RequireHibernateSupport": "Boolean",
+        "MaxSpotPriceAsPercentageOfOptimalOnDemandPrice": "Integer",
+        "SpotMaxPricePercentageOverLowestPrice": "Integer",
+        "BaselineEbsBandwidthMbps": "AWS::ECS::CapacityProvider/BaselineEbsBandwidthMbpsRequest",
+        "OnDemandMaxPricePercentageOverLowestPrice": "Integer",
+        "AcceleratorNames": "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.AcceleratorNames",
+        "AcceleratorTotalMemoryMiB": "AWS::ECS::CapacityProvider/AcceleratorTotalMemoryMiBRequest",
+        "BurstablePerformance": "String",
+        "MemoryMiB": "AWS::ECS::CapacityProvider/MemoryMiBRequest",
+        "TotalLocalStorageGB": "AWS::ECS::CapacityProvider/TotalLocalStorageGBRequest"
+      },
+      "required": [
+        "VCpuCount",
+        "MemoryMiB"
+      ]
+    },
+    "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.AcceleratorManufacturers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.AcceleratorNames": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.AcceleratorTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.AllowedInstanceTypes": {
+      "type": "list",
+      "member": "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.AllowedInstanceTypes[]",
+      "uniqueItems": false
+    },
+    "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.AllowedInstanceTypes[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 30,
+      "pattern": "[a-zA-Z0-9\\.\\*]+"
+    },
+    "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.CpuManufacturers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.ExcludedInstanceTypes": {
+      "type": "list",
+      "member": "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.ExcludedInstanceTypes[]",
+      "uniqueItems": false
+    },
+    "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.ExcludedInstanceTypes[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 30,
+      "pattern": "[a-zA-Z0-9\\.\\*]+"
+    },
+    "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.InstanceGenerations": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ECS::CapacityProvider/InstanceRequirementsRequest.LocalStorageTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ECS::CapacityProvider/ManagedInstancesLocalStorageConfiguration": {
+      "type": "structure",
+      "members": {
+        "UseLocalStorage": "Boolean"
+      }
+    },
+    "AWS::ECS::CapacityProvider/ManagedInstancesMonitoringOptions": {
+      "type": "string"
+    },
+    "AWS::ECS::CapacityProvider/ManagedInstancesNetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "SecurityGroups": "AWS::ECS::CapacityProvider/ManagedInstancesNetworkConfiguration.SecurityGroups",
+        "Subnets": "AWS::ECS::CapacityProvider/ManagedInstancesNetworkConfiguration.Subnets"
+      },
+      "required": [
+        "SecurityGroups",
+        "Subnets"
+      ]
+    },
+    "AWS::ECS::CapacityProvider/ManagedInstancesNetworkConfiguration.SecurityGroups": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::ECS::CapacityProvider/ManagedInstancesNetworkConfiguration.Subnets": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::ECS::CapacityProvider/ManagedInstancesProvider": {
+      "type": "structure",
+      "members": {
+        "InfrastructureRoleArn": "String",
+        "AutoRepairConfiguration": "AWS::ECS::CapacityProvider/AutoRepairConfiguration",
+        "PropagateTags": "String",
+        "InfrastructureOptimization": "AWS::ECS::CapacityProvider/ManagedInstancesProvider.InfrastructureOptimization",
+        "InstanceLaunchTemplate": "AWS::ECS::CapacityProvider/InstanceLaunchTemplate"
+      },
+      "required": [
+        "InfrastructureRoleArn",
+        "InstanceLaunchTemplate"
+      ]
+    },
+    "AWS::ECS::CapacityProvider/ManagedInstancesProvider.InfrastructureOptimization": {
+      "type": "structure",
+      "members": {
+        "ScaleInAfter": "Integer"
+      }
+    },
+    "AWS::ECS::CapacityProvider/ManagedInstancesStorageConfiguration": {
+      "type": "structure",
+      "members": {
+        "StorageSizeGiB": "Integer"
+      },
+      "required": [
+        "StorageSizeGiB"
+      ]
+    },
+    "AWS::ECS::CapacityProvider/ManagedScaling": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "MinimumScalingStepSize": "Integer",
+        "InstanceWarmupPeriod": "Integer",
+        "TargetCapacity": "Integer",
+        "MaximumScalingStepSize": "Integer"
+      }
+    },
+    "AWS::ECS::CapacityProvider/MemoryGiBPerVCpuRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Double",
+        "Max": "Double"
+      }
+    },
+    "AWS::ECS::CapacityProvider/MemoryMiBRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      },
+      "required": [
+        "Min"
+      ]
+    },
+    "AWS::ECS::CapacityProvider/NetworkBandwidthGbpsRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Double",
+        "Max": "Double"
+      }
+    },
+    "AWS::ECS::CapacityProvider/NetworkInterfaceCountRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::ECS::CapacityProvider/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::ECS::CapacityProvider/Tag.Value",
+        "Key": "AWS::ECS::CapacityProvider/Tag.Key"
+      }
+    },
+    "AWS::ECS::CapacityProvider/Tag.Key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::ECS::CapacityProvider/Tag.Value": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::ECS::CapacityProvider/TotalLocalStorageGBRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Double",
+        "Max": "Double"
+      }
+    },
+    "AWS::ECS::CapacityProvider/VCpuCountRangeRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      },
+      "required": [
+        "Min"
+      ]
+    },
+    "AWS::ECS::Cluster": {
+      "type": "structure",
+      "members": {
+        "ClusterSettings": "AWS::ECS::Cluster.ClusterSettings",
+        "DefaultCapacityProviderStrategy": "AWS::ECS::Cluster.DefaultCapacityProviderStrategy",
+        "Configuration": "AWS::ECS::Cluster/ClusterConfiguration",
+        "ServiceConnectDefaults": "AWS::ECS::Cluster/ServiceConnectDefaults",
+        "CapacityProviders": "AWS::ECS::Cluster.CapacityProviders",
+        "ClusterName": "String",
+        "Arn": "String",
+        "Tags": "AWS::ECS::Cluster.Tags"
+      }
+    },
+    "AWS::ECS::Cluster.CapacityProviders": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::ECS::Cluster.ClusterSettings": {
+      "type": "list",
+      "member": "AWS::ECS::Cluster/ClusterSettings"
+    },
+    "AWS::ECS::Cluster.DefaultCapacityProviderStrategy": {
+      "type": "list",
+      "member": "AWS::ECS::Cluster/CapacityProviderStrategyItem"
+    },
+    "AWS::ECS::Cluster.Tags": {
+      "type": "list",
+      "member": "AWS::ECS::Cluster/Tag"
+    },
+    "AWS::ECS::Cluster/CapacityProviderStrategyItem": {
+      "type": "structure",
+      "members": {
+        "CapacityProvider": "String",
+        "Weight": "Integer",
+        "Base": "Integer"
+      }
+    },
+    "AWS::ECS::Cluster/ClusterConfiguration": {
+      "type": "structure",
+      "members": {
+        "ManagedStorageConfiguration": "AWS::ECS::Cluster/ManagedStorageConfiguration",
+        "ExecuteCommandConfiguration": "AWS::ECS::Cluster/ExecuteCommandConfiguration"
+      }
+    },
+    "AWS::ECS::Cluster/ClusterSettings": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Name": "String"
+      }
+    },
+    "AWS::ECS::Cluster/ExecuteCommandConfiguration": {
+      "type": "structure",
+      "members": {
+        "Logging": "String",
+        "KmsKeyId": "String",
+        "LogConfiguration": "AWS::ECS::Cluster/ExecuteCommandLogConfiguration"
+      }
+    },
+    "AWS::ECS::Cluster/ExecuteCommandLogConfiguration": {
+      "type": "structure",
+      "members": {
+        "S3EncryptionEnabled": "Boolean",
+        "CloudWatchEncryptionEnabled": "Boolean",
+        "CloudWatchLogGroupName": "String",
+        "S3KeyPrefix": "String",
+        "S3BucketName": "String"
+      }
+    },
+    "AWS::ECS::Cluster/ManagedStorageConfiguration": {
+      "type": "structure",
+      "members": {
+        "FargateEphemeralStorageKmsKeyId": "String",
+        "KmsKeyId": "String"
+      }
+    },
+    "AWS::ECS::Cluster/ServiceConnectDefaults": {
+      "type": "structure",
+      "members": {
+        "Namespace": "String"
+      }
+    },
+    "AWS::ECS::Cluster/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      }
+    },
+    "AWS::ECS::ClusterCapacityProviderAssociations": {
+      "type": "structure",
+      "members": {
+        "DefaultCapacityProviderStrategy": "AWS::ECS::ClusterCapacityProviderAssociations/DefaultCapacityProviderStrategy",
+        "CapacityProviders": "AWS::ECS::ClusterCapacityProviderAssociations/CapacityProviders",
+        "Cluster": "AWS::ECS::ClusterCapacityProviderAssociations/Cluster"
+      },
+      "required": [
+        "Cluster",
+        "DefaultCapacityProviderStrategy"
+      ]
+    },
+    "AWS::ECS::ClusterCapacityProviderAssociations/CapacityProvider": {
+      "type": "string"
+    },
+    "AWS::ECS::ClusterCapacityProviderAssociations/CapacityProviderStrategy": {
+      "type": "structure",
+      "members": {
+        "CapacityProvider": "AWS::ECS::ClusterCapacityProviderAssociations/CapacityProvider",
+        "Base": "Integer",
+        "Weight": "Integer"
+      },
+      "required": [
+        "CapacityProvider"
+      ]
+    },
+    "AWS::ECS::ClusterCapacityProviderAssociations/CapacityProviders": {
+      "type": "list",
+      "member": "AWS::ECS::ClusterCapacityProviderAssociations/CapacityProvider",
+      "uniqueItems": true
+    },
+    "AWS::ECS::ClusterCapacityProviderAssociations/Cluster": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::ECS::ClusterCapacityProviderAssociations/DefaultCapacityProviderStrategy": {
+      "type": "list",
+      "member": "AWS::ECS::ClusterCapacityProviderAssociations/CapacityProviderStrategy"
+    },
+    "AWS::ECS::Service": {
+      "type": "structure",
+      "members": {
+        "PlatformVersion": "String",
+        "PropagateTags": "String",
+        "ServiceArn": "String",
+        "PlacementStrategies": "AWS::ECS::Service.PlacementStrategies",
+        "ServiceRegistries": "AWS::ECS::Service.ServiceRegistries",
+        "VolumeConfigurations": "AWS::ECS::Service.VolumeConfigurations",
+        "CapacityProviderStrategy": "AWS::ECS::Service.CapacityProviderStrategy",
+        "LaunchType": "String",
+        "Name": "String",
+        "AvailabilityZoneRebalancing": "String",
+        "SchedulingStrategy": "String",
+        "NetworkConfiguration": "AWS::ECS::Service/NetworkConfiguration",
+        "Tags": "AWS::ECS::Service.Tags",
+        "Monitoring": "AWS::ECS::Service/MonitoringConfiguration",
+        "ForceNewDeployment": "AWS::ECS::Service/ForceNewDeployment",
+        "HealthCheckGracePeriodSeconds": "Integer",
+        "EnableECSManagedTags": "Boolean",
+        "EnableExecuteCommand": "Boolean",
+        "PlacementConstraints": "AWS::ECS::Service.PlacementConstraints",
+        "Cluster": "String",
+        "LoadBalancers": "AWS::ECS::Service.LoadBalancers",
+        "ServiceConnectConfiguration": "AWS::ECS::Service/ServiceConnectConfiguration",
+        "DesiredCount": "Integer",
+        "VpcLatticeConfigurations": "AWS::ECS::Service.VpcLatticeConfigurations",
+        "DeploymentController": "AWS::ECS::Service/DeploymentController",
+        "Role": "String",
+        "TaskDefinition": "String",
+        "ServiceName": "String",
+        "DeploymentConfiguration": "AWS::ECS::Service/DeploymentConfiguration",
+        "GatewayConnectors": "AWS::ECS::Service.GatewayConnectors"
+      }
+    },
+    "AWS::ECS::Service.CapacityProviderStrategy": {
+      "type": "list",
+      "member": "AWS::ECS::Service/CapacityProviderStrategyItem"
+    },
+    "AWS::ECS::Service.GatewayConnectors": {
+      "type": "list",
+      "member": "AWS::ECS::Service/GatewayConnector"
+    },
+    "AWS::ECS::Service.LoadBalancers": {
+      "type": "list",
+      "member": "AWS::ECS::Service/LoadBalancer"
+    },
+    "AWS::ECS::Service.PlacementConstraints": {
+      "type": "list",
+      "member": "AWS::ECS::Service/PlacementConstraint"
+    },
+    "AWS::ECS::Service.PlacementStrategies": {
+      "type": "list",
+      "member": "AWS::ECS::Service/PlacementStrategy"
+    },
+    "AWS::ECS::Service.ServiceRegistries": {
+      "type": "list",
+      "member": "AWS::ECS::Service/ServiceRegistry"
+    },
+    "AWS::ECS::Service.Tags": {
+      "type": "list",
+      "member": "AWS::ECS::Service/Tag"
+    },
+    "AWS::ECS::Service.VolumeConfigurations": {
+      "type": "list",
+      "member": "AWS::ECS::Service/ServiceVolumeConfiguration"
+    },
+    "AWS::ECS::Service.VpcLatticeConfigurations": {
+      "type": "list",
+      "member": "AWS::ECS::Service/VpcLatticeConfiguration"
+    },
+    "AWS::ECS::Service/AdvancedConfiguration": {
+      "type": "structure",
+      "members": {
+        "TestListenerRule": "String",
+        "AlternateTargetGroupArn": "String",
+        "ProductionListenerRule": "String",
+        "RoleArn": "String"
+      },
+      "required": [
+        "AlternateTargetGroupArn"
+      ]
+    },
+    "AWS::ECS::Service/AwsVpcConfiguration": {
+      "type": "structure",
+      "members": {
+        "SecurityGroups": "AWS::ECS::Service/AwsVpcConfiguration.SecurityGroups",
+        "Subnets": "AWS::ECS::Service/AwsVpcConfiguration.Subnets",
+        "AssignPublicIp": "String"
+      }
+    },
+    "AWS::ECS::Service/AwsVpcConfiguration.SecurityGroups": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::ECS::Service/AwsVpcConfiguration.Subnets": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::ECS::Service/CanaryConfiguration": {
+      "type": "structure",
+      "members": {
+        "CanaryPercent": "Double",
+        "CanaryBakeTimeInMinutes": "Integer"
+      }
+    },
+    "AWS::ECS::Service/CapacityProviderStrategyItem": {
+      "type": "structure",
+      "members": {
+        "CapacityProvider": "String",
+        "Base": "Integer",
+        "Weight": "Integer"
+      }
+    },
+    "AWS::ECS::Service/DeploymentAlarms": {
+      "type": "structure",
+      "members": {
+        "AlarmNames": "AWS::ECS::Service/DeploymentAlarms.AlarmNames",
+        "Enable": "Boolean",
+        "Rollback": "Boolean"
+      },
+      "required": [
+        "AlarmNames",
+        "Rollback",
+        "Enable"
+      ]
+    },
+    "AWS::ECS::Service/DeploymentAlarms.AlarmNames": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::ECS::Service/DeploymentCircuitBreaker": {
+      "type": "structure",
+      "members": {
+        "ThresholdConfiguration": "AWS::ECS::Service/ThresholdConfiguration",
+        "Enable": "Boolean",
+        "ResetOnHealthyTask": "Boolean",
+        "Rollback": "Boolean"
+      },
+      "required": [
+        "Enable",
+        "Rollback"
+      ]
+    },
+    "AWS::ECS::Service/DeploymentConfiguration": {
+      "type": "structure",
+      "members": {
+        "CanaryConfiguration": "AWS::ECS::Service/CanaryConfiguration",
+        "BakeTimeInMinutes": "Integer",
+        "LifecycleHooks": "AWS::ECS::Service/DeploymentConfiguration.LifecycleHooks",
+        "EarlySuccessCriteria": "AWS::ECS::Service/DeploymentEarlySuccessCriteria",
+        "Alarms": "AWS::ECS::Service/DeploymentAlarms",
+        "Strategy": "String",
+        "DeploymentCircuitBreaker": "AWS::ECS::Service/DeploymentCircuitBreaker",
+        "MaximumPercent": "Integer",
+        "MinimumHealthyPercent": "Integer",
+        "LinearConfiguration": "AWS::ECS::Service/LinearConfiguration"
+      }
+    },
+    "AWS::ECS::Service/DeploymentConfiguration.LifecycleHooks": {
+      "type": "list",
+      "member": "AWS::ECS::Service/DeploymentLifecycleHook"
+    },
+    "AWS::ECS::Service/DeploymentController": {
+      "type": "structure",
+      "members": {
+        "Type": "String"
+      }
+    },
+    "AWS::ECS::Service/DeploymentEarlySuccessCriteria": {
+      "type": "structure",
+      "members": {
+        "SourceServiceRevisionCleanup": "String",
+        "HealthyPercent": "Integer",
+        "Enable": "Boolean"
+      }
+    },
+    "AWS::ECS::Service/DeploymentLifecycleHook": {
+      "type": "structure",
+      "members": {
+        "TimeoutConfiguration": "AWS::ECS::Service/HookTimeoutConfig",
+        "LifecycleStages": "AWS::ECS::Service/DeploymentLifecycleHook.LifecycleStages",
+        "TargetType": "String",
+        "HookTargetArn": "String",
+        "HookDetails": "Json",
+        "RoleArn": "String"
+      },
+      "required": [
+        "LifecycleStages"
+      ]
+    },
+    "AWS::ECS::Service/DeploymentLifecycleHook.LifecycleStages": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1
+    },
+    "AWS::ECS::Service/EBSTagSpecification": {
+      "type": "structure",
+      "members": {
+        "PropagateTags": "String",
+        "ResourceType": "String",
+        "Tags": "AWS::ECS::Service/EBSTagSpecification.Tags"
+      },
+      "required": [
+        "ResourceType"
+      ]
+    },
+    "AWS::ECS::Service/EBSTagSpecification.Tags": {
+      "type": "list",
+      "member": "AWS::ECS::Service/Tag"
+    },
+    "AWS::ECS::Service/ForceNewDeployment": {
+      "type": "structure",
+      "members": {
+        "EnableForceNewDeployment": "Boolean",
+        "ForceNewDeploymentNonce": "AWS::ECS::Service/ForceNewDeployment.ForceNewDeploymentNonce"
+      },
+      "required": [
+        "EnableForceNewDeployment"
+      ]
+    },
+    "AWS::ECS::Service/ForceNewDeployment.ForceNewDeploymentNonce": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::ECS::Service/GatewayConnector": {
+      "type": "structure",
+      "members": {
+        "Filters": "AWS::ECS::Service/GatewayConnectorFilters",
+        "DeregistrationDelay": "AWS::ECS::Service/GatewayConnectorDeregistrationDelay",
+        "HealthCheck": "AWS::ECS::Service/GatewayConnectorHealthCheck",
+        "PortName": "String"
+      },
+      "required": [
+        "PortName"
+      ]
+    },
+    "AWS::ECS::Service/GatewayConnectorDeregistrationDelay": {
+      "type": "structure",
+      "members": {
+        "TimeoutSeconds": "Integer"
+      }
+    },
+    "AWS::ECS::Service/GatewayConnectorFilters": {
+      "type": "structure",
+      "members": {
+        "AccessTypes": "AWS::ECS::Service/GatewayConnectorFilters.AccessTypes"
+      }
+    },
+    "AWS::ECS::Service/GatewayConnectorFilters.AccessTypes": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::ECS::Service/GatewayConnectorHealthCheck": {
+      "type": "structure",
+      "members": {
+        "HealthCheckIntervalSeconds": "Integer",
+        "Matcher": "AWS::ECS::Service/GatewayConnectorHealthCheckMatcher",
+        "HealthyThresholdCount": "Integer",
+        "HealthCheckPath": "String",
+        "HealthCheckProtocol": "String",
+        "HealthCheckPort": "Integer",
+        "UnhealthyThresholdCount": "Integer",
+        "HealthCheckTimeoutSeconds": "Integer"
+      }
+    },
+    "AWS::ECS::Service/GatewayConnectorHealthCheckMatcher": {
+      "type": "structure",
+      "members": {
+        "GrpcCode": "String",
+        "HttpCode": "String"
+      }
+    },
+    "AWS::ECS::Service/HookTimeoutConfig": {
+      "type": "structure",
+      "members": {
+        "Action": "String",
+        "TimeoutInMinutes": "Integer"
+      }
+    },
+    "AWS::ECS::Service/LinearConfiguration": {
+      "type": "structure",
+      "members": {
+        "StepBakeTimeInMinutes": "Integer",
+        "StepPercent": "Double"
+      }
+    },
+    "AWS::ECS::Service/LoadBalancer": {
+      "type": "structure",
+      "members": {
+        "TargetGroupArn": "String",
+        "LoadBalancerName": "String",
+        "ContainerName": "String",
+        "ContainerPort": "Integer",
+        "AdvancedConfiguration": "AWS::ECS::Service/AdvancedConfiguration"
+      }
+    },
+    "AWS::ECS::Service/LogConfiguration": {
+      "type": "structure",
+      "members": {
+        "SecretOptions": "AWS::ECS::Service/LogConfiguration.SecretOptions",
+        "Options": "AWS::ECS::Service/LogConfiguration.Options",
+        "LogDriver": "String"
+      }
+    },
+    "AWS::ECS::Service/LogConfiguration.Options": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::ECS::Service/LogConfiguration.SecretOptions": {
+      "type": "list",
+      "member": "AWS::ECS::Service/Secret"
+    },
+    "AWS::ECS::Service/MetricConfiguration": {
+      "type": "structure",
+      "members": {
+        "ResolutionSeconds": "Integer",
+        "MetricNames": "AWS::ECS::Service/MetricConfiguration.MetricNames"
+      },
+      "required": [
+        "MetricNames",
+        "ResolutionSeconds"
+      ]
+    },
+    "AWS::ECS::Service/MetricConfiguration.MetricNames": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "AWS::ECS::Service/MonitoringConfiguration": {
+      "type": "structure",
+      "members": {
+        "MetricConfigurations": "AWS::ECS::Service/MonitoringConfiguration.MetricConfigurations"
+      },
+      "required": [
+        "MetricConfigurations"
+      ]
+    },
+    "AWS::ECS::Service/MonitoringConfiguration.MetricConfigurations": {
+      "type": "list",
+      "member": "AWS::ECS::Service/MetricConfiguration",
+      "minItems": 1,
+      "maxItems": 2
+    },
+    "AWS::ECS::Service/NetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "AwsvpcConfiguration": "AWS::ECS::Service/AwsVpcConfiguration"
+      }
+    },
+    "AWS::ECS::Service/PlacementConstraint": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Expression": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::ECS::Service/PlacementStrategy": {
+      "type": "structure",
+      "members": {
+        "Field": "String",
+        "Type": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::ECS::Service/Secret": {
+      "type": "structure",
+      "members": {
+        "ValueFrom": "String",
+        "Name": "String"
+      },
+      "required": [
+        "Name",
+        "ValueFrom"
+      ]
+    },
+    "AWS::ECS::Service/ServiceConnectAccessLogConfiguration": {
+      "type": "structure",
+      "members": {
+        "Format": "String",
+        "IncludeQueryParameters": "String"
+      },
+      "required": [
+        "Format"
+      ]
+    },
+    "AWS::ECS::Service/ServiceConnectClientAlias": {
+      "type": "structure",
+      "members": {
+        "DnsName": "String",
+        "TestTrafficRules": "AWS::ECS::Service/ServiceConnectTestTrafficRules",
+        "Port": "Integer"
+      },
+      "required": [
+        "Port"
+      ]
+    },
+    "AWS::ECS::Service/ServiceConnectConfiguration": {
+      "type": "structure",
+      "members": {
+        "Services": "AWS::ECS::Service/ServiceConnectConfiguration.Services",
+        "ContainerConfigurations": "AWS::ECS::Service/ServiceConnectConfiguration.ContainerConfigurations",
+        "AccessLogConfiguration": "AWS::ECS::Service/ServiceConnectAccessLogConfiguration",
+        "Enabled": "Boolean",
+        "LogConfiguration": "AWS::ECS::Service/LogConfiguration",
+        "Namespace": "String"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::ECS::Service/ServiceConnectConfiguration.ContainerConfigurations": {
+      "type": "list",
+      "member": "AWS::ECS::Service/ServiceConnectContainerConfiguration",
+      "minItems": 0,
+      "maxItems": 10
+    },
+    "AWS::ECS::Service/ServiceConnectConfiguration.Services": {
+      "type": "list",
+      "member": "AWS::ECS::Service/ServiceConnectService"
+    },
+    "AWS::ECS::Service/ServiceConnectContainerConfiguration": {
+      "type": "structure",
+      "members": {
+        "LogLevel": "String"
+      }
+    },
+    "AWS::ECS::Service/ServiceConnectService": {
+      "type": "structure",
+      "members": {
+        "Timeout": "AWS::ECS::Service/TimeoutConfiguration",
+        "IngressPortOverride": "Integer",
+        "ClientAliases": "AWS::ECS::Service/ServiceConnectService.ClientAliases",
+        "Tls": "AWS::ECS::Service/ServiceConnectTlsConfiguration",
+        "DiscoveryName": "String",
+        "PortName": "String"
+      },
+      "required": [
+        "PortName"
+      ]
+    },
+    "AWS::ECS::Service/ServiceConnectService.ClientAliases": {
+      "type": "list",
+      "member": "AWS::ECS::Service/ServiceConnectClientAlias"
+    },
+    "AWS::ECS::Service/ServiceConnectTestTrafficRules": {
+      "type": "structure",
+      "members": {
+        "Header": "AWS::ECS::Service/ServiceConnectTestTrafficRulesHeader"
+      },
+      "required": [
+        "Header"
+      ]
+    },
+    "AWS::ECS::Service/ServiceConnectTestTrafficRulesHeader": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::ECS::Service/ServiceConnectTestTrafficRulesHeaderValue",
+        "Name": "String"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::ECS::Service/ServiceConnectTestTrafficRulesHeaderValue": {
+      "type": "structure",
+      "members": {
+        "Exact": "String"
+      },
+      "required": [
+        "Exact"
+      ]
+    },
+    "AWS::ECS::Service/ServiceConnectTlsCertificateAuthority": {
+      "type": "structure",
+      "members": {
+        "AwsPcaAuthorityArn": "String"
+      }
+    },
+    "AWS::ECS::Service/ServiceConnectTlsConfiguration": {
+      "type": "structure",
+      "members": {
+        "IssuerCertificateAuthority": "AWS::ECS::Service/ServiceConnectTlsCertificateAuthority",
+        "KmsKey": "String",
+        "RoleArn": "String"
+      },
+      "required": [
+        "IssuerCertificateAuthority"
+      ]
+    },
+    "AWS::ECS::Service/ServiceManagedEBSVolumeConfiguration": {
+      "type": "structure",
+      "members": {
+        "SnapshotId": "String",
+        "VolumeType": "String",
+        "KmsKeyId": "String",
+        "TagSpecifications": "AWS::ECS::Service/ServiceManagedEBSVolumeConfiguration.TagSpecifications",
+        "FilesystemType": "String",
+        "Encrypted": "Boolean",
+        "Throughput": "Integer",
+        "VolumeInitializationRate": "Integer",
+        "Iops": "Integer",
+        "SizeInGiB": "Integer",
+        "RoleArn": "String"
+      },
+      "required": [
+        "RoleArn"
+      ]
+    },
+    "AWS::ECS::Service/ServiceManagedEBSVolumeConfiguration.TagSpecifications": {
+      "type": "list",
+      "member": "AWS::ECS::Service/EBSTagSpecification"
+    },
+    "AWS::ECS::Service/ServiceRegistry": {
+      "type": "structure",
+      "members": {
+        "ContainerName": "String",
+        "Port": "Integer",
+        "ContainerPort": "Integer",
+        "RegistryArn": "String"
+      }
+    },
+    "AWS::ECS::Service/ServiceVolumeConfiguration": {
+      "type": "structure",
+      "members": {
+        "ManagedEBSVolume": "AWS::ECS::Service/ServiceManagedEBSVolumeConfiguration",
+        "Name": "String"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::ECS::Service/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      }
+    },
+    "AWS::ECS::Service/ThresholdConfiguration": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Value": "Integer"
+      },
+      "required": [
+        "Type",
+        "Value"
+      ]
+    },
+    "AWS::ECS::Service/TimeoutConfiguration": {
+      "type": "structure",
+      "members": {
+        "PerRequestTimeoutSeconds": "Integer",
+        "IdleTimeoutSeconds": "Integer"
+      }
+    },
+    "AWS::ECS::Service/VpcLatticeAdvancedConfiguration": {
+      "type": "structure",
+      "members": {
+        "TestListenerRule": "String",
+        "AlternateTargetGroupArn": "String",
+        "ProductionListenerRule": "String"
+      }
+    },
+    "AWS::ECS::Service/VpcLatticeConfiguration": {
+      "type": "structure",
+      "members": {
+        "TargetGroupArn": "String",
+        "PortName": "String",
+        "RoleArn": "String",
+        "AdvancedConfiguration": "AWS::ECS::Service/VpcLatticeAdvancedConfiguration"
+      },
+      "required": [
+        "RoleArn",
+        "TargetGroupArn",
+        "PortName"
+      ]
+    },
+    "AWS::Lambda::NetworkConnector": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::Lambda::NetworkConnector/Arn",
+        "Name": "AWS::Lambda::NetworkConnector/Name",
+        "Configuration": "AWS::Lambda::NetworkConnector/Config",
+        "OperatorRole": "AWS::Lambda::NetworkConnector/RoleArn",
+        "State": "AWS::Lambda::NetworkConnector/State",
+        "LatestVersionArn": "AWS::Lambda::NetworkConnector/LatestVersionArn",
+        "LatestVersion": "AWS::Lambda::NetworkConnector/LatestVersion",
+        "Tags": "AWS::Lambda::NetworkConnector.Tags"
+      },
+      "required": [
+        "Configuration"
+      ]
+    },
+    "AWS::Lambda::NetworkConnector.Tags": {
+      "type": "list",
+      "member": "AWS::Lambda::NetworkConnector/Tag",
+      "uniqueItems": true
+    },
+    "AWS::Lambda::NetworkConnector/Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 140,
+      "pattern": "^(arn:aws[a-zA-Z-]*:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:network-connector:[a-zA-Z0-9-_]+(:[1-9][0-9]*)?)$"
+    },
+    "AWS::Lambda::NetworkConnector/Config": {
+      "type": "structure",
+      "members": {
+        "VpcEgressConfiguration": "AWS::Lambda::NetworkConnector/VpcEgressConfiguration"
+      },
+      "required": [
+        "VpcEgressConfiguration"
+      ]
+    },
+    "AWS::Lambda::NetworkConnector/ElasticIpConfiguration": {
+      "type": "structure",
+      "members": {
+        "Type": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::Lambda::NetworkConnector/LatestVersion": {
+      "type": "integer"
+    },
+    "AWS::Lambda::NetworkConnector/LatestVersionArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 140,
+      "pattern": "^(arn:aws[a-zA-Z-]*:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:network-connector:[a-zA-Z0-9-_]+(:[1-9][0-9]*)?)$"
+    },
+    "AWS::Lambda::NetworkConnector/Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 140,
+      "pattern": "^(arn:aws[a-zA-Z-]*:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:network-connector:[a-zA-Z0-9-_]+(:[1-9][0-9]*)?)|[a-zA-Z0-9_-]{1,64}$"
+    },
+    "AWS::Lambda::NetworkConnector/RoleArn": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 10000,
+      "pattern": "^arn:(aws[a-zA-Z-]*)?:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$"
+    },
+    "AWS::Lambda::NetworkConnector/State": {
+      "type": "string"
+    },
+    "AWS::Lambda::NetworkConnector/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Lambda::NetworkConnector/Tag.Key",
+        "Value": "AWS::Lambda::NetworkConnector/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::Lambda::NetworkConnector/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Lambda::NetworkConnector/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Lambda::NetworkConnector/VpcEgressConfiguration": {
+      "type": "structure",
+      "members": {
+        "SubnetIds": "AWS::Lambda::NetworkConnector/VpcEgressConfiguration.SubnetIds",
+        "SecurityGroupIds": "AWS::Lambda::NetworkConnector/VpcEgressConfiguration.SecurityGroupIds",
+        "NetworkProtocol": "String",
+        "AssociatedComputeResourceTypes": "AWS::Lambda::NetworkConnector/VpcEgressConfiguration.AssociatedComputeResourceTypes",
+        "ElasticIpConfiguration": "AWS::Lambda::NetworkConnector/ElasticIpConfiguration"
+      },
+      "required": [
+        "SubnetIds",
+        "SecurityGroupIds",
+        "NetworkProtocol",
+        "AssociatedComputeResourceTypes"
+      ]
+    },
+    "AWS::Lambda::NetworkConnector/VpcEgressConfiguration.AssociatedComputeResourceTypes": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::Lambda::NetworkConnector/VpcEgressConfiguration.SecurityGroupIds": {
+      "type": "list",
+      "member": "AWS::Lambda::NetworkConnector/VpcEgressConfiguration.SecurityGroupIds[]",
+      "minItems": 0,
+      "maxItems": 16
+    },
+    "AWS::Lambda::NetworkConnector/VpcEgressConfiguration.SecurityGroupIds[]": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "^sg-[0-9a-zA-Z]*$"
+    },
+    "AWS::Lambda::NetworkConnector/VpcEgressConfiguration.SubnetIds": {
+      "type": "list",
+      "member": "AWS::Lambda::NetworkConnector/VpcEgressConfiguration.SubnetIds[]",
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "AWS::Lambda::NetworkConnector/VpcEgressConfiguration.SubnetIds[]": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "^subnet-[0-9a-z]*$"
     },
     "AWS::S3Tables::TableBucket": {
       "type": "structure",
@@ -793,6 +2698,91 @@
       "type": "string",
       "minLength": 3,
       "maxLength": 63
+    },
+    "AWS::StepFunctions::StateMachineAlias": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::StepFunctions::StateMachineAlias.Arn",
+        "StateMachineArn": "AWS::StepFunctions::StateMachineAlias.StateMachineArn",
+        "Name": "AWS::StepFunctions::StateMachineAlias.Name",
+        "Description": "AWS::StepFunctions::StateMachineAlias.Description",
+        "RoutingConfiguration": "AWS::StepFunctions::StateMachineAlias/RoutingConfiguration",
+        "DeploymentPreference": "AWS::StepFunctions::StateMachineAlias/DeploymentPreference"
+      }
+    },
+    "AWS::StepFunctions::StateMachineAlias.Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::StepFunctions::StateMachineAlias.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::StepFunctions::StateMachineAlias.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "AWS::StepFunctions::StateMachineAlias.StateMachineArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::StepFunctions::StateMachineAlias/DeploymentPreference": {
+      "type": "structure",
+      "members": {
+        "StateMachineVersionArn": "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.StateMachineVersionArn",
+        "Type": "String",
+        "Percentage": "Integer",
+        "Interval": "Integer",
+        "Alarms": "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.Alarms"
+      },
+      "required": [
+        "StateMachineVersionArn",
+        "Type"
+      ]
+    },
+    "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.Alarms": {
+      "type": "list",
+      "member": "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.Alarms[]",
+      "minItems": 1,
+      "maxItems": 100,
+      "uniqueItems": true
+    },
+    "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.Alarms[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::StepFunctions::StateMachineAlias/DeploymentPreference.StateMachineVersionArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::StepFunctions::StateMachineAlias/RoutingConfiguration": {
+      "type": "list",
+      "member": "AWS::StepFunctions::StateMachineAlias/RoutingConfigurationVersion",
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "AWS::StepFunctions::StateMachineAlias/RoutingConfigurationVersion": {
+      "type": "structure",
+      "members": {
+        "StateMachineVersionArn": "AWS::StepFunctions::StateMachineAlias/RoutingConfigurationVersion.StateMachineVersionArn",
+        "Weight": "Integer"
+      },
+      "required": [
+        "StateMachineVersionArn",
+        "Weight"
+      ]
+    },
+    "AWS::StepFunctions::StateMachineAlias/RoutingConfigurationVersion.StateMachineVersionArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
     },
     "Boolean": {
       "type": "boolean"

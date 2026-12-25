@@ -387,10 +387,18 @@ RESOURCE_TYPES = [
 # The other types that name, inside a structure, what a condition key reads of the request that creates or updates them
 # (request-condition-keys.json).
 REQUEST_TYPES = [
+    'AWS::ApiGatewayV2::DomainName',
+    'AWS::BedrockAgentCore::Runtime',
     'AWS::CodeBuild::Project',
+    'AWS::ECS::CapacityProvider',
+    'AWS::ECS::Cluster',
+    'AWS::ECS::ClusterCapacityProviderAssociations',
+    'AWS::ECS::Service',
+    'AWS::Lambda::NetworkConnector',
     'AWS::S3Tables::TableBucket',
     'AWS::S3Vectors::Index',
     'AWS::S3Vectors::VectorBucket',
+    'AWS::StepFunctions::StateMachineAlias',
 ]
 
 SCALAR_SHAPES = {"string": "String", "integer": "Integer", "boolean": "Boolean", "double": "Double", "json": "Json"}
