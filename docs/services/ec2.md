@@ -3781,9 +3781,10 @@ tmpfsMounts:
     sizeMib: 64
 ```
 
-Docker mounts them before the image starts, and makes the directory if the image has none. What they hold counts as
-memory of the instance and is gone after a stop or a reboot, as on AWS. An image that boots a guest virtual machine
-mounts its own and can't name any.
+Docker mounts them before the image starts, and makes the directory if the image has none. Everybody can write to them
+and run programs from them, as with a `tmpfs` that is mounted with no other options. What they hold counts as memory of
+the instance and is gone after a stop or a reboot, as on AWS. An image that boots a guest virtual machine mounts its own
+and can't name any.
 
 ### Image-owned data-volume mounts
 
