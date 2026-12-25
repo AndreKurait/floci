@@ -1697,9 +1697,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return vpcOriginStore.get(id).orElseThrow(() -> noSuchVpcOrigin(id));
     }
 
-    /** The VPC origin {@code accountId} has under {@code id}, whichever account the calling thread acts as. */
-    Optional<VpcOrigin> findVpcOrigin(String accountId, String id) {
-        return id == null ? Optional.empty() : vpcOriginStore.getForAccount(accountId, id);
+    /** The VPC origins of every account. */
+    Collection<VpcOrigin> allVpcOrigins() {
+        return vpcOriginStore.scanAllAccounts();
     }
 
     public List<VpcOrigin> listVpcOrigins(String marker, int maxItems) {

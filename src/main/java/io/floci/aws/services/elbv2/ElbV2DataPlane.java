@@ -227,6 +227,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     @Inject
     ElbV2TrustStores trustStores;
 
+    @Inject
+    ElbV2VpcOriginRelay vpcOrigins;
+
     /** Where the shared listener ports listen; null in unit tests, which listen on loopback. */
     @Inject
     HostListenerAddresses listenerAddresses;
@@ -2640,7 +2643,70 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         handleListener(request, listener);
     }
 
+    /** How the requests of a VPC origin reach a listener, whose certificates name {@code certificateHosts}. */
+    public record VpcOriginListener(String arn, boolean http, boolean secure, String address,
+                                    Set<String> certificateHosts) {
+
+        /** Whether one of the listener's certificates is for {@code host}. */
+        public boolean certifies(String host) {
+            String name = normalizeHost(host);
+            return certificateHosts.stream().anyMatch(each -> each.equals(name) || wildcardMatches(each, name));
+        }
+    }
+
+    /**
+     * The listener of a load balancer on {@code port} that a VPC origin's requests can reach: one of an Application Load
+     * Balancer through {@link ElbV2VpcOriginRelay}, a TCP one of a Network Load Balancer at the address it has the port
+     * of. None for a TLS listener, which has no port of Floci's address.
+     */
+    public Optional<VpcOriginListener> vpcOriginListener(String loadBalancerArn, int port) {
+        PortState state = portStates.get(port);
+        if (state == null) {
+            return Optional.empty();
+        }
+        RoutingView routing = state.routing;
+        return listenerBindings.entrySet().stream()
+                .filter(entry -> entry.getValue().port() == port
+                        && entry.getValue().loadBalancerArn().equals(loadBalancerArn))
+                .map(entry -> {
+                    String arn = entry.getKey();
+                    ListenerBinding binding = entry.getValue();
+                    if (!binding.tcp() && routing.listeners().containsKey(arn)) {
+                        return new VpcOriginListener(arn, true, binding.secure(), null, binding.certificateHosts());
+                    }
+                    // Another load balancer's listener may hold the port.
+                    return binding.tcp() && !binding.secure() && routing.tcp() != null
+                            && routing.tcp().arn().equals(arn) && tcpServers.containsKey(port)
+                            ? new VpcOriginListener(arn, false, false, listenerHosts().getFirst(), Set.of()) : null;
+                })
+                .filter(Objects::nonNull).findFirst();
+    }
+
+    /** Answers a request of a VPC origin by the listener it is marked for, as if it came over that one's protocol. */
+    private void handleVpcOrigin(HttpServerRequest request, ElbV2VpcOriginRelay.Relayed relayed) {
+        ListenerBinding binding = listenerBindings.get(relayed.listenerArn());
+        PortState state = binding == null ? null : portStates.get(binding.port());
+        RoutedListener listener = state == null ? null : state.routing.listeners().get(relayed.listenerArn());
+        if (listener == null) {
+            request.response().setStatusCode(502).end("No listener for the VPC origin");
+            return;
+        }
+        SocketAddress own = request.remoteAddress();
+        SocketAddress client = relayed.source() == null ? own
+                : SocketAddress.inetSocketAddress(own.port(), relayed.source());
+        handleListener(ElbV2ProxyHandler.over(request, client, binding.secure()), client, listener);
+    }
+
     private void handleSharedEdge(RoutingContext context) {
+        String mark = vpcOrigins == null ? null : context.request().getHeader(ElbV2VpcOriginRelay.HEADER);
+        if (mark != null) {
+            context.request().headers().remove(ElbV2VpcOriginRelay.HEADER);
+            Optional<ElbV2VpcOriginRelay.Relayed> relayed = vpcOrigins.read(mark);
+            if (relayed.isPresent()) {
+                handleVpcOrigin(context.request(), relayed.get());
+                return;
+            }
+        }
         if (!config.services().elbv2().enabled() || config.services().elbv2().mock()) {
             context.next();
             return;

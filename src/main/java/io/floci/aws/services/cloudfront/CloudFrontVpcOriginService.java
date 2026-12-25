@@ -8,6 +8,9 @@ import io.floci.aws.services.cloudfront.model.VpcOrigin;
 import io.floci.aws.services.cloudfront.model.VpcOriginEndpointConfig;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.EmulatorOriginSource;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.elbv2.ElbResourceType;
@@ -18,6 +21,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -28,7 +32,7 @@ import java.util.Set;
  * instance can name to admit CloudFront and nobody else.
  */
 @ApplicationScoped
-public class CloudFrontVpcOriginService {
+public class CloudFrontVpcOriginService implements EmulatorOriginSource {
 
     static final String SECURITY_GROUP_NAME = "CloudFront-VPCOrigins-Service-SG";
     private static final String SECURITY_GROUP_DESCRIPTION = "Managed by CloudFront for the VPC origins of this VPC";
@@ -43,10 +47,13 @@ public class CloudFrontVpcOriginService {
     private final ElbV2Service loadBalancers;
     private final IamService iam;
     private final RegionResolver regions;
+    private final jakarta.enterprise.inject.Instance<SecurityGroupFirewallManager> firewall;
 
     @Inject
     public CloudFrontVpcOriginService(CloudFrontService cloudFront, Ec2Service ec2, ElbV2Service loadBalancers,
-                                      IamService iam, RegionResolver regions) {
+                                      IamService iam, RegionResolver regions,
+                                      jakarta.enterprise.inject.Instance<SecurityGroupFirewallManager> firewall) {
+        this.firewall = firewall;
         this.cloudFront = cloudFront;
         this.ec2 = ec2;
         this.loadBalancers = loadBalancers;
@@ -65,7 +72,9 @@ public class CloudFrontVpcOriginService {
         iam.ensureServiceLinkedRole(ServicePrincipals.of("vpcorigin.cloudfront"), null, null);
         String group = securityGroup(place);
         try {
-            return cloudFront.addVpcOrigin(endpoint, place.vpcId(), group, tags);
+            VpcOrigin created = cloudFront.addVpcOrigin(endpoint, place.vpcId(), group, tags);
+            emulatorOriginsChanged(created);
+            return created;
         } catch (RuntimeException failure) {
             removeUnusedGroup(place, group);
             throw failure;
@@ -79,7 +88,9 @@ public class CloudFrontVpcOriginService {
         Place place = placeOf(endpoint.arn());
         String group = securityGroup(place);
         try {
-            return cloudFront.replaceVpcOrigin(id, ifMatch, endpoint, place.vpcId(), group);
+            VpcOrigin updated = cloudFront.replaceVpcOrigin(id, ifMatch, endpoint, place.vpcId(), group);
+            emulatorOriginsChanged(current, updated);
+            return updated;
         } finally {
             removeUnusedGroup(placeOf(current), current.securityGroupId());
             removeUnusedGroup(place, group);
@@ -88,8 +99,32 @@ public class CloudFrontVpcOriginService {
 
     public synchronized VpcOrigin delete(String id, String ifMatch) {
         VpcOrigin removed = cloudFront.removeVpcOrigin(id, ifMatch);
+        emulatorOriginsChanged(removed);
         removeUnusedGroup(placeOf(removed), removed.securityGroupId());
         return removed;
+    }
+
+    /**
+     * CloudFront's group in each VPC with an instance as a VPC origin, in every account: Floci asks the instance from
+     * its own address, so a rule of the instance that admits the group admits that address. A load balancer is asked
+     * through its listener, whose groups {@link CloudFrontVpcOriginRoutes} reads.
+     */
+    @Override
+    public List<SecurityGroupNftCompiler.EmulatorOrigin> emulatorOrigins() {
+        return cloudFront.allVpcOrigins().stream().filter(CloudFrontVpcOriginService::isInstance)
+                .map(origin -> new SecurityGroupNftCompiler.EmulatorOrigin(origin.accountId(),
+                        placeOf(origin).region(), origin.vpcId(), Set.of(origin.securityGroupId())))
+                .distinct().toList();
+    }
+
+    private void emulatorOriginsChanged(VpcOrigin... origins) {
+        if (Arrays.stream(origins).anyMatch(CloudFrontVpcOriginService::isInstance) && firewall.isResolvable()) {
+            firewall.get().emulatorOriginsChanged();
+        }
+    }
+
+    private static boolean isInstance(VpcOrigin origin) {
+        return "ec2".equals(AwsArnUtils.parse(origin.endpointConfig().arn()).service());
     }
 
     private static Place placeOf(VpcOrigin origin) {
@@ -159,7 +194,8 @@ public class CloudFrontVpcOriginService {
                     vpcId = balancer.getVpcId();
                     grouped = balancer.getSecurityGroups() != null && !balancer.getSecurityGroups().isEmpty();
                 }
-            } else if ("ec2".equals(parsed.service()) && parsed.resource().startsWith(Ec2ResourceType.INSTANCE.prefix())) {
+            } else if ("ec2".equals(parsed.service())
+                    && parsed.resource().startsWith(Ec2ResourceType.INSTANCE.prefix())) {
                 Instance instance = ec2.findInstanceById(parsed.accountId(),
                         parsed.resource().substring(Ec2ResourceType.INSTANCE.prefix().length()));
                 if (instance != null && parsed.region().equals(instance.getRegion())

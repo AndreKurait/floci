@@ -36,6 +36,21 @@ final class ElbV2ProxyHandler implements Handler<HttpServerRequest> {
         return new ClientAddressRequest(request, address);
     }
 
+    /** {@code request} as one from {@code address} over a connection that is {@code secure} or not. */
+    static HttpServerRequest over(HttpServerRequest request, SocketAddress address, boolean secure) {
+        return new ClientAddressRequest(request, address) {
+            @Override
+            public boolean isSSL() {
+                return secure;
+            }
+
+            @Override
+            public String scheme() {
+                return secure ? "https" : "http";
+            }
+        };
+    }
+
     private ElbV2ProxyHandler(ProxyConfig config, Vertx vertx, Handler<HttpServerRequest> delegate) {
         this.delegate = delegate;
         this.proxy = HttpServerCommonHandlers.applyProxy(config, this::forward, () -> vertx,
@@ -86,7 +101,7 @@ final class ElbV2ProxyHandler implements Handler<HttpServerRequest> {
 
     private record PendingRequest(HttpServerRequest request, String host) {}
 
-    private static final class ClientAddressRequest extends HttpServerRequestWrapper {
+    private static class ClientAddressRequest extends HttpServerRequestWrapper {
         private final SocketAddress address;
         private boolean paused;
 

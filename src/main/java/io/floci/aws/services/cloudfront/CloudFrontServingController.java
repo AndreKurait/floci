@@ -18,6 +18,7 @@ import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
+import io.floci.aws.services.elbv2.ElbV2VpcOriginRelay;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambdaweb.LambdaWebIamAuth;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
@@ -152,6 +153,7 @@ public class CloudFrontServingController {
     private final S3PresignRelay presignRelay;
     private final IamEnforcementFilter iamEnforcementFilter;
     private final ServiceReaderKeyAccess originKeys;
+    private final CloudFrontVpcOriginRoutes vpcOriginRoutes;
     private final CloudFrontOriginHttpClient httpClient;
     private final CloudFrontOriginHttpClient flociClient = CloudFrontOriginHttpClient.toFloci();
 
@@ -163,8 +165,10 @@ public class CloudFrontServingController {
                                        EmulatorConfig emulatorConfig, CurrentVertxRequest currentVertxRequest,
                                        HttpServer httpServer, TlsProxyServer tlsProxyServer,
                                        S3PresignRelay presignRelay, IamEnforcementFilter iamEnforcementFilter,
-                                       ServiceReaderKeyAccess originKeys) {
+                                       ServiceReaderKeyAccess originKeys,
+                                       CloudFrontVpcOriginRoutes vpcOriginRoutes) {
         this.service = service;
+        this.vpcOriginRoutes = vpcOriginRoutes;
         this.presignRelay = presignRelay;
         this.iamEnforcementFilter = iamEnforcementFilter;
         this.originKeys = Objects.requireNonNull(originKeys);
@@ -959,7 +963,7 @@ public class CloudFrontServingController {
             CloudFrontOriginHttpClient.OpenResponse resp = target.client().open(
                     rb.build(), originRequest.headers(),
                     target.originHeaders(), requestBody != null ? requestBody.stream() : null,
-                    requestBody != null ? requestBody.length() : -1, originTimeouts(origin));
+                    requestBody != null ? requestBody.length() : -1, originTimeouts(origin), target.address());
             String ct = resp.headers().firstValue("content-type").orElse(DEFAULT_CONTENT_TYPE);
             long contentLength = resp.contentLength();
             if (!includeBody) {
@@ -991,10 +995,17 @@ public class CloudFrontServingController {
     /**
      * Where a request to a custom origin goes: its URI, the client that reaches it, and the origin
      * headers that replace every same-named forwarded header. A non-null {@code refusal} is the
-     * answer the viewer gets instead, as the origin cannot be asked.
+     * answer the viewer gets instead, as the origin cannot be asked. A non-null {@code address} is
+     * connected to in place of what the URI's host resolves to.
      */
     private record CustomOriginTarget(URI uri, CloudFrontOriginHttpClient client,
-                                      Map<String, String> originHeaders, OriginResponse refusal) {
+                                      Map<String, String> originHeaders, OriginResponse refusal,
+                                      InetAddress address) {
+
+        CustomOriginTarget(URI uri, CloudFrontOriginHttpClient client, Map<String, String> originHeaders,
+                           OriginResponse refusal) {
+            this(uri, client, originHeaders, refusal, null);
+        }
 
         static CustomOriginTarget refused(OriginResponse refusal) {
             return new CustomOriginTarget(null, null, Map.of(), refusal);
@@ -1005,9 +1016,7 @@ public class CloudFrontServingController {
                                                   CloudFrontOriginRequestBuilder.OriginRequest originRequest,
                                                   String viewerScheme, SocketAddress localAddress) {
         if (origin.getVpcOriginConfig() != null) {
-            // Its domain name may resolve to what the VPC keeps from the internet, so it is never fetched as one.
-            LOG.debugv("CloudFront does not serve the VPC origin {0}", origin.getId());
-            return CustomOriginTarget.refused(OriginResponse.error(502, "Bad Gateway."));
+            return vpcOriginTarget(distribution, origin, forwardUri, originRequest, viewerScheme, localAddress);
         }
         // Floci serves its own Web Function and execute-api endpoints, whatever port and protocol the origin names.
         String webEndpoint = webFunctionEndpoint(origin);
@@ -1046,6 +1055,35 @@ public class CloudFrontServingController {
             }
         }
         return new CustomOriginTarget(target, inProcess ? flociClient : httpClient, originHeaders, null);
+    }
+
+    /**
+     * Where a request to a VPC origin goes. Its domain name is only the {@code Host} and the certificate's name: what
+     * it resolves to says nothing of the load balancer or instance the VPC origin names.
+     */
+    private CustomOriginTarget vpcOriginTarget(Distribution distribution, Origin origin, String forwardUri,
+                                               CloudFrontOriginRequestBuilder.OriginRequest originRequest,
+                                               String viewerScheme, SocketAddress localAddress) {
+        Optional<String> viewerHost = originRequest.headers().stream()
+                .filter(header -> "Host".equalsIgnoreCase(header.name()))
+                .map(CloudFrontOriginRequestBuilder.Header::value).findFirst();
+        CloudFrontVpcOriginRoutes.Route route = vpcOriginRoutes.find(distribution, origin, viewerScheme,
+                viewerHost.orElse(null));
+        if (route.blocked()) {
+            return CustomOriginTarget.refused(OriginResponse.error(504, ORIGIN_TIMEOUT_MESSAGE));
+        }
+        Map<String, String> originHeaders = originCustomHeaders(origin);
+        originHeaders.keySet().removeIf(ElbV2VpcOriginRelay.HEADER::equalsIgnoreCase);
+        if (route.mark() == null) {
+            return new CustomOriginTarget(buildCustomOriginUri(route.scheme(), origin.getDomainName(), route.port(),
+                    forwardUri, originRequest.rawQuery()), httpClient, originHeaders, null, route.address());
+        }
+        originHeaders.put(ElbV2VpcOriginRelay.HEADER, route.mark());
+        if (viewerHost.isEmpty()) {
+            originHeaders.put("Host", origin.getDomainName().trim());
+        }
+        return new CustomOriginTarget(flociListenerUri(localAddress, forwardUri, originRequest.rawQuery()),
+                flociClient, originHeaders, null);
     }
 
     /**
@@ -1211,7 +1249,8 @@ public class CloudFrontServingController {
             if (target.refusal() != null) {
                 return null;
             }
-            InetAddress address = target.client().resolve(target.uri().getHost());
+            InetAddress address = target.address() != null ? target.address()
+                    : target.client().resolve(target.uri().getHost());
             CloudFrontOriginHttpClient.OriginTimeouts timeouts = originTimeouts(origin);
             return new WebSocketOrigin(target.uri(), address,
                     CloudFrontOriginHttpClient.originRequestHeaders(originRequest.headers(), target.originHeaders()),

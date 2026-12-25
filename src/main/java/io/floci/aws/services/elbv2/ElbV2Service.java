@@ -1224,6 +1224,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return loadBalancers.getOrDefault(region, Map.of()).get(arn);
     }
 
+    /** The load balancer {@code arn} names, in the account it names, whichever account the calling thread acts as. */
+    public Optional<LoadBalancer> findLoadBalancer(String arn) {
+        return AwsArnUtils.isArn(arn)
+                ? Optional.ofNullable(getLoadBalancerForListener(AwsArnUtils.parse(arn).region(), arn, arn))
+                : Optional.empty();
+    }
+
     /**
      * Whether the load balancer is a Network Load Balancer with nodes in its VPC, which serve its TLS listeners. It is
      * read in the account its ARN names, whichever account the calling thread acts as.

@@ -695,6 +695,21 @@ viewer field encryption and profile-reference deletion constraints are outside t
   responses. The request reaches Floci with the origin's domain as its `Host`, and dot segments cannot
   leave the origin path. A forwarded viewer `Host` is a 502, since it would route the request back to the
   distribution. The same hosts on any other port are still refused unless allowlisted.
+- A [VPC origin](#vpc-origins) is asked on its `HTTPPort` or `HTTPSPort`, as its `OriginProtocolPolicy` and the viewer's
+  protocol tell. The origin's domain name is only the `Host` and the name its certificate needs: it is not resolved,
+  so the private address check does not apply.
+    - An Application Load Balancer is asked at the listener it has on that port, whatever the `Host`, so the viewer's
+      may be forwarded. It sees the request come from a CloudFront address. A listener of the other protocol, one
+      without a certificate for the origin's domain name (or the forwarded `Host`), one that verifies client
+      certificates, and no listener are a 502. That a trusted authority signed the certificate is not checked.
+    - A Network Load Balancer is asked at its TCP listener. Its TLS listeners have no port on Floci's address, so one is
+      a 502.
+    - An EC2 instance is asked where a load balancer reaches its instance targets, while it is running.
+    - With `floci.network.security-group-enforcement.enabled`, the load balancer's security groups have to admit
+      CloudFront on the port: by the prefix list `com.amazonaws.global.cloudfront.origin-facing`, by the VPC's
+      `CloudFront-VPCOrigins-Service-SG`, or by a range that covers CloudFront's addresses, which the VPC's own does
+      not. An instance's have to name the `CloudFront-VPCOrigins-Service-SG`; a rule with the prefix list does not admit
+      Floci yet. A refused request is answered 504, as on AWS, where the connection is never answered.
 - A custom origin whose domain is an execute-api endpoint (`{apiId}.execute-api.{region}.amazonaws.com`) of an
   HTTP or REST API that exists in this Floci is served by Floci itself, at the address the viewer reached,
   through the same host routing as a direct call. The origin path names the stage, as on AWS. Neither DNS nor
@@ -1128,7 +1143,6 @@ signatures must still return 403. Verify those cases through the proxy after con
 - Delivering real-time logs, and encrypting fields with field-level encryption
 - `TestFunction` execution (function is stored, not executed)
 - Serving RTMP for a streaming distribution (deprecated by AWS)
-- Serving a distribution from a VPC origin: a request for one is answered 502
 - Anycast IP lists
 - Importing keys into a key value store from S3 through the API: `CreateKeyValueStore` with an `ImportSource` is
   rejected with `InvalidArgument`; a stack can do it

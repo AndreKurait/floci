@@ -24,6 +24,7 @@ import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HeaderElement;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.HttpException;
+import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.core5.http.HttpVersion;
 import org.apache.hc.core5.http.io.entity.InputStreamEntity;
@@ -233,6 +234,15 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
                       Map<String, String> originHeaders, InputStream requestBody, long requestBodyLength,
                       OriginTimeouts timeouts)
             throws IOException, InterruptedException {
+        return open(request, forwardedHeaders, originHeaders, requestBody, requestBodyLength, timeouts, null);
+    }
+
+    /** The same, over a connection to {@code address} where it isn't null, whatever the URI's host resolves to. */
+    OpenResponse open(HttpRequest request,
+                      List<CloudFrontOriginRequestBuilder.Header> forwardedHeaders,
+                      Map<String, String> originHeaders, InputStream requestBody, long requestBodyLength,
+                      OriginTimeouts timeouts, InetAddress address)
+            throws IOException, InterruptedException {
         OriginTimeouts effective = timeouts != null
                 ? timeouts
                 : new OriginTimeouts(CONNECT_TIMEOUT, request.timeout().orElse(RESPONSE_TIMEOUT), 1,
@@ -250,7 +260,7 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
             boolean responseTimeout = false;
             try {
                 return send(request, forwardedHeaders, originHeaders, requestBody, requestBodyLength,
-                        effective, budget);
+                        effective, budget, address);
             } catch (ConnectTimeoutException e) {
                 // A connection attempt counts for every method, so a connect timeout is retried.
                 lastFailure = e;
@@ -331,7 +341,7 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
     private OpenResponse send(HttpRequest request,
                               List<CloudFrontOriginRequestBuilder.Header> forwardedHeaders,
                               Map<String, String> originHeaders, InputStream requestBody, long requestBodyLength,
-                              OriginTimeouts timeouts, CompletionBudget budget)
+                              OriginTimeouts timeouts, CompletionBudget budget, InetAddress address)
             throws IOException, InterruptedException {
         // No entity content type: the caller's Content-Type request header is sent as is.
         HttpUriRequestBase originRequest = originRequest(request, forwardedHeaders, originHeaders,
@@ -341,8 +351,10 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
         long attemptStart = budget.now();
         HANDSHAKE_TIMEOUT.set(effective.connectTimeout());
         try {
-            response = client.executeOpen(RoutingSupport.determineHost(originRequest), originRequest,
-                    context(effective));
+            HttpHost host = RoutingSupport.determineHost(originRequest);
+            response = client.executeOpen(address == null ? host
+                    : new HttpHost(host.getSchemeName(), address, host.getHostName(), host.getPort()),
+                    originRequest, context(effective));
         } catch (HttpException e) {
             throw new IOException("CloudFront origin request has no target host", e);
         } catch (InterruptedIOException e) {

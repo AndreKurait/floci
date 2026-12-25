@@ -8375,6 +8375,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return resolved;
     }
 
+    /** An address of the ranges CloudFront reaches origins from, for {@code region}'s security groups; none in China. */
+    public Optional<String> cloudFrontOriginAddress(String region) {
+        return awsManagedPrefixLists(region).stream()
+                .filter(list -> CLOUDFRONT_ORIGIN_FACING_PREFIX_LIST_ID.equals(list.getPrefixListId()))
+                .flatMap(list -> list.currentEntries().stream()).map(PrefixListEntry::getCidr)
+                .map(cidr -> cidr.substring(0, cidr.indexOf('/'))).findFirst();
+    }
+
     private List<SecurityGroup> networkInterfacePolicyGroups(String accountId, String region,
                                                              List<GroupIdentifier> groups) {
         return groups.stream().map(group -> (securityGroups instanceof AccountAwareStorageBackend<SecurityGroup> aware
