@@ -433,6 +433,43 @@ class SqsCfnProvisionerTest {
         verify(sqs, never()).setQueueAttributes(anyString(), any(), anyString());
     }
 
+    // Catches: a create or a rename that goes on with the queue CreateQueue hands back for equal attributes.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aQueueSomebodyElseMadeIsNotTakenOver(boolean renamed) {
+        when(sqs.hasQueue("orders", "us-east-1")).thenReturn(true);
+        StackResource r = resource("AWS::SQS::Queue", "Orders");
+        if (renamed) {
+            r.setPhysicalId("http://q/old");
+            r.getAttributes().put("QueueName", "old");
+        }
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                mapper.createObjectNode().put("QueueName", "orders"), renamed ? updateCtx("http://q/old") : ctx()));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("Queue creation failed because the queue already exists", refused.getMessage());
+        assertEquals(renamed ? "http://q/old" : null, r.getPhysicalId());
+        verify(sqs, never()).createQueue(anyString(), any(), anyString());
+        verify(sqs, never()).tagQueue(anyString(), any(), anyString());
+        verify(sqs, never()).deleteQueue(anyString(), anyString());
+    }
+
+    // Catches: a new queue left behind under its name, which the next create of the stack is then refused.
+    @Test
+    void aNewQueueWhoseTagsAreRefusedIsDeletedAgain() {
+        when(sqs.createQueue(eq("orders"), any(), eq("us-east-1"))).thenReturn(new Queue("orders", "http://q/orders"));
+        AwsException failure = new AwsException("InvalidParameterValue", "bad tag", 400);
+        doThrow(failure).when(sqs).tagQueue(eq("http://q/orders"), any(), eq("us-east-1"));
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders");
+        props.putArray("Tags").addObject().put("Key", "aws:x").put("Value", "1");
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::SQS::Queue", "Orders"), props, ctx())));
+
+        verify(sqs).deleteQueue("http://q/orders", "us-east-1");
+    }
+
     private ObjectNode queuePolicyProps(List<String> queueUrls, String version) {
         ObjectNode props = mapper.createObjectNode();
         queueUrls.forEach(props.putArray("Queues")::add);
