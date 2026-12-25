@@ -114,7 +114,33 @@ class ContainerLauncherCopyRetryTest {
     }
 
     @Test
-    void aCopyThatReadsAPartOfItsFilesFailsUnlessItIsOfALayer(@TempDir Path dir) throws Exception {
+    void aLayerThatCannotBeReadToItsEndFailsItsCopy(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("lib.js"), "module.exports = {};");
+        DockerClient docker = mock(DockerClient.class);
+        CopyArchiveToContainerCmd cmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        InputStream[] tar = {null};
+        when(cmd.withTarInputStream(any())).thenAnswer(invocation -> {
+            tar[0] = invocation.getArgument(0);
+            return cmd;
+        });
+        when(cmd.exec()).thenAnswer(invocation -> {
+            tar[0].readAllBytes();
+            return null;
+        });
+        when(docker.copyArchiveToContainerCmd(any())).thenReturn(cmd);
+
+        RuntimeException failure = assertThrows(RuntimeException.class,
+                () -> ContainerLauncher.copyLayerToContainer(docker, "container-1", dir, "fn", (sourceDir, out) -> {
+                    out.write(new byte[]{1, 2, 3});
+                    throw new IOException("layer file cut short");
+                }));
+
+        assertTrue(failure.getMessage().contains("Failed to copy directory"), failure.getMessage());
+        assertTrue(failure.getCause().getMessage().contains("Failed to stream tar"), failure.toString());
+    }
+
+    @Test
+    void aCopyThatReadsAPartOfItsFilesFailsUnlessItIsTolerated(@TempDir Path dir) throws Exception {
         DockerClient dockerClient = mock(DockerClient.class);
         CopyArchiveToContainerCmd copyCommand = mock(CopyArchiveToContainerCmd.class);
         InputStream[] capturedInput = {null};

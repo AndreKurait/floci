@@ -815,7 +815,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 if (layer != null && layer.getCodeLocalPath() != null) {
                     Path layerPath = Path.of(layer.getCodeLocalPath());
                     if (Files.exists(layerPath)) {
-                        copyDirToContainer(dockerClient, containerId, layerPath, "/opt", fn.getFunctionName());
+                        copyLayerToContainer(dockerClient, containerId, layerPath, fn.getFunctionName(),
+                                CodeTree::writeTar);
                         LOG.debugv("Copied layer {0} into container {1} at /opt", layerArn, containerId);
                     } else {
                         LOG.warnv("Layer code path not found for {0}: {1}", layerArn, layer.getCodeLocalPath());
@@ -1666,10 +1667,13 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         }
     }
 
-    private void copyDirToContainer(DockerClient dockerClient, String containerId,
-                                    Path sourceDir, String remotePath, String functionName) {
-        copyDirToContainer(dockerClient, containerId, sourceDir, remotePath, functionName,
-                CodeTree::writeTar);
+    /**
+     * A layer is copied strictly: a file that cannot be read to its end would otherwise count as copied, and the
+     * function would start with a layer cut short.
+     */
+    static void copyLayerToContainer(DockerClient dockerClient, String containerId, Path layerDir,
+                                     String functionName, DirectoryTarWriter tarWriter) {
+        copyDirToContainerStrict(dockerClient, containerId, layerDir, "/opt", functionName, tarWriter);
     }
 
     static void copyDirToContainer(DockerClient dockerClient, String containerId,
