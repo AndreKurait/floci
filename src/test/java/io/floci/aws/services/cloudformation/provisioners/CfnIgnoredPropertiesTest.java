@@ -27,7 +27,7 @@ import static org.mockito.Mockito.when;
  */
 class CfnIgnoredPropertiesTest {
 
-    private static final String TRAIL = "AWS::CloudTrail::Trail";
+    private static final String POOL = "AWS::Cognito::IdentityPool";
     private static final String EIP = "AWS::EC2::EIP";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -35,77 +35,78 @@ class CfnIgnoredPropertiesTest {
     @Test
     void theListHoldsThePropertiesFlociIgnoresAndLeavesOutTheOnesItRejects() {
         assertTrue(CfnIgnoredProperties.of(EIP).contains("Domain"));
-        assertEquals(Set.of("AggregationConfigurations", "InsightSelectors", "RecursiveLogging"), CfnIgnoredProperties.of(TRAIL));
+        assertEquals(Set.of("CognitoEvents", "CognitoStreams", "PushSync"), CfnIgnoredProperties.of(POOL));
         assertTrue(CfnIgnoredProperties.of("AWS::Events::EventBus").isEmpty());
         assertTrue(CfnIgnoredProperties.of("AWS::Fake::Thing").isEmpty());
     }
 
     @Test
     void aPropertyCountsAsSetWhenItIsPresentAndNotNull() {
-        ObjectNode properties = mapper.createObjectNode().put("TrailName", "trail");
-        properties.putObject("InsightSelectors");
-        properties.putObject("AggregationConfigurations");
-        properties.putNull("RecursiveLogging");
+        ObjectNode properties = mapper.createObjectNode().put("IdentityPoolName", "pool");
+        properties.putObject("CognitoStreams");
+        properties.putObject("CognitoEvents");
+        properties.putNull("PushSync");
 
-        assertEquals(List.of("AggregationConfigurations", "InsightSelectors"),
-                CfnIgnoredProperties.setIn(TRAIL, properties));
-        assertEquals(List.of(), CfnIgnoredProperties.setIn(TRAIL, null));
+        assertEquals(List.of("CognitoEvents", "CognitoStreams"),
+                CfnIgnoredProperties.setIn(POOL, properties));
+        assertEquals(List.of(), CfnIgnoredProperties.setIn(POOL, null));
         assertEquals(List.of(), CfnIgnoredProperties.setIn("AWS::Fake::Thing", properties));
     }
 
     @Test
     void aResourceThatSetsThemIsProvisionedAndItsStatusReasonNamesThem() {
-        Recording trail = new Recording(null);
-        ObjectNode properties = mapper.createObjectNode().put("TrailName", "trail");
-        properties.putObject("InsightSelectors");
-        properties.putObject("AggregationConfigurations");
+        Recording pool = new Recording(null);
+        ObjectNode properties = mapper.createObjectNode().put("IdentityPoolName", "pool");
+        properties.putObject("CognitoStreams");
+        properties.putObject("CognitoEvents");
 
-        StackResource resource = dispatcher(trail, config(true)).provision("Trail", TRAIL, properties, null,
+        StackResource resource = dispatcher(pool, config(true)).provision("Pool", POOL, properties, null,
                 "us-east-1", "000000000000", "my-stack");
 
-        assertTrue(trail.provisioned);
+        assertTrue(pool.provisioned);
         assertEquals("CREATE_COMPLETE", resource.getStatus());
-        assertEquals("Floci does not apply these properties of AWS::CloudTrail::Trail: "
-                + "AggregationConfigurations, InsightSelectors. They were accepted and have no effect.", resource.getStatusReason());
+        assertEquals("Floci does not apply these properties of AWS::Cognito::IdentityPool: "
+                + "CognitoEvents, CognitoStreams. They were accepted and have no effect.",
+                resource.getStatusReason());
     }
 
     @Test
     void aReasonTheProvisionerGaveComesFirst() {
         ObjectNode properties = mapper.createObjectNode();
-        properties.putObject("AggregationConfigurations");
+        properties.putObject("CognitoEvents");
 
-        StackResource resource = dispatcher(new Recording("Created at once."), config(true)).provision("Trail", TRAIL,
-                properties, null, "us-east-1", "000000000000", "my-stack");
+        StackResource resource = dispatcher(new Recording("Created at once."), config(true)).provision("Pool",
+                POOL, properties, null, "us-east-1", "000000000000", "my-stack");
 
-        assertEquals("Created at once. Floci does not apply this property of AWS::CloudTrail::Trail: "
-                + "AggregationConfigurations. It was accepted and has no effect.", resource.getStatusReason());
+        assertEquals("Created at once. Floci does not apply this property of AWS::Cognito::IdentityPool: "
+                + "CognitoEvents. It was accepted and has no effect.", resource.getStatusReason());
     }
 
     @Test
     void withTheSettingOffTheResourceFailsBeforeItIsProvisioned() {
-        Recording trail = new Recording(null);
-        ObjectNode properties = mapper.createObjectNode().put("TrailName", "trail");
-        properties.putObject("AggregationConfigurations");
+        Recording pool = new Recording(null);
+        ObjectNode properties = mapper.createObjectNode().put("IdentityPoolName", "pool");
+        properties.putObject("CognitoEvents");
 
-        StackResource resource = dispatcher(trail, config(false)).provision("Trail", TRAIL, properties, null,
+        StackResource resource = dispatcher(pool, config(false)).provision("Pool", POOL, properties, null,
                 "us-east-1", "000000000000", "my-stack");
 
-        assertFalse(trail.provisioned);
+        assertFalse(pool.provisioned);
         assertEquals("CREATE_FAILED", resource.getStatus());
-        assertEquals("Floci does not apply this property of AWS::CloudTrail::Trail: AggregationConfigurations.",
+        assertEquals("Floci does not apply this property of AWS::Cognito::IdentityPool: CognitoEvents.",
                 resource.getStatusReason());
         assertNull(resource.getPhysicalId());
     }
 
     @Test
     void withTheSettingOffAResourceThatSetsNoneIsProvisionedAsBefore() {
-        Recording trail = new Recording(null);
+        Recording pool = new Recording(null);
 
-        StackResource resource = dispatcher(trail, config(false)).provision("Trail", TRAIL,
-                mapper.createObjectNode().put("TrailName", "trail"), null, "us-east-1", "000000000000",
+        StackResource resource = dispatcher(pool, config(false)).provision("Pool", POOL,
+                mapper.createObjectNode().put("IdentityPoolName", "pool"), null, "us-east-1", "000000000000",
                 "my-stack");
 
-        assertTrue(trail.provisioned);
+        assertTrue(pool.provisioned);
         assertEquals("CREATE_COMPLETE", resource.getStatus());
         assertNull(resource.getStatusReason());
     }
@@ -132,14 +133,14 @@ class CfnIgnoredPropertiesTest {
 
     @Test
     void cloudControlCreatesTheResourceWithoutNamingOrRefusingThem() {
-        Recording trail = new Recording(null);
-        ObjectNode properties = mapper.createObjectNode().put("TrailName", "trail");
-        properties.putObject("AggregationConfigurations");
+        Recording pool = new Recording(null);
+        ObjectNode properties = mapper.createObjectNode().put("IdentityPoolName", "pool");
+        properties.putObject("CognitoEvents");
 
-        StackResource resource = dispatcher(trail, config(false)).provisionStandalone(TRAIL, properties, "us-east-1",
-                "000000000000");
+        StackResource resource = dispatcher(pool, config(false)).provisionStandalone(POOL, properties,
+                "us-east-1", "000000000000");
 
-        assertTrue(trail.provisioned);
+        assertTrue(pool.provisioned);
         assertEquals("CREATE_COMPLETE", resource.getStatus());
         assertNull(resource.getStatusReason());
     }
@@ -162,7 +163,7 @@ class CfnIgnoredPropertiesTest {
         private boolean provisioned;
 
         private Recording(String reason) {
-            this(reason, TRAIL);
+            this(reason, POOL);
         }
 
         private Recording(String reason, String type) {

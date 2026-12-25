@@ -74,6 +74,7 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
                     ctx.resolveTags(props, "Tags"), kmsKeyId, logGroupArn, logsRoleArn);
             resource.setPhysicalId(trail.trailArn());
             applySelectors(resolved, ctx.region(), name, false);
+            applyInsightsAndAggregation(resolved, props, ctx, name);
             if (startsLogging) {
                 trailService.startLogging(ctx.region(), name);
             }
@@ -127,6 +128,7 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             if (!left.test("EventSelectors") || !left.test("AdvancedEventSelectors")) {
                 applySelectors(resolved, ctx.region(), previousPhysicalId, ctx.previouslyDeclared("EventSelectors"));
             }
+            applyInsightsAndAggregation(resolved, props, ctx, previousPhysicalId);
             if (switchesLogging) {
                 if (logs) {
                     trailService.startLogging(ctx.region(), previousPhysicalId);
@@ -246,6 +248,28 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
         } else if (basicSelectorsDropped) {
             trailService.resetEventSelectors(region, trailNameOrArn);
         }
+    }
+
+    /**
+     * A trail logs no Insights events and aggregates none unless it is told to, so it stops when the template drops
+     * the property. What was put on the trail outside the stack stays while the template doesn't change it.
+     */
+    private void applyInsightsAndAggregation(JsonNode resolved, JsonNode props, ProvisionContext ctx,
+                                             String trailNameOrArn) {
+        String region = ctx.region();
+        if (writes("InsightSelectors", resolved, props, ctx)) {
+            trailService.putInsightSelectors(region, trailNameOrArn,
+                    CloudTrailSelectorJson.parseInsightSelectors(resolved.path("InsightSelectors")));
+        }
+        if (writes("AggregationConfigurations", resolved, props, ctx)) {
+            trailService.putAggregationConfigurations(region, trailNameOrArn,
+                    CloudTrailSelectorJson.parseAggregationConfigurations(resolved.path("AggregationConfigurations")));
+        }
+    }
+
+    private static boolean writes(String property, JsonNode resolved, JsonNode props, ProvisionContext ctx) {
+        return (resolved.hasNonNull(property) || ctx.previouslyDeclared(property))
+                && !ctx.leaves(CLOUDTRAIL_TRAIL, props, property);
     }
 
     private String text(JsonNode node, String field) {

@@ -21,8 +21,10 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudtrail.model.AdvancedEventSelector;
 import io.floci.aws.services.cloudtrail.model.AdvancedFieldSelector;
+import io.floci.aws.services.cloudtrail.model.AggregationConfiguration;
 import io.floci.aws.services.cloudtrail.model.DataResource;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
+import io.floci.aws.services.cloudtrail.model.InsightSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
@@ -164,8 +166,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
                 includeGlobalServiceEvents, isMultiRegionTrail, region,
                 enableLogFileValidation, false, false, isOrganizationTrail,
                 blankToNull(kmsKeyId), blankToNull(cloudWatchLogsLogGroupArn), blankToNull(cloudWatchLogsRoleArn)));
-        store.put(key, new CloudTrailEntry(trail, List.of(), List.of(), false, null, null,
-                initialTags, null, null));
+        store.put(key, new CloudTrailEntry(trail, List.of(), List.of(), false, null, null, initialTags));
         return trail;
     }
 
@@ -394,6 +395,35 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
         return store.get(regionKey(trail.homeRegion(), trail.name()))
                 .map(e -> e.advancedSelectors() != null ? e.advancedSelectors() : List.<AdvancedEventSelector>of())
                 .orElse(List.of());
+    }
+
+    /**
+     * Enables Insights on the trail, or turns it off "by passing an empty list of Insights types":
+     * https://docs.aws.amazon.com/awscloudtrail/latest/APIReference/API_PutInsightSelectors.html. The selectors are
+     * only kept, as Floci computes no Insights events.
+     */
+    public void putInsightSelectors(String region, String trailNameOrArn, List<InsightSelector> selectors) {
+        rewriteEntry(region, trailNameOrArn,
+                entry -> entry.withInsightSelectors(selectors.isEmpty() ? null : List.copyOf(selectors)));
+    }
+
+    /** The trail's Insights selectors; empty when it has none enabled. */
+    public List<InsightSelector> getInsightSelectors(String region, String trailNameOrArn) {
+        List<InsightSelector> selectors = storedTrail(region, trailNameOrArn).insightSelectors();
+        return selectors == null ? List.of() : selectors;
+    }
+
+    /** Sets how the trail's data events are to be aggregated, which is only kept too. */
+    public void putAggregationConfigurations(String region, String trailNameOrArn,
+                                             List<AggregationConfiguration> configurations) {
+        rewriteEntry(region, trailNameOrArn,
+                entry -> entry.withAggregationConfigurations(
+                        configurations.isEmpty() ? null : List.copyOf(configurations)));
+    }
+
+    public List<AggregationConfiguration> getAggregationConfigurations(String region, String trailNameOrArn) {
+        List<AggregationConfiguration> configurations = storedTrail(region, trailNameOrArn).aggregationConfigurations();
+        return configurations == null ? List.of() : configurations;
     }
 
     public List<TrailInfo> listTrails(String region) {

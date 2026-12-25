@@ -8,7 +8,9 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.TrailBucketAccess;
+import io.floci.aws.services.cloudtrail.model.AggregationConfiguration;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
+import io.floci.aws.services.cloudtrail.model.InsightSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.services.iam.IamService;
 import org.junit.jupiter.api.Test;
@@ -381,6 +383,54 @@ class CloudTrailCfnProvisionerTest {
 
         assertEquals(1, real.getEventSelectors("us-east-1", "audit").size());
         assertTrue(real.getTrail("us-east-1", "audit").hasCustomEventSelectors());
+    }
+
+    // --- Insights and the aggregation of events ---
+
+    private static final String WITH_INSIGHTS = WITHOUT_VALIDATION.stripTrailing().replaceFirst("}$", """
+            , "InsightSelectors": [{"InsightType": "ApiCallRateInsight", "EventCategories": ["Data"]}],
+            "AggregationConfigurations": [{"EventCategory": "Data", "Templates": ["API_ACTIVITY"]}]}""");
+
+    @Test
+    void insightsAndAggregationAreGivenChangedAndTakenAway() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITH_INSIGHTS);
+        assertEquals(List.of(new InsightSelector("ApiCallRateInsight", List.of("Data"))),
+                real.getInsightSelectors("us-east-1", "audit"));
+        assertEquals(List.of(new AggregationConfiguration("Data", List.of("API_ACTIVITY"))),
+                real.getAggregationConfigurations("us-east-1", "audit"));
+
+        String changed = WITH_INSIGHTS.replace("ApiCallRateInsight", "ApiErrorRateInsight")
+                .replace("API_ACTIVITY", "USER_ACTIONS");
+        updateTrail(real, r, WITH_INSIGHTS, changed);
+        assertEquals("ApiErrorRateInsight", real.getInsightSelectors("us-east-1", "audit").getFirst().insightType());
+        assertEquals(List.of("USER_ACTIONS"),
+                real.getAggregationConfigurations("us-east-1", "audit").getFirst().templates());
+
+        updateTrail(real, r, changed, WITHOUT_VALIDATION);
+        assertEquals(List.of(), real.getInsightSelectors("us-east-1", "audit"));
+        assertEquals(List.of(), real.getAggregationConfigurations("us-east-1", "audit"));
+        assertFalse(real.getTrail("us-east-1", "audit").hasInsightSelectors());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void insightsAndAggregationPutOutsideTheStackStayWhereTheTemplateDoesNotChangeThem(boolean declared)
+            throws Exception {
+        CloudTrailService real = realTrails();
+        String template = declared ? WITH_INSIGHTS : WITHOUT_VALIDATION;
+        StackResource r = deployTrail(real, template);
+        List<InsightSelector> insights = List.of(new InsightSelector("ApiErrorRateInsight", null));
+        List<AggregationConfiguration> aggregation =
+                List.of(new AggregationConfiguration("Data", List.of("RESOURCE_ACCESS")));
+        real.putInsightSelectors("us-east-1", "audit", insights);
+        real.putAggregationConfigurations("us-east-1", "audit", aggregation);
+
+        updateTrail(real, r, template, template.replace("dest-bucket", "other-bucket"));
+
+        assertEquals("other-bucket", real.getTrail("us-east-1", "audit").s3BucketName());
+        assertEquals(insights, real.getInsightSelectors("us-east-1", "audit"));
+        assertEquals(aggregation, real.getAggregationConfigurations("us-east-1", "audit"));
     }
 
     // --- Tags, KMSKeyId and the CloudWatch Logs delivery ---

@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class CloudTrailJsonHandler {
@@ -52,6 +53,10 @@ public class CloudTrailJsonHandler {
             case "UpdateTrail" -> updateTrail(request, region);
             case "PutEventSelectors" -> putEventSelectors(request, region);
             case "GetEventSelectors" -> getEventSelectors(request, region);
+            case "PutInsightSelectors" -> putInsightSelectors(request, region);
+            case "GetInsightSelectors" -> getInsightSelectors(request, region);
+            case "PutEventConfiguration" -> putEventConfiguration(request, region);
+            case "GetEventConfiguration" -> getEventConfiguration(request, region);
             case "StartLogging" -> startLogging(request, region);
             case "StopLogging" -> stopLogging(request, region);
             case "GetTrailStatus" -> getTrailStatus(request, region);
@@ -220,6 +225,67 @@ public class CloudTrailJsonHandler {
             resp.set("EventSelectors", mapper.valueToTree(selectors));
         }
         return Response.ok(resp).build();
+    }
+
+    private Response putInsightSelectors(JsonNode req, String region) {
+        String trailArn = namedTrail(req, region, "InsightsDestination");
+        JsonNode selectors = req.path("InsightSelectors");
+        if (!selectors.isArray()) {
+            throw new AwsException("InvalidParameterException", "InsightSelectors is required.", 400);
+        }
+        service.putInsightSelectors(region, trailArn, CloudTrailSelectorJson.parseInsightSelectors(selectors));
+        return insightSelectors(region, trailArn);
+    }
+
+    private Response getInsightSelectors(JsonNode req, String region) {
+        String trailArn = namedTrail(req, region);
+        if (service.getInsightSelectors(region, trailArn).isEmpty()) {
+            throw new AwsException("InsightNotEnabledException",
+                    "Trail " + trailArn + " does not have Insights enabled.", 400);
+        }
+        return insightSelectors(region, trailArn);
+    }
+
+    private Response insightSelectors(String region, String trailArn) {
+        ObjectNode resp = mapper.createObjectNode().put("TrailARN", trailArn);
+        resp.set("InsightSelectors", mapper.valueToTree(service.getInsightSelectors(region, trailArn)));
+        return Response.ok(resp).build();
+    }
+
+    private Response putEventConfiguration(JsonNode req, String region) {
+        String trailArn = namedTrail(req, region, "MaxEventSize", "ContextKeySelectors");
+        if (req.hasNonNull("AggregationConfigurations")) {
+            service.putAggregationConfigurations(region, trailArn,
+                    CloudTrailSelectorJson.parseAggregationConfigurations(req.path("AggregationConfigurations")));
+        }
+        return eventConfiguration(region, trailArn);
+    }
+
+    private Response getEventConfiguration(JsonNode req, String region) {
+        return eventConfiguration(region, namedTrail(req, region));
+    }
+
+    private Response eventConfiguration(String region, String trailArn) {
+        ObjectNode resp = mapper.createObjectNode().put("TrailARN", trailArn);
+        resp.set("AggregationConfigurations",
+                mapper.valueToTree(service.getAggregationConfigurations(region, trailArn)));
+        return Response.ok(resp).build();
+    }
+
+    /**
+     * The ARN of the trail a request names. Such a request may name an event data store instead, which Floci doesn't
+     * have; {@code ofStores} are its members that say something about one.
+     */
+    private String namedTrail(JsonNode req, String region, String... ofStores) {
+        boolean store = req.hasNonNull("EventDataStore");
+        if (req.hasNonNull("TrailName") && (store || Stream.of(ofStores).anyMatch(req::hasNonNull))) {
+            throw new AwsException("InvalidParameterCombinationException",
+                    "TrailName cannot be used with a parameter of an event data store.", 400);
+        }
+        if (store) {
+            throw new AwsException("UnsupportedOperationException", "Event data stores are not supported.", 400);
+        }
+        return service.getTrailDetails(region, JsonNodes.asText(req.path("TrailName"), null)).trailArn();
     }
 
     private Response listTrails(JsonNode req, String region) {

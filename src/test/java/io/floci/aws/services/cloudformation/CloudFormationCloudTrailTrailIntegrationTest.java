@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.services.cloudtrail.CloudTrailEntry;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
+import io.floci.aws.services.cloudtrail.model.AggregationConfiguration;
+import io.floci.aws.services.cloudtrail.model.InsightSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
@@ -173,6 +175,33 @@ class CloudFormationCloudTrailTrailIntegrationTest {
         deploy("UpdateStack", name, trailTemplate(name, "bucket-a", settings
                 + ", \"AdvancedEventSelectors\": [{\"FieldSelectors\": []}]"), "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(changed, trails.getTrail(REGION, name));
+        CfnStackWaits.deleteStack(name, CFN_AUTH);
+    }
+
+    @Test
+    void anUpdateThatFailsLeavesTheInsightsAndTheAggregationAsTheyWere() {
+        String name = "cfn-trail-insights-" + Long.toString(System.nanoTime(), 36);
+        String declared = ", \"InsightSelectors\": [{\"InsightType\": \"ApiCallRateInsight\"}], "
+                + "\"AggregationConfigurations\": [{\"EventCategory\": \"Data\", \"Templates\": [\"API_ACTIVITY\"]}]";
+        deploy("CreateStack", name, trailTemplate(name, "bucket-a", declared), "CREATE_COMPLETE");
+        List<InsightSelector> insights = trails.getInsightSelectors(REGION, name);
+        List<AggregationConfiguration> aggregation = trails.getAggregationConfigurations(REGION, name);
+        assertEquals(1, insights.size());
+        assertEquals(1, aggregation.size());
+
+        String changed = declared.replace("ApiCallRateInsight", "ApiErrorRateInsight")
+                .replace("API_ACTIVITY", "USER_ACTIONS");
+        for (String properties : List.of(changed, "")) {
+            deploy("UpdateStack", name, failing(trailTemplate(name, "bucket-a", properties)),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(insights, trails.getInsightSelectors(REGION, name));
+            assertEquals(aggregation, trails.getAggregationConfigurations(REGION, name));
+        }
+
+        deploy("UpdateStack", name, trailTemplate(name, "bucket-a", ""), "UPDATE_COMPLETE");
+        deploy("UpdateStack", name, failing(trailTemplate(name, "bucket-a", declared)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(), trails.getInsightSelectors(REGION, name));
+        assertEquals(List.of(), trails.getAggregationConfigurations(REGION, name));
         CfnStackWaits.deleteStack(name, CFN_AUTH);
     }
 

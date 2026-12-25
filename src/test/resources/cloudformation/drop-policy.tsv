@@ -145,11 +145,13 @@ AWS::Backup::BackupVault	EncryptionKeyArn	create-only
 AWS::Backup::BackupVault	LockConfiguration	keep:a removed lock stays in force, it grants no access
 AWS::Backup::BackupVault	Notifications	keep:a removed notification target stays set, it grants no access
 AWS::CloudTrail::Trail	AdvancedEventSelectors	keep:the selectors are only put when the template declares them
+AWS::CloudTrail::Trail	AggregationConfigurations	clear
 AWS::CloudTrail::Trail	CloudWatchLogsLogGroupArn	clear
 AWS::CloudTrail::Trail	CloudWatchLogsRoleArn	clear
 AWS::CloudTrail::Trail	EnableLogFileValidation	keep:the update skips an absent flag, so the stored value stays
 AWS::CloudTrail::Trail	EventSelectors	keep:the selectors are only put when the template declares them
 AWS::CloudTrail::Trail	IncludeGlobalServiceEvents	keep:the update skips an absent flag, so the stored value stays
+AWS::CloudTrail::Trail	InsightSelectors	clear
 AWS::CloudTrail::Trail	IsLogging	keep:logging is only started or stopped when the template declares it
 AWS::CloudTrail::Trail	IsMultiRegionTrail	keep:the update skips an absent flag, so the stored value stays
 AWS::CloudTrail::Trail	IsOrganizationTrail	keep:the update skips an absent flag, so the stored value stays

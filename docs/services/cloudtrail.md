@@ -23,6 +23,10 @@ ${prefix}AWSLogs/${accountId}/CloudTrail/${region}/yyyy/MM/dd/${accountId}_Cloud
 | `UpdateTrail` | Updates the settings of an existing trail |
 | `PutEventSelectors` | Configures the event selectors for a trail |
 | `GetEventSelectors` | - |
+| `PutInsightSelectors` | Enables or turns off Insights on a trail; the selectors are only kept |
+| `GetInsightSelectors` | Returns the Insights selectors of a trail that has any |
+| `PutEventConfiguration` | Sets how the data events of a trail are aggregated, which is only kept |
+| `GetEventConfiguration` | Returns the aggregation set for a trail |
 | `StartLogging` | Starts logging for a trail |
 | `StopLogging` | Stops logging for a trail |
 | `GetTrailStatus` | Returns the logging status of a trail |
@@ -47,10 +51,26 @@ and `AWS::S3::Object` data resource ARNs in any of these forms:
 - `arn:aws:s3:::bucket/prefix` — keys with the given prefix
 - `arn:aws:s3:::bucket/prefix/key` — exact key match
 
+## Insights and event aggregation
+
+`PutInsightSelectors` keeps the Insights types to log on a trail, with the event categories they are for, and an empty
+list turns Insights off ([PutInsightSelectors](https://docs.aws.amazon.com/awscloudtrail/latest/APIReference/API_PutInsightSelectors.html)).
+`GetInsightSelectors` answers `InsightNotEnabledException` for a trail that has none, and `HasInsightSelectors` of a
+trail says whether it has. `PutEventConfiguration` keeps the `AggregationConfigurations` of a trail's data events; one
+without them changes nothing, and an empty list takes them away.
+
+Floci finds no unusual activity and aggregates no events, so neither puts a log file into the bucket. It doesn't check
+that the trail logs the events an Insights type needs. There are no event data stores: a request that names one is
+refused with `UnsupportedOperationException`, and with `InvalidParameterCombinationException` where it names a trail too.
+
+An `AWS::CloudTrail::Trail` of a stack gives both as `InsightSelectors` and `AggregationConfigurations`. An update that
+drops one of them takes it off the trail; what was put there outside the stack stays while the template doesn't change
+the property.
+
 ## Stacks
 
-A stack update that fails puts its `AWS::CloudTrail::Trail` back as it was: the settings, the event selectors, the tags
-and, where the update started or stopped the trail, whether it logs.
+A stack update that fails puts its `AWS::CloudTrail::Trail` back as it was: the settings, the event and Insights
+selectors, the event aggregation, the tags and, where the update started or stopped the trail, whether it logs.
 
 ## Caller identity
 

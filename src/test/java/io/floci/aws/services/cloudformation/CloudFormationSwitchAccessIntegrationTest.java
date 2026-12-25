@@ -23,6 +23,8 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** A property that switches something on or off needs the action of the request its value leads to. */
@@ -67,6 +69,54 @@ class CloudFormationSwitchAccessIntegrationTest extends CloudFormationEnforcemen
             assertEquals(false, trails.getTrailStatus(request -> request.name(name)).isLogging());
         }
         deleteStack(root);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            cloudtrail:PutInsightSelectors | "InsightSelectors":[{"InsightType":"ApiCallRateInsight"}] \
+                | "InsightSelectors":[{"InsightType":"ApiErrorRateInsight"}]
+            cloudtrail:PutEventConfiguration \
+                | "AggregationConfigurations":[{"EventCategory":"Data","Templates":["API_ACTIVITY"]}] \
+                | "AggregationConfigurations":[{"EventCategory":"Data","Templates":["USER_ACTIONS"]}]
+            """)
+    void whatATrailLogsBesideItsEventsIsGivenChangedAndTakenAwayOnlyByWhoMay(String put, String one, String two) {
+        String name = "trail-" + suffix;
+        String arn = "arn:aws:cloudtrail:us-east-1:" + account + ":trail/" + name;
+        EnforcementFixtures.createBucket(cleanup, port(), auth(account, "s3"), name + "-one");
+        CloudTrailRequests.acceptLogFiles(given().port(port()).header("Authorization", auth(account, "s3")),
+                name + "-one");
+        String without = trail(name, "one", false);
+        String[] templates = {without.replace("\"IsLogging\"", one + ",\"IsLogging\""),
+                without.replace("\"IsLogging\"", two + ",\"IsLogging\"")};
+        try (CloudTrailClient trails = AwsTestClients.create(CloudTrailClient.builder(), account, Region.US_EAST_1,
+                baseUri)) {
+            assertCreateRefused(caller(STACKS_ONLY, allow("cloudtrail:CreateTrail"),
+                    statement("Allow", put, arn + "-other")), templates[0], put, name);
+            assertEquals(List.of(), trails.describeTrails().trailList());
+            deleteStack(root);
+            deploy("CreateStack", caller(STACKS_ONLY, allow("cloudtrail:CreateTrail"), statement("Allow", put, arn)),
+                    templates[0], "CREATE_COMPLETE");
+            String given = beside(trails, name);
+
+            assertUpdateRefused(templates[1], put, allow("cloudtrail:UpdateTrail"));
+            assertUpdateRefused(without, put, allow("cloudtrail:UpdateTrail"));
+            assertEquals(given, beside(trails, name));
+
+            deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", put, arn)), templates[1], "UPDATE_COMPLETE");
+            assertThat(beside(trails, name), not(equalTo(given)));
+            deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", put, arn)), without, "UPDATE_COMPLETE");
+            assertEquals("[] false", beside(trails, name));
+        }
+        deleteStack(root);
+    }
+
+    /** What {@code trail} has of aggregation and Insights. */
+    private static String beside(CloudTrailClient trails, String trail) {
+        String aggregation = trails.getEventConfiguration(request -> request.trailName(trail))
+                .aggregationConfigurations().toString();
+        boolean insights = trails.getTrail(request -> request.name(trail)).trail().hasInsightSelectors();
+        return aggregation + " " + (insights ? trails.getInsightSelectors(request -> request.trailName(trail))
+                .insightSelectors().toString() : "false");
     }
 
     @Test
