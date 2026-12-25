@@ -48,6 +48,8 @@ public class Instance {
     private String rootDeviceName = "/dev/xvda";
     private String rootDeviceType = "ebs";
     private Instant launchTime;
+    /** When EC2 last gave it capacity, at its launch or a later start. Unlike the launch time, nobody can change it. */
+    private Instant admittedAt;
     /**
      * The devices of the EBS volumes other than the root attached when the instance last launched or started, as the
      * instance metadata's {@code block-device-mapping/} lists them until the next start.
@@ -276,6 +278,9 @@ public class Instance {
 
     public Instant getLaunchTime() { return launchTime; }
     public void setLaunchTime(Instant launchTime) { this.launchTime = launchTime; }
+
+    public Instant getAdmittedAt() { return admittedAt; }
+    public void setAdmittedAt(Instant admittedAt) { this.admittedAt = admittedAt; }
 
     public List<String> getStartBlockDevices() { return startBlockDevices; }
     public void setStartBlockDevices(List<String> startBlockDevices) {

@@ -722,6 +722,8 @@ These services spawn Docker containers. They require access to the Docker socket
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS` | `false` | Opt in to EC2 Run/Start admission against current running Standard On-Demand vCPU usage |
+| `FLOCI_SERVICES_EC2_HOST_MEMORY_RESERVE_MB` | `0` | Memory in MiB that instances leave free on the machine Floci runs on; a launch, a start or a Capacity Reservation that would leave less is refused with `InsufficientInstanceCapacity`. `0` refuses none. See [Memory of the machine](../services/ec2.md#memory-of-the-machine) |
+| `FLOCI_SERVICES_EC2_INSTANCE_MEMORY_MB` | `0` | What one instance is counted with for `FLOCI_SERVICES_EC2_HOST_MEMORY_RESERVE_MB`, in MiB; `0` means the memory of its instance type |
 | `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` | `false` | Run instance containers privileged when security groups are not enforced, and launch images that boot systemd or register a kubelet. Privileged guest code controls the Docker host |
 | `FLOCI_SERVICES_EC2_ENABLED` | `true` | Enable the EC2 service |
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | When `true`, instances are registered in state but no containers are spawned |
