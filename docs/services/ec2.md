@@ -570,6 +570,25 @@ other work consumes capacity, and changing a running instance's type is not
 covered by the Run/Start checks. Admission does not change guest cleanup,
 restart, user-data, public-address or CloudFormation lifecycle behavior.
 
+## Memory of the machine
+
+Every instance is a container on one machine. With more of them than it has memory for, the machine swaps, or the kernel
+ends a process of its choice. `FLOCI_SERVICES_EC2_HOST_MEMORY_RESERVE_MB` is what the instances leave free, in MiB. A
+request that would leave less is refused with `InsufficientInstanceCapacity`, which is what EC2 answers when it has no
+host: "if you launch a new instance, restart a stopped instance, create a new Capacity Reservation, or modify an existing
+Capacity Reservation" ([error codes](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html)). An
+Auto Scaling group records it as a failed activity and tries again. The default, `0`, refuses none.
+
+- The free memory is `MemAvailable` in `/proc/meminfo`, that of the machine Floci runs on. With a Docker daemon on another
+  machine, leave the setting off.
+- An instance counts with the memory of its type, or with `FLOCI_SERVICES_EC2_INSTANCE_MEMORY_MB` if that is set, for
+  example to what your workload really takes.
+- What was granted a moment ago still has to be taken. So a place in a Capacity Reservation that no instance uses counts
+  in full, and an instance with a share that falls to nothing within 45 seconds of its launch. An instance that fits a
+  reservation of its account and was launched after it counts as one of its places, also when it does not name it.
+- A batch gets as many instances as fit, if they are at least `MinCount`. An instance that a reservation has a place for
+  is not refused.
+
 ## AMI to Docker Image Mapping
 
 Floci resolves AMI IDs to Docker images from the EC2 image catalog at
