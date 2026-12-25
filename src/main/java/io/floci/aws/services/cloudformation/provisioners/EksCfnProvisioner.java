@@ -173,7 +173,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setKubeControllerManagerConfig(
                 createSetting(props, "KubeControllerManagerConfig", ctx, new TypeReference<>() { }));
         ctx.requireCreate(r, props);
-        Cluster created = eksService.createCluster(request, operationCaller.caller(ctx.region()));
+        // CloudFormation creates the cluster as the identity the stack operation runs as, its creator.
+        Cluster created = eksService.createClusterFor(request, operationCaller.caller(ctx.region()),
+                operationCaller.principalArn());
         // The cluster this resource named before is gone or replaced; publish writes only what the
         // new one has, so its endpoint and certificate must not outlive it.
         CLUSTER_ATTRIBUTES.forEach(r.getAttributes()::remove);

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
@@ -51,6 +52,19 @@ public class CfnOperationCaller {
             return UNKNOWN;
         }
         return known.isPresent() ? known.get() : UNKNOWN;
+    }
+
+    /**
+     * The ARN of the IAM user or role the stack operation being run acts as, whether or not IAM enforcement is on, for
+     * a resource that records who created it, such as an EKS cluster: its execution role, or its caller without one
+     * ("By default, CloudFormation uses a temporary session that it generates from your user credentials for stack
+     * operations"). Null for the root of an account, for an operation that names no credential, and for a principal of
+     * another account, as the administrator of a stack set whose execution role is not to be assumed is.
+     */
+    public String principalArn() {
+        return CloudFormationExecutionScope.checked().map(identity -> identity.caller().userOrRoleArn())
+                .filter(arn -> regionResolver.getAccountId().equals(AwsArnUtils.parse(arn).accountId()))
+                .orElse(null);
     }
 
     /**

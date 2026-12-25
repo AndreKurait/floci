@@ -231,7 +231,8 @@ public class EksController {
                 && cluster.getJoinedInstanceIds() == null && cluster.getDockerNameRegion() == null
                 && cluster.getCreateRequest() == null && cluster.getClientRequestToken() == null
                 && cluster.getCreatedWithAutoModeCompute() == null
-                && cluster.getIdentityProviderConfigs() == null)) {
+                && cluster.getIdentityProviderConfigs() == null && cluster.getCreatorPrincipalArn() == null
+                && cluster.getCreatorPrincipalId() == null)) {
             return cluster;
         }
         Cluster response = cluster.copy();
@@ -249,6 +250,8 @@ public class EksController {
         response.setCreateRequest(null);
         response.setClientRequestToken(null);
         response.setCreatedWithAutoModeCompute(null);
+        response.setCreatorPrincipalArn(null);
+        response.setCreatorPrincipalId(null);
         return response;
     }
 

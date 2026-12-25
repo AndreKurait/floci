@@ -14,6 +14,7 @@ import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RequestCallerResolver;
 import io.floci.aws.services.iam.model.IamRole;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -51,7 +52,7 @@ class EksAccessEntryUpdateServiceTest {
                 new AssociateAccessPolicyRequest(policy, new AccessScope("namespace", List.of("team"))));
         EksAccessEntryService.StoredEntry before = store.scan(key -> true).getFirst();
         EksAccessEntryService service = new EksAccessEntryService(store, fixture.iam,
-                Clock.fixed(NOW.plusSeconds(10), ZoneOffset.UTC));
+                Clock.fixed(NOW.plusSeconds(10), ZoneOffset.UTC), mock(RequestCallerResolver.class));
         AccessEntry groups = service.update(ACCOUNT, fixture.cluster, PRINCIPAL,
                 new UpdateAccessEntryRequest(null, List.of("readers", "writers"), "patch-token"));
         assertEquals(created.username(), groups.username());
@@ -295,7 +296,8 @@ class EksAccessEntryUpdateServiceTest {
         when(iam.findRole(ACCOUNT, "worker")).thenReturn(Optional.of(
                 new IamRole("stable-principal", "worker", "/path/", principal, "{}")));
         return new Fixture(cluster, principal, iam,
-                new EksAccessEntryService(store, iam, Clock.fixed(NOW, ZoneOffset.UTC)));
+                new EksAccessEntryService(store, iam, Clock.fixed(NOW, ZoneOffset.UTC),
+                        mock(RequestCallerResolver.class)));
     }
 
     static void assertIdentity(AccessEntry before, AccessEntry after) {

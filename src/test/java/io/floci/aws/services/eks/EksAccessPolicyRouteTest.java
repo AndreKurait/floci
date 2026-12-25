@@ -3,11 +3,14 @@ package io.floci.aws.services.eks;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RequestCallerResolver;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+
+import java.time.Clock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -21,7 +24,8 @@ class EksAccessPolicyRouteTest {
     void routePreservesPolicyFieldsAndUsesSignedPartitionScopedPages(String partition) {
         EksService service = mock(EksService.class);
         when(service.requestPartition()).thenReturn(partition);
-        EksAccessEntryService entries = new EksAccessEntryService(new InMemoryStorage<>(), mock(IamService.class));
+        EksAccessEntryService entries = new EksAccessEntryService(new InMemoryStorage<>(), mock(IamService.class),
+                Clock.systemUTC(), mock(RequestCallerResolver.class));
         EksController controller = new EksController(service, entries, null, null,
                 JacksonConfig.jsonMapper(), null, null);
         String token;

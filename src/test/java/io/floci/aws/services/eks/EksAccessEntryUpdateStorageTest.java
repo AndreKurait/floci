@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.services.eks.model.AccessEntry;
 import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
+import io.floci.aws.services.iam.RequestCallerResolver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,11 +18,13 @@ import tools.jackson.core.type.TypeReference;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.eks.EksAccessEntryUpdateServiceTest.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 class EksAccessEntryUpdateStorageTest {
     private static final TypeReference<Map<String, EksAccessEntryService.StoredEntry>> TYPE = new TypeReference<>() {};
@@ -92,8 +95,8 @@ class EksAccessEntryUpdateStorageTest {
             assertArrayEquals(previous, Files.readAllBytes(backup));
             PersistentStorage<String, EksAccessEntryService.StoredEntry> recovered = new PersistentStorage<>(backup, TYPE);
             recovered.load();
-            assertEquals(before, new EksAccessEntryService(recovered, fixture.iam())
-                    .describe(fixture.cluster(), PRINCIPAL));
+            assertEquals(before, new EksAccessEntryService(recovered, fixture.iam(), Clock.systemUTC(),
+                    mock(RequestCallerResolver.class)).describe(fixture.cluster(), PRINCIPAL));
         } finally {
             Files.delete(blocker);
             Files.delete(snapshot);
@@ -103,7 +106,8 @@ class EksAccessEntryUpdateStorageTest {
                 new UpdateAccessEntryRequest("published", List.of("published"), null), replacingIdentity);
         PersistentStorage<String, EksAccessEntryService.StoredEntry> reopened = new PersistentStorage<>(snapshot, TYPE);
         reopened.load();
-        assertEquals(after, new EksAccessEntryService(reopened, fixture.iam()).describe(fixture.cluster(), PRINCIPAL));
+        assertEquals(after, new EksAccessEntryService(reopened, fixture.iam(), Clock.systemUTC(),
+                mock(RequestCallerResolver.class)).describe(fixture.cluster(), PRINCIPAL));
     }
 
     private static AccessEntry update(Fixture fixture, UpdateAccessEntryRequest request, boolean replacingIdentity) {

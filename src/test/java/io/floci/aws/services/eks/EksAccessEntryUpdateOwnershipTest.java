@@ -10,6 +10,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.model.AccessEntry;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
+import io.floci.aws.services.iam.RequestCallerResolver;
 import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.core.storage.StorageBatch;
 import jakarta.enterprise.inject.Instance;
@@ -20,6 +21,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -174,6 +176,7 @@ class EksAccessEntryUpdateOwnershipTest {
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         when(config.defaultRegion()).thenReturn("us-east-1");
         return new EksService(factory, config, new RegionResolver(region, account), null, null,
-                mock(EksOidcService.class), new EksAccessEntryService(entries, fixture.iam()), null);
+                mock(EksOidcService.class), new EksAccessEntryService(entries, fixture.iam(),
+                        Clock.systemUTC(), mock(RequestCallerResolver.class)), null);
     }
 }

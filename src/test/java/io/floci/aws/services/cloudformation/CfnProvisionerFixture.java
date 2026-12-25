@@ -625,6 +625,7 @@ final class CfnProvisionerFixture {
         private RdsIntegrationService rdsIntegrationService;
         private CfnOperationCaller rdsOperationCaller;
         private EksService eksService;
+        private CfnOperationCaller eksOperationCaller;
         private CloudWatchLogsService logsService;
         private KinesisService kinesisService;
         private CloudWatchMetricsService cloudWatchMetricsService;
@@ -1012,7 +1013,7 @@ final class CfnProvisionerFixture {
                         mock()));
             }
             if (eksService != null) {
-                discovered.add(new EksCfnProvisioner(eksService, mock(CfnOperationCaller.class)));
+                discovered.add(new EksCfnProvisioner(eksService, eksOperationCaller));
                 discovered.add(new EksAccessEntryCfnProvisioner(eksService, mock(CfnEksAccessEntries.class)));
                 discovered.add(new EksAddonCfnProvisioner(eksService, mock(EksAddonService.class),
                         mock(EksAddonInstaller.class)));
@@ -1603,7 +1604,12 @@ final class CfnProvisionerFixture {
         }
 
         public Builder eks(EksService v) {
+            return eks(v, mock(CfnOperationCaller.class));
+        }
+
+        public Builder eks(EksService v, CfnOperationCaller operationCaller) {
             this.eksService = v;
+            this.eksOperationCaller = operationCaller;
             return this;
         }
 

@@ -8,6 +8,7 @@ import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ClusterOidcKey;
 import io.floci.aws.services.eks.model.OidcIdentity;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RequestCallerResolver;
 import io.floci.aws.testing.LegacyOwnerContract;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -64,7 +65,8 @@ class EksLegacyOwnerTest extends LegacyOwnerContract {
         EksPodIdentityAssociationService associations =
                 new EksPodIdentityAssociationService(stores, iam, regions, config);
         eks = new EksService(stores, config, regions, null, null,
-                new EksOidcService(stores, JacksonConfig.jsonMapper()), new EksAccessEntryService(stores, iam),
+                new EksOidcService(stores, JacksonConfig.jsonMapper()),
+                new EksAccessEntryService(stores, iam, mock(RequestCallerResolver.class)),
                 associations, new EksAddonService(stores, mock(EksAddonCatalog.class), iam, associations));
         eks.init();
     }

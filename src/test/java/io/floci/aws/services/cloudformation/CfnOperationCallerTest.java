@@ -92,4 +92,31 @@ class CfnOperationCallerTest {
         assertEquals(role, ranAs.get());
         assertTrue(CloudFormationExecutionScope.checked().isEmpty());
     }
+
+    @Test
+    void theCreatorOfWhatAnOperationMakesIsTheUserOrRoleItActsAsWithEnforcementOffToo() {
+        when(enforcement.enforces()).thenReturn(false);
+        String user = "arn:aws-cn:iam::123456789012:user/jane";
+
+        assertEquals(ROLE, creatorIn(new CallerArns("arn:aws-cn:sts::123456789012:assumed-role/provisioner/s", ROLE,
+                CallerArns.TYPE_ASSUMED_ROLE, null, null, false)));
+        assertEquals(user, creatorIn(new CallerArns(user, user, CallerArns.TYPE_USER, null, "jane", false)));
+        verifyNoInteractions(roleAuthorizer);
+    }
+
+    // Catches: a cluster of this account given an administrator of another one, as the administrator of a stack set
+    // is where it runs with no execution role; the root of an account can hold no access entry.
+    @Test
+    void anAccountsRootAPrincipalOfAnotherAccountAndNoOperationAreNoCreator() {
+        String foreign = "arn:aws-cn:iam::210987654321:role/administrator";
+
+        assertNull(creatorIn(CallerArns.accountRoot("arn:aws-cn:iam::123456789012:root", ACCOUNT)));
+        assertNull(creatorIn(new CallerArns(foreign, foreign, CallerArns.TYPE_ASSUMED_ROLE, null, null, false)));
+        assertNull(operationCaller.principalArn());
+    }
+
+    private String creatorIn(CallerArns caller) {
+        return CloudFormationExecutionScope.call(new ExecutionIdentity(caller, CallerContext.of(List.of())),
+                operationCaller::principalArn);
+    }
 }
