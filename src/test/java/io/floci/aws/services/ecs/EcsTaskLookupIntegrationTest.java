@@ -84,6 +84,16 @@ class EcsTaskLookupIntegrationTest {
         untouched(cluster, task);
     }
 
+    @Test
+    void anArnOfAnotherResourceIsNoTask() {
+        String cluster = cluster(owner, unique());
+
+        for (String resource : List.of("service/" + cluster + "/web", "container-instance/" + cluster + "/one")) {
+            refused(owner, cluster, "arn:aws:ecs:" + REGION + ":" + ACCOUNT + ":" + resource,
+                    "Task Identifier is invalid");
+        }
+    }
+
     /** The operations whose cluster the API requires refuse such a request instead. */
     @Test
     void aRequestWithoutAClusterMeansTheDefaultOne() {
@@ -185,24 +195,23 @@ class EcsTaskLookupIntegrationTest {
     }
 
     @Test
-    void anArnOfAnotherResourceIsNoTask() {
+    void aTaskThatDoesNotExistIsMissing() {
         String cluster = cluster(owner, unique());
-        String arns = "arn:aws:ecs:" + REGION + ":" + ACCOUNT + ":";
+        String id = "11111111222233334444555566667777";
 
-        for (String resource : List.of("service/" + cluster + "/web", "container-instance/" + cluster + "/one")) {
-            refused(owner, cluster, arns + resource, "Task Identifier is invalid");
-        }
-        missed(owner, cluster, arns + "task/" + cluster + "/11111111222233334444555566667777");
+        missed(owner, cluster, id);
+        missed(owner, cluster, "arn:aws:ecs:" + REGION + ":" + ACCOUNT + ":task/" + cluster + "/" + id);
     }
 
     /** Every operation that names a task answers {@code reference} as one that does not exist. */
     private static void missed(Caller caller, String cluster, String reference) {
         String tasks = "arn:aws:ecs:" + caller.region + ":" + caller.account + ":task/";
-        missing(caller, cluster, reference, reference.startsWith("arn:") ? reference : tasks + reference);
+        boolean arn = reference.startsWith("arn:");
+        missing(caller, cluster, reference, arn ? reference : tasks + reference);
         if (cluster != null) {
             caller.call("UpdateTaskProtection", Map.of("cluster", cluster, "tasks", List.of(reference),
                     "protectionEnabled", true)).statusCode(200).body("protectedTasks", empty())
-                    .body("failures.arn", contains(tasks + id(reference)))
+                    .body("failures.arn", contains(tasks + (arn ? id(reference) : reference)))
                     .body("failures.reason", contains("MISSING"));
         }
         invalid(caller.call("StopTask", in(cluster, Map.of("task", reference))), "The referenced task was not found");

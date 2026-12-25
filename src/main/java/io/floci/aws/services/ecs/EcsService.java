@@ -3659,7 +3659,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             EcsTask task = resolveTask(cluster, ref);
             if (task == null) {
                 // ECS answers this call's ARN without the cluster, also when the request gives the full one.
-                failures.add(missingTask(ref.substring(ref.lastIndexOf('/') + 1), region));
+                failures.add(missingTask(AwsArnUtils.isArn(ref) ? AwsArnUtils.parse(ref).resourceId() : ref, region));
                 continue;
             }
             synchronized (task) {
@@ -8613,20 +8613,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return new AwsException("InvalidParameterException", message, 400);
     }
 
-    /** A task that is not found. ECS answers an id in the ARN format without a cluster. */
-    private Failure missingTask(String ref, String region) {
-        return Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
-                : regionResolver.buildArn("ecs", region, EcsResourceType.TASK.prefix() + ref));
-    }
-
     /**
      * The task of {@code cluster} a request names, by its id or its whole ARN; null when there is none. The map holds
-     * the tasks of every account and Region, so a task of another cluster is never the one meant, whatever its id: the
-     * request was authorized on a task of this cluster.
+     * the tasks of every account and Region, so a task of another cluster is never the one meant, whatever its id.
      */
     private EcsTask resolveTask(EcsCluster cluster, String ref) {
         EcsTask task = tasks.get(taskArn(cluster, ref));
         return task != null && cluster.getClusterArn().equals(task.getClusterArn()) ? task : null;
+    }
+
+    /** A task that is not found. ECS answers an id in the ARN format without a cluster. */
+    private Failure missingTask(String ref, String region) {
+        return Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
+                : regionResolver.buildArn("ecs", region, EcsResourceType.TASK.prefix() + ref));
     }
 
     /** The ARN {@code ref} gives, or the one a task of {@code cluster} with that id has. */

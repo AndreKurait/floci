@@ -370,16 +370,18 @@ A task's `attachments` entry is an `ElasticNetworkInterface` carrying `subnetId`
 `DescribeServices` report tags only when the request asks for them with `include: ["TAGS"]`, as
 `DescribeTaskDefinition` already did.
 
-A request names a task by its ID or its full ARN, and finds it in the request's own account and Region and in the
-`cluster` it gives, or in the `default` cluster when it gives none. A task of another cluster is not found. The task
-protection and task set operations require a `cluster`, as on AWS, and answer `InvalidParameterException` without one.
-`DescribeTasks`, `GetTaskProtection` and `UpdateTaskProtection` report a task they do not find as a
+A request names a task by its ID or its full ARN, and finds it only in the `cluster` it gives, or in
+the `default` cluster when it gives none, of its own account and Region. `DescribeTasks`,
+`GetTaskProtection` and `UpdateTaskProtection` report a task they do not find as a
 [`MISSING` entry in `failures`](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/api_failures_messages.html),
-which is what the `TasksRunning` and `TasksStopped` waiters treat as terminal. `StopTask` and `ExecuteCommand` answer
-`InvalidParameterException`. `StopTask`, `ExecuteCommand` and `UpdateTaskProtection` also refuse an ARN of another
-cluster, account or Region or of no task, and every operation refuses a cluster ARN of another account or Region. The
-tag operations find a task, like every other resource, by its full ARN in the
-request's account and Region.
+which is what the `TasksRunning` and `TasksStopped` waiters treat as terminal. `StopTask` and
+`ExecuteCommand` answer `InvalidParameterException`. `StopTask`, `ExecuteCommand` and
+`UpdateTaskProtection` also refuse an ARN of another cluster, account or Region or of no task, and
+every operation refuses a cluster ARN of another account or Region.
+
+The task protection and task set operations require a `cluster`, as on AWS, and answer
+`InvalidParameterException` without one. The tag operations find a task, like every other resource, by
+its full ARN in the request's account and Region.
 
 A created service reports the documented defaults: `propagateTags` is `NONE` and
 `healthCheckGracePeriodSeconds` is `0` when the request sets neither. A `role` is accepted only on
