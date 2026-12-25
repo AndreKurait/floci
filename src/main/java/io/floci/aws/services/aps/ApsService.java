@@ -33,6 +33,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -297,6 +298,8 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
                 return copyWorkspace(receipt);
             }
         }
+        requireWithinQuota(CortexLimits.WORKSPACES, storage.scan(k -> k.startsWith(keyPrefix(region))).size() + 1L,
+                null);
         String workspaceId = "ws-" + UUID.randomUUID();
         String arn = regionResolver.buildArn("aps", region, ApsResourceType.WORKSPACE.prefix() + workspaceId);
 
@@ -542,6 +545,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
                     "Rule groups namespace already exists: " + name, 409);
         }
         requireRuleCapacity(region, workspaceId, name, file);
+        requireEvaluationIntervals(file, workspaceId);
         connected().ifPresent(url -> requireAccepted(pushNamespace(url, tenant(workspace), name, file,
                 ApsRulesFile.NONE)));
 
@@ -588,6 +592,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         RuleGroupsNamespace namespace = describeRuleGroupsNamespace(region, workspaceId, name);
         ApsRulesFile file = rulesFile(encodedData);
         requireRuleCapacity(region, workspaceId, name, file);
+        requireEvaluationIntervals(file, workspaceId);
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         connected().ifPresent(url -> requireAccepted(pushNamespace(url, tenant(workspace), name, file,
                 storedRules(namespace))));
@@ -1456,12 +1461,20 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         });
     }
 
-    /** Checks the definition as it is to be handed to Cortex, with no key minted for it. */
+    /**
+     * Checks the definition as it is to be handed to Cortex, with no key minted for it, and then against AMP's quotas
+     * for one, which a stored definition is not held to.
+     */
     private void definitionForCortex(PrometheusWorkspace workspace, String encodedData) {
         if (encodedData == null || encodedData.isEmpty()) {
             throw invalid("data must not be empty.");
         }
-        forCortex(decode(encodedData), UNSENT_KEY);
+        byte[] file = decode(encodedData);
+        forCortex(file, UNSENT_KEY);
+        ApsAlertManagerDefinitionFile.Size size = ApsAlertManagerDefinitionFile.size(file,
+                ApsQuotas.table().value(CortexLimits.ROUTE_NODES));
+        requireWithinQuota(CortexLimits.INHIBITION_RULES, size.inhibitionRules(), workspace.getWorkspaceId());
+        requireWithinQuota(CortexLimits.ROUTE_NODES, size.routeNodes(), workspace.getWorkspaceId());
     }
 
     /**
@@ -1520,21 +1533,44 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         requireWithinQuota(CortexLimits.RULES_PER_WORKSPACE, rules, workspaceId);
     }
 
+    /** Refuses a rule group evaluated more often than AMP's minimum rule evaluation interval allows. */
+    private static void requireEvaluationIntervals(ApsRulesFile file, String workspaceId) {
+        ApsQuotas.Quota quota = ApsQuotas.table().quota(CortexLimits.RULE_EVALUATION_INTERVAL);
+        Duration minimum = Duration.ofSeconds(CortexLimits.seconds(ApsQuotas.table(),
+                CortexLimits.RULE_EVALUATION_INTERVAL));
+        for (ApsRulesFile.Group group : file.groups()) {
+            // An interval of 0 is none: the group is evaluated at the default interval.
+            if (group.interval() != null && !group.interval().isZero() && group.interval().compareTo(minimum) < 0) {
+                refuse(quota, CortexLimits.RULE_EVALUATION_INTERVAL + " is " + minimum.toSeconds() + " seconds: the "
+                        + "rule group " + group.name() + " is evaluated every " + group.interval().toMillis()
+                        + " milliseconds.", workspaceId);
+            }
+        }
+    }
+
     /**
      * Refuses a value past one of AMP's quotas: as a quota exceeded when it is adjustable, naming its code, and
-     * otherwise as invalid.
+     * otherwise as invalid. {@code workspaceId} is the workspace it is counted in, or null for a count of workspaces.
      */
     private static void requireWithinQuota(String quotaName, long value, String workspaceId) {
         ApsQuotas.Quota quota = ApsQuotas.table().quota(quotaName);
-        if (value <= quota.value()) {
-            return;
+        if (value > quota.value()) {
+            refuse(quota, quotaName + " is " + quota.value() + ": " + value + " exceeds it.", workspaceId);
         }
-        String message = quotaName + " is " + quota.value() + ": " + value + " exceeds it.";
+    }
+
+    /**
+     * The refusal of a request past {@code quota}. The quota of a workspace's contents names the workspace as the
+     * resource; the workspaces per Region have none to name, which the model's resource members give no source for.
+     */
+    private static void refuse(ApsQuotas.Quota quota, String message, String workspaceId) {
         if (!quota.adjustable()) {
             throw invalid(message);
         }
-        throw new AwsException("ServiceQuotaExceededException", message, 402, Map.of("resourceId", workspaceId,
-                "resourceType", "Workspace", "serviceCode", "aps", "quotaCode", quota.quotaCode()));
+        throw new AwsException("ServiceQuotaExceededException", message, 402, workspaceId == null
+                ? Map.of("serviceCode", "aps", "quotaCode", quota.quotaCode())
+                : Map.of("resourceId", workspaceId, "resourceType", "Workspace", "serviceCode", "aps",
+                        "quotaCode", quota.quotaCode()));
     }
 
     private static byte[] decode(String encodedData) {

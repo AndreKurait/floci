@@ -114,7 +114,7 @@ class ApsAlertPublishIamEnforcementDockerNightlyIntegrationTest {
                     .data(SdkBytes.fromUtf8String("""
                             groups:
                               - name: always
-                                interval: 5s
+                                interval: 30s
                                 rules:
                                   - alert: FlociEnforcedAlert
                                     expr: vector(1)
@@ -136,7 +136,8 @@ class ApsAlertPublishIamEnforcementDockerNightlyIntegrationTest {
                                         region: us-east-1
                             """.formatted(topic, MESSAGE))));
 
-            // The topic's policy grants the account alone, so AMP's publishes are refused and nothing arrives.
+            // The topic's policy grants the account alone, so AMP's publishes are refused and nothing arrives. The rule
+            // is evaluated first within the 30 seconds that are the least AMP's evaluation interval quota allows.
             assertTrue(received(sqs, queueUrl, Duration.ofSeconds(60)).stream()
                     .noneMatch(body -> body.contains(MESSAGE)), "an alert arrived before the topic granted AMP");
 
@@ -188,7 +189,7 @@ class ApsAlertPublishIamEnforcementDockerNightlyIntegrationTest {
                     .data(SdkBytes.fromUtf8String("""
                             groups:
                               - name: always
-                                interval: 5s
+                                interval: 30s
                                 rules:
                                   - alert: FlociLoggedAlert
                                     expr: vector(1)
@@ -227,8 +228,9 @@ class ApsAlertPublishIamEnforcementDockerNightlyIntegrationTest {
             assertTrue(secrets.size() >= 2, "fewer minted secrets were handed to Cortex than written: "
                     + secrets.size());
 
-            // Cortex's Alertmanager publishes, and the topic's policy refuses each publish, for a while.
-            Thread.sleep(Duration.ofSeconds(45).toMillis());
+            // Cortex's Alertmanager publishes once the rule is evaluated, within its 30 seconds, and the topic's policy
+            // refuses each publish, for a while.
+            Thread.sleep(Duration.ofSeconds(70).toMillis());
 
             String containerLog = containerLog(ContainerStorageHelper.dockerName(config, "floci-cortex"));
             assertFalse(containerLog.isEmpty(), "the Cortex container's log could not be read");
