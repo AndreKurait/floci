@@ -273,9 +273,9 @@ By default, Docker containers launched for EC2 instances are bounded to the CPU 
 
 In a container, the kernel's `/proc/stat`, `/proc/loadavg`, `/proc/meminfo`, `/proc/swaps` and `/proc/diskstats` are
 those of the whole Docker host, so `top`, `free` or a monitoring agent on an instance would take what all containers use
-for the instance's own. Docker therefore mounts files of the instance's own over these five. One helper container for
-all instances, from the network helper image and without a network or any capability, keeps them current from the
-cgroups of the instances' containers and from the devices of their volumes:
+for the instance's own. Docker therefore mounts files of the instance's own over these five, and a directory of its own
+over `/sys/block`. One helper container for all instances, from the network helper image and without a network or any
+capability, keeps them current from the cgroups of the instances' containers and from the devices of their volumes:
 
 - `/proc/stat` has as many CPUs as the instance, with its user, system and idle time. Interrupts and context switches
   are 0. It is written ten times a second, as `/proc/diskstats` is, the others once.
@@ -286,13 +286,14 @@ cgroups of the instances' containers and from the devices of their volumes:
 - `/proc/diskstats` has the volumes that the instance has as block devices, with what the kernel counts on them. A
   volume has the name of its loop device there, as in the instance's `df`. The root volume's line counts nothing and has
   the name of the disk on which Docker keeps the containers: its files are the container's, and all containers share
-  that disk. A program that reads `/sys/block` instead, such as `lsblk` or Amazon Linux 2023's `iostat`, still sees the
-  disks of the Docker host.
+  that disk.
+- `/sys/block` has the same disks, for programs that look there, such as `lsblk` or Amazon Linux 2023's `iostat`. A
+  volume's entry is the kernel's, the root volume's has only its counters. It is brought up to date once a second.
 
 An instance without resource limits sees its own use of the Docker host's CPUs and memory. `nproc`, `/proc/cpuinfo`,
-`/proc/uptime`, `/sys/block` and `sysinfo(2)` still show the Docker host. So do all files where the Docker host does not
-run cgroup v2 alone, which Floci logs once. A file that `floci.services.ec2.read-only-binds` mounts over one of the five
-is kept. A guest VM has a kernel of its own and is left as it is.
+`/proc/uptime`, `/sys/class/block` and `sysinfo(2)` still show the Docker host. So do all files where the Docker host
+does not run cgroup v2 alone, which Floci logs once. A file that `floci.services.ec2.read-only-binds` mounts over one of
+these is kept. A guest VM has a kernel of its own and is left as it is.
 
 The full catalog includes `r5.large` with 2 vCPUs, 16 GiB of memory, x86_64 processors,
 EBS-only storage, and one network card supporting 3 interfaces and 10 IPv4 addresses per

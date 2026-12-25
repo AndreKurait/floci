@@ -33,7 +33,8 @@ import java.util.Map;
  * {@code /proc/meminfo}, {@code /proc/swaps} and {@code /proc/diskstats} are those of the whole Docker host, so an
  * agent on an instance would report what all containers use as the instance's. Docker therefore lays files of its own
  * over them when it creates an instance's container, and one helper container, which runs {@code ec2-usage.c}, keeps
- * the files of all instances current from their cgroups and from the loop devices of their volumes.
+ * the files of all instances current from their cgroups and from the loop devices of their volumes. The same goes for
+ * the directory {@code /sys/block}, which has every disk of the Docker host.
  */
 @ApplicationScoped
 public class Ec2OwnUsage implements ContainerTeardown {
@@ -67,8 +68,9 @@ public class Ec2OwnUsage implements ContainerTeardown {
     }
 
     /**
-     * What to mount read-only into the container about to be created for the instance: each file's path on the Docker
-     * host, and the kernel's file that it hides. Nothing where the Docker host cannot give an instance its own numbers.
+     * What to mount read-only into the container about to be created for the instance: each path on the Docker host,
+     * and the kernel's file or directory that it hides. Nothing where the Docker host cannot give an instance its own
+     * numbers.
      *
      * @param type what the container is limited to, or null for the whole Docker host
      * @param swapDevice where the instance has a volume of {@code swapGib} for its swap space, if that is above 0
@@ -95,7 +97,7 @@ public class Ec2OwnUsage implements ContainerTeardown {
         String directory = running.path() + "/" + instanceId;
         return Map.of(directory + "/stat", "/proc/stat", directory + "/loadavg", "/proc/loadavg",
                 directory + "/meminfo", "/proc/meminfo", directory + "/swaps", "/proc/swaps",
-                directory + "/diskstats", "/proc/diskstats");
+                directory + "/diskstats", "/proc/diskstats", directory + "/block", "/sys/block");
     }
 
     /**
@@ -277,7 +279,7 @@ public class Ec2OwnUsage implements ContainerTeardown {
         volumeIds.forEach(volumeId -> files.put("volumes/" + volumeId, ""));
         ByteArrayOutputStream archive = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(archive)) {
-            for (String directory : List.of(instanceId + "/", instanceId + "/volumes/")) {
+            for (String directory : List.of(instanceId + "/", instanceId + "/volumes/", instanceId + "/block/")) {
                 tar.putArchiveEntry(new TarArchiveEntry(directory));
                 tar.closeArchiveEntry();
             }

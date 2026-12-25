@@ -17,7 +17,8 @@
  * makes a directory here for each instance, with the five files that Docker lays over the kernel's, a file that names
  * the instance's container, one that says where and how large its swap space is, if it has one, and a directory
  * "volumes" with an empty file for each volume that it has as a loop device. This program keeps the five current from
- * the cgroup v2 of that container and from what the kernel counts on those devices.
+ * the cgroup v2 of that container and from what the kernel counts on those devices. Docker lays the directory "block"
+ * over /sys/block in the same way, which has every disk of the machine. Here it has those of the instance.
  */
 #define INSTANCES "/instances"
 #define FILES 5
@@ -210,10 +211,11 @@ static void find_loops(void) {
 }
 
 /*
- * The line of a root volume. Its files are the container's, and Docker keeps them on a disk that all containers share,
- * so the line has the name of that disk and counts nothing. It is empty for a file system that lies on no one disk.
+ * The name of a root volume and its line. Its files are the container's, and Docker keeps them on a disk that all
+ * containers share, so it has the name of that disk and counts nothing. Both are empty for a file system that lies on
+ * no one disk.
  */
-static char root_volume[NAME_MAX + 64];
+static char root_name[NAME_MAX + 1], root_volume[NAME_MAX + 64];
 
 static void name_root_volume(int instances) {
     char path[NAME_MAX + 32], disk[PATH_MAX], numbers[32];
@@ -235,32 +237,89 @@ static void name_root_volume(int instances) {
     }
     snprintf(path, sizeof(path), "/sys/class/block/%.*s/dev", NAME_MAX, name);
     if (sscanf(contents_of(AT_FDCWD, path, numbers, sizeof(numbers)), "%u:%u", &first, &second) == 2) {
-        snprintf(root_volume, sizeof(root_volume), "%4u %7u %.*s 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n", first, second,
-                 NAME_MAX, name);
+        snprintf(root_name, sizeof(root_name), "%.*s", NAME_MAX, name);
+        snprintf(root_volume, sizeof(root_volume), "%4u %7u %s 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n", first, second,
+                 root_name);
     }
 }
 
-/* That line, and the kernel's about the loop devices that hold the instance's other volumes. */
-static int disk_counters(struct instance *instance, char *text, size_t size) {
-    char path[64], counters[512];
-    int length = snprintf(text, size, "%s", root_volume);
+/* The numbers of the loop devices that hold the instance's other volumes now. */
+static unsigned int held[sizeof(loops) / sizeof(loops[0])];
+
+static size_t find_held(struct instance *instance) {
+    size_t count = 0;
     if (instance->volumes == NULL) {
-        return length;
+        return count;
     }
     rewinddir(instance->volumes);
     for (struct dirent *volume; (volume = readdir(instance->volumes)) != NULL;) {
-        for (size_t each = 0; each < loop_count; each++) {
+        for (size_t each = 0; each < loop_count && count < sizeof(held) / sizeof(held[0]); each++) {
             if (strcmp(loops[each].volume, volume->d_name) == 0) {
-                snprintf(path, sizeof(path), "/sys/block/loop%u/stat", loops[each].number);
-                contents_of(AT_FDCWD, path, counters, sizeof(counters));
-                if (counters[0] != '\0') {
-                    length += snprintf(text + length, size - (size_t)length, "   7 %7u loop%u %s", loops[each].number,
-                                       loops[each].number, counters);
-                }
+                held[count++] = loops[each].number;
             }
         }
     }
+    return count;
+}
+
+/* The root volume's line, and the kernel's about those devices. */
+static int disk_counters(struct instance *instance, char *text, size_t size) {
+    char path[64], counters[512];
+    int length = snprintf(text, size, "%s", root_volume);
+    size_t count = find_held(instance);
+    for (size_t each = 0; each < count; each++) {
+        snprintf(path, sizeof(path), "/sys/block/loop%u/stat", held[each]);
+        contents_of(AT_FDCWD, path, counters, sizeof(counters));
+        if (counters[0] != '\0') {
+            length += snprintf(text + length, size - (size_t)length, "   7 %7u loop%u %s", held[each], held[each],
+                               counters);
+        }
+    }
     return length;
+}
+
+/* The directory of a root volume, with nothing in it but its counters. */
+static void list_root_volume(int disks) {
+    static const char unused[] = "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n";
+    if (root_name[0] == '\0' || mkdirat(disks, root_name, 0755) != 0) {
+        return;
+    }
+    int directory = openat(disks, root_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int counters = openat(directory, "stat", O_WRONLY | O_CREAT | O_CLOEXEC, 0444);
+    if (counters < 0 || write(counters, unused, sizeof(unused) - 1) < 0) {
+        perror("An instance does not see its root volume");
+    }
+    close(counters);
+    close(directory);
+}
+
+/* A link for each other volume, as the kernel has it in /sys/block, and none for one that has gone. */
+static void list_disks(struct instance *instance, int directory) {
+    char name[NAME_MAX + 1], target[NAME_MAX + 32];
+    DIR *disks = fdopendir(openat(directory, "block", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (disks == NULL) {
+        /* An instance of an earlier Floci. */
+        return;
+    }
+    list_root_volume(dirfd(disks));
+    size_t count = find_held(instance);
+    for (struct dirent *disk; (disk = readdir(disks)) != NULL;) {
+        unsigned int number = 0;
+        int gone = sscanf(disk->d_name, "loop%u", &number) == 1;
+        for (size_t each = 0; each < count; each++) {
+            gone = gone && held[each] != number;
+        }
+        if (gone) {
+            unlinkat(dirfd(disks), disk->d_name, 0);
+        }
+    }
+    for (size_t each = 0; each < count; each++) {
+        snprintf(name, sizeof(name), "loop%u", held[each]);
+        snprintf(target, sizeof(target), "../devices/virtual/block/%s", name);
+        /* Most of them are there already. */
+        symlinkat(target, dirfd(disks), name);
+    }
+    closedir(disks);
 }
 
 /* A program compares counters over a moment, so those are written ten times a second and the others once. */
@@ -383,6 +442,9 @@ static void keep_current(struct instance *instance, int directory) {
             if (instance->files[each] >= 0 && (own_files[each].counts || beat == 0 || started)) {
                 refresh(instance, each);
             }
+        }
+        if (beat == 0 || started) {
+            list_disks(instance, directory);
         }
     }
 }
