@@ -4058,7 +4058,56 @@ public class IamConditionContextResolver {
         if (RequestConditionKeys.takes(action, RESOURCE_AUTH_TYPE)) {
             putIfPresent(conditions, RESOURCE_AUTH_TYPE, storedAuthType(action, ctx));
         }
+        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        String functionName = ctx.getUriInfo().getPathParameters().getFirst("functionName");
+        conditions.putAll(vpcConditions(action, PassedRoles.jsonBody(ctx), region,
+                () -> lambdaService.isResolvable() && functionName != null
+                        ? lambdaService.get().storedVpcId(region, functionName) : null));
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * The VPC keys of a request (lambda:VpcIds, the table's {@code vpcOf}): the VPC its subnets are in, as the caller
+     * sees them ({@link Ec2Service#vpcIdsOfSubnetsForNewResources}, which reads and changes nothing), where the request
+     * names a VPC configuration. A request naming none takes the stored function's VPC where the table says so.
+     * This is Floci's reading of the Lambda guide, which describes neither case: a request whose subnets are in two
+     * VPCs, or are unknown to the caller, and a detach (a VPC configuration with no subnet) have no key, so the request
+     * is refused by the rule that needs the key, or fails for its own reason.
+     */
+    private Map<String, List<String>> vpcConditions(String action, JsonNode body, String region,
+                                                    Supplier<String> storedVpc) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        for (Map.Entry<String, RequestConditionKeys.VpcOf> entry : RequestConditionKeys.vpcOf(action).entrySet()) {
+            RequestConditionKeys.VpcOf spec = entry.getValue();
+            JsonNode config = body == null ? null : body.get(spec.absent());
+            String vpc = config != null && !config.isNull()
+                    ? subnetsVpc(region, subnetIdsIn(config, spec.subnets()))
+                    : spec.stored() ? storedVpc.get() : null;
+            putIfPresent(conditions, entry.getKey(), vpc);
+        }
+        return conditions;
+    }
+
+    private static List<String> subnetIdsIn(JsonNode config, String subnets) {
+        String member = subnets.substring(subnets.lastIndexOf('.') + 1);
+        List<String> ids = new ArrayList<>();
+        for (JsonNode id : config.path(member)) {
+            if (id.isString()) {
+                ids.add(id.stringValue());
+            }
+        }
+        return ids;
+    }
+
+    /** The one VPC the subnets are all in, as the caller sees them; null when one is unknown or they are in two. */
+    private String subnetsVpc(String region, List<String> subnetIds) {
+        Set<String> distinct = new LinkedHashSet<>(subnetIds);
+        if (distinct.isEmpty() || !ec2Service.isResolvable()) {
+            return null;
+        }
+        Map<String, String> vpcs = ec2Service.get().vpcIdsOfSubnetsForNewResources(region, List.copyOf(distinct));
+        Set<String> found = new HashSet<>(vpcs.values());
+        return vpcs.size() == distinct.size() && found.size() == 1 ? found.iterator().next() : null;
     }
 
     /** The authType of the web function endpoint the request names, as the request resources read it. */

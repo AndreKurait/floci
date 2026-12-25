@@ -304,6 +304,22 @@ final class RequestConditionKeys {
      * level: {@code secretsmanager:ModifyRotationRules}, "whether the rotation rules of the secret are to be modified",
      * with a RotateSecret's {@code RotationRules}. Empty for an action taking none.
      */
+    /**
+     * A key a request for {@code action} takes as the VPC its subnets are in (lambda:VpcIds): the member holding the
+     * subnets, the member whose absence means the request names no VPC configuration, and whether the key is the
+     * stored function's VPC in that case ({@code stored}, the operations the Lambda guide's tip names).
+     */
+    record VpcOf(String subnets, String absent, boolean stored) {
+    }
+
+    static Map<String, VpcOf> vpcOf(String action) {
+        Map<String, VpcOf> keys = new LinkedHashMap<>();
+        TABLE.path("vpcOf").path(action).properties().forEach(entry -> keys.put(entry.getKey(), new VpcOf(
+                JsonNodes.asText(entry.getValue().path("subnets")), JsonNodes.asText(entry.getValue().path("absent")),
+                entry.getValue().path("stored").asBoolean())));
+        return keys;
+    }
+
     static Map<String, String> presentMembers(String action) {
         Map<String, String> members = new LinkedHashMap<>();
         TABLE.path("presentMembers").path(action).properties()

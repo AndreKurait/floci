@@ -1025,6 +1025,18 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                         "Function not found: " + functionName, 404));
     }
 
+    /**
+     * The VPC a function is stored in, for an IAM read of lambda:VpcIds on a request that names no VPC configuration:
+     * null when the function is in no VPC or is not there, which the handler then refuses for its own reason.
+     */
+    public String storedVpcId(String region, String functionName) {
+        try {
+            return getFunction(region, functionName).getVpcId();
+        } catch (AwsException expected) {
+            return null;
+        }
+    }
+
     public String getFunctionRecursionConfig(String region, String functionName) {
         String account = regionResolver.getAccountId();
         String name = recursionFunctionName(region, account, functionName);
