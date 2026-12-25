@@ -17833,6 +17833,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             String storeKey = key(region, match.getKeyPairId());
             synchronized (lockFor(storeKey)) {
                 keyPairs.delete(storeKey);
+                removeTags(region, match.getKeyPairId());
             }
         }
         return matches.isEmpty() ? null : matches.getFirst();

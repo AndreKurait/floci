@@ -9780,6 +9780,20 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void aDeletedKeyPairLeavesNoTags() {
+        Ec2Service service = mockModeService();
+        KeyPair deleted = service.createKeyPair("us-east-1", "tagged");
+        KeyPair kept = service.createKeyPair("us-east-1", "tagged-and-kept");
+        service.createTags("us-east-1", List.of(deleted.getKeyPairId(), kept.getKeyPairId()),
+                List.of(new Tag("team", "blue")));
+
+        service.deleteKeyPair("us-east-1", "tagged", null);
+
+        assertTrue(service.describeTags("us-east-1", Map.of("resource-id", List.of(deleted.getKeyPairId()))).isEmpty());
+        assertEquals(1, service.describeTags("us-east-1", Map.of("resource-id", List.of(kept.getKeyPairId()))).size());
+    }
+
+    @Test
     void deleteKeyPairReturnsTheDeletedRecordOrNull() {
         Ec2Service service = mockModeService();
         KeyPair byName = service.createKeyPair("us-east-1", "delete-by-name");
