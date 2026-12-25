@@ -142,6 +142,8 @@ class CloudWatchJoinedDatapointsTest {
     void eachAccountHasItsOwnEntryAndAResetLeavesNothingToJoin() {
         AccountAwareStorageBackend<MetricDatum> accounts = AccountAwareStorageBackend.inMemory("000000000000");
         CloudWatchMetricsService shared = service(accounts);
+        // The write after the join is due again, and its own join in the background could come before the reset.
+        shared.joins = join -> { };
         long now = clock.instant().getEpochSecond();
         for (String account : List.of(ACCOUNT, "444455556666")) {
             for (int second = 0; second < 3; second++) {
