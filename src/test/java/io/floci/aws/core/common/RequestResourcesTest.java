@@ -3535,15 +3535,20 @@ class RequestResourcesTest {
 
     /**
      * A member the table locates in an element of a REST-XML body is the first element of that name, as the handler
-     * takes it, in the charset the request names; an empty one names nothing, nor does a body with none.
+     * takes it, in UTF-8 whatever charset the request names; an empty one names nothing, nor does a body with none.
      */
     @Test
     void aRestXmlRequestsMemberIsReadFromTheElementTheTableLocatesItIn() {
         String config = "arn:aws:cloudfront::111111111111:realtime-log-config/";
         assertEquals(List.of(config + "portal"), realtimeLogConfigs("application/xml", StandardCharsets.UTF_8,
                 "<Extra><Name>portal</Name></Extra><Name>other</Name>"));
-        assertEquals(List.of(config + "shop", config + "portal"), realtimeLogConfigs("application/xml;charset=UTF-16BE",
-                StandardCharsets.UTF_16BE, "<Name>portal</Name><ARN>" + config + "shop</ARN>"));
+        for (String charset : List.of("UTF-8", "ISO-8859-1", "UTF-16BE", "IBM1047")) {
+            String mediaType = "application/xml;charset=" + charset;
+            assertEquals(List.of(config + "shop", config + "portal"), realtimeLogConfigs(mediaType,
+                    StandardCharsets.UTF_8, "<Name>portal</Name><ARN>" + config + "shop</ARN>"), charset);
+        }
+        assertEquals(List.of(), realtimeLogConfigs("application/xml;charset=UTF-16BE", StandardCharsets.UTF_16BE,
+                "<Name>portal</Name>"));
         assertEquals(List.of(), realtimeLogConfigs("application/xml", StandardCharsets.UTF_8, "<Name></Name>"));
         assertEquals(List.of(), realtimeLogConfigs("application/xml", StandardCharsets.UTF_8, ""));
     }

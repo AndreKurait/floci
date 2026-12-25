@@ -2206,7 +2206,7 @@ public final class RequestResources {
             String value = position.matches() ? bodyValue(ctx, position.group(1).substring(1).split("\\."))
                     : where.startsWith("{") ? labels.get(where.substring(1, where.length() - 1))
                     : where.startsWith("^") ? headerValue(ctx, where.substring(1))
-                    : where.startsWith("<") ? elementText(IamConditionContextResolver.sentText(ctx),
+                    : where.startsWith("<") ? elementText(IamConditionContextResolver.bodyText(ctx),
                             where.substring(1, where.length() - 1).split("\\."))
                     : query == null ? null : query.getFirst(where.substring(1));
             if (value != null) {

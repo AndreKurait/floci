@@ -3966,18 +3966,13 @@ public class IamConditionContextResolver {
         return ctx.getUriInfo().getQueryParameters().getFirst("uploadId");
     }
 
-    /** The request's body as UTF-8 text, buffered once and restored for its handler; null when it has none. */
+    /**
+     * The request's body as the text its handler is given, buffered once and restored for it; null when it has none.
+     * That is UTF-8 whatever charset its content type names: the server reads a handler's text body so.
+     */
     static String bodyText(ContainerRequestContext ctx) {
         byte[] body = bufferEntity(ctx);
         return body == null ? null : new String(body, StandardCharsets.UTF_8);
-    }
-
-    /** The request's body as the text its handler is given, in the charset its media type names, UTF-8 without one. */
-    static String sentText(ContainerRequestContext ctx) {
-        byte[] body = bufferEntity(ctx);
-        MediaType mediaType = ResteasyRequests.mediaType(ctx);
-        return body == null ? null
-                : new String(body, mediaType == null ? StandardCharsets.UTF_8 : charsetOf(mediaType));
     }
 
     /**

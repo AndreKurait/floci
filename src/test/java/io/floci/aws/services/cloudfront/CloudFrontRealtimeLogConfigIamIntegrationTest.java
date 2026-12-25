@@ -10,16 +10,22 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.EndPoint;
 import software.amazon.awssdk.services.cloudfront.model.NoSuchRealtimeLogConfigException;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -66,6 +72,38 @@ class CloudFrontRealtimeLogConfigIamIntegrationTest {
             restricted.deleteRealtimeLogConfig(r -> r.name(own));
             assertThrows(NoSuchRealtimeLogConfigException.class, () -> admin.getRealtimeLogConfig(r -> r.name(own)));
         }
+    }
+
+    /** The configuration a request is checked on is the one it acts on, whatever charset its content type names. */
+    @ParameterizedTest
+    @ValueSource(strings = {"UTF-8", "ISO-8859-1", "UTF-16BE", "IBM1047"})
+    void aConfigurationIsCheckedAsItsHandlerReadsItWhateverCharsetTheRequestNames(String charset) {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String own = "own-" + suffix;
+        String other = "other-" + suffix;
+        String user = "log-config-charset-" + suffix;
+        String caller = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        try (CloudFrontClient admin = client(ACCOUNT, "test")) {
+            create(admin, own);
+            String otherArn = create(admin, other);
+            EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, "iam"), user, "all-but-one",
+                    policyOf(statement("Allow", "cloudfront:DeleteRealtimeLogConfig", "*") + ","
+                            + statement("Deny", "cloudfront:DeleteRealtimeLogConfig", otherArn)));
+
+            assertEquals(403, delete(caller, other, charset));
+            assertEquals(50L, admin.getRealtimeLogConfig(r -> r.name(other)).realtimeLogConfig().samplingRate());
+            assertEquals(204, delete(caller, own, charset));
+        }
+    }
+
+    /** The status of a delete whose body is UTF-8, as its handler reads it, and whose content type names a charset. */
+    private int delete(String caller, String name, String charset) {
+        return given().port(endpoint.getPort()).header("Authorization", auth(caller, "cloudfront"))
+                .contentType("application/xml; charset=" + charset)
+                .body(("<DeleteRealtimeLogConfigRequest><Name>" + name + "</Name></DeleteRealtimeLogConfigRequest>")
+                        .getBytes(StandardCharsets.UTF_8))
+                .post("/2020-05-31/delete-realtime-log-config").statusCode();
     }
 
     private String create(CloudFrontClient admin, String name) {
