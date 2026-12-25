@@ -3266,6 +3266,19 @@ class RequestResourcesTest {
                 json("{\"repositoryNames\":[\"Web\",\"api\"]}"), lowerCasing));
     }
 
+    /** The account that is billed for a resource, or a word for it, does not say whose the resource is. */
+    @ParameterizedTest
+    @CsvSource({"AssociateCapacityReservationBillingOwner, CapacityReservationId, UnusedReservationBillingOwnerId, "
+                    + "111122223333, us-east-1:000000000000:capacity-reservation/cr-1",
+            "DisassociateCapacityReservationBillingOwner, CapacityReservationId, UnusedReservationBillingOwnerId, "
+                    + "111122223333, us-east-1:000000000000:capacity-reservation/cr-1",
+            "ModifyIpam, IpamId, MeteredAccount, ipam-owner, :000000000000:ipam/ipam-1"})
+    void whoIsBilledForAnEc2ResourceIsNotItsOwner(String operation, String id, String billed, String account,
+                                                  String resource) {
+        assertEquals(List.of("arn:aws:ec2:" + resource), of("ec2:" + operation,
+                form("Action=" + operation + "&" + id + "=" + resource.split("/")[1] + "&" + billed + "=" + account)));
+    }
+
     @Test
     void redshiftRestoreFromClusterSnapshotUsesOwnerAccountForSourceSnapshot() {
         String own = "arn:aws:redshift:us-east-1:000000000000:";
