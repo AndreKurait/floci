@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
 class ApiGatewayUpdateStageIntegrationTest {
@@ -46,5 +47,27 @@ class ApiGatewayUpdateStageIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("description", equalTo("updated"));
+    }
+    @Test
+    void theFormatOfAStagesAccessLogsIsRemovedOnItsOwn() {
+        String apiId = given().contentType("application/json").body("{\"name\":\"stage-logs\"}")
+                .post("/restapis").then().statusCode(201).extract().path("id");
+        String deploymentId = given().contentType("application/json").body("{}")
+                .post("/restapis/" + apiId + "/deployments").then().statusCode(201).extract().path("id");
+        given().contentType("application/json")
+                .body("{\"stageName\":\"dev\",\"deploymentId\":\"" + deploymentId + "\"}")
+                .post("/restapis/" + apiId + "/stages").then().statusCode(201);
+        String logs = "arn:aws:logs:us-east-1:000000000000:log-group:stage-logs";
+
+        given().contentType("application/json").body("""
+                {"patchOperations":[{"op":"add","path":"/accessLogSettings/destinationArn","value":"%s"},
+                 {"op":"add","path":"/accessLogSettings/format","value":"$context.requestId"}]}""".formatted(logs))
+                .patch("/restapis/" + apiId + "/stages/dev").then().statusCode(200)
+                .body("accessLogSettings.format", equalTo("$context.requestId"));
+        given().contentType("application/json")
+                .body("{\"patchOperations\":[{\"op\":\"remove\",\"path\":\"/accessLogSettings/format\"}]}")
+                .patch("/restapis/" + apiId + "/stages/dev").then().statusCode(200)
+                .body("accessLogSettings.destinationArn", equalTo(logs))
+                .body("accessLogSettings.format", nullValue());
     }
 }

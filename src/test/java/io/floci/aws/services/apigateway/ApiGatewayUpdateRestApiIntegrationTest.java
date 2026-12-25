@@ -3,11 +3,14 @@ package io.floci.aws.services.apigateway;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
 public class ApiGatewayUpdateRestApiIntegrationTest {
@@ -101,6 +104,29 @@ public class ApiGatewayUpdateRestApiIntegrationTest {
                 .statusCode(200)
                 .body("endpointConfiguration.types", contains("REGIONAL"))
                 .body("endpointConfiguration.vpcEndpointIds", empty());
+    }
+
+    /** AWS's table of patch operations supports no other operation than a replacement of these. */
+    @ParameterizedTest
+    @CsvSource({"add,/name", "remove,/name", "add,/disableExecuteApiEndpoint", "add,/securityPolicy", "add,/policy",
+            "remove,/apiKeySource", "add,/endpointConfiguration/types/REGIONAL", "replace,/endpointConfiguration/types",
+            "remove,/endpointConfiguration", "Replace,/name"})
+    void anOperationTheUpdateDoesNotMakeIsRefusedWithTheWholeUpdate(String operation, String path) {
+        String id = createApi("rest-api-operations");
+
+        patch(id, """
+                [{"op":"replace","path":"/description","value":"changed"},
+                 {"op":"%s","path":"%s","value":"PRIVATE"}]""".formatted(operation, path))
+                .statusCode(400);
+        given().get("/restapis/" + id).then().body("name", equalTo("rest-api-operations"))
+                .body("description", nullValue());
+    }
+
+    @Test
+    void anEndpointTypeIsSpelledAsApiGatewaySpellsIt() {
+        given().contentType("application/json")
+                .body("{\"name\":\"rest-api-spelling\",\"endpointConfiguration\":{\"types\":[\"private\"]}}")
+                .post("/restapis").then().statusCode(400);
     }
 
     private static String createApi(String name) {

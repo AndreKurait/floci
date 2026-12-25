@@ -195,6 +195,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     private static final String SECURITY_POLICY_PATH = "/securityPolicy";
     private static final String ENDPOINT_ACCESS_MODE_PATH = "/endpointAccessMode";
     private static final String BINARY_MEDIA_TYPES_PATH = "/binaryMediaTypes/";
+    /** What an update of a REST API replaces and neither adds nor removes. */
+    private static final Set<String> REST_API_REPLACED_PATHS = Set.of("/name", "/policy", "/apiKeySource",
+            MIN_COMPRESSION_PATH, DISABLE_EXECUTE_API_PATH, SECURITY_POLICY_PATH, ENDPOINT_ACCESS_MODE_PATH);
     /** The largest {@code minimumCompressionSize} AWS accepts: 10 MiB. */
     private static final int MAX_MINIMUM_COMPRESSION_SIZE = 10_485_760;
     /** A stage's cache cluster size, in GB, when one is enabled without a size. */
@@ -555,7 +558,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     /** The endpoint type {@code value} names, in any case. */
     private static EndpointType endpointType(String value) {
         try {
-            return EndpointType.valueOf(value.toUpperCase());
+            return EndpointType.valueOf(value);
         } catch (IllegalArgumentException e) {
             throw new AwsException("BadRequestException",
                     "Endpoint configuration type must be REGIONAL, EDGE, or PRIVATE.", 400);
@@ -1565,6 +1568,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     stage.setAccessLogSettings(null);
                     continue;
                 }
+                if ("remove".equals(opType) && STAGE_LOG_PATHS.contains(path)) {
+                    setStageLogField(stage, path, null);
+                    continue;
+                }
                 if ("remove".equals(opType) && "/canarySettings".equals(path)) {
                     stage.setCanarySettings(null);
                     continue;
@@ -1949,6 +1956,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         });
         return JSON.convertValue(result, MethodSetting.class);
     }
+
+    /** What a stage's access logs are written with, each added, replaced and removed on its own. */
+    private static final Set<String> STAGE_LOG_PATHS =
+            Set.of("/accessLogSettings/destinationArn", "/accessLogSettings/format");
 
     private static void setStageLogField(Stage stage, String path, String value) {
         Stage.AccessLogSettings logs = stage.getAccessLogSettings();
@@ -5313,6 +5324,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     public synchronized RestApi updateRestApi(String region, String apiId, List<Map<String, String>> patchOperations) {
         RestApi api = getRestApi(region, apiId);
         if (patchOperations != null) {
+            patchOperations.forEach(ApiGatewayService::requireRestApiPatch);
             // Worked out before anything is set: the store hands back the live API, and a rejected
             // endpoint change or API key source must leave it as it was.
             EndpointConfiguration endpointConfiguration = patchEndpointConfiguration(api, patchOperations, region);
@@ -5377,6 +5389,27 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
         apiStore.put(apiKey(region, apiId), api);
         return api;
+    }
+
+    /**
+     * Refuses an operation that does not replace what can only be replaced, the endpoint type included
+     * (https://docs.aws.amazon.com/apigateway/latest/api/patch-operations.html#UpdateRestApi-Patch), so that an update
+     * leaves the values its caller was checked on.
+     */
+    private static void requireRestApiPatch(Map<String, String> operation) {
+        String path = operation == null ? null : operation.get("path");
+        if (path == null) {
+            throw new AwsException("BadRequestException", "Invalid patch operation", 400);
+        }
+        boolean replaces = "replace".equals(operation.get("op"));
+        if (REST_API_REPLACED_PATHS.contains(path) && !replaces) {
+            throw new AwsException("BadRequestException",
+                    "Invalid patch operation specified. Must be one of: [replace]", 400);
+        }
+        boolean endpoint = path.equals("/" + EPC_KEY) || (path + "/").startsWith(EPC_TYPES_PATH);
+        if (endpoint && !(replaces && path.startsWith(EPC_TYPES_PATH))) {
+            throw new AwsException("BadRequestException", "Invalid patch path " + path, 400);
+        }
     }
 
     /**
