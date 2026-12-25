@@ -174,7 +174,6 @@ SESConfigurationSet	ba	ses-config-sets.SendingEnabled	null for the default, true
 SESConfigurationSet	both	ses-config-sets.ReputationMetricsEnabled	null for the default, true
 SESContactList	both	ses-contact-lists.UnsubscribeLinkKey	a list has a random key of its own
 SSMAssociation	both	ssm-associations.AssociationVersion	an update makes a new version
-SSMAssociation	both	ssm-associations.Overview	an update makes a new version
 SSMDocument	both	ssm-documents.DefaultVersion	an update makes a new version
 SSMDocument	both	ssm-documents.DocumentVersion	an update makes a new version
 SSMDocument	both	ssm-documents.Versions	an update makes a new version
