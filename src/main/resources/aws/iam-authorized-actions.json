@@ -3565,6 +3565,116 @@
         }
       ]
     },
+    "glue": {
+      "CreateCatalog": [
+        {
+          "action": "glue:PassConnection",
+          "member": "CatalogInput.FederatedCatalog.ConnectionName",
+          "on": [
+            "CatalogInput.FederatedCatalog.ConnectionName"
+          ],
+          "named": true,
+          "types": [
+            "connection"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateDatabase": [
+        {
+          "action": "glue:PassConnection",
+          "member": "DatabaseInput.FederatedDatabase.ConnectionName",
+          "on": [
+            "DatabaseInput.FederatedDatabase.ConnectionName"
+          ],
+          "named": true,
+          "types": [
+            "connection"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateTable": [
+        {
+          "action": "glue:PassConnection",
+          "member": "TableInput.FederatedTable.ConnectionName",
+          "on": [
+            "TableInput.FederatedTable.ConnectionName"
+          ],
+          "named": true,
+          "types": [
+            "connection"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "glue:PassConnection",
+          "member": "TableInput.ViewDefinition.Representations.*.ValidationConnection",
+          "on": [
+            "TableInput.ViewDefinition.Representations.*.ValidationConnection"
+          ],
+          "named": true,
+          "types": [
+            "connection"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateTableOptimizer": [
+        {
+          "action": "glue:PassConnection",
+          "member": "TableOptimizerConfiguration.vpcConfiguration.glueConnectionName",
+          "on": [
+            "TableOptimizerConfiguration.vpcConfiguration.glueConnectionName"
+          ],
+          "named": true,
+          "types": [
+            "connection"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateTable": [
+        {
+          "action": "glue:PassConnection",
+          "member": "TableInput.FederatedTable.ConnectionName",
+          "on": [
+            "TableInput.FederatedTable.ConnectionName"
+          ],
+          "named": true,
+          "types": [
+            "connection"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "glue:PassConnection",
+          "member": "TableInput.ViewDefinition.Representations.*.ValidationConnection",
+          "on": [
+            "TableInput.ViewDefinition.Representations.*.ValidationConnection"
+          ],
+          "named": true,
+          "types": [
+            "connection"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateTableOptimizer": [
+        {
+          "action": "glue:PassConnection",
+          "member": "TableOptimizerConfiguration.vpcConfiguration.glueConnectionName",
+          "on": [
+            "TableOptimizerConfiguration.vpcConfiguration.glueConnectionName"
+          ],
+          "named": true,
+          "types": [
+            "connection"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "logs": {
       "FilterLogEvents": [
         {

@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -1807,14 +1808,18 @@ public final class RequestResources {
     }
 
     /**
-     * The resources a request names in the members at {@code paths}, each an ARN of one of {@code types} of
-     * {@code action}'s namespace, for an action a companion checks on what they name ({@code Companion#on}): a Rerank
-     * needs {@code bedrock:InvokeModel} on the reranker model it names. A value that is no ARN of those types names
-     * none of them: the members say they hold an ARN, and no source says what another value names.
+     * The resources a request names in the members {@code companion} is checked on ({@code Companion#on}), each an ARN
+     * of one of its types: a Rerank needs {@code bedrock:InvokeModel} on the reranker model it names. A value that is
+     * no ARN of those types names none of them: the members say they hold an ARN, and no source says what another
+     * value names. Where the companion says the members hold a name ({@code Companion#named}), each value is the name
+     * of a resource of its one type in the request's partition, Region and account: a CreateTableOptimizer needs
+     * {@code glue:PassConnection} on the connection it names.
      */
-    public static List<String> namedIn(String operation, String action, List<String> types, List<String> paths,
-                                       String credentialScope, ContainerRequestContext ctx) {
-        return namedIn(action, types, paths, path -> routedValues(operation, path, credentialScope, ctx));
+    public static List<String> namedIn(String operation, IamAuthorizedActions.Companion companion,
+                                       String credentialScope, ContainerRequestContext ctx, String partition,
+                                       String region, String accountId) {
+        return namedIn(companion, path -> routedValues(operation, path, credentialScope, ctx), partition, region,
+                accountId);
     }
 
     /**
@@ -1850,11 +1855,13 @@ public final class RequestResources {
     }
 
     /**
-     * As {@link #namedIn(String, String, List, List, String, ContainerRequestContext)}, for a request that is not an
-     * HTTP request of its own, which names nothing in a query parameter, a header or a label of a URI.
+     * As {@link #namedIn(String, IamAuthorizedActions.Companion, String, ContainerRequestContext, String, String,
+     * String)}, for a request that is not an HTTP request of its own, which names nothing in a query parameter, a
+     * header or a label of a URI.
      */
-    public static List<String> namedIn(String action, List<String> types, List<String> paths, SentRequest request) {
-        return namedIn(action, types, paths, request::values);
+    public static List<String> namedIn(IamAuthorizedActions.Companion companion, SentRequest request,
+                                       String partition, String region, String accountId) {
+        return namedIn(companion, request::values, partition, region, accountId);
     }
 
     /**
@@ -1963,13 +1970,18 @@ public final class RequestResources {
         return List.copyOf(arns);
     }
 
-    private static List<String> namedIn(String action, List<String> types, List<String> paths,
-                                        Function<String, List<String>> values) {
-        Predicate<String> ofType = ofType(action, types);
+    private static List<String> namedIn(IamAuthorizedActions.Companion companion,
+                                        Function<String, List<String>> values, String partition, String region,
+                                        String accountId) {
+        String action = companion.action();
+        Predicate<String> ofType = ofType(action, companion.types());
         Set<String> found = new LinkedHashSet<>();
-        for (String path : paths) {
+        for (String path : companion.on()) {
             for (String value : values.apply(path)) {
-                if (ofType.test(value)) {
+                if (companion.named()) {
+                    found.add(idArn(action.substring(0, action.indexOf(':')), companion.types().getFirst(), value,
+                            partition, region, accountId));
+                } else if (ofType.test(value)) {
                     found.add(value);
                 }
             }

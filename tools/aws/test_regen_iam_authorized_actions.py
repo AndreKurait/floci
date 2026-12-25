@@ -5754,6 +5754,66 @@ def test_a_member_that_is_no_flag_of_the_action_or_an_action_given_otherwise_giv
     assert r.member_flag_companions([document], models, given) == {}
 
 
+def passing_document(form: str = "arn:${Partition}:glue:${Region}:${Account}:connection/${ConnectionName}",
+                     documentation: str = "<p>The name of the Glue connection used for the VPC.</p>",
+                     member: str = "glueConnectionName") -> tuple[dict, dict]:
+    """Glue's reference listing CreateTableOptimizer as authorized by glue:PassConnection beside its own action, the
+    connections' ARNs of `form`, and botocore's model of its request, whose VPC configuration holds `member`."""
+    document = {"Name": "glue", "Operations": [{"Name": "CreateTableOptimizer", "SDK": [{"Name": "glue"}],
+                                                "AuthorizedActions": [
+                                                    {"Service": "glue", "Name": "CreateTableOptimizer"},
+                                                    {"Service": "glue", "Name": "PassConnection"}]}],
+                "Actions": [{"Name": "CreateTableOptimizer", "Resources": [{"Name": "table"}]},
+                            {"Name": "PassConnection", "Resources": [{"Name": "connection"}]}],
+                "Resources": [{"Name": "connection", "ARNFormats": [form]}]}
+    model = {"operations": {"CreateTableOptimizer": {"input": {"shape": "In"}}},
+             "shapes": {"String": {"type": "string"},
+                        "Vpc": {"type": "structure", "members": {member: {"shape": "String",
+                                                                          "documentation": documentation}}},
+                        "Configuration": {"type": "structure", "members": {"vpcConfiguration": {"shape": "Vpc"}}},
+                        "In": {"type": "structure", "members": {"Configurations": {"shape": "List"},
+                                                                "ConnectionType": {"shape": "String"}}},
+                        "List": {"type": "list", "member": {"shape": "Configuration"}}}}
+    return document, {"glue": model}
+
+
+def test_a_member_naming_what_an_action_passes_asks_for_it_on_the_resource_of_that_name():
+    document, models = passing_document()
+    path = "Configurations.*.vpcConfiguration.glueConnectionName"
+    found = r.passed_name_companions([document], models)
+    assert found == {"glue": {"CreateTableOptimizer": [
+        {"action": "glue:PassConnection", "member": path, "on": [path], "named": True, "types": ["connection"],
+         "callerPolicyWhenChained": False}]}}
+    built = anchored()
+    built["companions"] = found
+    assert r.validate(built, []) == []
+    # An action another reading gives the operation is left to it.
+    assert r.passed_name_companions([document], models, {"glue": {"CreateTableOptimizer": [
+        {"action": "glue:PassConnection"}]}}) == {}
+
+
+@pytest.mark.parametrize("held", [
+    # A resource whose ARN its name is not in, as a QuickSight dataset's.
+    {"form": "arn:${Partition}:glue:${Region}:${Account}:connection/${ResourceId}"},
+    # A member that is no name of one: a connection's type, or one botocore says something else of.
+    {"member": "ConnectionType"},
+    {"documentation": "<p>The type of the connection.</p>"},
+])
+def test_a_member_that_names_no_resource_an_action_passes_gives_none(held):
+    document, models = passing_document(**held)
+    assert r.passed_name_companions([document], models) == {}
+
+
+@pytest.mark.parametrize("change", [{"named": False}, {"types": ["connection", "table"]}, {"on": ["a.c"]},
+                                    {"member": "a", "on": ["a"]}])
+def test_a_companion_named_by_a_member_takes_the_name_from_it_and_one_type(change):
+    built = anchored()
+    built["companions"] = {"glue": {"CreateTableOptimizer": [
+        {"action": "glue:PassConnection", "member": "a.b", "on": ["a.b"], "named": True, "types": ["connection"],
+         "callerPolicyWhenChained": False, **change}]}}
+    assert r.validate(built, []) != []
+
+
 def cluster_delete_model(member: str = "DeleteDBInstances", entry: str = "DBInstanceIdentifier") -> dict:
     """botocore's model of RDS's DeleteDBCluster, whose response describes the cluster with the instances in it."""
     model = flag_model("DeleteDBCluster", member)

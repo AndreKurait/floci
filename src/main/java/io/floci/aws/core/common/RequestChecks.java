@@ -527,7 +527,7 @@ public final class RequestChecks {
                 continue;
             }
             List<String> on = !companion.on().isEmpty()
-                    ? RequestResources.namedIn(companion.action(), companion.types(), companion.on(), request)
+                    ? RequestResources.namedIn(companion, request, partition, region, accountId)
                     : companion.types().isEmpty() ? resources
                     : RequestResources.ofTypes(operation, companion.types(), resources, request, partition,
                             region, accountId);

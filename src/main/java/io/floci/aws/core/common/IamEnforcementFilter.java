@@ -1012,13 +1012,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             List<String> companionOn = !sets ? checkedOn
                     : !companion.on().isEmpty() ? resolveResourceArns(credentialScope,
-                            RequestResources.namedIn(resolvedOperation.operation(), companion.action(),
-                                    companion.types(), companion.on(), credentialScope, ctx))
+                            RequestResources.namedIn(resolvedOperation.operation(), companion, credentialScope, ctx,
+                                    requestPartition(), region, accountId))
                     : companion.types().isEmpty() ? checkedOn
                     : RequestResources.ofTypes(resolvedOperation.operation(), companion.types(), checkedOn, ctx,
                             requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
             if (sets && !companion.on().isEmpty() && companionOn.isEmpty()) {
-                // The request names no ARN of the action's types where the companion looks.
+                // The request names no resource of the action's types where the companion looks.
                 continue;
             }
             if (sets && roleSession && companion.callerPolicyWhenChained()

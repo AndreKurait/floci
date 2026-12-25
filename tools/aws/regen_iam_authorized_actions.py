@@ -7224,8 +7224,9 @@ def companions(documents: list[dict], page: dict | None,
     every Region its table has a replica in (`held_region_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
-    boolean member named after them, where it sets it to true (`member_flag_companions`). Each request is read in
-    botocore's model of its client (`models` by client, botocore's own unless given)."""
+    boolean member named after them, where it sets it to true (`member_flag_companions`), or by naming the resource
+    they pass (`passed_name_companions`). Each request is read in botocore's model of its client (`models` by client,
+    botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
         for operation, needed in operations.items():
@@ -7255,7 +7256,7 @@ def companions(documents: list[dict], page: dict | None,
                                   *held_region_companions(documents, global_tables, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
-    for reading in (documented_companions, member_flag_companions):
+    for reading in (documented_companions, member_flag_companions, passed_name_companions):
         for namespace, operations in reading(documents, models, found).items():
             for operation, needed in operations.items():
                 # An operation checked as another's action (CloudFront's CreateDistributionWithTags, as
@@ -7439,6 +7440,51 @@ def member_flag_companions(documents: list[dict], models: dict[str, dict] | None
                 {"action": f"{namespace}:{each}", "member": flags[0], "values": ["true"],
                  **({"types": own} if types else {"anyResource": True, "keys": {}}),
                  "callerPolicyWhenChained": False})
+    return found
+
+
+# An action of passing a resource to a service, named after the resource's type (glue:PassConnection, "Grants permission
+# to pass glue connection name in input for APIs that require them", on a connection).
+PASSING_RE = re.compile(r"^Pass(?P<thing>[A-Z][A-Za-z]*)$")
+
+
+def passed_name_companions(documents: list[dict], models: dict[str, dict] | None = None,
+                           given: dict[str, dict[str, list[dict]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a request asks for by naming a resource it passes: for each operation the reference lists as
+    authorized by an action of its namespace called `Pass` and the action's one resource type (`PASSING_RE`:
+    glue:PassConnection, on a connection), each string below the top level of its request that is named after the type
+    (`ConnectionName`, `glueConnectionName`, `ValidationConnection`) and that botocore's documentation calls the name
+    of one ("The name of the Glue connection used for the VPC for the table optimizer."). The action is checked on the
+    resource of that name (`named`), where the request gives one, which only a type whose ARN is told by its name
+    alone lets it (`connection/${ConnectionName}`; a QuickSight dataset's name is not in its ARN, `dataset/
+    ${ResourceId}`). An action another reading already gives the operation (`given`) gives none."""
+    formats = {(document.get("Name"), resource.get("Name")): resource.get("ARNFormats") or []
+               for document in documents for resource in document.get("Resources") or []}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+        already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
+        for each in listed:
+            passing = PASSING_RE.match(each)
+            types, _ = _own_types(actions, each, name)
+            if passing is None or f"{namespace}:{each}" in already or len(types) != 1 \
+                    or types[0].lower() != passing.group("thing").lower():
+                continue
+            thing = passing.group("thing")
+            if any(set(re.findall(r"\$\{(\w+)\}", form)) - {"Partition", "Region", "Account"} != {f"{thing}Name"}
+                   for form in formats.get((namespace, types[0])) or [""]):
+                continue
+            member_re = re.compile(rf"(?:^{thing[0].lower()}|{thing[0]}){thing[1:]}(?:Name)?$")
+            words = " ".join(word.lower() for word in re.findall(r"[A-Z][a-z0-9]*", thing))
+            named_re = re.compile(rf"^The name of (?:a|an|the) (?:[A-Za-z]+ )?{words}\b")
+            paths = sorted({f"{path}.{member}" for shapes, spec in requests
+                            for path, shape in _request_structures(shapes, spec)
+                            for member, held in (shape.get("members") or {}).items()
+                            if member_re.search(member) and shapes[held["shape"]]["type"] == "string"
+                            and named_re.match(re.sub(r"<[^>]+>", "", held.get("documentation", "")).strip())})
+            for path in paths:
+                found.setdefault(namespace, {}).setdefault(name, []).append(
+                    {"action": f"{namespace}:{each}", "member": path, "on": [path], "named": True, "types": types,
+                     "callerPolicyWhenChained": False})
     return found
 
 
@@ -9301,6 +9347,13 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
             and all(isinstance(path, str) and COMPANION_MEMBER_RE.match(path) for path in on) \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
+    # Or on the resource of its one type whose name, rather than its ARN, the member gives (`named`): a Glue
+    # CreateTableOptimizer naming a connection needs glue:PassConnection on it.
+    if fields == {"member", "on", "named", "types"}:
+        types = companion["types"]
+        return companion["named"] is True and companion["on"] == [companion["member"]] \
+            and bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) and "." in str(companion["member"]) \
+            and isinstance(types, list) and len(types) == 1 and bool(RESOURCE_TYPE_RE.fullmatch(str(types[0])))
     # One the resource the request names holds a value of, a member of its record (API Gateway's DeleteDomainName needs
     # apigateway:RemoveCertificateFromDomain where the domain name holds a truststore), checked on the resource, or
     # with `types` on what the member names of those types (a PublishPortal needs apigateway:GetPortalProduct on the

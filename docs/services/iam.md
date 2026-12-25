@@ -3578,7 +3578,12 @@ request names is of them: `GetLogEvents` names a log stream, and `logs:Unmask` a
 after the action's plural calls for it on each thing of the action's type the operation's resource holds, as botocore
 describes that resource in the operation's response: RDS's `DeleteDBCluster` setting `DeleteDBInstances` needs
 `rds:DeleteDBInstance` on each DB instance its cluster's `DBClusterMembers` name, as the Amazon RDS user guide says
-("you must have permission for rds:DeleteDBInstance on every DB instance in the DB cluster"). botocore's
+("you must have permission for rds:DeleteDBInstance on every DB instance in the DB cluster"). An action of passing a
+resource is needed on each one a request names: the Service Reference lists `glue:PassConnection` ("Grants permission
+to pass glue connection name in input for APIs that require them") for Glue's `CreateCatalog`, `CreateDatabase`,
+`CreateTable`, `UpdateTable`, `CreateTableOptimizer` and `UpdateTableOptimizer`, and each member botocore documents as
+the name of a connection there (`FederatedDatabase.ConnectionName`) calls for it on that connection, as the Amazon S3
+user guide asks for it to create the catalog of the `aws:s3tables` connection. botocore's
 documentation of an operation gives the rest: `GetClusterCredentials` needs `redshift:JoinGroup` on each `dbgroup` its
 `DbGroups` lists ("If the DbGroups parameter is specified, the IAM policy must allow the redshift:JoinGroup action
 with access to the listed dbgroups"), read as the handler reads the list: every number the request sends, past a

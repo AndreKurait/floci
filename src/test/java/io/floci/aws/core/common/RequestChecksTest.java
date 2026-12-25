@@ -656,6 +656,41 @@ class RequestChecksTest {
     }
 
     /**
+     * A Glue request naming connections needs {@code glue:PassConnection} on each, whose name it gives rather than its
+     * ARN; one naming none needs nothing of it.
+     */
+    @Test
+    void theConnectionsAGlueRequestNamesAreCheckedForPassingThem() throws Exception {
+        assertEquals(List.of("connection/store"), passed("glue:CreateDatabase",
+                "{\"DatabaseInput\":{\"Name\":\"d\",\"FederatedDatabase\":{\"ConnectionName\":\"store\"}}}"));
+        assertEquals(List.of("connection/aws:s3tables"), passed("glue:CreateCatalog", "{\"Name\":\"s3tablescatalog\","
+                + "\"CatalogInput\":{\"FederatedCatalog\":{\"ConnectionName\":\"aws:s3tables\"}}}"));
+        String table = "{\"DatabaseName\":\"d\",\"TableInput\":{\"Name\":\"t\",\"FederatedTable\":"
+                + "{\"ConnectionName\":\"store\"},\"ViewDefinition\":{\"Representations\":["
+                + "{\"ValidationConnection\":\"first\"},{\"Dialect\":\"SPARK\"},{\"ValidationConnection\":\"second\"}]}}}";
+        for (String operation : List.of("glue:CreateTable", "glue:UpdateTable")) {
+            assertEquals(List.of("connection/store", "connection/first", "connection/second"),
+                    passed(operation, table), operation);
+        }
+        for (String operation : List.of("glue:CreateTableOptimizer", "glue:UpdateTableOptimizer")) {
+            String optimizer = "{\"CatalogId\":\"000000000000\",\"DatabaseName\":\"d\",\"TableName\":\"t\","
+                    + "\"Type\":\"compaction\",\"TableOptimizerConfiguration\":{\"enabled\":true%s}}";
+            assertEquals(List.of("connection/vpc"), passed(operation, optimizer.formatted(
+                    ",\"vpcConfiguration\":{\"glueConnectionName\":\"vpc\"}")), operation);
+            assertEquals(List.of(), passed(operation, optimizer.formatted("")), operation);
+        }
+        assertEquals(List.of(), passed("glue:CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"d\"}}"));
+    }
+
+    /** The resource part of each Glue connection the request is checked for passing. */
+    private static List<String> passed(String operation, String body) throws Exception {
+        String own = "arn:aws:glue:us-east-1:000000000000:";
+        return checks(operation, body).stream().filter(check -> check.action().equals("glue:PassConnection"))
+                .map(RequestChecks.Check::resource)
+                .map(resource -> resource.startsWith(own) ? resource.substring(own.length()) : resource).toList();
+    }
+
+    /**
      * A Query request's form is read as the filter reads the same request made directly: a CreateTopic's numbered
      * tags need {@code sns:TagResource} with them as {@code aws:RequestTag}, and the role an entry of its
      * {@code Attributes} map names needs {@code iam:PassRole}.

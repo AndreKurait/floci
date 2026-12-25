@@ -265,6 +265,34 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
+    void aGlueRequestNamingAConnectionIsCheckedForPassingIt() {
+        // "PassConnection: Grants permission to pass glue connection name in input for APIs that require them", on the
+        // connection.
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["glue:CreateDatabase","glue:DeleteDatabase"],"Resource":"*"},
+                  {"Effect":"Allow","Action":"glue:PassConnection",
+                   "Resource":"arn:aws:glue:us-east-1:%s:connection/mine-*"}
+                ]}""".formatted(ACCOUNT_ID));
+        String federated = """
+                {"DatabaseInput":{"Name":"%s","FederatedDatabase":{"Identifier":"%s","ConnectionName":"%s"}}}""";
+        glue(accessKeyId, "CreateDatabase", federated.formatted("theirs_" + suffix, "store", "theirs-" + suffix))
+                .statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body(containsString("glue:PassConnection"))
+                .body(containsString("connection/theirs-" + suffix));
+        glue(accessKeyId, "CreateDatabase", federated.formatted("mine_" + suffix, "store", "mine-" + suffix))
+                .statusCode(200);
+        glue(accessKeyId, "CreateDatabase", """
+                {"DatabaseInput":{"Name":"plain_%s"}}""".formatted(suffix))
+                .statusCode(200);
+        for (String made : List.of("mine_", "plain_")) {
+            glue(accessKeyId, "DeleteDatabase", "{\"Name\":\"%s\"}".formatted(made + suffix)).statusCode(200);
+        }
+    }
+
+    @Test
     void invokeModelIsCheckedOnTheModelItsModelIdNamesAndTheProjectItsHeaderNames() {
         // InvokeModel's API reference: "This operation requires permission for the bedrock:InvokeModel action on both
         // the inference target and the project", and the user guide: the Invoke API doesn't require a project
@@ -758,6 +786,17 @@ class IamAuthorizedActionEnforcementIntegrationTest {
                         """.formatted(members))
         .when()
                 .post("/model/" + model + "/" + operationPath)
+        .then();
+    }
+
+    private static ValidatableResponse glue(String accessKeyId, String operation, String body) {
+        return given()
+                .header("Authorization", auth(accessKeyId, "glue"))
+                .header("X-Amz-Target", "AWSGlue." + operation)
+                .contentType("application/x-amz-json-1.1")
+                .body(body)
+        .when()
+                .post("/")
         .then();
     }
 

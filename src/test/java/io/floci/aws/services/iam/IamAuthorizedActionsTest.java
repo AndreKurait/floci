@@ -403,7 +403,23 @@ class IamAuthorizedActionsTest {
                 + "\"secretsmanager:GetSecretValue\", \"member\": \"secretArn\", \"on\": [\"secretArn\"], "
                 + "\"types\": [\"Secret\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
         assertEquals("secretsmanager:GetSecretValue", elsewhere.action());
+        assertFalse(elsewhere.named());
+        // The members hold the name of a resource of the one type.
+        IamAuthorizedActions.Companion passed = IamAuthorizedActions.parse(json(base.replace("bedrock", "glue")
+                + "{\"action\": \"glue:PassConnection\", \"member\": \"a.b\", \"on\": [\"a.b\"], \"named\": true, "
+                + "\"types\": [\"connection\"]}]}}}")).companions().get("glue:Rerank").getFirst();
+        assertTrue(passed.named());
+        assertEquals(List.of("a.b"), passed.on());
         for (String companion : List.of(
+                // A name read from nowhere, of two types or of one the namespace does not give, or no name after all.
+                "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"named\": true, "
+                        + "\"types\": [\"foundation-model\"]}",
+                "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"a.b\"], \"named\": true, "
+                        + "\"types\": [\"foundation-model\", \"project\"]}",
+                "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"a.b\"], \"named\": true, "
+                        + "\"types\": [\"connection\"]}",
+                "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"a.b\"], \"named\": false, "
+                        + "\"types\": [\"foundation-model\"]}",
                 // Another namespace's action of a type it does not give, or on no member's value.
                 "{\"action\": \"secretsmanager:GetSecretValue\", \"member\": \"a\", \"on\": [\"a\"], "
                         + "\"types\": [\"foundation-model\"]}",

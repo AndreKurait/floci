@@ -1051,7 +1051,9 @@ public final class IamAuthorizedActions {
      * generating its response, as the Amazon Bedrock user guide's reranking permissions say ("bedrock:InvokeModel,
      * optionally scoped to the reranking models and to the models to use for generating responses"), and a Converse
      * whose {@code /modelId} names a prompt needs {@code bedrock:RenderPrompt} on it ("Required to invoke a prompt
-     * from Prompt management"). A step of a path may take the elements of a list whose
+     * from Prompt management"). With {@code named} too, those members hold a name rather than an ARN, of a resource of
+     * the one type in the request's Region and account: a Glue CreateTableOptimizer naming the connection of its VPC
+     * needs {@code glue:PassConnection} on that connection. A step of a path may take the elements of a list whose
      * field holds a path at or under the one given ({@code patchOperations[path=/policy].op}): an API Gateway
      * UpdateRestApi whose patch operation changes the API's {@code policy} needs
      * {@code apigateway:UpdateRestApiPolicy}. A member named as the OpenAPI
@@ -1101,7 +1103,19 @@ public final class IamAuthorizedActions {
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
                             String held, String keyResource, Map<String, String> regions, boolean namesRegion,
-                            HeldForwarded forwarded, List<String> actingOn, String regionsAt) {
+                            HeldForwarded forwarded, List<String> actingOn, String regionsAt, boolean named) {
+
+        /** A companion checked on what the request names by ARN, or on no resource it names, as all but one kind are. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource, Map<String, String> regions, boolean namesRegion,
+                         HeldForwarded forwarded, List<String> actingOn, String regionsAt) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions,
+                    namesRegion, forwarded, actingOn, regionsAt, false);
+        }
 
         /** A companion needed whatever the operation acts on, as all but one kind are. */
         public Companion(String action, String member, String attribute, String claim, String key,
@@ -3778,6 +3792,14 @@ public final class IamAuthorizedActions {
                             + operation.getKey() + " a companion checked on what members name, of no type or for "
                             + "no member");
                 }
+                boolean named = JsonNodes.asBoolean(companion.path("named"), false);
+                if (companion.has("named") && (!named || on.isEmpty() || companion.has("forwarded")
+                        || texts(companion.path("types")).size() != 1
+                        || !RequestResources.hasTypes(namespace.getKey(), texts(companion.path("types"))))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion checked on a resource its members name that says "
+                            + "nowhere to read the name, or not of one type");
+                }
                 String defaultValue = JsonNodes.asText(companion.path("default"), null);
                 if ((header != null || !values.isEmpty()) && member == null || values.contains("")
                         || defaultValue != null && (values.isEmpty() || defaultValue.isBlank())) {
@@ -3791,7 +3813,8 @@ public final class IamAuthorizedActions {
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on,
-                        null, null, Map.of(), false, heldForwarded(action, companion.path("forwarded"), on)));
+                        null, null, Map.of(), false, heldForwarded(action, companion.path("forwarded"), on),
+                        List.of(), null, named));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));
