@@ -4068,11 +4068,11 @@ public class IamConditionContextResolver {
 
     /**
      * The VPC keys of a request (lambda:VpcIds, the table's {@code vpcOf}): the VPCs its subnets are in, as the caller
-     * sees them ({@link Ec2Service#vpcIdsOfSubnetsForNewResources}, which reads and changes nothing). A subnet that does
-     * not exist counts as one in no VPC: its ID is the value beside the known VPCs, and the call is refused for it in
-     * any case. A request naming no subnet (a detach) has no key. A request naming no VPC configuration takes the stored
-     * function's VPC where the table says so. The Lambda guide describes neither of those two cases; this is Floci's
-     * reading.
+     * sees them ({@link Ec2Service#vpcIdsOfSubnetsForNewResources}, which reads and changes nothing). A subnet that
+     * does not exist counts as one in no VPC: its ID is the value beside the known VPCs, and the call is refused for
+     * it in any case. A request naming no subnet (a detach) has no key. A request naming no VPC configuration takes
+     * the stored function's VPC where the table says so. The Lambda guide describes neither of those two cases; this
+     * is Floci's reading.
      */
     private Map<String, List<String>> vpcConditions(String action, JsonNode body, String region,
                                                     Supplier<String> storedVpc) {
