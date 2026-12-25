@@ -176,6 +176,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -7375,7 +7376,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // checked (launchDefaultSecurityGroupId); gone since, the launch is refused rather than placed elsewhere.
             subnet = requireSubnet(region, authorizedSubnetId);
         } else if (subnetId != null && !subnetId.isEmpty()) {
-            subnet = requireSubnet(region, subnetId);
+            subnet = requireSubnetOrShared(region, subnetId);
             if (availabilityZone != null && !availabilityZone.isBlank()
                     && !availabilityZone.equals(subnet.getAvailabilityZone())) {
                 throw new AwsException("InvalidParameterCombination",
@@ -7397,6 +7398,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 : availabilityZone != null && !availabilityZone.isBlank() ? availabilityZone : AvailabilityZones.first(region);
         String finalSubnetId = subnet != null ? subnet.getSubnetId() : null;
         LaunchTemplateData.PrivateDnsNameOptions hostNames = Ec2HostNames.atLaunch(launchAddresses.hostNames(), subnet);
+        // A subnet another account shares: the caller launches into it as a participant, with groups of its own.
+        boolean sharedLaunchSubnet = finalSubnetId != null && subnets.get(key(region, finalSubnetId)).isEmpty();
         // "You can't auto-assign a public IP address if you specify more than one network interface."
         boolean automaticPublicIp = suppliedEni == null && launchAddresses.further().isEmpty()
                 && (associatePublicIp != null ? associatePublicIp : subnet != null && subnet.isMapPublicIpOnLaunch());
@@ -7409,6 +7412,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // in this case, so there is nothing to conflict with in practice).
             sgIdentifiers = new ArrayList<>(suppliedEni.getGroups());
         } else {
+            if (sharedLaunchSubnet && (securityGroupIds == null || securityGroupIds.isEmpty())) {
+                // The VPC's default group is its owner's, which a participant cannot use; AWS documents no code.
+                throw new AwsException("InvalidGroup.NotFound", "The default security group of the VPC '" + vpcId
+                        + "' is not yours: name a security group of your own to launch into the shared subnet '"
+                        + finalSubnetId + "'.", 400);
+            }
             sgIdentifiers = resolveSecurityGroups(region, vpcId, securityGroupIds, finalSubnetId);
         }
 
@@ -7584,7 +7593,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     requireNotTaken(current);
                 }
                 if (finalSubnetId != null) {
-                    requireSubnet(region, finalSubnetId);
+                    requireSubnetOrShared(region, finalSubnetId);
                 }
                 for (GroupIdentifier group : sgIdentifiers) {
                     // Deleted, or disassociated from the VPC, since the unlocked read above.
@@ -8146,7 +8155,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             subnetId = requireStandaloneNetworkInterface(region, networkInterfaceId).getSubnetId();
         }
         if (subnetId != null && !subnetId.isBlank()) {
-            return new Ec2RunInstancesReplay.Scope(requireSubnet(region, subnetId).getAvailabilityZone(), false);
+            return new Ec2RunInstancesReplay.Scope(
+                    requireSubnetOrShared(region, subnetId).getAvailabilityZone(), false);
         }
         if (availabilityZone != null && !availabilityZone.isBlank()) {
             return new Ec2RunInstancesReplay.Scope(availabilityZone, false);
@@ -8699,10 +8709,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** As {@link #requireSubnet}, also for a subnet another account shares with the caller, for DescribeSubnets. */
     Subnet requireSubnetOrShared(String region, String subnetId) {
         ensureDefaultResources(region);
-        return subnets.get(key(region, subnetId))
-                .or(() -> sharedSubnets(region).stream()
-                        .filter(subnet -> subnetId.equals(subnet.getSubnetId())).findFirst())
-                .orElseThrow(() -> subnetNotFound(subnetId));
+        return subnetOrShared(region, subnetId).orElseThrow(() -> subnetNotFound(subnetId));
+    }
+
+    /** The subnet the caller holds under {@code subnetId}, else the one another account shares with it under it. */
+    private Optional<Subnet> subnetOrShared(String region, String subnetId) {
+        if (subnetId == null) {
+            return Optional.empty();
+        }
+        return subnets.get(key(region, subnetId)).or(() -> sharedSubnetNamed(region, subnetId));
+    }
+
+    /** The subnet another account shares with the caller under {@code subnetId}, as a participant sees it. */
+    private Optional<Subnet> sharedSubnetNamed(String region, String subnetId) {
+        return sharedSubnets(region).stream().filter(subnet -> subnetId.equals(subnet.getSubnetId())).findFirst();
     }
 
     private static AwsException subnetNotFound(String subnetId) {
@@ -8824,12 +8844,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 seeded.ifPresent(found -> pinLaunchSubnet(region, zone, defaultSubnetId(region, found, account)));
             }
             return seeded.map(found -> new LaunchPlacement(defaultSubnetId(region, found, account),
-                    defaultVpcId(region, account), region + found, true));
+                    defaultVpcId(region, account), region + found, true))
+                    .or(() -> namesSubnet ? sharedPlacement(region, subnetId) : Optional.empty());
         }
         List<Subnet> held = AccountAwareStorageBackend.readAllInAccount(subnets, account, inRegion);
         String pinned = namesSubnet ? subnetId : pinnedLaunchSubnet(region, zone);
         Optional<Subnet> subnet = pinned != null
                 ? held.stream().filter(found -> pinned.equals(found.getSubnetId())).findFirst()
+                        .or(() -> namesSubnet ? sharedSubnetNamed(region, subnetId) : Optional.empty())
                 : namesZone ? subnetForZone(held, region, zone) : firstDefaultSubnet(held, region);
         if (subnet.isEmpty() && (pinned != null || namesZone)) {
             return Optional.empty();
@@ -8841,6 +8863,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         found.getAvailabilityZone(), false))
                 .orElseGet(() -> new LaunchPlacement(null, heldDefaultVpcId(region, account),
                         AvailabilityZones.first(region), false)));
+    }
+
+    /** Where a launch naming a subnet another account shares with the caller is placed: in that subnet. */
+    private Optional<LaunchPlacement> sharedPlacement(String region, String subnetId) {
+        return sharedSubnetNamed(region, subnetId).map(found -> new LaunchPlacement(found.getSubnetId(),
+                found.getVpcId(), found.getAvailabilityZone(), false));
     }
 
     /**
@@ -9147,7 +9175,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 return allocated.get();
             }
         }
-        Optional<Subnet> stored = subnetId != null ? subnets.get(key(region, subnetId)) : Optional.empty();
+        Optional<Subnet> stored = subnetOrShared(region, subnetId);
         Cidr4 cidr = stored.flatMap(subnet -> Cidr4.parse(subnet.getCidrBlock()))
                 .or(() -> Cidr4.parse(SYNTHETIC_FALLBACK_CIDR))
                 .orElseThrow();
@@ -9308,6 +9336,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // endpoint interface cannot land on the address of another service's resource or of a container.
         serviceDependencies().forEach(provider -> provider.privateIpsBySubnet(region).forEach((subnetId, held) ->
                 bySubnet.computeIfAbsent(subnetId, ignored -> new HashSet<>()).addAll(held)));
+        addressesHeldByOtherAccounts(region).forEach((subnetId, held) ->
+                bySubnet.computeIfAbsent(subnetId, ignored -> new HashSet<>()).addAll(held));
         String containerPrefix = callerAccountId() + "::" + regionPrefix;
         synchronized (privateIpAllocationLock) {
             containerPrivateIps.forEach((subnetKey, addresses) -> {
@@ -9318,6 +9348,57 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             });
         }
         return bySubnet;
+    }
+
+    /**
+     * The addresses other accounts hold in the subnets the caller shares with them: a participant's in a subnet of the
+     * caller's own, or the owner's and other participants' in a subnet shared with the caller. Nothing counts in a
+     * default VPC's subnet, which is shared with no one and whose id repeats in every account.
+     */
+    private Map<String, Set<String>> addressesHeldByOtherAccounts(String region) {
+        Map<String, Set<String>> held = privateIpsBySubnet(heldByOtherAccounts(networkInterfaces, region),
+                heldByOtherAccounts(instances, region), heldByOtherAccounts(natGateways, region),
+                heldByOtherAccounts(instanceConnectEndpoints, region));
+        Set<String> notTheCallers = new HashSet<>();
+        for (Iterator<String> subnetIds = held.keySet().iterator(); subnetIds.hasNext();) {
+            String subnetId = subnetIds.next();
+            Optional<Subnet> own = subnetId == null ? Optional.empty() : subnets.get(key(region, subnetId));
+            if (own.isPresent()) {
+                if (vpcs.get(key(region, own.get().getVpcId())).filter(vpc -> !vpc.isDefault()).isEmpty()) {
+                    subnetIds.remove();
+                }
+            } else {
+                notTheCallers.add(subnetId);
+            }
+        }
+        if (!notTheCallers.isEmpty()) {
+            // Asked only when another account holds something in a subnet the caller does not store.
+            Set<String> shared = new HashSet<>();
+            sharedSubnets(region).forEach(subnet -> shared.add(subnet.getSubnetId()));
+            held.keySet().removeIf(subnetId -> notTheCallers.contains(subnetId) && !shared.contains(subnetId));
+        }
+        return held;
+    }
+
+    /** The ids of the caller's subnets in a VPC that is not its default one: held by it alone, so shareable. */
+    private Set<String> ownSubnetIdsOfNonDefaultVpcs(String region) {
+        Set<String> ids = new HashSet<>();
+        for (Subnet subnet : subnets.scan(k -> k.startsWith(region + "::"))) {
+            if (vpcs.get(key(region, subnet.getVpcId())).filter(vpc -> !vpc.isDefault()).isPresent()) {
+                ids.add(subnet.getSubnetId());
+            }
+        }
+        return ids;
+    }
+
+    /** What accounts other than the caller hold in {@code region}, as {@link #entriesOnceInEveryAccount} lists it. */
+    private <V> List<V> heldByOtherAccounts(StorageBackend<String, V> store, String region) {
+        String caller = callerAccountId();
+        return entriesOnceInEveryAccount(store, defaultAccountId, storeKey -> storeKey.startsWith(region + "::"))
+                .stream()
+                .filter(entry -> !caller.equals(entry.accountId()))
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .toList();
     }
 
     private static Map<String, Set<String>> privateIpsBySubnet(List<NetworkInterface> regionInterfaces,
@@ -9419,7 +9500,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public String runInstancesTokenScope(String region, String subnetId, String availabilityZone) {
         if (isSet(subnetId)) {
-            return subnets.get(key(region, subnetId)).map(Subnet::getAvailabilityZone).orElse(subnetId);
+            return subnetOrShared(region, subnetId).map(Subnet::getAvailabilityZone).orElse(subnetId);
         }
         return isSet(availabilityZone) ? availabilityZone : "";
     }
@@ -12878,7 +12959,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .anyMatch(eigw -> eigw.getAttachments().stream()
                                 .anyMatch(attachment -> vpcId.equals(attachment.getVpcId())))
                 || endpointsOnTheNetwork(region).stream()
-                        .anyMatch(endpoint -> vpcId.equals(endpoint.getVpcId()));
+                        .anyMatch(endpoint -> vpcId.equals(endpoint.getVpcId()))
+                || vpcs.get(key(region, vpcId)).filter(vpc -> !vpc.isDefault()).isPresent()
+                        && heldByOtherAccounts(securityGroups, region).stream()
+                                .anyMatch(group -> vpcId.equals(group.getVpcId()));
         if (hasDependents) {
             throw new AwsException("DependencyViolation", message, 400);
         }
@@ -12913,10 +12997,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .anyMatch(endpoint -> !"deleted".equals(endpoint.getState())
                                 && nullToEmpty(endpoint.getSubnetIds()).stream().anyMatch(subnetIds::contains))
                 || instanceConnectEndpoints.scan(k -> k.startsWith(regionPrefix)).stream()
-                        .anyMatch(endpoint -> subnetIds.contains(endpoint.getSubnetId()));
+                        .anyMatch(endpoint -> subnetIds.contains(endpoint.getSubnetId()))
+                || participantsHoldIn(region, subnetIds);
         if (occupied) {
             throw new AwsException("DependencyViolation", message, 400);
         }
+    }
+
+    /**
+     * Whether an account the caller shares a subnet of {@code subnetIds} with still holds an instance, NAT gateway,
+     * network interface or EC2 Instance Connect Endpoint in it, which pins the subnet as the caller's own do. Stays
+     * true after the share ends, as AWS lets what a participant made keep running.
+     */
+    private boolean participantsHoldIn(String region, Set<String> subnetIds) {
+        Set<String> shareable = ownSubnetIdsOfNonDefaultVpcs(region);
+        shareable.retainAll(subnetIds);
+        if (shareable.isEmpty()) {
+            return false;
+        }
+        return heldByOtherAccounts(instances, region).stream()
+                        .anyMatch(instance -> shareable.contains(instance.getSubnetId())
+                                && (instance.getState() == null || !"terminated".equals(instance.getState().getName())))
+                || heldByOtherAccounts(natGateways, region).stream()
+                        .anyMatch(natGateway -> shareable.contains(natGateway.getSubnetId())
+                                && !"deleted".equals(natGateway.getState()) && !"failed".equals(natGateway.getState()))
+                || heldByOtherAccounts(networkInterfaces, region).stream()
+                        .anyMatch(ni -> shareable.contains(ni.getSubnetId()))
+                || heldByOtherAccounts(instanceConnectEndpoints, region).stream()
+                        .anyMatch(endpoint -> shareable.contains(endpoint.getSubnetId()));
     }
 
     private void deleteVpcDefaultResources(String region, String vpcId) {
@@ -15566,7 +15674,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public Vpc requireSecurityGroupVpc(String region, String vpcId) {
         ensureDefaultResources(region);
-        return getRequiredVpc(region, vpcId != null && !vpcId.isEmpty() ? vpcId : resolveDefaultVpcId(region));
+        return vpcId != null && !vpcId.isEmpty() ? requireVpcOrShared(region, vpcId)
+                : getRequiredVpc(region, resolveDefaultVpcId(region));
     }
 
     public SecurityGroup createSecurityGroup(String region, String groupName, String description, String vpcId,
@@ -15600,7 +15709,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         sg.setOwnerId(callerAccountId());
         sg.setRegion(region);
         synchronized (attachmentTopologyLock(region)) {
-            Vpc currentGroupVpc = getRequiredVpc(region, sg.getVpcId());
+            Vpc currentGroupVpc = requireVpcOrShared(region, sg.getVpcId());
             IpPermission egressAll = initialEgress == null ? defaultEgress(currentGroupVpc) : initialEgress;
             sg.getIpPermissionsEgress().add(egressAll);
             boolean exists = securityGroups.scan(k -> true).stream()
