@@ -6313,10 +6313,12 @@ public class Ec2QueryHandler {
         String instanceId = p.getFirst("InstanceId");
         checkDryRun(p);
         Address addr = service.associateAddress(region, allocationId, instanceId,
-                p.getFirst("NetworkInterfaceId"), p.getFirst("PrivateIpAddress"));
+                p.getFirst("NetworkInterfaceId"), p.getFirst("PrivateIpAddress"),
+                !Boolean.FALSE.equals(parseOptionalBoolean(p.getFirst("AllowReassociation"), "AllowReassociation")));
         XmlBuilder xml = new XmlBuilder()
                 .start("AssociateAddressResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
+                .elem("return", "true")
                 .elem("associationId", addr.getAssociationId())
                 .end("AssociateAddressResponse");
         return xmlResponse(xml.build());
@@ -6329,7 +6331,7 @@ public class Ec2QueryHandler {
 
     private Response handleReleaseAddress(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
-        service.releaseAddress(region, p.getFirst("AllocationId"));
+        service.releaseAddress(region, p.getFirst("AllocationId"), p.getFirst("NetworkBorderGroup"));
         return booleanResponse("ReleaseAddress");
     }
 
@@ -6348,7 +6350,7 @@ public class Ec2QueryHandler {
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("addressesSet");
         for (Address addr : addrs) {
-            xml.start("item").raw(addressXml(addr)).end("item");
+            xml.start("item").raw(addressXml(addr, service.instanceOf(region, addr))).end("item");
         }
         xml.end("addressesSet").end("DescribeAddressesResponse");
         return xmlResponse(xml.build());
@@ -7177,7 +7179,7 @@ public class Ec2QueryHandler {
             NetworkInterfaceAssociation association = service.instanceInterfaceAssociation(inst, eni, elasticAddresses);
             String associationXml = association == null ? "" : new XmlBuilder().start("association")
                     .elem("publicIp", association.getPublicIp())
-                    .elem("publicDnsName", inst.getPublicDnsName())
+                    .elem("publicDnsName", Ec2Service.publicDnsName(inst, eni, association))
                     .elem("ipOwnerId", association.getIpOwnerId())
                     .end("association").build();
             xml.raw(associationXml);
@@ -8357,14 +8359,14 @@ public class Ec2QueryHandler {
         return xml.build();
     }
 
-    private String addressXml(Address addr) {
+    private String addressXml(Address addr, String instanceId) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("publicIp", addr.getPublicIp())
                 .elem("allocationId", addr.getAllocationId())
                 .elem("domain", addr.getDomain())
                 .elem("publicIpv4Pool", addr.getPublicIpv4Pool())
                 .elem("networkBorderGroup", addr.getNetworkBorderGroup())
-                .elem("instanceId", addr.getInstanceId())
+                .elem("instanceId", instanceId)
                 .elem("associationId", addr.getAssociationId())
                 .elem("networkInterfaceId", addr.getNetworkInterfaceId())
                 .elem("privateIpAddress", addr.getPrivateIpAddress())

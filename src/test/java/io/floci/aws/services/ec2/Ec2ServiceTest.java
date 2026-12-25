@@ -5716,9 +5716,10 @@ class Ec2ServiceTest {
         String allocationId = service.allocateAddress("us-east-1").getAllocationId();
         NatGateway nat = service.createNatGateway("us-east-1", subnetId, allocationId, null, null);
         String gatewayAssociation = nat.getNatGatewayAddresses().getFirst().getAssociationId();
+        String instanceId = launchOne(service);
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.associateAddress("us-east-1", allocationId, "i-0123456789abcdef0"));
+                () -> service.associateAddress("us-east-1", allocationId, instanceId));
         assertEquals("Resource.AlreadyAssociated", e.getErrorCode());
 
         Address after = service.describeAddresses("us-east-1", List.of(allocationId), Map.of()).getFirst();
@@ -6176,7 +6177,7 @@ class Ec2ServiceTest {
     void disassociateAddressWaitsForTheAllocationLock() throws Exception {
         Ec2Service service = mockModeService();
         String allocationId = service.allocateAddress("us-east-1").getAllocationId();
-        String associationId = service.associateAddress("us-east-1", allocationId, "i-0123456789abcdef0")
+        String associationId = service.associateAddress("us-east-1", allocationId, launchOne(service))
                 .getAssociationId();
         Field field = Ec2Service.class.getDeclaredField("privateIpAllocationLock");
         field.setAccessible(true);

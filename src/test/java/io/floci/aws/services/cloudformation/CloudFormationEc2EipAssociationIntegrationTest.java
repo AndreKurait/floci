@@ -144,6 +144,49 @@ class CloudFormationEc2EipAssociationIntegrationTest {
     }
 
     @Test
+    void anAssociationWithAnInterfaceBesideThePrimaryOneComesBackWithARollback() {
+        stackLive = true;
+        String onInterface = "\"NetworkInterfaceId\": {\"Ref\": \"Further\"}";
+        Stack created = CfnStackWaits.createStack(cfn, stackName, further(onInterface, ""), "CREATE_COMPLETE");
+        String allocationId = CfnStackWaits.output(created, "AllocationId");
+        String further = CfnStackWaits.output(created, "FurtherId");
+        String server = CfnStackWaits.output(created, "ServerId");
+        assertEquals(further, address(allocationId).networkInterfaceId());
+        assertEquals(server, address(allocationId).instanceId());
+
+        String moved = "\"InstanceId\": {\"Ref\": \"OtherServer\"}";
+        CfnStackWaits.updateStack(cfn, stackName, further(moved, CfnStackWaits.failingResourceAfter("Association")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(further, address(allocationId).networkInterfaceId());
+
+        Stack updated = CfnStackWaits.updateStack(cfn, stackName, further(moved, ""), "UPDATE_COMPLETE");
+        assertEquals(CfnStackWaits.output(updated, "OtherServerId"), address(allocationId).instanceId());
+    }
+
+    private static String further(String target, String more) {
+        return """
+                {"Resources": {
+                    "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.77.0.0/16"}},
+                    "Subnet": {"Type": "AWS::EC2::Subnet", "Properties": {
+                        "VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.77.0.0/24"}},
+                    "Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                        "ImageId": "ami-12345678", "InstanceType": "t3.micro", "SubnetId": {"Ref": "Subnet"}}},
+                    "OtherServer": {"Type": "AWS::EC2::Instance", "Properties": {
+                        "ImageId": "ami-12345678", "InstanceType": "t3.micro", "SubnetId": {"Ref": "Subnet"}}},
+                    "Further": {"Type": "AWS::EC2::NetworkInterface", "Properties": {"SubnetId": {"Ref": "Subnet"}}},
+                    "Attachment": {"Type": "AWS::EC2::NetworkInterfaceAttachment", "Properties": {"DeviceIndex": "1",
+                        "InstanceId": {"Ref": "Server"}, "NetworkInterfaceId": {"Ref": "Further"}}},
+                    "Address": {"Type": "AWS::EC2::EIP"},
+                    "Association": {"Type": "AWS::EC2::EIPAssociation", "DependsOn": "Attachment", "Properties": {
+                        "AllocationId": {"Fn::GetAtt": ["Address", "AllocationId"]}, %s}}%s},
+                 "Outputs": {
+                    "AllocationId": {"Value": {"Fn::GetAtt": ["Address", "AllocationId"]}},
+                    "FurtherId": {"Value": {"Ref": "Further"}},
+                    "ServerId": {"Value": {"Ref": "Server"}},
+                    "OtherServerId": {"Value": {"Ref": "OtherServer"}}}}""".formatted(target, more);
+    }
+
+    @Test
     void anAssociationFindsTheAddressByItsPublicIp() {
         stackLive = true;
         Stack created = CfnStackWaits.createStack(cfn, stackName, """

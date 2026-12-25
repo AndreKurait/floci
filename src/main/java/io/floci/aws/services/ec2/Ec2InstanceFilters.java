@@ -205,6 +205,11 @@ final class Ec2InstanceFilters {
             return interfaces().map(eni -> lookups.association(instance, eni)).filter(a -> a != null).map(getter);
         }
 
+        Stream<String> publicDnsNames() {
+            return interfaces().flatMap(eni -> Stream.ofNullable(lookups.association(instance, eni))
+                    .map(association -> Ec2Service.publicDnsName(instance, eni, association)));
+        }
+
         Stream<String> standaloneRecords(Function<NetworkInterface, String> getter) {
             return interfaces().map(eni -> lookups.interfaceRecord(instance, eni)).filter(r -> r != null).map(getter);
         }
@@ -399,7 +404,7 @@ final class Ec2InstanceFilters {
         v.put("network-interface.owner-id", s -> s.eni(InstanceNetworkInterface::getOwnerId));
         v.put("network-interface.private-dns-name", s -> s.eni(InstanceNetworkInterface::getPrivateDnsName));
         v.put("network-interface.private-ip-address", s -> s.eni(InstanceNetworkInterface::getPrivateIpAddress));
-        v.put("network-interface.public-dns-name", s -> s.associations(a -> s.instance().getPublicDnsName()));
+        v.put("network-interface.public-dns-name", Subject::publicDnsNames);
         v.put("network-interface.requester-id", s -> s.standaloneRecords(NetworkInterface::getRequesterId));
         v.put("network-interface.requester-managed", s -> s.interfaces().map(eni -> {
             NetworkInterface standalone = s.lookups().interfaceRecord(s.instance(), eni);
@@ -417,7 +422,7 @@ final class Ec2InstanceFilters {
             v.put(prefix + "allocation-id", s -> s.associations(NetworkInterfaceAssociation::getAllocationId));
             v.put(prefix + "association-id", s -> s.associations(NetworkInterfaceAssociation::getAssociationId));
             v.put(prefix + "ip-owner-id", s -> s.associations(NetworkInterfaceAssociation::getIpOwnerId));
-            v.put(prefix + "public-dns-name", s -> s.associations(a -> s.instance().getPublicDnsName()));
+            v.put(prefix + "public-dns-name", Subject::publicDnsNames);
             v.put(prefix + "public-ip", s -> s.associations(NetworkInterfaceAssociation::getPublicIp));
         }
         return Map.copyOf(v);

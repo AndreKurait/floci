@@ -2591,13 +2591,23 @@ any other `PrivateIpAddress` fails with `InvalidParameterValue` and changes no a
 exception is container mode without AWS-faithful private addresses: the instance reports its Docker
 bridge address there, so any value means its primary address.
 
-`AssociateAddress` accepts `NetworkInterfaceId` for a detached interface or an instance's
-primary interface. A detached interface records the association on its selected private
-address; omitting `PrivateIpAddress` selects the primary address. Supplying both
-`InstanceId` and `NetworkInterfaceId`, a missing interface, or a private address the
-interface does not own fails before changing an existing association. Association to a
-nonprimary attached interface or a service-managed interface, including NAT gateway
-and VPC endpoint interfaces, is not implemented and returns `Unsupported`.
+`AssociateAddress` accepts `NetworkInterfaceId` for a detached interface and any interface of an
+instance. A detached interface, and one an instance has beside its primary one, records the
+association on its selected private address; omitting `PrivateIpAddress` selects the primary
+address. Such an interface of an instance shows the address in `DescribeInstances` and
+`DescribeNetworkInterfaces`, but the instance's container answers on none of it: only the
+Elastic IP of the primary private address reaches one. `InstanceId` names an instance with one
+network interface: AWS says that ["if the instance has more than one network interface, you must
+specify a network interface ID"](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AssociateAddress.html),
+and such an instance is refused with `InvalidInstanceID`, an unknown one with
+`InvalidInstanceID.NotFound`. Supplying both `InstanceId` and `NetworkInterfaceId`, a missing
+interface, or a private address the interface does not own fails before changing an existing
+association. Association to a service-managed interface, including NAT gateway and VPC endpoint
+interfaces, is not implemented and returns `Unsupported`.
+
+An address that is associated with another resource is taken from it, unless `AllowReassociation`
+is `false`, which answers `Resource.AlreadyAssociated`. `ReleaseAddress` with a
+`NetworkBorderGroup` that is not the address's answers `InvalidAddress.NotFound`.
 
 Deleting an interface, including deletion on instance termination, disassociates its
 Elastic IP without releasing the allocation. Concurrent `AssociateAddress` and

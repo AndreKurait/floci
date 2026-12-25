@@ -28,8 +28,9 @@ import software.amazon.awssdk.services.ec2.model.RunInstancesRequest;
 
 import java.util.Comparator;
 import java.util.List;
-import java.util.Objects;
+import java.util.Set;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -172,6 +173,119 @@ class Ec2LaunchInterfacesIntegrationTest {
 
         assertEquals(address.publicIp(), networkInterface(primary).association().publicIp());
         assertNull(networkInterface(interfacesOf(launched).get(1).networkInterfaceId()).association());
+    }
+
+    @Test
+    void anInterfaceBesideThePrimaryOneTakesElasticIps() {
+        String launched = launch(1, primary -> primary.deviceIndex(0).subnetId(front),
+                second -> second.deviceIndex(1).subnetId(back).privateIpAddress("10.178.1.20")
+                        .secondaryPrivateIpAddressCount(1),
+                third -> third.deviceIndex(2).subnetId(back)).getFirst().instanceId();
+        String second = interfacesOf(launched).get(1).networkInterfaceId();
+        String third = interfacesOf(launched).get(2).networkInterfaceId();
+        AllocateAddressResponse first = elasticIp();
+        AllocateAddressResponse other = elasticIp();
+        String association = associate(first, second, null);
+        String secondary = interfacesOf(launched).get(1).privateIpAddresses().get(1).privateIpAddress();
+        associate(other, second, secondary);
+
+        Address held = address(first);
+        assertEquals(association, held.associationId());
+        assertEquals(List.of(launched, second, "10.178.1.20", first.publicIp()),
+                List.of(held.instanceId(), held.networkInterfaceId(), held.privateIpAddress(), held.publicIp()));
+        assertEquals(Set.of(first.allocationId(), other.allocationId()), ec2.describeAddresses(request -> request
+                .filters(filter -> filter.name("instance-id").values(launched))).addresses().stream()
+                .map(Address::allocationId).collect(Collectors.toSet()));
+        InstanceNetworkInterface shown = interfacesOf(launched).get(1);
+        assertEquals(first.publicIp(), shown.association().publicIp());
+        assertTrue(shown.association().publicDnsName().contains(first.publicIp().replace('.', '-')));
+        assertEquals(List.of(first.publicIp(), other.publicIp()), shown.privateIpAddresses().stream()
+                .map(each -> each.association().publicIp()).toList());
+        // The instance's own public address is that of its primary interface.
+        assertNull(described(launched).publicIpAddress());
+        assertNull(interfacesOf(launched).getFirst().association());
+        assertEquals(launched, ec2.describeInstances(request -> request.filters(filter -> filter
+                .name("network-interface.association.public-ip").values(first.publicIp()))).reservations().getFirst()
+                .instances().getFirst().instanceId());
+
+        // A private address has one Elastic IP, and an Elastic IP one private address.
+        AllocateAddressResponse next = elasticIp();
+        associate(next, second, null);
+        assertNull(address(first).associationId());
+        associate(other, third, null);
+        assertEquals(third, address(other).networkInterfaceId());
+
+        ec2.disassociateAddress(request -> request.associationId(address(next).associationId()));
+        assertNull(interfacesOf(launched).get(1).association());
+        ec2.terminateInstances(request -> request.instanceIds(launched));
+        assertEquals(List.of(), interfaces());
+        assertNull(address(other).associationId());
+    }
+
+    @Test
+    void anElasticIpMovesWithTheSecondaryAddressItIsOn() {
+        String single = existing(back, backGroup);
+        ec2.assignPrivateIpAddresses(request -> request.networkInterfaceId(single).privateIpAddresses("10.178.1.30"));
+        AllocateAddressResponse address = elasticIp();
+        associate(address, single, "10.178.1.30");
+        String launched = launch(1, primary -> primary.deviceIndex(0).subnetId(front),
+                second -> second.deviceIndex(1).subnetId(back)).getFirst().instanceId();
+        String second = interfacesOf(launched).get(1).networkInterfaceId();
+
+        ec2.assignPrivateIpAddresses(request -> request.networkInterfaceId(second).privateIpAddresses("10.178.1.30")
+                .allowReassignment(true));
+
+        Address held = address(address);
+        assertEquals(List.of(second, launched, "10.178.1.30"),
+                List.of(held.networkInterfaceId(), held.instanceId(), held.privateIpAddress()));
+        assertNull(described(launched).publicIpAddress());
+    }
+
+    /** "If the instance has more than one network interface, you must specify a network interface ID." */
+    @Test
+    void anInstanceIsNamedAloneOnlyWithOneInterface() {
+        AllocateAddressResponse address = elasticIp();
+        String several = launch(1, primary -> primary.deviceIndex(0).subnetId(front),
+                second -> second.deviceIndex(1).subnetId(back)).getFirst().instanceId();
+        assertAwsError("InvalidInstanceID", 400, () -> ec2.associateAddress(request -> request
+                .allocationId(address.allocationId()).instanceId(several)));
+        assertAwsError("InvalidInstanceID.NotFound", 400, () -> ec2.associateAddress(request -> request
+                .allocationId(address.allocationId()).instanceId("i-0123456789abcdef0")));
+        assertNull(address(address).associationId());
+
+        String single = launch(1, primary -> primary.deviceIndex(0).subnetId(front)).getFirst().instanceId();
+        ec2.associateAddress(request -> request.allocationId(address.allocationId()).instanceId(single));
+        assertEquals(single, address(address).instanceId());
+    }
+
+    @Test
+    void anElasticIpIsTakenFromAnotherResourceOnlyWhereTheRequestAllowsIt() {
+        AllocateAddressResponse address = elasticIp();
+        String single = launch(1, primary -> primary.deviceIndex(0).subnetId(front)).getFirst().instanceId();
+        String existing = existing(back, backGroup);
+        associate(address, existing, null);
+
+        assertAwsError("Resource.AlreadyAssociated", 400, () -> ec2.associateAddress(request -> request
+                .allocationId(address.allocationId()).instanceId(single).allowReassociation(false)));
+        assertEquals(existing, address(address).networkInterfaceId());
+        ec2.associateAddress(request -> request.allocationId(address.allocationId()).networkInterfaceId(existing)
+                .allowReassociation(false));
+
+        ec2.associateAddress(request -> request.allocationId(address.allocationId()).instanceId(single));
+        assertAwsError("Resource.AlreadyAssociated", 400, () -> ec2.associateAddress(request -> request
+                .allocationId(address.allocationId()).networkInterfaceId(existing).allowReassociation(false)));
+        ec2.associateAddress(request -> request.allocationId(address.allocationId()).instanceId(single)
+                .allowReassociation(false));
+        assertEquals(single, address(address).instanceId());
+    }
+
+    @Test
+    void anElasticIpIsReleasedOnlyInItsBorderGroup() {
+        String allocation = ec2.allocateAddress().allocationId();
+        assertAwsError("InvalidAddress.NotFound", 400, () -> ec2.releaseAddress(request -> request
+                .allocationId(allocation).networkBorderGroup("us-west-2-lax-1")));
+        ec2.releaseAddress(request -> request.allocationId(allocation).networkBorderGroup("us-west-2"));
+        assertEquals(List.of(), ec2.describeAddresses(request -> request.allocationIds(allocation)).addresses());
     }
 
     @Test
@@ -319,13 +433,23 @@ class Ec2LaunchInterfacesIntegrationTest {
                 .networkInterfaces().stream().map(NetworkInterface::networkInterfaceId).sorted().toList();
     }
 
+    private String associate(AllocateAddressResponse address, String networkInterface, String privateIp) {
+        return ec2.associateAddress(request -> request.allocationId(address.allocationId())
+                .networkInterfaceId(networkInterface).privateIpAddress(privateIp)).associationId();
+    }
+
+    private Address address(AllocateAddressResponse allocated) {
+        return ec2.describeAddresses(request -> request.allocationIds(allocated.allocationId())).addresses().getFirst();
+    }
+
     private AllocateAddressResponse elasticIp() {
         AllocateAddressResponse allocated = ec2.allocateAddress();
         cleanup.register(() -> {
             // An interface that goes with its instance gives the address back, and one that stays keeps it.
-            ec2.describeAddresses(request -> request.allocationIds(allocated.allocationId())).addresses().stream()
-                    .map(Address::associationId).filter(Objects::nonNull)
-                    .forEach(association -> ec2.disassociateAddress(request -> request.associationId(association)));
+            String association = address(allocated).associationId();
+            if (association != null) {
+                ec2.disassociateAddress(request -> request.associationId(association));
+            }
             ec2.releaseAddress(request -> request.allocationId(allocated.allocationId()));
         });
         return allocated;

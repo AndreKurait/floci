@@ -10176,12 +10176,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * The association DescribeInstances shows on an instance's primary interface: the Elastic IP
      * on its primary private address, owned by the interface owner exactly as
      * DescribeNetworkInterfaces shows it, otherwise the automatic public address (owned by
-     * "amazon"), otherwise null. Other interfaces carry none.
+     * "amazon"), otherwise null. Other interfaces carry an Elastic IP or none.
      */
     NetworkInterfaceAssociation instanceInterfaceAssociation(Instance instance, InstanceNetworkInterface eni,
                                                              ElasticAddresses elasticAddresses) {
         if (eni.getDeviceIndex() != 0) {
-            return null;
+            return elasticAddresses.positions().getOrDefault(eni.getNetworkInterfaceId(), List.of()).stream()
+                    .map(elasticAddresses.associated()::get)
+                    .filter(address -> eni.getNetworkInterfaceId().equals(address.getNetworkInterfaceId())
+                            && Objects.equals(eni.getPrivateIpAddress(), address.getPrivateIpAddress()))
+                    .map(address -> networkInterfaceAssociation(address, eni.getOwnerId()))
+                    .filter(association -> association.getAssociationId() != null)
+                    .findFirst().orElse(null);
         }
         Address elastic = primaryElasticAddress(instance.getRegion(), instance, elasticAddresses);
         if (elastic != null) {
@@ -10200,6 +10206,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         association.setPublicIp(publicIp);
         association.setIpOwnerId("amazon");
         return association;
+    }
+
+    /** The DNS name of the public address that {@code association} gives an interface of the instance. */
+    static String publicDnsName(Instance instance, InstanceNetworkInterface eni,
+                                NetworkInterfaceAssociation association) {
+        return eni.getDeviceIndex() == 0 ? instance.getPublicDnsName()
+                : Ec2ContainerManager.publicDnsName(association.getPublicIp(), instance.getRegion());
+    }
+
+    /**
+     * The instance an Elastic IP is associated with: the one it was given to, or the one that has its interface, as
+     * long as that is there.
+     */
+    String instanceOf(String region, Address address) {
+        if (address.getInstanceId() != null || address.getAssociationId() == null) {
+            return address.getInstanceId();
+        }
+        String attached = instanceAttachedTo(region, address.getNetworkInterfaceId());
+        return attached == null || isMissingOrTerminated(instances.get(key(region, attached)).orElse(null))
+                ? null : attached;
     }
 
     public String platformDetailsForInstance(Instance instance) {
@@ -26674,17 +26700,32 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public Address associateAddress(String region, String allocationId, String instanceId) {
-        return associateAddress(region, allocationId, instanceId, null);
+        return associateAddress(region, allocationId, instanceId, null, null);
     }
 
     public Address associateAddress(String region, String allocationId, String instanceId,
                                    String networkInterfaceId, String privateIpAddress) {
+        return associateAddress(region, allocationId, instanceId, networkInterfaceId, privateIpAddress, true);
+    }
+
+    /**
+     * Associates the Elastic IP with an instance that has one network interface, or with a private address of a network
+     * interface.
+     *
+     * @param allowReassociation whether it may be taken from another instance or interface it is associated with
+     */
+    public Address associateAddress(String region, String allocationId, String instanceId,
+                                   String networkInterfaceId, String privateIpAddress, boolean allowReassociation) {
         if (!isSet(networkInterfaceId)) {
             if (!isSet(instanceId)) {
                 throw new AwsException("MissingParameter",
                         "Specify either InstanceId or NetworkInterfaceId.", 400);
             }
-            return associateAddress(region, allocationId, instanceId, privateIpAddress);
+            if (listedInterfaces(getRequiredInstance(region, instanceId)).size() > 1) {
+                throw new AwsException("InvalidInstanceID", "There are multiple interfaces attached to instance '"
+                        + instanceId + "'. Please specify an interface ID for the operation instead.", 400);
+            }
+            return associateWithInstance(region, allocationId, instanceId, privateIpAddress, allowReassociation);
         }
         if (isSet(instanceId)) {
             throw new AwsException("InvalidParameterCombination",
@@ -26700,22 +26741,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             .filter(instance -> networkInterfaceId.equals(primaryInterfaceId(instance)))
                             .findFirst().orElse(null);
                     if (owner != null) {
-                        return associateAddress(region, allocationId, owner.getInstanceId(), privateIpAddress);
+                        return associateWithInstance(region, allocationId, owner.getInstanceId(), privateIpAddress,
+                                allowReassociation);
                     }
-                    networkInterface = describeNetworkInterfaces(region, List.of(networkInterfaceId), Map.of())
-                            .networkInterfaces().getFirst();
+                    networkInterface = interfaceHost(region, networkInterfaceId)
+                            .map(host -> recordOfLaunched(region, host, instanceCopy(host, networkInterfaceId)))
+                            .orElseGet(() -> describeNetworkInterfaces(region, List.of(networkInterfaceId), Map.of())
+                                    .networkInterfaces().getFirst());
                 }
                 networkInterface = releaseIfHostIsGone(region, networkInterface)
                         .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId));
                 NetworkInterfaceAttachment attachment = networkInterface.getAttachment();
-                if (attachment != null) {
-                    if (attachment.getDeviceIndex() != 0) {
-                        throw new AwsException("Unsupported",
-                                "Elastic IP association to a non-primary attached interface is not supported.", 400);
-                    }
-                    return associateAddress(region, allocationId, attachment.getInstanceId(), privateIpAddress);
+                if (attachment != null && attachment.getDeviceIndex() == 0) {
+                    return associateWithInstance(region, allocationId, attachment.getInstanceId(), privateIpAddress,
+                            allowReassociation);
                 }
-                if (!"available".equals(networkInterface.getStatus())) {
+                if (attachment == null && !"available".equals(networkInterface.getStatus())) {
                     throw new AwsException("Unsupported",
                             "Elastic IP association to a service-managed interface is not supported.", 400);
                 }
@@ -26733,6 +26774,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
                 requireNotHeldByService(region, allocationId);
                 if (address.getAssociationId() != null) {
+                    requireReassociation(address, allowReassociation
+                            || networkInterfaceId.equals(address.getNetworkInterfaceId()));
                     disassociateAddress(region, address.getAssociationId());
                 }
                 for (Address previous : addresses.scan(k -> k.startsWith(region + "::"))) {
@@ -26746,6 +26789,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 address.setNetworkInterfaceId(networkInterfaceId);
                 address.setPrivateIpAddress(selectedPrivateIp);
                 address.setAssociationId("eipassoc-" + randomHex(17));
+                if (attachment != null) {
+                    // An interface launched with its instance has no record of its own until something needs one.
+                    networkInterfaces.put(key(region, networkInterfaceId), networkInterface);
+                }
                 updateStoredAddressAssociation(address);
                 addresses.put(key(region, allocationId), address);
                 return address;
@@ -26761,6 +26808,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      *        any other address is refused before anything changes
      */
     public Address associateAddress(String region, String allocationId, String instanceId, String privateIpAddress) {
+        return associateWithInstance(region, allocationId, instanceId, privateIpAddress, true);
+    }
+
+    private static void requireReassociation(Address address, boolean allowed) {
+        if (!allowed) {
+            throw new AwsException("Resource.AlreadyAssociated", "resource " + address.getAllocationId()
+                    + " is already associated with associate-id " + address.getAssociationId(), 400);
+        }
+    }
+
+    private Address associateWithInstance(String region, String allocationId, String instanceId,
+                                          String privateIpAddress, boolean allowReassociation) {
         ensureDefaultResources(region);
         // Under the lock createNatGateway and deleteNatGateway take, so the gateway check and the
         // write cannot interleave with a gateway claiming or releasing the same allocation.
@@ -26773,6 +26832,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "Elastic IP address " + allocationId + " is already associated with a NAT gateway.", 400);
             }
             requireNotHeldByService(region, allocationId);
+            if (addr.getAssociationId() != null) {
+                requireReassociation(addr, allowReassociation
+                        || Objects.equals(instanceId, addressHolder(region, addr)));
+            }
             Instance target = instanceId == null ? null : instances.get(key(region, instanceId)).orElse(null);
             String secondary = target == null ? null : secondaryPrivateIpOf(region, target, privateIpAddress);
             // A container instance reporting its Docker bridge address no longer records the subnet
@@ -27122,9 +27185,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public void releaseAddress(String region, String allocationId) {
+        releaseAddress(region, allocationId, null);
+    }
+
+    /** @param networkBorderGroup the group the address has to be of, or null */
+    void releaseAddress(String region, String allocationId, String networkBorderGroup) {
         ensureDefaultResources(region);
         synchronized (privateIpAllocationLock) {
             Address address = getRequiredAddress(region, allocationId);
+            String group = Objects.requireNonNullElse(address.getNetworkBorderGroup(), region);
+            if (isSet(networkBorderGroup) && !networkBorderGroup.equals(group)) {
+                throw new AwsException("InvalidAddress.NotFound", "Address '" + address.getPublicIp()
+                        + "' not found in the network border group " + networkBorderGroup + ".", 400);
+            }
             // A NAT gateway's Elastic IP is released by DeleteNatGateway, never out from under it, and a load balancer
             // gives one back when it leaves the subnet.
             if (isHeldByNatGateway(region, allocationId) || serviceAssociation(region, allocationId).isPresent()) {
@@ -28297,8 +28370,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "network-border-group" -> matchesValue(values, addr.getNetworkBorderGroup());
                 case "association-id" -> addr.getAssociationId() != null
                         && matchesValue(values, addr.getAssociationId());
-                case "instance-id" -> addr.getInstanceId() != null
-                        && matchesValue(values, addr.getInstanceId());
+                case "instance-id" -> {
+                    String instanceId = instanceOf(region, addr);
+                    yield instanceId != null && matchesValue(values, instanceId);
+                }
                 case "network-interface-id" -> addr.getNetworkInterfaceId() != null
                         && matchesValue(values, addr.getNetworkInterfaceId());
                 case "private-ip-address" -> addr.getPrivateIpAddress() != null
@@ -31644,10 +31719,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 Map<String, NetworkInterface> holders = named
                         ? requireAssignable(region, ni, wanted, allowReassignment) : Map.of();
                 List<Address> moving = elasticIpsOn(region, holders);
-                if (!moving.isEmpty() && ni.getAttachment() != null && ni.getAttachment().getDeviceIndex() != 0) {
-                    throw new AwsException("Unsupported",
-                            "Elastic IP association to a non-primary attached interface is not supported.", 400);
-                }
                 List<String> addedPrefixes = claimIpv4Prefixes(region, subnet, prefixes, wanted, heldPrefixes);
                 List<String> added = named ? wanted
                         : assignFreePrivateIps(region, ni.getSubnetId(), free, prefixAddresses(addedPrefixes));
@@ -31658,7 +31729,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
                 for (Address elasticIp : moving) {
                     elasticIp.setNetworkInterfaceId(networkInterfaceId);
-                    elasticIp.setInstanceId(ni.getAttachment() == null ? null : ni.getAttachment().getInstanceId());
+                    elasticIp.setInstanceId(ni.getAttachment() == null || ni.getAttachment().getDeviceIndex() != 0
+                            ? null : ni.getAttachment().getInstanceId());
                     updateStoredAddressAssociation(elasticIp);
                     addresses.put(key(region, elasticIp.getAllocationId()), elasticIp);
                 }
