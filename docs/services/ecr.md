@@ -291,6 +291,7 @@ aws --endpoint-url http://localhost:4566 ecr put-image --repository-name app --i
 - The daemon has the image if one of its image IDs is the digest of the configuration that the manifest names. That is so with Docker's classic image store, not with the containerd one. For any other manifest whose layers are missing `PutImage` answers `LayersNotFoundException`, as on AWS.
 - `DescribeImages` and `BatchGetImage` report the image as on AWS. Tasks, functions and `docker pull` on this daemon get exactly this image, and ask the registry for no more than its manifest.
 - The repository does not get the layers, and says so: `BatchCheckLayerAvailability` reports them as missing. So a daemon that lacks the image cannot pull it, nor can an EKS node. If you need that, use `docker push`, which sends them.
+- Any account that knows an image's manifest can put it into a repository of its own and run the image, without a permission for the repository that the image came from. So leave the setting off where one account must not run the images of another.
 
 ### The backing registry
 
