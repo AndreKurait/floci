@@ -92,10 +92,10 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
         verify(lambda, never()).deleteAlias(anyString(), anyString(), anyString());
     }
 
-    /** The rollback of the create deletes what the resource owns, so it tries again. */
+    /** The rollback of the create deletes what the resource owns: it reports the alias, or tries again. */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void aCreatedAliasIsLeftToTheRollbackOnlyWhereItCannotBeDeleted(boolean deleted) throws Exception {
+    void aCreatedAliasIsDeletedAndStaysTheRollbacksToReport(boolean deleted) throws Exception {
         alias();
         when(pool.put(anyString(), anyString(), anyString(), eq(2), anyString()))
                 .thenReturn(status(2, 0, "FAILED", "runtime initialization failed"));
@@ -111,7 +111,7 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
         assertTrue(failure.getMessage().contains("runtime initialization failed"));
         verify(lambda).deleteAlias("us-east-1", "pc-function", "live");
         assertEquals(ARN, resource.getPhysicalId());
-        assertEquals(!deleted, resource.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertEquals("true", resource.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
     }
 
     @Test
