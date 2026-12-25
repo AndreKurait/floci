@@ -18,11 +18,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -85,7 +85,8 @@ class SecurityGroupAccountRefreshTest {
     private static final class Fixture {
         private final DockerClient docker = ListedContainers.of(mock(DockerClient.class, RETURNS_DEEP_STUBS));
         private final SecurityGroupFirewallManager manager;
-        private final Map<String, String> scripts = new HashMap<>();
+        /** Written by the threads that write both namespaces side by side. */
+        private final Map<String, String> scripts = new ConcurrentHashMap<>();
         private final Map<String, List<String>> originalLists = Map.of("pl-shared", List.of("192.0.2.0/24"));
 
         private Fixture(String boundary) throws Exception {

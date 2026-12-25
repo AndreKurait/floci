@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -286,6 +288,14 @@ public final class SecurityGroupNftCompiler {
     }
 
     /**
+     * The interfaces of an Interface endpoint for an AWS service in the target's VPC. The target's own namespace
+     * translates what it sends them, so the endpoint's inbound rules are decided there, beside the target's outbound
+     * ones.
+     */
+    public record ServiceEndpoint(List<String> addresses, Set<String> groupIds, List<SecurityGroup> groups,
+                                  Map<String, List<String>> prefixLists) {}
+
+    /**
      * Security groups of a load balancer whose health checks and forwarded requests Floci sends from
      * its own address. On AWS that traffic comes from load-balancer nodes in these groups.
      */
@@ -456,18 +466,21 @@ public final class SecurityGroupNftCompiler {
                                   Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
                                   Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices) {
         return compile(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted, emulatorOrigins,
-                emulatorAddresses, routedPublicAddresses, attachedDevices, ClosedDevices.NONE);
+                emulatorAddresses, routedPublicAddresses, attachedDevices, ClosedDevices.NONE, List.of());
     }
 
-    /** As above, and nothing passes by the {@code closed} devices, established connections included. */
+    /**
+     * As above, and nothing passes by the {@code closed} devices, established connections included. What the target
+     * sends to {@code serviceEndpoints} passes when its outbound rules and the endpoint's inbound ones both admit it.
+     */
     public static String compile(Endpoint target, Collection<Endpoint> peers,
                                   Map<String, List<String>> prefixLists, List<String> vpcResolvers,
                                   boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
                                   Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
                                   Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices,
-                                  ClosedDevices closed) {
+                                  ClosedDevices closed, List<ServiceEndpoint> serviceEndpoints) {
         return compile(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted, emulatorOrigins,
-                emulatorAddresses, routedPublicAddresses, attachedDevices, closed, false);
+                emulatorAddresses, routedPublicAddresses, attachedDevices, closed, serviceEndpoints, false);
     }
 
     /**
@@ -482,7 +495,7 @@ public final class SecurityGroupNftCompiler {
                             Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
                             Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices) {
         return decisions(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted, emulatorOrigins,
-                emulatorAddresses, routedPublicAddresses, attachedDevices, ClosedDevices.NONE);
+                emulatorAddresses, routedPublicAddresses, attachedDevices, ClosedDevices.NONE, List.of());
     }
 
     static String decisions(Endpoint target, Collection<Endpoint> peers,
@@ -490,9 +503,9 @@ public final class SecurityGroupNftCompiler {
                             boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
                             Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
                             Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices,
-                            ClosedDevices closed) {
+                            ClosedDevices closed, List<ServiceEndpoint> serviceEndpoints) {
         return compile(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted, emulatorOrigins,
-                emulatorAddresses, routedPublicAddresses, attachedDevices, closed, true);
+                emulatorAddresses, routedPublicAddresses, attachedDevices, closed, serviceEndpoints, true);
     }
 
     private static String compile(Endpoint target, Collection<Endpoint> peers,
@@ -500,7 +513,8 @@ public final class SecurityGroupNftCompiler {
                                   boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
                                   Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
                                   Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices,
-                                  ClosedDevices closed, boolean decisionsOnly) {
+                                  ClosedDevices closed, List<ServiceEndpoint> serviceEndpoints,
+                                  boolean decisionsOnly) {
         if (target == null || target.groups() == null || target.groups().isEmpty()) {
             throw new IllegalArgumentException("Protected endpoint needs at least one security group");
         }
@@ -541,7 +555,7 @@ public final class SecurityGroupNftCompiler {
 
         // A running endpoint can gain public routing before its next policy refresh.
         // Keep the original-tuple policy installed before that routing enables DNAT.
-        appendTranslatedPublicApiPolicy(rules, target, prefixLists);
+        appendTranslatedApiPolicy(rules, target, prefixLists, serviceEndpoints);
 
         // Docker's embedded DNS listens on loopback but forwards from this namespace. Security
         // groups never filter the VPC resolver on AWS. Only DNS is exempt, because the resolver
@@ -914,7 +928,7 @@ public final class SecurityGroupNftCompiler {
             throw new IllegalArgumentException("An attached interface's policy carries no namespace admissions");
         }
         String compiled = compile(attached, peers, prefixLists, List.of(), true, admitted, List.of(), List.of(),
-                Set.of(), List.of(), ClosedDevices.NONE, decisionsOnly);
+                Set.of(), List.of(), ClosedDevices.NONE, List.of(), decisionsOnly);
         StringBuilder rules = new StringBuilder()
                 .append("add chain inet floci_sg ").append(device.ingressChain()).append('\n')
                 .append("add chain inet floci_sg ").append(device.egressChain()).append('\n')
@@ -953,13 +967,31 @@ public final class SecurityGroupNftCompiler {
         return rules.toString();
     }
 
-    private static void appendTranslatedPublicApiPolicy(StringBuilder rules, Endpoint target,
-                                                         Map<String, List<String>> prefixLists) {
+    private static void appendTranslatedApiPolicy(StringBuilder rules, Endpoint target,
+                                                  Map<String, List<String>> prefixLists,
+                                                  List<ServiceEndpoint> serviceEndpoints) {
+        // By verdict, as a VPC can have many endpoints, each with an interface in every zone.
+        Map<String, Set<String>> decided = new TreeMap<>();
+        for (ServiceEndpoint endpoint : serviceEndpoints) {
+            for (String address : endpoint.addresses()) {
+                SecurityGroupPolicy.Peer destination = new SecurityGroupPolicy.Peer(address, target.accountId(),
+                        target.vpcId(), endpoint.groupIds());
+                for (int port : List.of(80, 443)) {
+                    boolean allowed = SecurityGroupPolicy.allows(target.groups(), true, "tcp", port, -1, destination,
+                            prefixLists) && SecurityGroupPolicy.allows(endpoint.groups(), false, "tcp", port, -1,
+                            target.peer(), endpoint.prefixLists());
+                    decided.computeIfAbsent(port + (allowed ? " counter accept" : " counter drop"),
+                            ignored -> new TreeSet<>()).add(address);
+                }
+            }
+        }
+        decided.forEach((verdict, addresses) -> rules.append("add rule inet floci_sg egress meta l4proto tcp"
+                + " ct direction original ct status dnat ct original ip daddr { ").append(String.join(", ", addresses))
+                .append(" } ct original proto-dst ").append(verdict).append('\n'));
         // Gateway endpoint destinations are translated in the caller's namespace the same way.
         for (String address : List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS,
                 EmulatorConfig.VpcRoutingConfig.GATEWAY_S3_ADDRESS,
-                EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS,
-                EmulatorConfig.VpcRoutingConfig.INTERFACE_ENDPOINT_ADDRESS)) {
+                EmulatorConfig.VpcRoutingConfig.GATEWAY_DYNAMODB_ADDRESS)) {
             SecurityGroupPolicy.Peer destination = new SecurityGroupPolicy.Peer(address, null, null, Set.of());
             for (int port : List.of(80, 443)) {
                 boolean allowed = SecurityGroupPolicy.allows(target.groups(), true, "tcp", port, -1,
