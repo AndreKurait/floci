@@ -310,7 +310,9 @@ Insights, metric filters, subscription filters and exports see masked events. Wh
 - a Logs Insights query with `unmask(@message)`. No other field can be unmasked.
 
 Under IAM enforcement each needs `logs:Unmask` on the log group, for a query from the caller of `StartQuery` and from
-that of `GetQueryResults`. The filter pattern of a `FilterLogEvents` is matched with what its caller is shown.
+that of `GetQueryResults`. For `GetLogEvents` the resource is the group's ARN followed by `:log-stream:`, as in AWS's
+refusals, so a policy for it ends in `:*`. The filter pattern of a `FilterLogEvents` is matched with what its caller is
+shown.
 
 AWS doesn't publish how it recognizes the data of its
 [managed identifiers](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL-managed-data-identifiers.html), so

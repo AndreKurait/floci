@@ -69,7 +69,6 @@ class CloudWatchLogsUnmaskIamIntegrationTest {
                         .getFirst().message());
                 assertEquals("*******", result(reader, query(reader, "fields @message")));
 
-                assertRefused(() -> read(reader, true));
                 assertRefused(() -> reader.filterLogEvents(request -> request.logGroupName(group).unmask(true)));
                 assertRefused(() -> reader.filterLogEvents(request -> request
                         .logGroupIdentifier(GROUP_ARN + group).unmask(true)));
@@ -78,6 +77,41 @@ class CloudWatchLogsUnmaskIamIntegrationTest {
                 assertRefused(() -> reader.getQueryResults(request -> request.queryId(query)));
             }
         }
+    }
+
+    /** AWS asks for a stream's data on the group's streams, naming none. */
+    @Test
+    void theDataOfAStreamIsAskedOnTheStreamsOfTheGroup() {
+        String read = "\"logs:GetLogEvents\",\"logs:FilterLogEvents\"";
+        try (CloudWatchLogsClient reader = userWith(twoStatements(read, GROUP_ARN + group + "*",
+                "\"" + UNMASK + "\"", GROUP_ARN + group))) {
+            assertEquals("a@b.com", reader.filterLogEvents(request -> request.logGroupName(group).unmask(true))
+                    .events().getFirst().message());
+            String refusal = assertRefused(() -> read(reader, true));
+            assertTrue(refusal.contains(" on resource: " + GROUP_ARN + group + ":log-stream: because "), refusal);
+        }
+        try (CloudWatchLogsClient reader = userWith(twoStatements(read, GROUP_ARN + group + "*",
+                "\"" + UNMASK + "\"", GROUP_ARN + group + ":log-stream:*"))) {
+            assertEquals("a@b.com", read(reader, true));
+            assertRefused(() -> reader.filterLogEvents(request -> request.logGroupName(group).unmask(true)));
+        }
+        try (CloudWatchLogsClient reader = userWith(IamTestPolicies.allowAllBut(UNMASK, GROUP_ARN + group + ":*",
+                "logs:*"))) {
+            assertRefused(() -> read(reader, true));
+        }
+    }
+
+    private static String twoStatements(String actions, String resource, String moreActions, String moreResource) {
+        String statement = "{\"Effect\":\"Allow\",\"Action\":[%s],\"Resource\":\"%s\"}";
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statement.formatted(actions, resource) + ","
+                + statement.formatted(moreActions, moreResource) + "]}";
+    }
+
+    @Test
+    void theDataOfNoGroupIsAskedOfNobody() {
+        CloudWatchLogsException error = assertThrows(CloudWatchLogsException.class,
+                () -> root.getLogEvents(request -> request.logStreamName(STREAM).unmask(true)));
+        assertEquals("ResourceNotFoundException", error.awsErrorDetails().errorCode());
     }
 
     @Test
@@ -108,13 +142,14 @@ class CloudWatchLogsUnmaskIamIntegrationTest {
         return results.results().getFirst().getFirst().value();
     }
 
-    private void assertRefused(Executable call) {
+    private String assertRefused(Executable call) {
         CloudWatchLogsException error = assertThrows(CloudWatchLogsException.class, call);
         assertEquals("AccessDeniedException", error.awsErrorDetails().errorCode());
         // The refusal of the request itself quotes the resource, the one of a query it starts does not.
         String message = error.awsErrorDetails().errorMessage().replace("\"", "");
         assertTrue(message.contains("is not authorized to perform: " + UNMASK + " on resource: " + GROUP_ARN + group),
                 message);
+        return message;
     }
 
     private CloudWatchLogsClient userWith(String policy) {

@@ -212,10 +212,11 @@ public class ForwardedRequestAuthorizer {
      * As {@link #requestRefusal}, of what the request needs only the permission for {@code action}, one of those it is
      * checked for: for an operation whose own request names what that acts on in no way the tables read.
      *
+     * @param below what follows the ARN the tables name in the one AWS asks of, empty for that ARN itself
      * @throws IllegalStateException when the request is not checked for {@code action}, which would allow it unasked
      */
     public Optional<String> actionRefusal(Caller caller, String action, String operation, SentRequest request,
-                                          String partition, String region, String accountId) {
+                                          String below, String partition, String region, String accountId) {
         if (!iamEnforcementFilter.enforces()) {
             return Optional.empty();
         }
@@ -226,7 +227,7 @@ public class ForwardedRequestAuthorizer {
                         return Optional.empty();
                     }
                     asked.set(true);
-                    return refusal(caller, action, check.resource(), region, context, request.body());
+                    return refusal(caller, action, check.resource() + below, region, context, request.body());
                 });
         if (refusal.isEmpty() && !asked.get()) {
             throw new IllegalStateException("The tables ask nothing of " + action + " for " + operation);

@@ -650,7 +650,13 @@ public class CloudWatchLogsHandler {
         int limit = eventLimit(request, "GetLogEvents");
         boolean startFromHead = JsonNodes.asBoolean(request.path("startFromHead"), false);
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;
-        boolean unmask = unmasks(request, groupName, region, caller);
+        boolean unmask = unmasks(request);
+        if (unmask) {
+            if (groupName == null || groupName.isBlank()) {
+                throw CloudWatchLogsService.logGroupNotFound();
+            }
+            unmasking.requireOfStream(caller, groupName, region);
+        }
 
         CloudWatchLogsService.LogEventsResult result =
                 logsService.getLogEvents(groupName, streamName, startTime, endTime, limit, startFromHead, nextToken,
@@ -687,7 +693,10 @@ public class CloudWatchLogsHandler {
                     "logGroupName or logGroupIdentifier is required.", 400);
         }
 
-        boolean unmask = unmasks(request, groupName, region, caller);
+        boolean unmask = unmasks(request);
+        if (unmask) {
+            unmasking.require(caller, groupName, region);
+        }
         CloudWatchLogsService.FilteredLogEventsResult result =
                 logsService.filterLogEvents(groupName, streamNames, streamNamePrefix, startTime, endTime,
                         filterPattern, limit, nextToken, region, unmask, reading(caller, "FilterLogEvents", region));
@@ -700,13 +709,9 @@ public class CloudWatchLogsHandler {
         return Response.ok(response).build();
     }
 
-    /** Whether the request asks for the group's masked data, once {@code caller} may see it. */
-    private boolean unmasks(JsonNode request, String groupName, String region, Caller caller) {
-        boolean unmask = JsonNodes.asBoolean(request.path("unmask"), false);
-        if (unmask) {
-            unmasking.require(caller, groupName, region);
-        }
-        return unmask;
+    /** Whether the request asks for the data a policy masked. */
+    private static boolean unmasks(JsonNode request) {
+        return JsonNodes.asBoolean(request.path("unmask"), false);
     }
 
     /** The check of {@code caller} for {@code operation} reading a log group's encrypted events. */
