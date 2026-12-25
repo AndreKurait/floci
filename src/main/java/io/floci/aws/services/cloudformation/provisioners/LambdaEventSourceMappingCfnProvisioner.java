@@ -221,10 +221,12 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
                             "Updating SelfManagedEventSource requires resource replacement, which is not supported.", 400);
                 }
             }
-            EventSourceMapping updated = lambdaService.updateEventSourceMapping(uuid, req,
-                    operationCaller.caller(ctx.region()));
+            EventSourceMapping updated = existing != null && ctx.changesTagsAlone(r) ? existing
+                    : lambdaService.updateEventSourceMapping(uuid, req, operationCaller.caller(ctx.region()));
             String esmArn = LambdaArnUtils.eventSourceMappingArn(updated.getRegion(), updated.getAccountId(), uuid);
-            reconcileTags(esmArn, tags);
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(esmArn, tags);
+            }
             r.setPhysicalId(uuid);
             r.getAttributes().put("Id", uuid);
             r.getAttributes().put("EventSourceMappingArn", esmArn);

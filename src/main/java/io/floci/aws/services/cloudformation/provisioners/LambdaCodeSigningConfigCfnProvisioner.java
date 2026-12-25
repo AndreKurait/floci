@@ -75,8 +75,11 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
                             MAPPER.valueToTree(configs.get(ctx.region(), prior)).toString());
                     r.getAttributes().put(PRIOR_TAGS_ATTR,
                             MAPPER.valueToTree(listTags(prior)).toString());
-                    CodeSigningConfig updated = configs.update(ctx.region(), prior, description, publishers, policies);
-                    reconcileTags(prior, tags);
+                    CodeSigningConfig updated = ctx.changesTagsAlone(r) ? configs.get(ctx.region(), prior)
+                            : configs.update(ctx.region(), prior, description, publishers, policies);
+                    if (!ctx.leavesTags(r)) {
+                        reconcileTags(prior, tags);
+                    }
                     return updated;
                 })
                 : configs.create(ctx.region(), ctx.accountId(), description, publishers, policies, tags);

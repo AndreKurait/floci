@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -17,6 +18,7 @@ import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsCl
 import software.amazon.awssdk.services.verifiedpermissions.model.GetPolicyStoreResponse;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -118,6 +120,36 @@ class CloudFormationUnchangedServiceSettingsIamIntegrationTest extends CloudForm
         search.close();
     }
 
+    @Test
+    void aFunctionKeepsTheSettingsThatAnUpdateLeaves() {
+        String name = "kept-" + suffix;
+        String given = functionRole("given");
+        String other = functionRole("other");
+        String template = resource("AWS::Lambda::Function", """
+                "FunctionName":"%s","Role":"%s","Runtime":"nodejs22.x","Handler":"index.handler","Timeout":5,
+                "Code":{"ZipFile":"exports.handler = async () => 1;"},"MemorySize":128,
+                "Environment":{"Variables":{"MODE":"template"}},"ReservedConcurrentExecutions":5,
+                "RecursiveLoop":"Terminate","Tags":[{"Key":"team","Value":"red"}]""".formatted(name, given));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), account, Region.US_EAST_1, baseUri);
+        lambda.updateFunctionConfiguration(request -> request.functionName(name).timeout(9).role(other)
+                .environment(environment -> environment.variables(Map.of("MODE", "outside"))));
+        lambda.putFunctionConcurrency(request -> request.functionName(name).reservedConcurrentExecutions(1));
+        lambda.putFunctionRecursionConfig(request -> request.functionName(name).recursiveLoop("Allow"));
+        List<String> outside = settings(lambda, name);
+
+        String mayPass = STACKS_ONLY + "," + allow("iam:PassRole");
+        String retagged = template.replace("\"red\"", "\"blue\"");
+        deploy("UpdateStack", caller(mayPass, allow("lambda:TagResource")), retagged, "UPDATE_COMPLETE");
+        assertEquals(outside, settings(lambda, name));
+
+        deploy("UpdateStack", caller(mayPass, allow("lambda:UpdateFunctionConfiguration")),
+                retagged.replace("\"MemorySize\":128", "\"MemorySize\":256"), "UPDATE_COMPLETE");
+        assertEquals(outside, settings(lambda, name));
+        assertEquals(256, lambda.getFunctionConfiguration(request -> request.functionName(name)).memorySize());
+        lambda.close();
+    }
+
     private String accountPolicy(String action) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::"
                 + account + ":root\"},\"Action\":\"" + action + "\",\"Resource\":\"*\"}]}";
@@ -136,6 +168,13 @@ class CloudFormationUnchangedServiceSettingsIamIntegrationTest extends CloudForm
                 trails.getTrailStatus(request -> request.name(name)).isLogging(),
                 trails.getEventSelectors(request -> request.trailName(name)).eventSelectors())
                 .map(Object::toString).toList();
+    }
+
+    private String functionRole(String name) {
+        return EnforcementFixtures.createRole(cleanup, port(), account, "/", name + "-" + suffix, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}""",
+                EnforcementFixtures.policyOf(allow("logs:PutLogEvents")));
     }
 
     private static List<String> settings(VerifiedPermissionsClient stores, String id) {

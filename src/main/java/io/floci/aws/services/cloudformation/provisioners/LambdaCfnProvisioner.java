@@ -45,6 +45,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 import java.util.zip.ZipOutputStream;
 
 /**
@@ -144,6 +146,17 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         boolean replacement = lambdaRequiresReplacement(r, desired, existing);
         ctx.passRoles(r, props, List.of(new RoleRequest("lambda:CreateFunction", JsonNodeFactory.instance.objectNode()
                 .put("Role", (String) desired.createRequest().get("Role")))));
+        if (existing != null && !replacement) {
+            // UpdateFunctionConfiguration keeps what it is not given, and what the update does not change is not given
+            // to it. Only a Timeout that the template does not give is its default with every change of the others.
+            Object timeout = ctx.resolveOptional(props, "Timeout") == null
+                    ? desired.configRequest().get("Timeout") : null;
+            desired.configRequest().keySet().removeIf(setting -> ctx.leaves(FUNCTION, props,
+                    "KMSKeyArn".equals(setting) ? "KmsKeyArn" : setting));
+            if (timeout != null && !desired.configRequest().isEmpty()) {
+                desired.configRequest().put("Timeout", timeout);
+            }
+        }
         requireLayers(region, desired, replacement ? null : existing);
         requireRuntimeVersion(region, desired, replacement ? null : existing);
 
@@ -162,17 +175,29 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             r.setPhysicalId(desired.functionName());
         } else {
             requireNetworkAndLayers(r, existing, desired, ctx);
-            func = updateLambdaFunction(region, existing, desired, r,
+            func = updateLambdaFunction(region, existing, desired, r, leavesCode(ctx, props),
                     ctx.restoresPrevious() || codeEdited(ctx, props));
-            reconcileTags(func.getFunctionArn(), templateTagKeys(r, ctx), desired.tags());
+            if (!ctx.leaves(FUNCTION, props, "Tags")) {
+                reconcileTags(func.getFunctionArn(), templateTagKeys(r, ctx), desired.tags());
+            }
         }
 
+        // Each of these has an action of its own.
+        Predicate<String> left = property -> !created && ctx.leaves(FUNCTION, props, property);
         CfnRollback.guarded(r, ctx, created, () -> deleteLambdaFunctionSafe(desired.functionName(), region), () -> { },
                 () -> {
-                    applyLambdaReservedConcurrency(region, func, desired);
-                    applyLambdaCodeSigningConfig(ctx, func, desired);
-                    applyLambdaRecursionConfig(ctx, func, desired);
-                    applyLambdaRuntimeManagementConfig(ctx, func, desired);
+                    if (!left.test("ReservedConcurrentExecutions")) {
+                        applyLambdaReservedConcurrency(region, func, desired);
+                    }
+                    if (!left.test("CodeSigningConfigArn")) {
+                        applyLambdaCodeSigningConfig(ctx, func, desired);
+                    }
+                    if (!left.test("RecursiveLoop")) {
+                        applyLambdaRecursionConfig(ctx, func, desired);
+                    }
+                    if (!left.test("RuntimeManagementConfig")) {
+                        applyLambdaRuntimeManagementConfig(ctx, func, desired);
+                    }
                 });
 
         r.setPhysicalId(desired.functionName());
@@ -471,7 +496,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
      */
     private void requireLayers(String region, LambdaDesiredState desired, LambdaFunction existing) {
         List<String> layers = stringList(desired.configRequest().get("Layers"));
-        if (layers.isEmpty() || (existing != null && layers.equals(existing.getLayers()))) {
+        if (layers == null || layers.isEmpty() || (existing != null && layers.equals(existing.getLayers()))) {
             return;
         }
         ObjectNode request = JsonNodeFactory.instance.objectNode().put("FunctionName", desired.functionName());
@@ -506,8 +531,9 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
      */
     private static void requireNetworkAndLayers(StackResource r, LambdaFunction existing, LambdaDesiredState desired,
                                                 ProvisionContext ctx) {
-        ObjectNode update = networkAndLayers(existing, desired.configRequest().get("VpcConfig"),
-                desired.configRequest().get("Layers"));
+        ObjectNode update = networkAndLayers(existing,
+                desired.configRequest().getOrDefault("VpcConfig", existing.getVpcConfig()),
+                desired.configRequest().getOrDefault("Layers", existing.getLayers()));
         ObjectNode undo = networkAndLayers(existing, existing.getVpcConfig(), existing.getLayers());
         if (!update.equals(undo)) {
             ctx.requireUpdateCall(r, "lambda:UpdateFunctionConfiguration", update);
@@ -537,7 +563,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     private LambdaFunction updateLambdaFunction(String region,
                                                 LambdaFunction existing,
                                                 LambdaDesiredState desired,
-                                                StackResource r, boolean compareCode) {
+                                                StackResource r, boolean leavesCode, boolean compareCode) {
         LambdaFunction current = existing;
         if (lambdaConfigurationChanged(current, desired.configRequest())) {
             Map<String, Object> configuration = new HashMap<>(desired.configRequest());
@@ -547,12 +573,17 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             current = lambdaService.updateFunctionConfiguration(region, current.getFunctionName(), configuration,
                     operationCaller.caller(region));
         }
-        if (lambdaCodeChanged(current, desired.code(), r.getAttributes().get(LAMBDA_CODE_IDENTITY_ATTR))
-                || (compareCode && lambdaCodeChanged(current, desired.code(), null))) {
+        if (!leavesCode && (lambdaCodeChanged(current, desired.code(), r.getAttributes().get(LAMBDA_CODE_IDENTITY_ATTR))
+                || (compareCode && lambdaCodeChanged(current, desired.code(), null)))) {
             current = lambdaService.updateFunctionCode(region, current.getFunctionName(), desired.code().request(),
                     operationCaller.caller(region));
         }
         return current;
+    }
+
+    /** Whether the update leaves the code. The file that inline code is in has the name of the handler. */
+    private static boolean leavesCode(ProvisionContext ctx, JsonNode props) {
+        return Stream.of("Code", "Handler", "Runtime").allMatch(property -> ctx.leaves(FUNCTION, props, property));
     }
 
     /**

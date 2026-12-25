@@ -41,7 +41,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     private static final Pattern VERSION = Pattern.compile("\"(?:Version|currentVersion)\":\"([^\"]+)\"");
 
     @ParameterizedTest
-    @MethodSource({"watchers", "devices", "others"})
+    @MethodSource({"watchers", "devices", "deployments", "others"})
     void aSettingStaysAsTheUpdateFindsIt(Kept kept) {
         String role = EnforcementFixtures.createRole(cleanup, port(), account, "/", "given-" + suffix, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*","Service":[
@@ -118,6 +118,29 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .read(rest("kinesisvideo", "POST", "/describeStream", "{'StreamName':'{name}'}"),
                                 "\"DataRetentionInHours\":7")
                         .then("'first'", "'second'", "kinesisvideo:UpdateStream"));
+    }
+
+    static Stream<Kept> deployments() {
+        return Stream.of(
+                kept("AWS::Lambda::EventSourceMapping", """
+                        'FunctionName':{'Ref':'Function'},'EventSourceArn':'arn:aws:sqs:us-east-1:{account}:{name}',
+                        'BatchSize':5""" + LIST)
+                        .with("""
+                                'Function':{'Type':'AWS::Lambda::Function','Properties':{'Role':'{role}',
+                                'Runtime':'nodejs22.x','Handler':'index.handler',
+                                'Code':{'ZipFile':'exports.handler = async () => 1;'}}}""", "${Resource}")
+                        .before(query("sqs", "CreateQueue", "QueueName", "{name}"))
+                        .tags("lambda:TagResource")
+                        .change(rest("lambda", "PUT", "/2015-03-31/event-source-mappings/{ref}", "{'BatchSize':7}"))
+                        .read(rest("lambda", "GET", "/2015-03-31/event-source-mappings/{ref}", null),
+                                "\"BatchSize\":7"),
+                kept("AWS::Lambda::CodeSigningConfig", """
+                        'Description':'template','AllowedPublishers':{'SigningProfileVersionArns':[
+                        'arn:aws:signer:us-east-1:{account}:/signing-profiles/p/abcdefghij']}""" + LIST)
+                        .tags("lambda:TagResource")
+                        .change(rest("lambda", "PUT", "/2020-04-22/code-signing-configs/{ref}",
+                                "{'CodeSigningPolicies':{'UntrustedArtifactOnDeployment':'Enforce'}}"))
+                        .read(rest("lambda", "GET", "/2020-04-22/code-signing-configs/{ref}", null), "Enforce"));
     }
 
     static Stream<Kept> others() {
