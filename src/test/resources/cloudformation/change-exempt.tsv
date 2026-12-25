@@ -103,7 +103,7 @@ AWS::KMS::Alias	update not yet on the engine's changes (#6606)
 AWS::Kinesis::Stream	update not yet on the engine's changes (#6606)
 AWS::Lambda::CodeSigningConfig	update not yet on the engine's changes (#6606)
 AWS::Lambda::EventInvokeConfig	update not yet on the engine's changes (#6606)
-AWS::Lambda::EventSourceMapping	update not yet on the engine's changes (#6606)
+AWS::Lambda::EventSourceMapping	compares every create-only property with the stored mapping
 AWS::Lambda::LayerVersion	update not yet on the engine's changes (#6606)
 AWS::Lambda::MicrovmImage	update not yet on the engine's changes (#6606)
 AWS::Lambda::NetworkConnector	update not yet on the engine's changes (#6606)

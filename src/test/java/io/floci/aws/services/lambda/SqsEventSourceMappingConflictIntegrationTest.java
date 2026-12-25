@@ -36,6 +36,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -155,22 +156,43 @@ class SqsEventSourceMappingConflictIntegrationTest {
         cleanup.register(stacks::close);
         String stack = "esm-conflict-" + suffix();
         cleanup.register(() -> CfnStackWaits.deleteStack(stacks, stack));
-        CfnStackWaits.createStack(stacks, stack, template("Mapping", 5), "CREATE_COMPLETE");
+        CfnStackWaits.createStack(stacks, stack, template("Mapping", queueArn, 5, ""), "CREATE_COMPLETE");
         Set<String> before = mapped();
-        CfnStackWaits.updateStack(stacks, stack, template("Mapping", 6), "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(stacks, stack, template("Mapping", queueArn, 6, ""), "UPDATE_COMPLETE");
 
-        CfnStackWaits.updateStack(stacks, stack, template("Renamed", 6), "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.updateStack(stacks, stack, template("Renamed", queueArn, 6, ""), "UPDATE_ROLLBACK_COMPLETE");
 
         assertThat(CfnStackWaits.failedResourceReason(stack, auth(ACCOUNT, REGION.id(), "cloudformation")),
                 containsString(conflict(before.iterator().next())));
         assertEquals(before, mapped());
     }
 
-    private String template(String logicalId, int batchSize) {
+    @Test
+    void aStackUpdateToAnotherQueueReplacesTheMappingAndAFailedOneKeepsIt() {
+        CloudFormationClient stacks = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, REGION, endpoint);
+        cleanup.register(stacks::close);
+        String stack = "esm-replaced-" + suffix();
+        cleanup.register(() -> CfnStackWaits.deleteStack(stacks, stack));
+        String otherQueue = queue();
+        CfnStackWaits.createStack(stacks, stack, template("Mapping", queueArn, 5, ""), "CREATE_COMPLETE");
+        Set<String> before = mapped();
+
+        CfnStackWaits.updateStack(stacks, stack, template("Mapping", otherQueue, 5,
+                CfnStackWaits.failingResourceAfter("Mapping")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(before, mapped());
+
+        CfnStackWaits.updateStack(stacks, stack, template("Mapping", otherQueue, 5, ""), "UPDATE_COMPLETE");
+        List<EventSourceMappingConfiguration> after =
+                lambda.listEventSourceMappings(r -> r.functionName(function)).eventSourceMappings();
+        assertEquals(List.of(otherQueue), after.stream().map(EventSourceMappingConfiguration::eventSourceArn).toList());
+        assertNotEquals(before, mapped());
+    }
+
+    private String template(String logicalId, String queue, int batchSize, String moreResources) {
         return """
                 {"Resources": {"%s": {"Type": "AWS::Lambda::EventSourceMapping", "Properties": {
-                  "FunctionName": "%s", "EventSourceArn": "%s", "BatchSize": %d, "Enabled": false}}}}
-                """.formatted(logicalId, function, queueArn, batchSize);
+                  "FunctionName": "%s", "EventSourceArn": "%s", "BatchSize": %d, "Enabled": false}}%s}}
+                """.formatted(logicalId, function, queue, batchSize, moreResources);
     }
 
     private void assertRefused(String existing, String functionName) {

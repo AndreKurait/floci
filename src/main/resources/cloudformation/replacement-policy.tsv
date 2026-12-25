@@ -410,7 +410,7 @@ AWS::LakeFormation::TagAssociation	engine
 AWS::Lambda::Alias	unchecked:not read yet
 AWS::Lambda::CodeSigningConfig	engine
 AWS::Lambda::EventInvokeConfig	engine
-AWS::Lambda::EventSourceMapping	unchecked:not read yet
+AWS::Lambda::EventSourceMapping	engine
 AWS::Lambda::Function	engine
 AWS::Lambda::LayerVersion	engine
 AWS::Lambda::LayerVersionPermission	engine
