@@ -659,6 +659,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_ECR_REGISTRY_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for the registry container (1024 is one CPU); unset preserves the Docker daemon default. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
 | `FLOCI_SERVICES_ECR_REGISTRY_CONTAINER_NAME` | `floci-ecr-registry` | Name of the ECR registry sidecar container. The naming helper normalises it to `floci-aws-ecr-registry` |
 | `FLOCI_SERVICES_ECR_REGISTRY_VOLUME` | _(unset)_ | Docker volume for the registry's data in place of Floci's own, for images that outlive the Floci they were pushed to. See [ECR](../services/ecr.md#images-that-outlive-floci) |
+| `FLOCI_SERVICES_ECR_ACCEPT_LOCAL_IMAGES` | `false` | Let `PutImage` take the manifest of an image that the Docker daemon has, although the repository lacks its layers. See [ECR](../services/ecr.md#images-that-docker-has) |
 | `FLOCI_SERVICES_ECR_REGISTRY_BASE_PORT` | `5100` | First private loopback port for the backing registry |
 | `FLOCI_SERVICES_ECR_REGISTRY_MAX_PORT` | `5199` | Last private loopback port for the backing registry |
 | `FLOCI_SERVICES_ECR_TLS_ENABLED` | `false` | Enable TLS for the ECR registry |
