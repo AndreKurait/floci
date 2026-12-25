@@ -925,10 +925,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         s3Service.putBucketAcl(bucketName, "", cannedAcl, null, null, null, null, null);
     }
     private void applyBucketTags(String bucketName, JsonNode props, ProvisionContext ctx) {
-        if (declared(props, "Tags") == null) {
-            return;
+        if (declared(props, "Tags") != null || ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("Tags")) {
+            s3Service.putBucketTagging(bucketName, ctx.resolveTags(props, "Tags"));
         }
-        s3Service.putBucketTagging(bucketName, ctx.resolveTags(props, "Tags"));
     }
 
     /** What a provision changed that a failure has to undo. */

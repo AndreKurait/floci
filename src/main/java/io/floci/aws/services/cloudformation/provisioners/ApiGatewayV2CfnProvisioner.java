@@ -391,7 +391,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         req.put("credentialsArn", credentialsArn);
 
         Map<String, String> tags = parseTags(props != null ? props.get("Tags") : null, engine);
-        if (!tags.isEmpty()) {
+        if (!tags.isEmpty() || ctx.previouslyDeclared("Tags")) {
             req.put("tags", tags);
         }
         // Read before anything changes, so a document that cannot be read leaves the API as it was.

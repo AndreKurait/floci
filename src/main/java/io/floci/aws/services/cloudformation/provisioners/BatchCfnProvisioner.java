@@ -175,6 +175,9 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
                     update.set(list, snapshot.has(list) ? snapshot.get(list) : JsonNodeFactory.instance.arrayNode());
                 }
                 batchService.updateJobQueue(update);
+                if (snapshot.has("tags")) {
+                    reconcileTags(priorId, CfnRollback.snapshotTags(snapshot));
+                }
             }
             case "AWS::Batch::JobDefinition" -> {
                 // A revision bump leaves the prior revision ACTIVE, as on AWS, so rolling back is
@@ -228,6 +231,9 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("type", type);
         snapshot.put("physicalId", physicalId);
         copySnapshotted(snapshot, current, fields);
+        if ("AWS::Batch::JobQueue".equals(type)) {
+            snapshot.set("tags", MAPPER.valueToTree(batchService.listTagsForResource(physicalId)));
+        }
         r.getAttributes().put(CfnRollback.BATCH_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -379,7 +385,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             arn = ctx.priorPhysicalId();
             // Tags are tag-updatable on a job queue (unlike a compute environment, where they are
             // createOnly), so a declared set is driven to the template's through the tag actions.
-            if (props != null && props.has("Tags") && !ctx.leavesTags(r)) {
+            if ((props.has("Tags") || ctx.previouslyDeclared("Tags")) && !ctx.leavesTags(r)) {
                 reconcileTags(arn, ctx.resolveTags(props, "Tags"));
             }
         } else {
