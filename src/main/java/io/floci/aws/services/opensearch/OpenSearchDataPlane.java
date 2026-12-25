@@ -23,18 +23,21 @@ import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 import org.jboss.logging.Logger;
 
+import java.net.InetAddress;
 import java.net.URI;
 import java.util.Optional;
 
 /**
  * Serves each domain at its host in AWS's form ({@link OpenSearchDomainHost}) on Floci's own ports: a request for one
  * goes to the domain's SigV4 front, or to its node when it has none. A domain in a VPC answers the VPCs it is reached
- * in, as at its front. With IAM enforcement on, the domain's access policy decides which requests get that far, at the
- * front as here ({@link OpenSearchDomainAccess}). Any other request goes on to the next route.
+ * in, as at its front, and of the clients Floci runs itself only those that may reach it as things stand
+ * ({@link OpenSearchDomainClients}). With IAM enforcement on, the domain's access policy decides which requests get
+ * that far, at the front as here ({@link OpenSearchDomainAccess}). Any other request goes on to the next route.
  */
 @ApplicationScoped
 public class OpenSearchDataPlane {
@@ -48,6 +51,7 @@ public class OpenSearchDataPlane {
     private final OpenSearchDomainAccess access;
     private final ServiceConfigAccess serviceConfigAccess;
     private final OpenSearchVpcEndpointService vpcEndpoints;
+    private final Instance<OpenSearchDomainClients> ownClients;
     private final HostListenerAddresses listenerAddresses;
     private final ProxyPeerAddresses peerAddresses;
     private final BridgeGatewayRelay bridgeGatewayRelay;
@@ -58,6 +62,7 @@ public class OpenSearchDataPlane {
     public OpenSearchDataPlane(OpenSearchService service, OpenSearchSecurityFronts fronts,
                                OpenSearchDomainAccess access, ServiceConfigAccess serviceConfigAccess,
                                OpenSearchVpcEndpointService vpcEndpoints,
+                               Instance<OpenSearchDomainClients> ownClients,
                                HostListenerAddresses listenerAddresses, ProxyPeerAddresses peerAddresses,
                                BridgeGatewayRelay bridgeGatewayRelay, Vertx vertx) {
         this.service = service;
@@ -65,6 +70,7 @@ public class OpenSearchDataPlane {
         this.access = access;
         this.serviceConfigAccess = serviceConfigAccess;
         this.vpcEndpoints = vpcEndpoints;
+        this.ownClients = ownClients;
         this.listenerAddresses = listenerAddresses;
         this.peerAddresses = peerAddresses;
         this.bridgeGatewayRelay = bridgeGatewayRelay;
@@ -93,12 +99,40 @@ public class OpenSearchDataPlane {
             return;
         }
         Domain domain = found.get();
-        if (domain.getVpcOptions() == null) {
-            serve(domain, request);
-            return;
+        ConnectionAdmission admission = domain.getVpcOptions() == null ? ConnectionAdmission.ALL
+                : listenerAddresses.forVpc(() -> vpcEndpoints.vpcOf(domain.getArn()));
+        SocketAddress peer = transportPeer(request);
+        String address = peer == null ? null : peer.hostAddress();
+        for (OpenSearchDomainClients clients : ownClients) {
+            if (address != null && clients.holds(domain.getArn(), address)) {
+                admission = ConnectionAdmission.both(admission, whileItMayReach(clients, domain, address));
+                context.addEndHandler(ended -> {
+                    int status = request.response().getStatusCode();
+                    if (status == 401 || status == 403) {
+                        clients.refused(domain, address, status);
+                    }
+                });
+            }
         }
-        ConnectionAdmission.requests(vertx, listenerAddresses.forVpc(() -> vpcEndpoints.vpcOf(domain.getArn())),
-                this::transportPeer, admitted -> serve(domain, admitted)).handle(request);
+        ConnectionAdmission.requests(vertx, admission, this::transportPeer, admitted -> serve(domain, admitted))
+                .handle(request);
+    }
+
+    /** Admits a request of a client Floci runs only while {@code clients} says it may reach {@code domain}. */
+    private static ConnectionAdmission whileItMayReach(OpenSearchDomainClients clients, Domain domain,
+                                                       String address) {
+        return new ConnectionAdmission() {
+            @Override
+            public Verdict verdict(InetAddress local, InetAddress client) {
+                // Asked off the event loop, where a read may block.
+                return Verdict.READ_DOCKER;
+            }
+
+            @Override
+            public boolean admits(InetAddress local, InetAddress client) {
+                return clients.mayReach(domain, address);
+            }
+        };
     }
 
     /**

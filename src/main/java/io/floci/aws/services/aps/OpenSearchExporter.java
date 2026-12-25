@@ -10,7 +10,7 @@ import java.util.Optional;
  * as the user guide's "Set up managed Prometheus collectors for Amazon OpenSearch Service" describes. Floci runs the
  * open-source elasticsearch_exporter ({@code floci.services.aps.opensearch-exporter-image}), whose metrics are the
  * guide's once {@link ManagedExporter.Kind#OPENSEARCH} renames their {@code elasticsearch_} prefix
- * {@code opensearch_}, against the domain's node.
+ * {@code opensearch_}, against the domain's own host, where its requests are decided as any client's are.
  *
  * <p>The exporter signs nothing and sends no credentials, as the collector AWS runs is given none: the guide asks only
  * for VPC access and a security group open to it on 443, and the OpenSearch Service developer guide's "About access
@@ -21,8 +21,8 @@ import java.util.Optional;
  */
 final class OpenSearchExporter {
 
-    /** The port the domain's node serves OpenSearch's REST API on, in its container. */
-    static final int DOMAIN_PORT = 9200;
+    /** The port the guide asks a domain's security group to open to the collector: "over HTTPS (port 443)". */
+    static final int ADMITTED_PORT = 443;
 
     private OpenSearchExporter() {
     }
@@ -44,11 +44,12 @@ final class OpenSearchExporter {
     }
 
     /**
-     * The exporter's arguments: the domain's node at {@code address}, and the collectors whose metrics the guide lists:
+     * The exporter's arguments: the domain at its {@code host}, which Floci serves on its own {@code port}, and the
+     * collectors whose metrics the guide lists:
      * cluster health and nodes, every node, the indices with their settings and shards, and the cluster settings.
      */
-    static List<String> command(String address) {
-        return List.of("--es.uri=http://" + address + ":" + DOMAIN_PORT, "--es.all", "--es.indices",
+    static List<String> command(String host, int port) {
+        return List.of("--es.uri=http://" + host + ":" + port, "--es.all", "--es.indices",
                 "--es.indices_settings", "--es.shards", "--collector.clustersettings");
     }
 

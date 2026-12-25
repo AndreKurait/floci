@@ -47,9 +47,11 @@ class OpenSearchExporterTest {
     // Catches: a collector left out, whose metrics the guide lists: the indices', their settings' and shards', or the
     // cluster settings'; or credentials in the domain's address, which AWS gives its collector none of.
     @Test
-    void theExporterReadsTheDomainsNodeWithEveryCollectorTheGuideListsMetricsOf() {
-        assertEquals(List.of("--es.uri=http://172.17.0.5:9200", "--es.all", "--es.indices", "--es.indices_settings",
-                "--es.shards", "--collector.clustersettings"), OpenSearchExporter.command("172.17.0.5"));
+    void theExporterReadsTheDomainAtItsHostWithEveryCollectorTheGuideListsMetricsOf() {
+        String host = "vpc-logs-1.eu-west-1.es.amazonaws.com";
+
+        assertEquals(List.of("--es.uri=http://" + host + ":4566", "--es.all", "--es.indices", "--es.indices_settings",
+                "--es.shards", "--collector.clustersettings"), OpenSearchExporter.command(host, 4566));
     }
 
     private static Domain vpcDomain() {

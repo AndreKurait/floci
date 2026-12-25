@@ -10,6 +10,7 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
@@ -21,7 +22,10 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.eks.EksService;
@@ -41,6 +45,7 @@ import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VpcOptions;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Test;
@@ -58,6 +63,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -97,6 +103,7 @@ class ScraperCollectorManagerTest {
     private static final String WORKSPACE = "arn:aws:aps:eu-west-1:000000000000:workspace/ws-1";
     private static final String CLUSTER_ARN = "arn:aws:eks:eu-west-1:000000000000:cluster/c-1";
     private static final String DOMAIN_ARN = "arn:aws:es:eu-west-1:000000000000:domain/logs";
+    private static final String DOMAIN_HOST = "vpc-logs-0000000000000000000000000a.eu-west-1.es.amazonaws.com";
     private static final String SCRAPER_ARN = "arn:aws:aps:eu-west-1:000000000000:scraper/s-1";
     private static final String SOURCE_ROLE = "arn:aws:iam::000000000000:role/Source";
     private static final String TARGET_ROLE = "arn:aws:iam::000000000000:role/Target";
@@ -770,28 +777,138 @@ class ScraperCollectorManagerTest {
         }
     }
 
-    // Catches: a scraper with a managed exporter started while collectors run on their VPC network alone, where the
-    // exporter, in its collector's network namespace, would reach neither its broker, on MSK's own network, nor its
-    // domain's node.
+    // Catches: a scraper with a managed Kafka exporter started while collectors run on their VPC network alone, where
+    // the exporter, in its collector's network namespace, would not reach its broker, on MSK's own network.
     @Test
-    void aVpcSourceScraperWithAManagedExporterIsRefusedBeforeAnythingIsLookedUpMintedOrMade() {
-        Map<Start, String> refusals = Map.of(
-                new Start("scrape_configs: []\n").ofAVpcSourceWithAKafkaExporter().toTheWorkspace(),
-                ScraperCollectorManager.KAFKA_EXPORTER_REFUSED,
-                new Start("scrape_configs: []\n").ofAVpcSourceWithAKafkaExporter(),
-                ScraperCollectorManager.KAFKA_EXPORTER_REFUSED,
-                new Start("scrape_configs: []\n").ofAVpcSourceWithAnOpenSearchExporter().toTheWorkspace(),
-                ScraperCollectorManager.OPENSEARCH_EXPORTER_REFUSED,
-                new Start("scrape_configs: []\n").ofAVpcSourceWithAnOpenSearchExporter(),
-                ScraperCollectorManager.OPENSEARCH_EXPORTER_REFUSED);
-        refusals.forEach((start, refusal) -> {
+    void aVpcSourceScraperWithAManagedKafkaExporterIsRefusedBeforeAnythingIsLookedUpMintedOrMade() {
+        for (Start start : List.of(new Start("scrape_configs: []\n").ofAVpcSourceWithAKafkaExporter().toTheWorkspace(),
+                new Start("scrape_configs: []\n").ofAVpcSourceWithAKafkaExporter())) {
             Optional<String> reason = start.run();
 
             verify(start.docker, never()).createAndStart(any());
             verify(start.docker, never()).createAndStart(any(), Mockito.<Consumer<String>>any());
             Mockito.verifyNoInteractions(start.containers, start.sessions, start.endpoint, start.ec2);
-            assertEquals(Optional.of(refusal), reason);
+            assertEquals(Optional.of(ScraperCollectorManager.KAFKA_EXPORTER_REFUSED), reason);
+        }
+    }
+
+    // Catches: an OpenSearch exporter pointed past the domain's own host, where the domain decides on its requests, or
+    // a collector whose exporter runs before the domain's host knows it for one, or after it is gone.
+    @Test
+    void anOpenSearchExporterReadsItsDomainAtItsHostWhichKnowsItWhileItsCollectorRuns() {
+        for (boolean cloudWatch : List.of(true, false)) {
+            Start start = new Start("").ofAVpcSourceWithAnOpenSearchExporter();
+            if (!cloudWatch) {
+                start.toTheWorkspace();
+            }
+            Domain resolved = domain(1, "os-1");
+            start.finds(resolved);
+
+            assertEquals(Optional.empty(), start.run());
+
+            verify(start.spec).withExtraHost(DOMAIN_HOST, "10.0.0.2");
+            verify(start.exporterSpec).withNetworkMode("container:c-1");
+            verify(start.exporterSpec).withCmd(List.of("--es.uri=http://" + DOMAIN_HOST + ":4566", "--es.all",
+                    "--es.indices", "--es.indices_settings", "--es.shards", "--collector.clustersettings",
+                    "--web.listen-address=127.0.0.1:9114"));
+            assertEquals(List.of(true), start.knownAsTheExporterStarted);
+            assertEquals(created(1), start.scraper.getOpenSearchDomainCreatedAt());
+            assertTrue(start.manager.mayReach(resolved, COLLECTOR));
+            assertFalse(start.manager.mayReach(domain(2, "os-1"), COLLECTOR), "created again under its name");
+            assertFalse(start.manager.holds(DOMAIN_ARN, "10.0.1.31"), "another container's address");
+            assertFalse(start.manager.holds(DOMAIN_ARN + "-2", COLLECTOR), "a domain the exporter does not read");
+
+            start.stop();
+
+            assertFalse(start.manager.holds(DOMAIN_ARN, COLLECTOR));
+            assertFalse(start.manager.mayReach(resolved, COLLECTOR));
+        }
+    }
+
+    // Catches: a collector whose hosts file names the domain at an address Floci is not at when it runs natively.
+    @Test
+    void withFlociOnTheHostTheDomainIsNamedAtTheDockerHost() {
+        Map.of("http://host.docker.internal:4566", "host-gateway", "http://172.17.0.1:4566", "172.17.0.1",
+                "http://[fd00::1]:4566", "fd00::1").forEach((baseUrl, address) -> {
+                    Start start = new Start("").ofAVpcSourceWithAnOpenSearchExporter();
+                    start.finds(domain(1, "os-1"));
+                    when(start.networks.flociJoinsItsNetworks()).thenReturn(false);
+                    when(start.floci.baseUrl(false)).thenReturn(baseUrl);
+
+                    assertEquals(Optional.empty(), start.run());
+
+                    verify(start.spec).withExtraHost(DOMAIN_HOST, address);
+                });
+    }
+
+    // Catches: a collector on another network than the one its hosts file names Floci on, whose exporter's requests
+    // would go to whatever has that address there.
+    @Test
+    void aCollectorOffTheNetworkItsDomainIsNamedOnIsNotStarted() {
+        Start start = new Start("").ofAVpcSourceWithAnOpenSearchExporter();
+        start.finds(domain(1, "os-1"));
+        when(start.networks.flociAddressOn(VPC_NETWORK)).thenReturn(Optional.of("10.0.0.2"), Optional.of("10.9.0.2"));
+
+        assertEquals(Optional.of("The collector joined a Docker network other than the one Floci serves its OpenSearch"
+                + " domain on, so it is not started."), start.run());
+        assertFalse(start.runs());
+        assertEquals(List.of(), start.knownAsTheExporterStarted);
+    }
+
+    // Catches: a security group rule for the collector that does not count, or one taken away that still does, or a
+    // domain given no group left open to every collector rather than in its VPC's default one.
+    @Test
+    void whereSecurityGroupsAreEnforcedTheDomainsDecideOnEachRequestOfTheExporter() {
+        Start start = new Start("").ofAVpcSourceWithAnOpenSearchExporter();
+        start.scraper.setSource("{\"vpcConfiguration\": {\"subnetIds\": [\"subnet-1\"], \"securityGroupIds\":"
+                + " [\"sg-collector\"]}}");
+        when(start.ec2.describeSecurityGroups("eu-west-1", List.of("sg-collector"), List.of(), Map.of()))
+                .thenReturn(List.of(group("sg-collector", null, 0)));
+        Domain resolved = domain(1, "os-1");
+        resolved.getVpcOptions().setSubnetIds(List.of("subnet-1"));
+        resolved.getVpcOptions().setSecurityGroupIds(List.of("sg-domain"));
+        start.finds(resolved);
+        assertEquals(Optional.empty(), start.run());
+        when(start.ec2.describeSecurityGroups("eu-west-1", List.of("sg-domain"), List.of(), Map.of()))
+                .thenReturn(List.of(group("sg-domain", "sg-collector", 443)),
+                        List.of(group("sg-domain", "sg-collector", 9200)),
+                        List.of(group("sg-domain", "sg-another", 443)))
+                .thenThrow(new AwsException("InvalidGroup.NotFound", "The security group does not exist", 400));
+
+        assertTrue(start.manager.mayReach(resolved, COLLECTOR), "nothing enforces security groups");
+        when(start.ec2.isSecurityGroupEnforcementEnabled()).thenReturn(true);
+        assertTrue(start.manager.mayReach(resolved, COLLECTOR), "443 is open to the collector's group");
+        assertFalse(start.manager.mayReach(resolved, COLLECTOR), "another port is");
+        assertFalse(start.manager.mayReach(resolved, COLLECTOR), "another group is let in");
+        assertFalse(start.manager.mayReach(resolved, COLLECTOR), "the domain's group is gone");
+
+        resolved.getVpcOptions().setSecurityGroupIds(List.of());
+        assertFalse(start.manager.mayReach(resolved, COLLECTOR), "the VPC has no default group");
+        when(start.ec2.defaultSecurityGroupOf("eu-west-1", "vpc-1"))
+                .thenReturn(Optional.of(group("sg-default", "sg-collector", 443)));
+        assertTrue(start.manager.mayReach(resolved, COLLECTOR), "the VPC's default group lets the collector in");
+    }
+
+    // Catches: a line for each request of each scrape a domain refuses, or a refusal nobody is told of.
+    @Test
+    void aDomainsRefusalIsLoggedOnceForTheScraperAndTheReason() {
+        Start start = new Start("").ofAVpcSourceWithAnOpenSearchExporter();
+        Domain resolved = domain(1, "os-1");
+        start.finds(resolved);
+        assertEquals(Optional.empty(), start.run());
+
+        List<String> logged = LogCapture.formattedFromThisThread(ScraperCollectorManager.class, () -> {
+            for (int scrape = 0; scrape < 3; scrape++) {
+                start.manager.refused(resolved, COLLECTOR, 403);
+                start.manager.refused(resolved, "10.0.1.31", 403);
+                start.manager.refused(resolved, COLLECTOR, 401);
+            }
         });
+
+        String collectsNothing = "AMP scraper s-1 collects no metrics from OpenSearch domain " + DOMAIN_ARN + ": ";
+        assertEquals(List.of(collectsNothing + "it answers the exporter 403, as a domain does whose access policy does"
+                + " not allow everyone es:ESHttpGet", collectsNothing + "it answers the exporter 401, as fine-grained"
+                + " access control does a request without credentials"), logged);
     }
 
     // Catches: a collector started with a writer session no session policy limits, which the keepRunning seams' pins
@@ -1510,6 +1627,12 @@ class ScraperCollectorManagerTest {
         final EmulatorConfig config = StateDirectories.config();
         final DockerClient client = Mockito.mock(DockerClient.class);
         final Map<String, String> copied = new HashMap<>();
+        final ContainerReachableEndpoint floci = Mockito.mock(ContainerReachableEndpoint.class);
+        final OpenSearchService openSearch = Mockito.mock(OpenSearchService.class);
+        final ContainerBuilder.Builder exporterSpec =
+                Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        /** Whether the collector's address was known for its exporter's as each exporter started. */
+        final List<Boolean> knownAsTheExporterStarted = new ArrayList<>();
         final Scraper scraper = scraper("s-1");
         private final ScraperCollectorManager manager;
 
@@ -1592,7 +1715,6 @@ class ScraperCollectorManagerTest {
 
             when(networks.flociJoinsItsNetworks()).thenReturn(true);
             when(networks.flociAddressOn(VPC_NETWORK)).thenReturn(Optional.of("10.0.0.2"));
-            ContainerReachableEndpoint floci = Mockito.mock(ContainerReachableEndpoint.class);
             when(floci.port()).thenReturn(4566);
             ScraperLogShipper logShipper = Mockito.mock(ScraperLogShipper.class);
             when(logShipper.follow(anyString(), anyString(), anyString(), anyString(), any())).thenAnswer(call -> {
@@ -1605,7 +1727,7 @@ class ScraperCollectorManagerTest {
             at(MINTED);
             manager = new ScraperCollectorManager(containers, docker, config, null, eksWith(cluster), ec2, aps,
                     sessions, endpoint, floci, networks, logShipper, msk,
-                    Mockito.mock(RedpandaManager.class), Mockito.mock(OpenSearchService.class), null, null, null,
+                    Mockito.mock(RedpandaManager.class), openSearch, null, null, null,
                     clock);
             listing(List.of());
         }
@@ -1670,6 +1792,19 @@ class ScraperCollectorManagerTest {
             configured("scrape_configs:\n  - job_name: " + ManagedExporter.Kind.OPENSEARCH.job() + "\n");
             scraper.setExporters(openSearchScraper().getExporters());
             return this;
+        }
+
+        /** The scraper's OpenSearch domain is {@code domain}, and its exporter's container starts as {@code e-1}. */
+        void finds(Domain domain) {
+            when(openSearch.findDomainForAccount("000000000000", DOMAIN_ARN)).thenReturn(Optional.of(domain));
+            when(openSearch.servedHost(domain)).thenReturn(DOMAIN_HOST);
+            when(ec2.ensureVpcNetwork("000000000000", "eu-west-1", "vpc-1")).thenReturn(Optional.of(VPC_NETWORK));
+            when(config.services().aps().opensearchExporterImage()).thenReturn("opensearch-exporter:test");
+            when(containers.newContainer("opensearch-exporter:test")).thenReturn(exporterSpec);
+            when(docker.createAndStart(any())).thenAnswer(call -> {
+                knownAsTheExporterStarted.add(manager.holds(DOMAIN_ARN, COLLECTOR));
+                return new ContainerLifecycleManager.ContainerInfo("e-1", Map.of());
+            });
         }
 
         /** The clock reads {@code now} from here on. */
@@ -2114,27 +2249,27 @@ class ScraperCollectorManagerTest {
                 Mockito.anyBoolean());
     }
 
-    // Catches: an exporter restarted while the domain's node runs where it did, or one left reading a domain
+    // Catches: an exporter restarted while the domain it reads is the one it was, or one left reading a domain
     // recreated under the same name, which "gets a new endpoint" that AWS's scraper does not follow until an update.
     @Test
-    void aCollectorKeepsItsOpenSearchExporterOnTheResolvedDomainsNodeAndNotOnARecreatedOne() {
+    void aCollectorKeepsItsOpenSearchExporterOnTheResolvedDomainAndNotOnARecreatedOne() {
         ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
         when(docker.stopAndConfirmRemoved(anyString(), Mockito.any(), Mockito.anyInt(), Mockito.anyBoolean()))
                 .thenReturn(true);
-        when(docker.resolveContainerNetworkIp("os-1", null)).thenReturn("172.17.0.5");
         OpenSearchService openSearch = Mockito.mock(OpenSearchService.class);
         when(openSearch.findDomainForAccount("000000000000", DOMAIN_ARN))
                 .thenReturn(Optional.of(domain(1, "os-1")), Optional.of(domain(2, "os-1")));
+        when(openSearch.servedHost(any())).thenReturn(DOMAIN_HOST);
         Scraper scraper = openSearchScraper();
         scraper.setOpenSearchDomainCreatedAt(created(1));
         ScraperCollectorManager manager = renewingManager(docker, Mockito.mock(ContainerCredentialsEndpoint.class),
                 Clock.fixed(MINTED, ZoneOffset.UTC), scraper, openSearch);
         manager.keepRunning("000000000000", "eu-west-1", scraper, null, "c-1", true, false, "e-1",
                 new ScraperCollectorManager.ExporterRun("opensearch-exporter-image",
-                        OpenSearchExporter.command("172.17.0.5"), null, Map.of()));
+                        OpenSearchExporter.command(DOMAIN_HOST, 4566), null, Map.of(), DOMAIN_HOST));
 
         manager.refresh();
-        assertTrue(manager.runs(scraper.getArn()), "the resolved domain's node keeps the collector");
+        assertTrue(manager.runs(scraper.getArn()), "the resolved domain keeps the collector");
         manager.refresh();
 
         assertFalse(manager.runs(scraper.getArn()), "a recreated domain is not the one the scraper resolved");
@@ -2173,16 +2308,16 @@ class ScraperCollectorManagerTest {
         verify(openSearch, Mockito.times(4)).findDomainForAccount("000000000000", DOMAIN_ARN);
     }
 
-    // Catches: a domain with fine-grained access control left unresolved, or its exporter given anything but the node's
-    // address and no credentials: AWS's collector reads it unsigned like any other domain, and the plugin refuses it.
+    // Catches: a domain with fine-grained access control left unresolved, or its exporter given anything but the
+    // domain's host and no credentials: AWS's collector reads it unsigned like any other, and the plugin refuses it.
     @Test
-    void aDomainWithFineGrainedAccessControlIsResolvedAndItsNodeReadUnsigned() {
+    void aDomainWithFineGrainedAccessControlIsResolvedAndReadUnsigned() {
         ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
-        when(docker.resolveContainerNetworkIp("os-1", null)).thenReturn("172.17.0.5");
         Domain guarded = domain(1, "os-1");
         guarded.setSecurityPluginEnabled(true);
         OpenSearchService openSearch = Mockito.mock(OpenSearchService.class);
         when(openSearch.findDomainForAccount("000000000000", DOMAIN_ARN)).thenReturn(Optional.of(guarded));
+        when(openSearch.servedHost(guarded)).thenReturn(DOMAIN_HOST);
         Scraper scraper = openSearchScraper();
         ScraperCollectorManager manager = renewingManager(docker, Mockito.mock(ContainerCredentialsEndpoint.class),
                 Clock.fixed(MINTED, ZoneOffset.UTC), scraper, openSearch);
@@ -2192,11 +2327,12 @@ class ScraperCollectorManagerTest {
         assertEquals(created(1), scraper.getOpenSearchDomainCreatedAt());
         manager.keepRunning("000000000000", "eu-west-1", scraper, null, "c-1", true, false, "e-1",
                 new ScraperCollectorManager.ExporterRun("opensearch-exporter-image",
-                        List.of("--es.uri=http://172.17.0.5:9200", "--es.all", "--es.indices", "--es.indices_settings",
-                                "--es.shards", "--collector.clustersettings"), null, Map.of()));
+                        List.of("--es.uri=http://" + DOMAIN_HOST + ":4566", "--es.all", "--es.indices",
+                                "--es.indices_settings", "--es.shards", "--collector.clustersettings"), null,
+                        Map.of(), DOMAIN_HOST));
         manager.refresh();
 
-        assertTrue(manager.runs(scraper.getArn()), "the exporter reading the node unsigned is the one it wants");
+        assertTrue(manager.runs(scraper.getArn()), "the exporter reading the domain unsigned is the one it wants");
         verify(docker, never()).stopAndConfirmRemoved(anyString(), Mockito.any(), Mockito.anyInt(),
                 Mockito.anyBoolean());
     }
@@ -2573,8 +2709,10 @@ class ScraperCollectorManagerTest {
         when(config.services().aps().opensearchExporterImage()).thenReturn("opensearch-exporter-image");
         ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
         when(containers.resolveDockerNetwork(Mockito.any())).thenReturn(Optional.empty());
-        return new ScraperCollectorManager(containers, docker, config, null, null, null, null, sessions, endpoint, null,
-                null, null, msk, redpanda, openSearch, null, null, roleAccess, clock);
+        ContainerReachableEndpoint floci = Mockito.mock(ContainerReachableEndpoint.class);
+        when(floci.port()).thenReturn(4566);
+        return new ScraperCollectorManager(containers, docker, config, null, null, null, null, sessions, endpoint,
+                floci, null, null, msk, redpanda, openSearch, null, null, roleAccess, clock);
     }
 
     /** The MSK cluster {@link #KAFKA_CLUSTER}. */
@@ -2713,6 +2851,24 @@ class ScraperCollectorManagerTest {
         domain.setContainerId(containerId);
         domain.setVpcOptions(new VpcOptions());
         return domain;
+    }
+
+    /** A security group whose one inbound rule, for no {@code from} none, admits that group on TCP {@code port}. */
+    private static SecurityGroup group(String groupId, String from, int port) {
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId(groupId);
+        group.setVpcId("vpc-1");
+        if (from != null) {
+            UserIdGroupPair pair = new UserIdGroupPair();
+            pair.setGroupId(from);
+            IpPermission rule = new IpPermission();
+            rule.setIpProtocol("tcp");
+            rule.setFromPort(port);
+            rule.setToPort(port);
+            rule.setUserIdGroupPairs(List.of(pair));
+            group.setIpPermissions(List.of(rule));
+        }
+        return group;
     }
 
     /** When the domain {@link #DOMAIN_ARN} names was created the {@code n}th time. */

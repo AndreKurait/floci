@@ -10,6 +10,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.VpcResource;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.IamService.OwnedSecretKey;
@@ -31,6 +32,7 @@ import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.Router;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,6 +45,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -76,6 +80,7 @@ class OpenSearchDataPlaneTest {
     private final AtomicReference<String> nodeSaw = new AtomicReference<>();
     private final AtomicReference<MultiMap> nodeHeaders = new AtomicReference<>();
     private final Domain domain = new Domain();
+    private final RecordingClients ownClients = new RecordingClients();
     private Vertx vertx;
     private HttpClient client;
     private OpenSearchSecurityFronts fronts;
@@ -110,8 +115,8 @@ class OpenSearchDataPlaneTest {
         when(peerAddresses.resolve(any(), any())).thenReturn(accepted);
         BridgeGatewayRelay relay = mock(BridgeGatewayRelay.class);
         when(relay.clientOf(accepted)).thenReturn(SocketAddress.inetSocketAddress(5000, CONTAINER));
-        dataPlane = new OpenSearchDataPlane(service, fronts, access, serviceConfigAccess, vpcEndpoints, admission,
-                peerAddresses, relay, vertx);
+        dataPlane = new OpenSearchDataPlane(service, fronts, access, serviceConfigAccess, vpcEndpoints,
+                instanceOf(ownClients), admission, peerAddresses, relay, vertx);
         Router router = Router.router(vertx);
         dataPlane.register(router);
         router.route().handler(next -> next.response().setStatusCode(404).end("another route"));
@@ -163,6 +168,51 @@ class OpenSearchDataPlaneTest {
         }
         assertEquals(Set.of(CONTAINER), Set.copyOf(admission.peers), "not the relay, nor what a header names");
         assertEquals(Set.of(Optional.of(inside)), Set.copyOf(admission.resources));
+    }
+
+    // Catches: a client Floci runs, such as a managed collector's exporter, that reaches a domain it may not reach any
+    // longer, or one whose refusals by the domain nobody is told of. Every other client is as it was.
+    @Test
+    void aClientFlociRunsReachesTheDomainOnlyWhileItMay() throws Exception {
+        for (boolean inVpc : List.of(false, true)) {
+            if (inVpc) {
+                VpcResource inside = NamedVpcs.named("000000000000", REGION, "vpc-1", "subnet-1");
+                domain.setVpcOptions(new VpcOptions());
+                when(vpcEndpoints.vpcOf(domain.getArn())).thenReturn(inside);
+                admission.peersVpc = inside;
+            }
+            ownClients.address = CONTAINER;
+            ownClients.mayReach = true;
+            assertEquals(new Answered(201, "indexed"), send(host, Map.of()), "in a VPC " + inVpc);
+            assertEquals(List.of(), ownClients.refusals);
+
+            nodeSaw.set(null);
+            ownClients.mayReach = false;
+            assertThrows(ExecutionException.class, () -> send(host, Map.of()), "in a VPC " + inVpc);
+            assertNull(nodeSaw.get());
+
+            ownClients.address = "172.17.0.10";
+            assertEquals(new Answered(201, "indexed"), send(host, Map.of()), "another client, in a VPC " + inVpc);
+        }
+        assertEquals(Set.of(domain.getArn()), ownClients.asked);
+    }
+
+    @Test
+    void aClientFlociRunsIsToldOfWhatTheDomainRefusesItWithAFrontAndWithout() throws Exception {
+        when(enforcement.enforces()).thenReturn(true);
+        when(enforcement.anonymousCallerDecision(any(), any(), any(), any()))
+                .thenReturn(ResourcePolicyDecision.NEUTRAL);
+        ownClients.address = CONTAINER;
+        ownClients.mayReach = true;
+
+        assertEquals(403, send(host, Map.of()).status());
+        startFront();
+        assertEquals(403, send(host, Map.of()).status());
+        when(enforcement.anonymousCallerDecision(any(), any(), any(), any())).thenReturn(ResourcePolicyDecision.ALLOW);
+        assertEquals(201, send(host, Map.of()).status());
+
+        assertEquals(List.of(403, 403), ownClients.refusals);
+        assertNull(ownClients.unknown, "told of another client's");
     }
 
     @Test
@@ -271,5 +321,42 @@ class OpenSearchDataPlaneTest {
                     .map(body -> new Answered(response.statusCode(), body.toString())));
             return request.end(Buffer.buffer(BODY)).compose(sent -> answered);
         }).toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Instance<OpenSearchDomainClients> instanceOf(OpenSearchDomainClients clients) {
+        Instance<OpenSearchDomainClients> instance = mock(Instance.class);
+        when(instance.iterator()).thenAnswer(call -> List.of(clients).iterator());
+        return instance;
+    }
+
+    /** The client at {@code address}, null for none, reading any domain, and what the domain's host asks and tells. */
+    private static final class RecordingClients implements OpenSearchDomainClients {
+
+        private volatile String address;
+        private volatile boolean mayReach;
+        private volatile String unknown;
+        private final Set<String> asked = ConcurrentHashMap.newKeySet();
+        private final List<Integer> refusals = new CopyOnWriteArrayList<>();
+
+        @Override
+        public boolean holds(String domainArn, String client) {
+            asked.add(domainArn);
+            return client.equals(address);
+        }
+
+        @Override
+        public boolean mayReach(Domain domain, String client) {
+            return mayReach && client.equals(address);
+        }
+
+        @Override
+        public void refused(Domain domain, String client, int status) {
+            if (client.equals(address)) {
+                refusals.add(status);
+            } else {
+                unknown = client;
+            }
+        }
     }
 }

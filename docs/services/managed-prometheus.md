@@ -453,9 +453,10 @@ each scraper's collector as a Prometheus agent container (`FLOCI_SERVICES_APS_SC
 like any other samples. A scraper writing to CloudWatch runs an OpenTelemetry collector instead,
 AWS's ADOT build (`FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE`,
 `amazon/aws-otel-collector:v0.51.0` by default); see
-[CloudWatch destination](#cloudwatch-destination). A scraper with a managed Kafka or OpenSearch
-exporter is refused for now; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter)
-and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
+[CloudWatch destination](#cloudwatch-destination). A scraper with a managed OpenSearch exporter runs it
+beside its collector; see [The managed OpenSearch exporter](#the-managed-opensearch-exporter). One with
+a managed Kafka exporter is refused for now; see
+[VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter).
 
 - **Statuses settle in the background.** `CreateScraper`, `UpdateScraper` and `DeleteScraper`
   answer `202` with `CREATING`, `UPDATING` or `DELETING`, as AWS does. A scraper is `ACTIVE` once
@@ -728,20 +729,11 @@ rest) reach the destination under the same names and labels.
 
 ### The managed OpenSearch exporter
 
-**A managed OpenSearch exporter is refused for now**, as the managed Kafka exporter is: it would reach
-the domain's node only over the network Floci shares with the containers it runs workloads in, and
-its collector runs on the VPC's network alone. `CreateScraper` and `UpdateScraper` answer `ValidationException` (reason
-`OTHER`) with "Floci runs a scraper with a managed OpenSearch exporter only once Amazon OpenSearch
-Service domains are on their VPC's network; collectors run on their VPC network alone.", after the
-job check below. A scraper stored with one fails its next start with the same reason, and an update
-with `exporters` `[]` removes it. The rest of this section describes the exporter as Floci runs it
-once domains are on their VPC's network.
-
 An `openSearchConfiguration` exporter is the user guide's managed collector for Amazon OpenSearch
 Service. Floci runs it as elasticsearch_exporter (`FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE`,
 `prometheuscommunity/elasticsearch-exporter:v1.11.0` by default) in the collector's network
-namespace, reading the domain's OpenSearch node with its cluster health, node, index, index settings,
-shard and cluster settings collectors. The exporter names its metrics `elasticsearch_`, and Floci
+namespace, reading the domain with its cluster health, node, index, index settings, shard and cluster
+settings collectors. The exporter names its metrics `elasticsearch_`, and Floci
 renames them `opensearch_`, so the metrics in the guide's tables (`opensearch_cluster_health_status`,
 `opensearch_indices_docs_primary`, `opensearch_index_stats_`, `opensearch_indices_shards_` and the
 rest) reach the destination under the guide's names; the two device I/O ones,
@@ -761,12 +753,30 @@ absent, as OpenSearch reports no device I/O in a container. The tables are "repr
   time, and collects from the new one once it is updated, as the guide says. The
   scraper fails with a reason when the domain does not exist or has public access ("Domains with
   public access are not supported").
+- **Read at the domain's own host.** The exporter asks the domain at its AWS host,
+  `vpc-<name>-<id>.<region>.es.amazonaws.com`, which the collector's hosts file names at Floci's
+  address on the VPC's network, on Floci's own port and over http. So the domain has to be reachable
+  from the scraper's VPC, and each request is decided there:
+    - With `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true`, an inbound rule of the domain's
+      security groups has to admit the collector, by its address or its group, on TCP 443, as the
+      guide asks. A domain given no group has its VPC's default one.
+    - With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the domain's access policy has to allow
+      everyone `es:ESHttpGet`, as the exporter signs nothing; see
+      [Access policies under IAM enforcement](opensearch.md#access-policies-under-iam-enforcement).
+
+  A rule or a policy taken away stops the next scrape's metrics. `CreateScraper` and `UpdateScraper`
+  accept a domain that lets the exporter read nothing, whose scraper is `ACTIVE` without the domain's
+  metrics; Floci logs the reason once for the scraper.
 - **Restarts.** A domain whose node does not run yet leaves the collector running alone, and the
   next minute's pass restarts it with the exporter once the node runs. A collector whose exporter
-  stopped, or whose domain's node came back at another address, is restarted the same way.
-- **Unsigned reads.** The exporter signs nothing and sends no credentials, as AWS's collector is
-  given none: the guides ask only for a domain with VPC access and a security group that lets the
-  collector reach it on 443, and the scraper's service-linked role holds no `es:` action. The
+  stopped is restarted the same way.
+- **Unsigned reads.** The exporter signs nothing and sends no credentials. The scraper's service-linked
+  role needs no `es:` right: the
+  [guide](https://docs.aws.amazon.com/prometheus/latest/userguide/prom-opensearch-integration.html)
+  asks only for a domain with VPC access and a security group that lets the collector reach it on 443,
+  and the role's managed policy,
+  [AmazonPrometheusScraperServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonPrometheusScraperServiceRolePolicy.html),
+  allows no `es:` action. The
   OpenSearch Service developer guide's "About access policies on VPC domains" has such a domain
   accept "unsigned HTTP requests from any traffic that the security group permits" under an open
   access policy, and with fine-grained access control a request "must be signed with valid
@@ -779,11 +789,10 @@ absent, as OpenSearch reports no device I/O in a container. The tables are "repr
 - **Not yet.** A domain of another account than the scraper's fails the scraper: the guide's
   cross-account setup keeps the domain in the scraper's account, with only the workspace in another,
   which the scraper writes to as its target role (see Collectors). The domain is not placed in its
-  VPC, so the exporter reads its node on Floci's network whatever subnets the scraper names, even a
-  domain in another VPC or Region that AWS's collector could not reach, and the domain's security
-  groups do not filter that traffic. A domain's access policy is not evaluated on its node (see
-  [OpenSearch](opensearch.md)), so a policy naming IAM principals, under which AWS's domain wants
-  every request signed, lets the exporter's unsigned requests through. A domain that turns
+  VPC: Floci answers for it at Floci's own address there, and the scraper's own security groups do
+  not filter what the collector sends. Without IAM enforcement no access policy is evaluated, so one
+  naming IAM principals, under which AWS's domain wants every request signed, lets the exporter's
+  unsigned requests through. A domain that turns
   fine-grained access control on with `UpdateDomainConfig` keeps running without the plugin, so the
   exporter keeps reading it. The exporter's own log lines are not sent to the scraper's log group.
 
