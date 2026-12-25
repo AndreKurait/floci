@@ -1348,8 +1348,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         deleteAuthEventsOfPool(id);
         resourceServerStore.scan(k -> k.startsWith(prefix))
                 .forEach(r -> resourceServerStore.delete(resourceServerKey(id, r.getIdentifier())));
-        // Clients are keyed by client id alone, so they are found by their userPoolId field.
-        listUserPoolClients(id).forEach(c -> clientStore.delete(c.getClientId()));
         // Revoked tokens are keyed revoked:{poolId}:{jti}, and a jti may itself contain a colon
         // (global revocations use global:{username}), so the prefix cannot be bounded by the
         // separator alone. Pool ids are caller-chosen and may also contain a colon, which would
@@ -1370,8 +1368,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         // Same lock as the provider mutations: a create or update that interleaves with
         // this cascade would otherwise reinstate a provider for a pool that is going away.
         // The pool lock as well: a first use generating the pool's signing key pair writes the stored
-        // pool back under it, and must not reinstate a pool deleted while the key pair was made.
+        // pool back under it, and must not reinstate a pool deleted while the key pair was made. A new
+        // client is stored under it, so that none comes after these.
         synchronized (poolLock(id)) {
+            // Clients are keyed by client id alone, so they are found by their userPoolId field.
+            listUserPoolClients(id).forEach(c -> clientStore.delete(c.getClientId()));
             synchronized (identityProviderLock) {
                 identityProviderStore.scan(k -> k.startsWith(prefix))
                         .forEach(p -> identityProviderStore.delete(identityProviderKey(id, p.getProviderName())));
@@ -1476,7 +1477,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
             client.getUserPoolClientSecrets().add(userPoolClientSecret);
         }
-        clientStore.put(clientId, client);
+        synchronized (poolLock(userPoolId)) {
+            // Deleted meanwhile, the pool would leave this client to the next one of its id.
+            describeUserPoolRefusingSilently(userPoolId);
+            clientStore.put(clientId, client);
+        }
         LOG.infov("Created User Pool Client: {0} for pool {1}", clientId, userPoolId);
         return client;
     }
