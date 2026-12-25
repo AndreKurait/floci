@@ -578,11 +578,12 @@ left behind. An update writes the record again only when it changes `DomainValid
 
 An `AWS::DynamoDB::GlobalTable` that adds or removes replicas in other Regions, with its create or an update, needs
 `dynamodb:UpdateTable` on the table in the stack's Region and, for each, what a replica that is added or removed needs
-[in its Region](dynamodb.md#iam-enforcement), and so with a witness it adds or removes. Without them an update changes nothing of the table. A new table is there
-with its tags by then, as on AWS, and is deleted again. A rollback that puts the replicas back is not asked for them. Its
-delete needs `dynamodb:DeleteTable` on the table in the stack's Region and in that of each replica. A replica added to a
-table with a `TimeToLiveSpecification` that is on needs `dynamodb:UpdateTimeToLive` in its Region too. The `Tags` of
-each entry in `Replicas` need `dynamodb:TagResource`, or `dynamodb:UntagResource` for those an update takes away, on the
+[in its Region](dynamodb.md#iam-enforcement), and so with a witness it adds or removes. Without them an update changes
+nothing of the table. A new table is there with its tags by then, as on AWS, and is deleted again. Its delete needs
+`dynamodb:DeleteTable` on the table in the stack's Region and in that of each replica. A replica added to a table with a
+`TimeToLiveSpecification` that is on needs `dynamodb:UpdateTimeToLive` in its Region too. A rollback needs the same
+for the replicas and the witness it adds back or removes. The `Tags` of each entry in `Replicas` need
+`dynamodb:TagResource`, or `dynamodb:UntagResource` for those an update or a rollback takes away, on the
 table in that entry's Region, since AWS says
 [these permissions are needed "in all regions where you plan to have a global table replica"](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-dynamodb-globaltable.html).
 

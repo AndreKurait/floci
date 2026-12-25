@@ -571,6 +571,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 snapshotBeforeUpdate(r, scope, tableName, table, currentTags, currentTtl, currentPitr, kinesisManaged,
                         policyApplies, priorPolicy, streamPolicyManaged ? streamPolicySnapshot(r, scope, table) : null,
                         scaled == null ? null : capacityScaling.snapshot(tableName, scaled, region));
+                if (asksForReplicas) {
+                    undoneByFormerReplicas(r, table, regions, currentTtl, props, ctx);
+                }
                 if (scaled != null) {
                     capacityScaling.removeDropped(tableName, scaled, region);
                 }
@@ -1686,8 +1689,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Requires what the {@code UpdateTable} request needs that gives a global table the declared replicas and witness,
-     * an added replica's actions in its own Region among it. The rollback that puts the replicas back is not asked for
-     * it.
+     * an added replica's actions in its own Region among it.
      */
     private static void requireReplicaChanges(StackResource r, TableDefinition table,
                                               DynamoDbCfnReplicas.Regions declared, ProvisionContext ctx) {
@@ -1712,8 +1714,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 ? replicaTags(ctx.priorProperties(), ctx.priorEngine()) : Map.of();
         declared.forEach((region, tags) -> {
             if (!region.equals(ctx.region())) {
-                String replica = AwsArnUtils.Arn.of("dynamodb", region, ctx.accountId(),
-                        DynamoDbResourceType.TABLE.resource(tableName)).toString();
+                String replica = replicaArn(region, tableName, ctx);
                 boolean added = standing == null || !standing.getReplicaRegions().contains(region);
                 tagRequests(replica, added ? Map.of() : before.getOrDefault(region, Map.of()), tags)
                         .forEach((operation, body) -> ctx.requireUpdateCallIn(region, operation, body));
@@ -1726,6 +1727,38 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             tagRequests(home, current, desired).forEach((operation, body) -> ctx.requireUpdateCall(r, operation, body));
             tagRequests(home, desired, current).forEach((operation, body) -> ctx.undoneBy(r, operation, body));
         }
+    }
+
+    /**
+     * Has the rollback ask for the requests that give {@code table} its replicas and witness back, with what a replica
+     * that returns gets in its Region, and that put the tags of its replicas back.
+     */
+    private void undoneByFormerReplicas(StackResource r, TableDefinition table, DynamoDbCfnReplicas.Regions declared,
+                                        TimeToLive timeToLive, JsonNode props, ProvisionContext ctx) {
+        String tableName = table.getTableName();
+        DynamoDbCfnReplicas.Changes changes = DynamoDbCfnReplicas.changes(table, declared);
+        DynamoDbConsistencyChange consistency = DynamoDbCfnReplicas.consistencyBack(table, declared);
+        if (!changes.isEmpty() || !consistency.equals(DynamoDbConsistencyChange.NONE)) {
+            ctx.undoneBy(r, "dynamodb:UpdateTable",
+                    replicaUpdates(tableName, changes.removed(), changes.added(), consistency));
+        }
+        if (timeToLive.enabled()) {
+            changes.removed().forEach(region -> ctx.undoneByIn(region, r, "dynamodb:UpdateTimeToLive",
+                    MAPPER.createObjectNode().put("TableName", tableName)));
+        }
+        Map<String, Map<String, String>> given = replicaTags(props, ctx.engine());
+        replicaTags(ctx.priorProperties(), ctx.priorEngine()).forEach((region, former) -> {
+            if (table.getReplicaRegions().contains(region)) {
+                tagRequests(replicaArn(region, tableName, ctx),
+                        changes.removed().contains(region) ? Map.of() : given.getOrDefault(region, Map.of()), former)
+                        .forEach((operation, body) -> ctx.undoneByIn(region, r, operation, body));
+            }
+        });
+    }
+
+    private static String replicaArn(String region, String tableName, ProvisionContext ctx) {
+        return AwsArnUtils.Arn.of("dynamodb", region, ctx.accountId(), DynamoDbResourceType.TABLE.resource(tableName))
+                .toString();
     }
 
     /**

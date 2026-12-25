@@ -118,6 +118,14 @@ final class DynamoDbCfnReplicas {
         dynamoDb.tables().ensureGlobalTable(scope, tableName);
     }
 
+    /** What puts the consistency of {@code table} back once it has the declared Regions. */
+    static DynamoDbConsistencyChange consistencyBack(TableDefinition table, Regions declared) {
+        DynamoDbConsistencyChange change = consistency(table, declared);
+        return new DynamoDbConsistencyChange(
+                endsStrongConsistency(table, declared) ? DynamoDbConsistencyChange.STRONG : null,
+                change.witnessRemoved(), change.witnessAdded());
+    }
+
     /** What the table's consistency has to change by; the service refuses what AWS does not allow. */
     static DynamoDbConsistencyChange consistency(TableDefinition table, Regions declared) {
         boolean staysStrong = strong(table) && !declared.replicas().isEmpty();

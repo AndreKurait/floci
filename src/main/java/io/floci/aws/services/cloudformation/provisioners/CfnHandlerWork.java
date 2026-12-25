@@ -372,7 +372,7 @@ public final class CfnHandlerWork {
         }
     }
 
-    /** As {@link #requireCall}, for a request made in {@code region} that the rollback is not asked for. */
+    /** As {@link #requireCall}, for a request made in {@code region} that the rollback does not make again. */
     void requireCallIn(String region, String operation, JsonNode body) {
         if (!restores && access.enforces()) {
             access.require(operation, body, region);
@@ -381,9 +381,18 @@ public final class CfnHandlerWork {
 
     /** Has the rollback of the update ask for the request {@code operation} with {@code body}. */
     void undoneBy(StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
+        undoneByIn(null, resource, operation, body, ctx);
+    }
+
+    /** The same for a request made in {@code region}, or in the stack's when it is null. */
+    void undoneByIn(String region, StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
         if (!restores && access.enforces() && ctx.isUpdate()) {
             ArrayNode calls = calls(resource);
-            calls.addObject().put("operation", operation).set("body", body);
+            ObjectNode call = calls.addObject().put("operation", operation);
+            call.set("body", body);
+            if (region != null) {
+                call.put("region", region);
+            }
             resource.getAttributes().put(CALLS_ATTR, calls.toString());
         }
     }
@@ -529,7 +538,7 @@ public final class CfnHandlerWork {
                         JacksonConfig.jsonMapper().convertValue(call.path("known"), new TypeReference<>() { }));
                 handlers.requireOneOf(List.of(request), call.path("body"), region);
             } else {
-                access.require(operation, call.path("body"), region);
+                access.require(operation, call.path("body"), JsonNodes.asText(call.path("region"), region));
             }
         }
         return true;

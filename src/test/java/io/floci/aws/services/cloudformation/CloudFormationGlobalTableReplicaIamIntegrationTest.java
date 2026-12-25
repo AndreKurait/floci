@@ -259,17 +259,68 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         assertEquals(List.of(), dynamoDb.listTables().tableNames());
     }
 
-    /** The caller may take the replica away and not add one: what the failed update took comes back all the same. */
+    /** The caller may take the replica away and not add one, or the other way round. */
     @Test
-    void theRollbackPutsAReplicaBackWithoutAskingForIt() {
-        deploy("CreateStack", root, globalTable("", HOME, WEST), "CREATE_COMPLETE");
-        String failing = globalTable("", HOME).replaceFirst("\\{\"Resources\":\\{",
-                "{\"Resources\":{\"Refused\":{\"Type\":\"AWS::SSM::Parameter\",\"DependsOn\":\"Resource\","
-                        + "\"Properties\":{\"Type\":\"String\",\"Value\":\"v\"}},");
+    void aRollbackPutsTheReplicasBackOnlyAsTheCallerMay() {
+        String one = globalTable("", HOME);
+        String two = globalTable("", HOME, WEST);
+        deploy("CreateStack", root, two, "CREATE_COMPLETE");
 
-        assertUpdateRefused(failing, "ssm:PutParameter", "", home(UPDATE), removed(WEST));
-
+        assertUndoRefused(caller(STACKS_ONLY, home(UPDATE), removed(WEST)), one, ADD_REPLICA);
+        assertEquals(Set.of(), replicas());
+        continueRollback(caller(STACKS_ONLY, home(UPDATE), replica(IRELAND)), "UPDATE_ROLLBACK_FAILED");
+        continueRollback(caller(STACKS_ONLY, home(UPDATE), replica(WEST)), "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(Set.of(WEST), replicas());
+
+        deploy("UpdateStack", root, one, "UPDATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, home(UPDATE), replica(WEST)), two, REMOVE_REPLICA);
+        assertEquals(Set.of(WEST), replicas());
+        continueRollback(caller(STACKS_ONLY, home(UPDATE), removed(WEST)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of(), replicas());
+        deleteStack(root);
+    }
+
+    @Test
+    void aRollbackPutsTheWitnessBackOnlyAsTheCallerMay() {
+        String strong = globalTable("\"MultiRegionConsistency\":\"STRONG\",\"GlobalTableWitnesses\":[{\"Region\":\""
+                + WEST + "\"}],", HOME, OHIO);
+        String both = String.join(",", home(UPDATE), replica(OHIO), removed(OHIO));
+        String add = home(ADD_WITNESS) + "," + statement("Allow", ADD_WITNESS, arn(OHIO));
+        String remove = home(REMOVE_WITNESS) + "," + statement("Allow", REMOVE_WITNESS, arn(OHIO));
+        deploy("CreateStack", root, strong, "CREATE_COMPLETE");
+
+        assertUndoRefused(caller(STACKS_ONLY, both, remove), globalTable("", HOME), ADD_WITNESS);
+        assertEquals(0, witnesses());
+        continueRollback(caller(STACKS_ONLY, both, add), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(1, witnesses());
+
+        deploy("UpdateStack", root, globalTable("", HOME), "UPDATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, both, add), strong, REMOVE_WITNESS);
+        continueRollback(caller(STACKS_ONLY, both, remove), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(0, witnesses());
+        deleteStack(root);
+    }
+
+    /** A replica that comes back takes the tags of its entry and the table's time to live again. */
+    @Test
+    void aRollbackGivesAReplicaItsTagsAndTimeToLiveOnlyAsTheCallerMay() {
+        String red = tagged(globalTable(EXPIRING, HOME, WEST), WEST, "red");
+        String back = String.join(",", home(UPDATE), removed(WEST), replica(WEST));
+        String tagsWest = statement("Allow", TAG, arn(WEST));
+        String expiresWest = statement("Allow", TTL, arn(WEST));
+        deploy("CreateStack", root, red, "CREATE_COMPLETE");
+
+        assertUndoRefused(caller(STACKS_ONLY, back, expiresWest), globalTable(EXPIRING, HOME), TAG);
+        continueRollback(caller(STACKS_ONLY, back, tagsWest), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + TTL));
+        assertEquals(Set.of(), replicas());
+        continueRollback(caller(STACKS_ONLY, back, tagsWest, expiresWest), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of(WEST), replicas());
+
+        String untagsWest = statement("Allow", UNTAG, arn(WEST));
+        String none = globalTable(EXPIRING, HOME, WEST);
+        assertUndoRefused(caller(STACKS_ONLY, home(UPDATE), untagsWest), none, TAG);
+        continueRollback(caller(STACKS_ONLY, home(UPDATE), tagsWest), "UPDATE_ROLLBACK_COMPLETE");
         deleteStack(root);
     }
 

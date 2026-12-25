@@ -293,6 +293,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
+    /** The same of a request made in {@code region}, which need not be the stack's. */
+    void undoneByIn(String region, StackResource resource, String operation, JsonNode body) {
+        if (handlerWork != null) {
+            handlerWork.undoneByIn(region, resource, operation, body, this);
+        }
+    }
+
     /** The same of a request that {@link #requireImport} asks for. */
     void undoneBy(StackResource resource, Needed request, JsonNode body) {
         if (handlerWork != null) {
