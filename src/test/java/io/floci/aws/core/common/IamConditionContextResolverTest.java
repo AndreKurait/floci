@@ -60,6 +60,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -1106,6 +1107,29 @@ class IamConditionContextResolverTest {
                 IamConditionContextResolver.bodyValues("patchOperations[path=/managementPolicy].op", body));
         assertEquals(List.of(), IamConditionContextResolver.bodyValues("patchOperations[path=/policy].op",
                 mapper.readTree("{\"patchOperations\":{\"path\":\"/policy\",\"op\":\"add\"}}")));
+    }
+
+    /** The last operation that sets what is at a path decides its value, unless a later one removes it. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            /name                          | replace /name a, replace /name b                                  | b
+            /name                          | replace /name a, remove /name b                                   |
+            /name                          | replace /name a, copy /name b, replace /name/first b              | a
+            /name                          | replace /names a                                                  |
+            /logs/format                   | add /logs/format a, remove /logs a                                |
+            /logs/format                   | remove /logs a, add /logs/format a                                | a
+            /endpointConfiguration/types/* | replace /endpointConfiguration/types/EDGE a                       | a
+            /endpointConfiguration/types/* | add /endpointConfiguration/types a, remove /endpointConfiguration/types/b b |
+            /endpointConfiguration/types/* | replace /endpointConfiguration/typesOfOthers a                    |
+            """)
+    void aPatchStepReadsTheValueItsOperationsLeave(String path, String operations, String expected) {
+        ArrayNode patch = mapper.createArrayNode();
+        for (String operation : operations.split(", ")) {
+            String[] parts = operation.split(" ");
+            patch.addObject().put("op", parts[0]).put("path", parts[1]).put("value", parts[2]);
+        }
+        assertEquals(expected == null ? List.of() : List.of(expected), IamConditionContextResolver.bodyValues(
+                "patchOperations[path=" + path + "].value", mapper.createObjectNode().set("patchOperations", patch)));
     }
 
     /** A form request whose body can be read again, as a real request's restored stream can. */

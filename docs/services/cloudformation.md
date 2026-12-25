@@ -746,9 +746,12 @@ are all it may need, more than one request takes, so Floci asks for less:
   also on a create that turns it on.
 - [API Gateway's actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html) are
   the methods of its calls, so a REST API needs `apigateway:POST` on `/restapis` to be created and `apigateway:PATCH` or
-  `apigateway:PUT` to be changed. Its tags need the method of `TagResource` on `/tags`, and `Policy` and
+  `apigateway:PUT` to be changed. An HTTP API with a `Body` or `BodyS3Location` is imported, which is
+  `apigateway:PUT` on `/apis`. The tags of either need the method of `TagResource` on `/tags`, and `Policy` and
   `MutualTlsAuthentication` an action of their own, `apigateway:UpdateRestApiPolicy` and
-  `apigateway:AddCertificateToDomain`.
+  `apigateway:AddCertificateToDomain`. A stage made with an `AccessLogSetting` also needs `apigateway:PATCH` on the
+  stage, as `UpdateStage` sets it and `CreateStage` does not take it. Each request is checked with the
+  [keys](api-gateway.md#iam-enforcement-of-management-calls) of what the template gives it.
 - Attaching an `AWS::Organizations::Policy` to a target and detaching it from one need `organizations:AttachPolicy` and
   `organizations:DetachPolicy` on the policy and on that target, and its `Content` needs `organizations:UpdatePolicy`. An
   `AWS::Organizations::Account` that the template puts elsewhere than at the root needs `organizations:MoveAccount`

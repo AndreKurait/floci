@@ -55,8 +55,8 @@ class CfnUpdatedValuesTest {
 
     private static List<Need> writing(String type, String property, Need need) {
         Grant grant = grant(type, property, need.action());
-        return CfnHandlerRequests.granting(type).contains(property) ? CfnHandlerRequests.needs(type, property, grant)
-                : CfnHandlerRequests.writing(type, property, grant);
+        List<Need> granting = CfnHandlerRequests.needs(type, property, grant);
+        return granting.isEmpty() ? CfnHandlerRequests.writing(type, property, grant) : granting;
     }
 
     private static Grant grant(String type, String property, String action) {

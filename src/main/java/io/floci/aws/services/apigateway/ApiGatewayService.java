@@ -4205,15 +4205,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
     }
 
-    /**
-     * Reads the endpoint type from either spelling: REST passes {@code endpointConfiguration.types},
-     * HTTP APIs pass a single {@code endpointType}. Null when the request names neither.
-     */
+    /** The type in {@code endpointConfiguration.types}, or null when the request names none. */
     private static String endpointTypeOf(Map<String, Object> request) {
-        Object endpointType = request.get("endpointType");
-        if (endpointType instanceof String type && !type.isBlank()) {
-            return type;
-        }
         if (request.get("endpointConfiguration") instanceof Map<?, ?> configuration
                 && configuration.get("types") instanceof List<?> types && !types.isEmpty()
                 && types.getFirst() instanceof String type && !type.isBlank()) {
@@ -4350,7 +4343,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 newTruststoreUri = removal ? null : value;
             } else if ("/mutualTlsAuthentication/truststoreVersion".equals(path)) {
                 newTruststoreVersion = removal ? null : value;
-            } else if ("/mutualTlsAuthentication".equals(path)) {
+            } else if (removal && "/mutualTlsAuthentication".equals(path)) {
                 newTruststoreUri = null;
                 newTruststoreVersion = null;
             } else if (path.startsWith("/endpointConfiguration/types/")) {
@@ -4707,7 +4700,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         // certificate is the regional one, which the v1 API reports as regionalCertificateArn.
         copyIfPresent(configuration, v1Request, "certificateArn", "regionalCertificateArn");
         copyIfPresent(configuration, v1Request, "certificateName", "regionalCertificateName");
-        v1Request.put("endpointType", "REGIONAL");
+        v1Request.put("endpointConfiguration", Map.of("types", List.of("REGIONAL")));
         copyIfPresent(configuration, v1Request, "securityPolicy", "securityPolicy");
         return v1Request;
     }

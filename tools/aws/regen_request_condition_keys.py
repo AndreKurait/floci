@@ -156,8 +156,9 @@ it. Two readings say which, and where:
   clients have, a member every client's request sends under one name, each page naming the operation for the key, is
   read in either API's request (CreateDeployment's `stageName`); one only some clients' requests carry, or only some
   pages name the operation for, is read in a request of those clients' APIs alone (`memberApis`, v2's
-  `authorizerType` on CreateAuthorizer). A key no member of an operation's request is named as
-  (`apigateway:Request/ApiName`, CreateRestApi's `name`) is not read there.
+  `authorizerType` on CreateAuthorizer, and v1's `type`). A key no member of an operation's request is named as is
+  read from the one `AVAILABLE_KEY_MEMBERS` gives it (`apigateway:Request/ApiName`, CreateRestApi's `name`), and a v1
+  update from the value its patch operations leave at that member's path (`patchOperations[path=/name].value`).
 
 - `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
 
@@ -2583,6 +2584,53 @@ def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[s
 AVAILABLE_KEY_FETCHERS = (fetch_apigateway_conditions,)
 # A key on what a request carries, with its name after `Request/`.
 REQUEST_KEY_RE = re.compile(r"^[a-z0-9-]+:Request/(?P<name>[A-Za-z0-9]+)$")
+# The member each key of `AVAILABLE_KEY_FETCHERS`'s tables holds the value of where the request names it otherwise than
+# the key, by SDK client, as botocore spells it: what the key's row says it filters by is what the member's own
+# documentation says it holds ("Filters access by API name", CreateRestApi's `name`, "The name of the RestApi";
+# "Filters access by URI of the truststore used for mutual TLS authentication", `mutualTlsAuthentication`'s
+# `truststoreUri`, "An Amazon S3 URL that specifies the truststore for mutual TLS authentication"; "Filters access by
+# authorization type, for example NONE, AWS_IAM, CUSTOM, JWT, COGNITO_USER_POOLS", PutMethod's `authorizationType`).
+AVAILABLE_KEY_MEMBERS = {
+    "apigateway": {
+        "AccessLoggingDestination": "accessLogSettings.destinationArn",
+        "AccessLoggingFormat": "accessLogSettings.format",
+        "ApiName": "name",
+        "AuthorizerType": "type",
+        "EndpointType": "endpointConfiguration.types",
+        "MtlsTrustStoreUri": "mutualTlsAuthentication.truststoreUri",
+        "MtlsTrustStoreVersion": "mutualTlsAuthentication.truststoreVersion",
+        "RouteAuthorizationType": "authorizationType",
+    },
+    "apigatewayv2": {
+        "AccessLoggingDestination": "AccessLogSettings.DestinationArn",
+        "AccessLoggingFormat": "AccessLogSettings.Format",
+        "ApiName": "Name",
+        "MtlsTrustStoreUri": "MutualTlsAuthentication.TruststoreUri",
+        "MtlsTrustStoreVersion": "MutualTlsAuthentication.TruststoreVersion",
+        "RouteAuthorizationType": "AuthorizationType",
+    },
+}
+# The operations a row of those tables means where it names one no request of which carries the key's value, by the
+# key's name: "Available during the CreateDomain and UpdateDomain operations", which no client has, for SecurityPolicy,
+# a key the reference lists on the DomainNames, DomainName, RestApis and RestApi types, whose creations and updates
+# carry a `securityPolicy`; and "Available during the CreateRestApi and DeleteRestApi operations" for
+# DisableExecuteApiEndpoint, which a deletion carries no value of and the reference lists on the RestApi type, whose
+# update does.
+MEANT_OPERATIONS = {
+    "SecurityPolicy": {"CreateDomain": ("CreateDomainName", "CreateRestApi"),
+                       "UpdateDomain": ("UpdateDomainName", "UpdateRestApi")},
+    "DisableExecuteApiEndpoint": {"DeleteRestApi": ("UpdateRestApi",)},
+}
+# The value a key of those tables holds, and in which operations, where the request leaves its member out, by the key's
+# name: "When a user attempts to create or import an API, the DisableExecuteApiEndpoint condition key is always
+# populated", which CreateRestApi and CreateApi leave false; and a route or method without an `authorizationType` has
+# none, on which the guide's policy "causes attempts to create or update a route ... to fail if the route has no
+# authorization":
+# https://docs.aws.amazon.com/apigateway/latest/developerguide/security_iam_id-based-policy-examples.html
+AVAILABLE_KEY_DEFAULTS = {
+    "DisableExecuteApiEndpoint": {"value": "false", "operations": ("CreateApi", "CreateRestApi")},
+    "RouteAuthorizationType": {"value": "NONE", "operations": ("CreateRoute", "PutMethod")},
+}
 
 
 @functools.cache
@@ -2606,11 +2654,13 @@ def available_rows(namespace: str) -> tuple[dict, ...]:
     return tuple(json.loads(available_sources()[namespace].OUTPUT.read_text(encoding="utf-8"))["keys"])
 
 
-def _available_member(model: dict, operation: str, name: str) -> tuple[str, str] | None:
-    """The member of the operation's request named `name`, letter case aside, at any depth, as its JSON body carries
-    it (`_sent_in_json`), with its botocore shape, where the request has one such member, a value or a list of values
-    in its body, as any key is read by its own name; None where the client has no such operation, or its request none
-    or several, or none in a JSON body (VARIABLE_PROTOCOLS's JSON ones), the one body these tables' requests have."""
+def _available_member(model: dict, operation: str, name: str, client: str) -> tuple[str, str] | None:
+    """The member of the operation's request holding the value of the key named `name` after `Request/`, as its JSON
+    body carries it (`_sent_in_json`), with its botocore shape: the one named as the key, letter case aside, at any
+    depth, a value or a list of values in its body, as any key is read by its own name, or else the one the client's
+    requests name it as (`AVAILABLE_KEY_MEMBERS`). An update sending its changes as patch operations gives the value of
+    each naming that member (`_patched_member`). None where the client has no such operation, or its request none or
+    several, or none in a JSON body (VARIABLE_PROTOCOLS's JSON ones), the one body these tables' requests have."""
     spec = model["operations"].get(operation)
     if spec is None or "input" not in spec or served_unsigned(spec) \
             or model["metadata"]["protocol"] not in ("json", "rest-json"):
@@ -2618,11 +2668,55 @@ def _available_member(model: dict, operation: str, name: str) -> tuple[str, str]
     shape = spec["input"]["shape"]
     if "payload" in model["shapes"][shape]:
         return None
+    if "patchOperations" in model["shapes"][shape]["members"]:
+        return _patched_member(model, spec, name, client)
+    path = _held_member(model, shape, name, client)
+    return None if path is None else _sent_in_json(model, shape, path)
+
+
+def _held_member(model: dict, shape: str, name: str, client: str) -> str | None:
+    """The one member of `shape`'s body the key named `name` holds the value of, as `_available_member` finds it."""
     paths = member_paths(model, shape, {member for member in _member_names(model, shape)
                                         if member.lower() == name.lower()})
     readable = [path for path in paths if "location" not in model["shapes"][shape]["members"][path.split(".", 1)[0]]
                 and _scalar_or_list(model, shape, path)]
-    return _sent_in_json(model, shape, readable[0]) if len(readable) == 1 else None
+    if readable:
+        return readable[0] if len(readable) == 1 else None
+    named = AVAILABLE_KEY_MEMBERS.get(client, {}).get(name)
+    return named if named is not None and _has_member(model, shape, named) and _scalar_or_list(model, shape, named) \
+        else None
+
+
+def _has_member(model: dict, shape: str, path: str) -> bool:
+    """Whether `shape` has a member at `path`, each step a structure's member."""
+    for step in path.split("."):
+        members = model["shapes"][shape].get("members", {})
+        if step not in members:
+            return False
+        shape = members[step]["shape"]
+    return True
+
+
+def _patched_member(model: dict, spec: dict, name: str, client: str) -> tuple[str, str] | None:
+    """The value of each patch operation of an update changing the member the key named `name` holds the value of, as
+    API Gateway's reference has a patch operation name it by its path in the resource
+    (https://docs.aws.amazon.com/apigateway/latest/api/patch-operations.html: UpdateRestApi's `/name` and
+    `/endpointConfiguration/types/{type}`, UpdateStage's `/accessLogSettings/destinationArn`):
+    `patchOperations[path=/name].value`, with `/*` after the path of a list, whose entries an operation names. The
+    member is the one of the resource the update answers with, and the value is of its shape, sent as text (`true`)."""
+    request = model["shapes"][spec["input"]["shape"]]["members"]
+    element = model["shapes"][model["shapes"][request["patchOperations"]["shape"]]["member"]["shape"]]
+    if "output" not in spec or not {"path", "value"} <= set(element.get("members", {})):
+        return None
+    path = _held_member(model, spec["output"]["shape"], name, client)
+    if path is None:
+        return None
+    sent, shape = _sent_in_json(model, spec["output"]["shape"], path)
+    named = sent.removesuffix(".*")
+    if "*" in named:
+        return None
+    entries = "/*" if named != sent else ""
+    return f"patchOperations[path=/{named.replace('.', '/')}{entries}].value", shape
 
 
 def _sent_in_json(model: dict, shape: str, path: str) -> tuple[str, str]:
@@ -2646,24 +2740,26 @@ def _sent_in_json(model: dict, shape: str, path: str) -> tuple[str, str]:
 
 
 @functools.cache
-def available_keys(data: Path, namespace: str) -> dict[tuple[str, str], dict]:
+def available_keys(data: Path, namespace: str) -> dict[tuple[str, str], list[dict]]:
     """Each (operation, key) the vendored table of a namespace `available_sources` gives says a `Request/` key is
-    available during, read by the key's name after `Request/` (`_available_member`), with the clients whose requests
-    it is read in, the member as they carry it, its shape in the first of them (`model`), and the APIs it is read for
-    (`apis`). A client's request is read where the client has the operation, its page names it for the key and its
-    request carries the member; the clients reading it must carry it under one name, of one botocore type, in one
-    protocol. Where another client has the operation too (v1's CreateAuthorizer, beside v2's whose `authorizerType`
-    alone carries `apigateway:Request/AuthorizerType`), `apis` gives each reading client's API, its protocol and API
-    version as the request resources table spells one (`rest-json/2018-11-29`), and the reader reads the member in a
-    request of one of them alone (`memberApis`): it otherwise takes a request by its operation's name alone. Empty
-    where every client having the operation reads it (CreateDeployment's `stageName`). Any other operation a row
-    names leaves the key unread there: one no client has (the reference page's `CreateDomain`), or one no request
-    carries a member of the key's name in (CreateRestApi's `name`, for `apigateway:Request/ApiName`)."""
+    available during (or means, `MEANT_OPERATIONS`), with each member it is read from (`_available_member`): the
+    clients whose requests carry it, the member as they carry it, its shape in the first of them (`model`), and the
+    APIs it is read for (`apis`). A client's request is read where the client has the operation, its page names it for
+    the key and its request carries the member; clients carrying it under one name must carry it as one botocore type,
+    and every client reading the key in one protocol. Where another client has the operation too, its request naming
+    the member otherwise or not carrying it (v1's CreateAuthorizer, whose `type` gives
+    `apigateway:Request/AuthorizerType`, beside v2's `authorizerType`), `apis` gives each reading client's API, its
+    protocol and API version as the request resources table spells one (`rest-json/2018-11-29`), and the reader reads
+    the member in a request of one of them alone (`memberApis`): it otherwise takes a request by its operation's name
+    alone. Empty where every client having the operation reads it (CreateDeployment's `stageName`). Any other
+    operation a row names leaves the key unread there: one no client has (the reference page's `CreateMethod`), or one
+    no request carries the key's value in (v1's CreateStage, which takes no access log settings)."""
     models = {client: _model(data, client) for client in named_namespaces()[namespace]}
     named: dict[tuple[str, str], set[str]] = {}
     for row in available_rows(namespace):
-        if REQUEST_KEY_RE.match(row["key"]) and row["model"] in models:
-            for operation in row["operations"]:
+        if (match := REQUEST_KEY_RE.match(row["key"])) and row["model"] in models:
+            meant = MEANT_OPERATIONS.get(match.group("name"), {})
+            for operation in (each for one in row["operations"] for each in meant.get(one, (one,))):
                 named.setdefault((operation, row["key"]), set()).add(row["model"])
     api = {client: f"{model['metadata']['protocol']}/{model['metadata']['apiVersion']}"
            for client, model in models.items()}
@@ -2672,18 +2768,21 @@ def available_keys(data: Path, namespace: str) -> dict[tuple[str, str], dict]:
         having = {client for client, model in models.items() if operation in model["operations"]}
         name = REQUEST_KEY_RE.match(key).group("name")
         read = {client: member for client in sorted(pages & having)
-                if (member := _available_member(models[client], operation, name)) is not None}
-        if not read or len({member for member, _ in read.values()}) != 1 \
-                or len({models[client]["shapes"][shape]["type"] for client, (_, shape) in read.items()}) != 1 \
-                or len({models[client]["metadata"]["protocol"] for client in read}) != 1:
+                if (member := _available_member(models[client], operation, name, client)) is not None}
+        if len({models[client]["metadata"]["protocol"] for client in read}) != 1:
             continue
-        others = having - set(read)
-        if {api[client] for client in others} & {api[client] for client in read}:
-            # A request of a client not reading it would be read as one of a client reading it.
-            continue
-        first = min(read)
-        found[(operation, key)] = {"clients": sorted(read), "member": read[first][0], "shape": read[first][1],
-                                   "model": first, "apis": sorted(api[client] for client in read) if others else []}
+        carried: dict[str, list[str]] = {}
+        for client, (member, _) in read.items():
+            carried.setdefault(member, []).append(client)
+        for member, clients in sorted(carried.items()):
+            others = having - set(clients)
+            if len({models[client]["shapes"][read[client][1]]["type"] for client in clients}) != 1 \
+                    or {api[client] for client in others} & {api[client] for client in clients}:
+                # A request of a client not carrying it would be read as one of a client carrying it.
+                continue
+            found.setdefault((operation, key), []).append({
+                "clients": clients, "member": member, "shape": read[clients[0]][1], "model": clients[0],
+                "apis": sorted(api[client] for client in clients) if others else []})
     return found
 
 
@@ -2707,14 +2806,14 @@ def available_entries(namespace: str, reference: dict, data: Path, types: dict[s
     resource_keys = _resource_keys([reference])
     by_name = {action["Name"]: action for action in reference["Actions"]}
     found: dict[str, set[str]] = {}
-    for (operation, key), read in available_keys(data, namespace).items():
+    for (operation, key), reads in available_keys(data, namespace).items():
         actions = [by_name.get(_authorizing_action(namespace, operation, _model(data, client)))
-                   for client in read["clients"]]
+                   for read in reads for client in read["clients"]]
         if any(action is None or key not in _condition_keys(namespace, action, resource_keys) for action in actions):
             continue
         typed = set(types.get(key.lower(), ()))
-        if typed and typed <= BOOLEAN_KEY_TYPES \
-                and _model(data, read["model"])["shapes"][read["shape"]].get("type") != "boolean":
+        if typed and typed <= BOOLEAN_KEY_TYPES and any(
+                _model(data, read["model"])["shapes"][read["shape"]].get("type") != "boolean" for read in reads):
             continue
         found.setdefault(f"{namespace}:{operation}", set()).add(key)
     return {entry: sorted(keys) for entry, keys in sorted(found.items())}
@@ -3256,13 +3355,14 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             available = available_keys(data, namespace).get((operation, key)) \
                 if namespace in available_sources() else None
             if available is not None:
-                model = _model(data, available["model"])
-                members.setdefault(action, {})[key] = [available["member"]]
-                shapes.setdefault(action, {})[available["member"]] = available["shape"]
-                types.setdefault(action, {})[available["member"]] = model["shapes"][available["shape"]]["type"]
-                if available["apis"]:
-                    member_apis.setdefault(action, {})[available["member"]] = available["apis"]
-                _read_in(protocols, read_apis, action, model, [available["member"]])
+                members.setdefault(action, {})[key] = [read["member"] for read in available]
+                for read in available:
+                    model = _model(data, read["model"])
+                    shapes.setdefault(action, {})[read["member"]] = read["shape"]
+                    types.setdefault(action, {})[read["member"]] = model["shapes"][read["shape"]]["type"]
+                    if read["apis"]:
+                        member_apis.setdefault(action, {})[read["member"]] = read["apis"]
+                    _read_in(protocols, read_apis, action, model, [read["member"]])
                 continue
             models = _models(data, namespace)
             attribute = next(((client, read) for client, model in sorted(models.items())
@@ -3373,6 +3473,11 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                 defaults.setdefault(action, {})[key] = service["operationValues"][key][operation]
                 continue
             given = service["defaults"].get(key)
+            named = REQUEST_KEY_RE.match(key)
+            populated = AVAILABLE_KEY_DEFAULTS.get(named["name"], {}) \
+                if named is not None and namespace in available_sources() else {}
+            if operation in populated.get("operations", ()):
+                defaults.setdefault(action, {})[key] = populated["value"]
             if given is None:
                 continue
             if operation in given["always"]:

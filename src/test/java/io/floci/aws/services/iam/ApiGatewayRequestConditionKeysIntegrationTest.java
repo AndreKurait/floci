@@ -26,18 +26,19 @@ import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * API Gateway's own keys on what a management request carries ({@code apigateway:Request/...}), which the Service
- * Reference lists on the resource types the HTTP-method actions act on, read from the member named as the key in the
- * operations the Service Authorization Reference says each is available during: v1's CreateRestApi and v2's CreateApi
+ * Reference lists on the resource types the HTTP-method actions act on, read from the member that holds each in the
+ * operations the Service Authorization Reference says it is available during: v1's CreateRestApi and v2's CreateApi
  * {@code disableExecuteApiEndpoint}, v1's PutMethod and v2's CreateRoute {@code apiKeyRequired}, and both APIs'
  * CreateDeployment {@code stageName}. On an operation both APIs serve, a member only one API's request carries is read
- * in a request of that API alone (v2's CreateAuthorizer {@code authorizerType}, CreateDomainName
- * {@code domainNameConfigurations}), as the request's route tells the API. The request condition key table gives each
- * from the vendored tables and botocore.
+ * in a request of that API alone (v2's CreateAuthorizer {@code authorizerType} and v1's {@code type}), as the
+ * request's route tells the API. A v1 update gives the values its patch operations leave. The request condition key
+ * table gives each from the vendored tables and botocore.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -63,13 +64,40 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
         refused(send(user, "POST", "/restapis", "{\"name\":\"" + name() + "\",\"disableExecuteApiEndpoint\":true}"));
         created(send(user, "POST", "/restapis", "{\"name\":\"" + name() + "\",\"disableExecuteApiEndpoint\":false}"),
                 "/restapis/");
-        // A request leaving the member out gives the key no value, which the Bool condition does not match.
+        // A request leaving the member out gives the key as false.
         created(send(user, "POST", "/restapis", "{\"name\":\"" + name() + "\"}"), "/restapis/");
 
         refused(send(user, "POST", "/v2/apis", "{\"name\":\"" + name() + "\",\"protocolType\":\"HTTP\","
                 + "\"disableExecuteApiEndpoint\":true}"));
         created(send(user, "POST", "/v2/apis", "{\"name\":\"" + name() + "\",\"protocolType\":\"HTTP\","
                 + "\"disableExecuteApiEndpoint\":false}"), "/v2/apis/", "apiId");
+    }
+
+    /**
+     * The policy AWS's guide has for HTTP APIs, on REST APIs too: "When a user attempts to create or import an API, the
+     * DisableExecuteApiEndpoint condition key is always populated", so one that says nothing of its default endpoint is
+     * refused as well.
+     */
+    @Test
+    void anApiIsMadeOnlyWithItsDefaultEndpointDisabled() {
+        String user = user("apigw-keys-default-endpoint");
+        policy(user, """
+                {"Effect":"Allow","Action":["apigateway:PATCH","apigateway:POST","apigateway:PUT"],
+                 "Resource":["arn:aws:apigateway:us-east-1::/restapis","arn:aws:apigateway:us-east-1::/restapis/*",
+                  "arn:aws:apigateway:us-east-1::/apis","arn:aws:apigateway:us-east-1::/apis/*"],
+                 "Condition":{"BoolIfExists":{"apigateway:Request/DisableExecuteApiEndpoint":true}}},
+                {"Effect":"Deny","Action":["apigateway:PATCH","apigateway:POST","apigateway:PUT"],
+                 "Resource":["arn:aws:apigateway:us-east-1::/apis/*/*"]}""");
+        String rest = "{\"name\":\"" + name() + "\"%s}";
+        String http = "{\"name\":\"" + name() + "\",\"protocolType\":\"HTTP\"%s}";
+        String disabled = ",\"disableExecuteApiEndpoint\":%s";
+
+        refused(send(user, "POST", "/restapis", rest.formatted("")));
+        refused(send(user, "POST", "/restapis", rest.formatted(disabled.formatted(false))));
+        created(send(user, "POST", "/restapis", rest.formatted(disabled.formatted(true))), "/restapis/");
+        refused(send(user, "POST", "/v2/apis", http.formatted("")));
+        refused(send(user, "POST", "/v2/apis", http.formatted(disabled.formatted(false))));
+        created(send(user, "POST", "/v2/apis", http.formatted(disabled.formatted(true))), "/v2/apis/", "apiId");
     }
 
     @Test
@@ -153,9 +181,8 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
     }
 
     /**
-     * v2's CreateAuthorizer carries the authorizer's type as {@code authorizerType}; v1's carries it as {@code type},
-     * no member of the key's name, so a v1 request gives the key no value, even one adding an {@code authorizerType}
-     * of its own.
+     * v2's CreateAuthorizer carries the authorizer's type as {@code authorizerType} and v1's as {@code type}, so a v1
+     * request adding an {@code authorizerType} is checked with its {@code type} alone.
      */
     @Test
     void anAuthorizerIsCheckedWithItsTypeInARequestOfTheApiCarryingIt() {
@@ -176,16 +203,161 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
                 + "\"jwtConfiguration\":{\"audience\":[\"app\"],\"issuer\":\"https://issuer.example.com\"}}")
                 .statusCode(not(403));
 
-        send(user, "POST", "/restapis/" + restApiId + "/authorizers", "{\"name\":\"" + name() + "\","
-                + "\"type\":\"REQUEST\",\"authorizerUri\":\"" + uri + "\","
-                + "\"identitySource\":\"method.request.header.Authorization\",\"authorizerType\":\"REQUEST\"}")
-                .statusCode(not(403));
+        String authorizer = "{\"name\":\"" + name() + "\",\"type\":\"%s\",\"authorizerUri\":\"" + uri + "\","
+                + "\"identitySource\":\"method.request.header.Authorization\",\"authorizerType\":\"%s\"}";
+        refused(send(user, "POST", "/restapis/" + restApiId + "/authorizers",
+                authorizer.formatted("REQUEST", "TOKEN")));
+        String id = send(user, "POST", "/restapis/" + restApiId + "/authorizers",
+                authorizer.formatted("TOKEN", "REQUEST")).statusCode(201).extract().path("id");
+
+        policy(user, allow("apigateway:PATCH") + "," + denyWhen("apigateway:PATCH", "ForAnyValue:StringEquals",
+                "apigateway:Request/AuthorizerType", "REQUEST"));
+        String authorizers = "/restapis/" + restApiId + "/authorizers/" + id;
+        refused(send(user, "PATCH", authorizers, patch(replace("/type", "REQUEST"))));
+        send(user, "PATCH", authorizers, patch(replace("/type", "TOKEN"))).statusCode(200);
+    }
+
+    @Test
+    void aRestApiIsCheckedWithTheNameItGets() {
+        String user = user("apigw-keys-name");
+        String name = name();
+        policy(user, allowWhen("apigateway:POST", "StringEquals", "apigateway:Request/ApiName", name) + ","
+                + allowWhen("apigateway:PATCH", "StringEquals", "apigateway:Request/ApiName", name));
+
+        refused(send(user, "POST", "/restapis", "{\"name\":\"" + name() + "\"}"));
+        String id = created(send(user, "POST", "/restapis", "{\"name\":\"" + name + "\"}"), "/restapis/");
+        String api = "/restapis/" + id;
+        refused(send(user, "PATCH", api, patch(replace("/name", name()))));
+        refused(send(user, "PATCH", api, patch(replace("/name", name), replace("/name", name()))));
+        refused(send(user, "PATCH", api, patch(replace("/description", "d"))));
+        send(user, "PATCH", api, patch(replace("/name", name))).statusCode(200);
+
+        refused(send(user, "POST", "/v2/apis", "{\"name\":\"" + name() + "\",\"protocolType\":\"HTTP\"}"));
+        created(send(user, "POST", "/v2/apis", "{\"name\":\"" + name + "\",\"protocolType\":\"HTTP\"}"),
+                "/v2/apis/", "apiId");
+    }
+
+    /** API Gateway's guide has a policy allow private APIs alone by this key, with {@code ForAllValues}. */
+    @Test
+    void aRestApiIsCheckedWithItsEndpointTypeAndSecurityPolicy() {
+        String user = user("apigw-keys-type");
+        String api = "/restapis/" + createRestApi();
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:StringEquals",
+                "apigateway:Request/EndpointType", "REGIONAL") + "," + denyWhen("apigateway:*",
+                "ForAnyValue:StringEquals", "apigateway:Request/SecurityPolicy", "TLS_1_0"));
+        String create = "{\"name\":\"" + name() + "\",\"endpointConfiguration\":{\"types\":[\"%s\"]}}";
+
+        refused(send(user, "POST", "/restapis", create.formatted("REGIONAL")));
+        created(send(user, "POST", "/restapis", create.formatted("PRIVATE")), "/restapis/");
+        send(user, "POST", "/restapis", create.formatted("regional")).statusCode(400);
+        refused(send(user, "POST", "/restapis", "{\"name\":\"" + name() + "\",\"securityPolicy\":\"TLS_1_0\"}"));
+
+        refused(send(user, "PATCH", api, patch(replace("/endpointConfiguration/types/REGIONAL", "REGIONAL"))));
+        send(user, "PATCH", api, patch(replace("/endpointConfiguration/types/REGIONAL", "PRIVATE"))).statusCode(200);
+        refused(send(user, "PATCH", api, patch(replace("/securityPolicy", "TLS_1_0"))));
+        send(user, "PATCH", api, patch(replace("/securityPolicy", "TLS_1_2"))).statusCode(200);
+    }
+
+    @Test
+    void aRestApiIsUpdatedToHaveItsDefaultEndpointOnlyByWhoMayGiveItThat() {
+        String user = user("apigw-keys-update");
+        String api = "/restapis/" + createRestApi();
+        policy(user, allow("apigateway:PATCH") + "," + denyWhen("apigateway:PATCH", "Bool",
+                "apigateway:Request/DisableExecuteApiEndpoint", "false"));
+
+        refused(send(user, "PATCH", api, patch(replace("/disableExecuteApiEndpoint", "false"))));
+        send(user, "PATCH", api, patch(replace("/disableExecuteApiEndpoint", "true"))).statusCode(200);
+    }
+
+    @Test
+    void aMethodOrRouteIsCheckedWithItsAuthorizationType() {
+        String restApiId = createRestApi();
+        String rootId = given().header("Authorization", auth(ADMIN, "apigateway"))
+                .get("/restapis/" + restApiId + "/resources").then().statusCode(200)
+                .extract().path("item[0].id");
+        String routes = "/v2/apis/" + createHttpApi() + "/routes";
+        String user = user("apigw-keys-authorization");
+        // The guide's policy, which refuses a route that "has no authorization".
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:StringEqualsIgnoreCase",
+                "apigateway:Request/RouteAuthorizationType", "NONE"));
+
+        String method = "/restapis/" + restApiId + "/resources/" + rootId + "/methods/GET";
+        refused(send(user, "PUT", method, "{\"authorizationType\":\"NONE\"}"));
+        refused(send(user, "PUT", method, "{}"));
+        send(user, "PUT", method, "{\"authorizationType\":\"AWS_IAM\"}").statusCode(201);
+        refused(send(user, "POST", routes, "{\"routeKey\":\"GET /a\",\"authorizationType\":\"NONE\"}"));
+        refused(send(user, "POST", routes, "{\"routeKey\":\"GET /a\"}"));
+        send(user, "POST", routes, "{\"routeKey\":\"GET /a\",\"authorizationType\":\"AWS_IAM\"}").statusCode(201);
+    }
+
+    /** v1's CreateStage takes no access log settings, so its update alone is checked with them. */
+    @Test
+    void aStageIsCheckedWithWhereItsAccessLogsGo() {
+        String restApiId = createRestApi();
+        String deployment = given().header("Authorization", auth(ADMIN, "apigateway"))
+                .contentType("application/json").body("{}").post("/restapis/" + restApiId + "/deployments")
+                .then().statusCode(201).extract().path("id");
+        String stages = "/restapis/" + restApiId + "/stages";
+        String v2Stages = "/v2/apis/" + createHttpApi() + "/stages";
+        String logs = "arn:aws:logs:us-east-1:000000000000:log-group:";
+        String user = user("apigw-keys-logs");
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "StringLike",
+                "apigateway:Request/AccessLoggingDestination", "*:other") + "," + denyWhen("apigateway:*",
+                "StringLike", "apigateway:Request/AccessLoggingFormat", "*status*"));
+
+        send(user, "POST", stages, "{\"stageName\":\"dev\",\"deploymentId\":\"" + deployment + "\","
+                + "\"accessLogSettings\":{\"destinationArn\":\"" + logs + "other\"}}").statusCode(201)
+                .body("accessLogSettings", nullValue());
+        refused(send(user, "PATCH", stages + "/dev", patch(
+                replace("/accessLogSettings/destinationArn", logs + "other"),
+                replace("/accessLogSettings/format", "$context.requestId"))));
+        refused(send(user, "PATCH", stages + "/dev", patch(
+                replace("/accessLogSettings/destinationArn", logs + "mine"),
+                replace("/accessLogSettings/format", "$context.status"))));
+        send(user, "PATCH", stages + "/dev", patch(
+                replace("/accessLogSettings/destinationArn", logs + "mine"),
+                replace("/accessLogSettings/format", "$context.requestId"))).statusCode(not(403));
+
+        String create = "{\"stageName\":\"%s\",\"accessLogSettings\":{\"destinationArn\":\"" + logs + "%s\","
+                + "\"format\":\"$context.requestId\"}}";
+        refused(send(user, "POST", v2Stages, create.formatted("a", "other")));
+        send(user, "POST", v2Stages, create.formatted("b", "mine")).statusCode(not(403));
+    }
+
+    @Test
+    void aDomainNameIsCheckedWithItsTruststoreAndSecurityPolicy() {
+        String user = user("apigw-keys-mtls");
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "StringLike",
+                "apigateway:Request/MtlsTrustStoreUri", "s3://other/*") + "," + denyWhen("apigateway:*",
+                "ForAnyValue:StringEquals", "apigateway:Request/SecurityPolicy", "TLS_1_0"));
+        String certificate = "arn:aws:acm:us-east-1:000000000000:certificate/apigw-keys";
+        String domain = name() + ".example.com";
+        String create = "{\"domainName\":\"" + domain + "\",\"regionalCertificateArn\":\"" + certificate + "\","
+                + "\"endpointConfiguration\":{\"types\":[\"REGIONAL\"]},\"securityPolicy\":\"%s\","
+                + "\"mutualTlsAuthentication\":{\"truststoreUri\":\"s3://%s/ca.pem\"}}";
+
+        refused(send(user, "POST", "/domainnames", create.formatted("TLS_1_2", "other")));
+        refused(send(user, "POST", "/domainnames", create.formatted("TLS_1_0", "mine")));
+        send(user, "POST", "/domainnames", create.formatted("TLS_1_2", "mine")).statusCode(201);
+        cleanup.register(() -> given().header("Authorization", auth(ADMIN, "apigateway"))
+                .delete("/domainnames/" + domain));
+        refused(send(user, "PATCH", "/domainnames/" + domain,
+                patch(replace("/mutualTlsAuthentication/truststoreUri", "s3://other/ca.pem"))));
+        send(user, "PATCH", "/domainnames/" + domain,
+                patch(replace("/mutualTlsAuthentication/truststoreUri", "s3://mine/new.pem"))).statusCode(200);
+        // What the configuration as a whole may be given is nothing: it is taken away, or its members are given.
+        given().header("Authorization", auth(ADMIN, "apigateway")).contentType("application/json")
+                .body(patch(replace("/mutualTlsAuthentication", ""))).patch("/domainnames/" + domain)
+                .then().statusCode(400);
+        refused(send(user, "POST", "/v2/domainnames", "{\"domainName\":\"" + name() + ".example.com\","
+                + "\"domainNameConfigurations\":[{\"certificateArn\":\"" + certificate + "\","
+                + "\"endpointType\":\"REGIONAL\",\"securityPolicy\":\"TLS_1_0\"}]}"));
     }
 
     /**
-     * v2's CreateDomainName carries each endpoint's type in {@code domainNameConfigurations}; v1's carries its types
-     * in {@code endpointConfiguration}, so a v1 request adding a {@code domainNameConfigurations} of its own gives the
-     * key no value.
+     * v2's CreateDomainName carries each endpoint's type in {@code domainNameConfigurations} and v1's its types in
+     * {@code endpointConfiguration}, so a v1 request adding a {@code domainNameConfigurations} is checked with its
+     * {@code endpointConfiguration} alone.
      */
     @Test
     void aDomainNameIsCheckedWithItsEndpointTypeInARequestOfTheApiCarryingIt() {
@@ -199,10 +371,13 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
                 + "\"endpointType\":\"REGIONAL\"}]}"));
 
         String domain = name() + ".example.com";
-        send(user, "POST", "/domainnames", "{\"domainName\":\"" + domain + "\","
+        refused(send(user, "POST", "/domainnames", "{\"domainName\":\"" + domain + "\","
                 + "\"endpointConfiguration\":{\"types\":[\"REGIONAL\"]},\"regionalCertificateArn\":\""
+                + certificate + "\"}"));
+        send(user, "POST", "/domainnames", "{\"domainName\":\"" + domain + "\",\"endpointType\":\"REGIONAL\","
+                + "\"endpointConfiguration\":{\"types\":[\"EDGE\"]},\"certificateArn\":\""
                 + certificate + "\",\"domainNameConfigurations\":[{\"endpointType\":\"REGIONAL\"}]}")
-                .statusCode(201);
+                .statusCode(201).body("endpointConfiguration.types", equalTo(List.of("EDGE")));
         cleanup.register(() -> given().header("Authorization", auth(ADMIN, "apigateway"))
                 .delete("/domainnames/" + domain));
     }
@@ -239,6 +414,14 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
                 .header("Authorization", auth(keys.get(user).accessKeyId(), "apigateway"))
                 .contentType("application/json").body(body)
                 .request(method, path).then();
+    }
+
+    private static String replace(String path, String value) {
+        return "{\"op\":\"replace\",\"path\":\"" + path + "\",\"value\":\"" + value + "\"}";
+    }
+
+    private static String patch(String... operations) {
+        return "{\"patchOperations\":[" + String.join(",", operations) + "]}";
     }
 
     private static void refused(ValidatableResponse response) {

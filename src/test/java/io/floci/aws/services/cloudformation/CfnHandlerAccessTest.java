@@ -477,6 +477,45 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(made, type, "{\"Name\": \"a\", \"Policy\": {}}"));
     }
 
+    /** The policy of the API Gateway guide, for a REST API: its definition may disable what a property does not. */
+    @Test
+    void anApiIsMadeOnlyWithItsDefaultEndpointDisabled() {
+        String policy = """
+                {"Effect":"Allow","Action":["apigateway:PATCH","apigateway:POST","apigateway:PUT"],"Resource":"*",
+                 "Condition":{"BoolIfExists":{"apigateway:Request/DisableExecuteApiEndpoint":true}}}""";
+        String disabled = "{\"Name\": \"a\", \"DisableExecuteApiEndpoint\": %s}";
+        for (String type : List.of("AWS::ApiGateway::RestApi", "AWS::ApiGatewayV2::Api")) {
+            assertRefused(() -> create(policy, type, "{\"Name\": \"a\"}"));
+            assertRefused(() -> create(policy, type, disabled.formatted(false)));
+            assertDoesNotThrow(() -> create(policy, type, disabled.formatted(true)));
+            assertDoesNotThrow(() -> create(policy, type, "{\"Name\": \"a\", \"Body\": {\"openapi\": \"3.0.1\"}}"));
+        }
+    }
+
+    /** ImportApi, which takes the definition of an HTTP API, is a PUT and CreateApi a POST. */
+    @Test
+    void anHttpApiIsImportedWithTheMethodOfItsImport() {
+        String type = "AWS::ApiGatewayV2::Api";
+        String imported = "{\"Body\": {\"openapi\": \"3.0.1\"}}";
+        assertDoesNotThrow(() -> create(statement("Allow", "apigateway:PUT"), type, imported));
+        assertRefused(() -> create(statement("Allow", "apigateway:POST"), type, imported));
+        assertRefused(() -> create(statement("Allow", "apigateway:PUT"), type, "{\"Name\": \"a\"}"));
+    }
+
+    @Test
+    void aMethodWithoutAnAuthorizationIsMadeOnlyByWhoMayMakeOneOpen() {
+        String policy = statement("Allow", "apigateway:*") + """
+                ,{"Effect":"Deny","Action":"apigateway:*","Resource":"*","Condition":{
+                 "ForAnyValue:StringEqualsIgnoreCase":{"apigateway:Request/RouteAuthorizationType":"NONE"}}}""";
+        String method = "{\"RestApiId\": \"a1\", \"ResourceId\": \"r1\", \"HttpMethod\": \"GET\"%s}";
+        String route = "{\"ApiId\": \"a1\", \"RouteKey\": \"GET /\"%s}";
+        assertRefused(() -> create(policy, "AWS::ApiGateway::Method", method.formatted("")));
+        assertRefused(() -> create(policy, "AWS::ApiGatewayV2::Route", route.formatted("")));
+        String signed = ", \"AuthorizationType\": \"AWS_IAM\"";
+        assertDoesNotThrow(() -> create(policy, "AWS::ApiGateway::Method", method.formatted(signed)));
+        assertDoesNotThrow(() -> create(policy, "AWS::ApiGatewayV2::Route", route.formatted(signed)));
+    }
+
     /** The policies the AWS WAF guide gives: only the web ACL is named, and an API's own action on it lets it go. */
     @Test
     void anAssociationNeedsWhatTheGuidesPoliciesGive() {
@@ -834,6 +873,11 @@ class CfnHandlerAccessTest {
     /** A key reads a member inside a structure, or in each entry of a list, however the template writes its name. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
+            AWS::ApiGateway::DomainName | apigateway:POST | apigateway:Request/MtlsTrustStoreUri | {"DomainName": "d", "MutualTlsAuthentication": {"TruststoreUri": "s3://%s"}}
+            AWS::ApiGateway::RestApi | apigateway:POST | apigateway:Request/ApiName | {"Name": "%s"}
+            AWS::ApiGateway::RestApi | apigateway:POST | apigateway:Request/EndpointType | {"Name": "a", "EndpointConfiguration": {"Types": ["%s"]}}
+            AWS::ApiGateway::Stage | apigateway:PATCH | apigateway:Request/AccessLoggingDestination | {"RestApiId": "a", "StageName": "s", "AccessLogSetting": {"DestinationArn": "%s"}}
+            AWS::ApiGatewayV2::Stage | apigateway:POST | apigateway:Request/AccessLoggingDestination | {"ApiId": "a", "StageName": "s", "AccessLogSettings": {"DestinationArn": "%s"}}
             AWS::BedrockAgentCore::BrowserCustom | bedrock-agentcore:CreateBrowser | bedrock-agentcore:subnets | {"NetworkConfiguration": {"VpcConfig": {"Subnets": ["other", "%s"]}}}
             AWS::BedrockAgentCore::CodeInterpreterCustom | bedrock-agentcore:CreateCodeInterpreter | bedrock-agentcore:securityGroups | {"NetworkConfiguration": {"VpcConfig": {"SecurityGroups": ["%s"]}}}
             AWS::BedrockAgentCore::Runtime | bedrock-agentcore:CreateAgentRuntime | bedrock-agentcore:subnets | {"AgentRuntimeName": "r", "NetworkConfiguration": {"NetworkModeConfig": {"Subnets": ["other", "%s"]}}}

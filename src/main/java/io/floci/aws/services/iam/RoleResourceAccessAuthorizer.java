@@ -181,6 +181,12 @@ public class RoleResourceAccessAuthorizer {
                 Map<String, List<String>> context = new LinkedHashMap<>(
                         conditionContext.withResourceContext(known, action, resource));
                 needed.known().forEach(context::putIfAbsent);
+                // The value a key has on a request without its member is none where the request may have it otherwise.
+                IamConditionContextResolver.requestConditionDefaults(operation).forEach((key, value) -> {
+                    if (needed.open().contains(key)) {
+                        context.remove(key, List.of(value));
+                    }
+                });
                 List<String> open = new ArrayList<>(needed.open());
                 open.add(action.substring(0, action.indexOf(':') + 1) + "*");
                 IamConditionContextResolver.ownRequestTagKeys(action).forEach(prefix ->

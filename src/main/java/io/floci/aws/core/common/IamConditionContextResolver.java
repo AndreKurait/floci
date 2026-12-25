@@ -158,10 +158,13 @@ public class IamConditionContextResolver {
     private static final Pattern KEY_VARIABLE = Pattern.compile("\\$\\{[^}]+}");
     /**
      * A step of a member path into the elements of a list whose field holds a path at or under the one given
-     * ({@code patchOperations[path=/policy]}).
+     * ({@code patchOperations[path=/policy]}), with {@code /*} after the path of a list
+     * ({@code patchOperations[path=/endpointConfiguration/types/*]}).
      */
     private static final Pattern MATCHING_STEP =
-            Pattern.compile("([A-Za-z][A-Za-z0-9]*)\\[([A-Za-z][A-Za-z0-9]*)=(/[^]]*)]");
+            Pattern.compile("([A-Za-z][A-Za-z0-9]*)\\[([A-Za-z][A-Za-z0-9]*)=(/[^]*]*?)(/\\*)?]");
+    /** The member of a patch operation holding the value it gives what its path names. */
+    private static final String PATCH_VALUE = "value";
     /** A step of a member of the table whose entry or element fills a key's variable ({@code *()}, {@code *(name)}). */
     private static final String FILLING_STEP = "*(";
 
@@ -2645,7 +2648,8 @@ public class IamConditionContextResolver {
      * and one it refuses names nothing. A step {@code name[field=/path]} steps into each element of the list
      * {@code name} whose {@code field} holds that path or one under it, as API Gateway's API reference has a patch
      * operation name what it changes ("the path for this property is /name", "the path for the child/name property
-     * will be /name/child~1name"): {@code patchOperations[path=/policy].op}.
+     * will be /name/child~1name"): {@code patchOperations[path=/policy].op}. The {@code value} after such a step is
+     * the one the operations leave there ({@link #patched}).
      */
     private static List<String> jsonValues(JsonNode node, String[] path, int step, List<String> found, boolean bool) {
         if (node == null || node.isNull() || node.isMissingNode()) {
@@ -2653,11 +2657,15 @@ public class IamConditionContextResolver {
         }
         Matcher matching = step < path.length ? MATCHING_STEP.matcher(path[step]) : null;
         if (matching != null && matching.matches()) {
-            JsonNode list = node.get(matching.group(1));
+            JsonNode list = node.path(matching.group(1));
+            String field = matching.group(2);
             String under = matching.group(3);
-            if (list != null && list.isArray()) {
+            if (step + 1 < path.length && PATCH_VALUE.equals(path[step + 1])) {
+                return jsonValues(patched(list, field, under, matching.group(4) != null), path, step + 1, found, bool);
+            }
+            if (list.isArray()) {
                 for (JsonNode element : list) {
-                    String held = JsonNodes.asText(element.path(matching.group(2)), null);
+                    String held = JsonNodes.asText(element.path(field), null);
                     if (held != null && (held.equals(under) || held.startsWith(under + "/"))) {
                         jsonValues(element, path, step + 1, found, bool);
                     }
@@ -2677,6 +2685,28 @@ public class IamConditionContextResolver {
             return found;
         }
         return jsonValues(node.get(path[step]), path, step + 1, found, bool);
+    }
+
+    /**
+     * The patch operation of {@code operations} whose value is the one its resource is left with at {@code under}, or,
+     * for a list, at an entry of it, as an update applies its operations in turn: the last that adds or replaces it,
+     * and null where none does or a later one removes it or what holds it.
+     */
+    private static JsonNode patched(JsonNode operations, String field, String under, boolean list) {
+        JsonNode last = null;
+        if (!operations.isArray()) {
+            return null;
+        }
+        for (JsonNode operation : operations) {
+            String path = JsonNodes.asText(operation.path(field), "");
+            boolean names = path.equals(under) || list && path.startsWith(under + "/");
+            switch (JsonNodes.asText(operation.path("op"), "")) {
+                case "add", "replace" -> last = names ? operation : last;
+                case "remove" -> last = names || !path.isEmpty() && under.startsWith(path + "/") ? null : last;
+                default -> { }
+            }
+        }
+        return last;
     }
 
     /**
@@ -2796,6 +2826,11 @@ public class IamConditionContextResolver {
                 conditions.put(key, List.of(Boolean.toString(has.test(member)))));
         RequestConditionKeys.defaults(action).forEach((key, value) -> conditions.putIfAbsent(key, List.of(value)));
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /** The value each condition key of the request {@code operation} has where the request gives it none. */
+    public static Map<String, String> requestConditionDefaults(String operation) {
+        return operation == null ? Map.of() : RequestConditionKeys.defaults(operation);
     }
 
     /**

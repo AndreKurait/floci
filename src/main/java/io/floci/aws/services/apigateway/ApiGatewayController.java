@@ -69,6 +69,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -735,6 +736,8 @@ public class ApiGatewayController {
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            // No members of CreateStage: only a stack gives the service these with it.
+            request.keySet().removeAll(Set.of("accessLogSettings", "methodSettings"));
             io.floci.aws.services.apigateway.model.Stage stage = service.createStage(region, apiId, request);
             return Response.status(201).entity(toStageNode(stage).toString()).type(MediaType.APPLICATION_JSON).build();
         } catch (JacksonException e) {

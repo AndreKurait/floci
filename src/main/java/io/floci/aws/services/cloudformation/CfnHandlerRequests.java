@@ -47,6 +47,8 @@ public final class CfnHandlerRequests {
     /** What ends the list in a property that is one of each of its structures, and in the request's member. */
     private static final Pattern ENTRY_PROPERTY = Pattern.compile("\\[]/");
     private static final Pattern ENTRY_MEMBER = Pattern.compile("\\[]\\.");
+    /** The value a patch operation gives what is at a path, with {@code /*} after the one of a list. */
+    private static final Pattern PATCHED_MEMBER = Pattern.compile("(\\w+)\\[path=(/[^]*]+?)(/\\*)?]\\.value");
     /** Where a schema holds its properties, which its pointers start with and a resource's model does not have. */
     private static final String SCHEMA_PROPERTIES = "/properties";
     /** The step of a schema's tag property that is an entry of a list: each, or the first for them all. */
@@ -493,9 +495,21 @@ public final class CfnHandlerRequests {
     /**
      * Adds what {@code given} gives {@code property}. One of each structure of a list, as
      * {@code ContainerDefinitions[]/Privileged}, is the member of the same entry of the request's list
-     * ({@code containerDefinitions[].privileged}).
+     * ({@code containerDefinitions[].privileged}). A member an update changes by its path, as
+     * {@code patchOperations[path=/name].value}, is an operation of its own, and so is each entry of a list there.
      */
     static void add(ObjectNode body, String member, String property, Function<String, JsonNode> given) {
+        Matcher patched = PATCHED_MEMBER.matcher(member);
+        if (patched.matches()) {
+            ArrayNode values = CfnPropertyValues.entries(given.apply(property));
+            if (values != null) {
+                String path = patched.group(2);
+                values.forEach(value -> body.withArrayProperty(patched.group(1)).addObject().put("op", "replace")
+                        .put("path", patched.group(3) == null ? path : path + "/" + value.asString(""))
+                        .set("value", value));
+            }
+            return;
+        }
         String[] listed = ENTRY_PROPERTY.split(property, 2);
         if (listed.length == 1 || !isEntry(member)) {
             add(body, member, member.endsWith(LIST_MEMBER) ? CfnPropertyValues.entries(given.apply(property))

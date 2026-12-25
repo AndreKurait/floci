@@ -3001,22 +3001,37 @@ def test_the_rows_of_an_action_must_hold_the_types_of_its_keys():
 
 
 def apigateway_models() -> dict:
-    """API Gateway's two clients in brief: CreateRestApi and PutMethod in v1's, CreateRoute in v2's, CreateDeployment
-    and CreateAuthorizer in both, v2's members sent under their camel-case `locationName`."""
+    """API Gateway's two clients in brief: CreateRestApi, UpdateRestApi and PutMethod in v1's, CreateRoute in v2's,
+    CreateDeployment and CreateAuthorizer in both, v2's members sent under their camel-case `locationName`."""
     v1 = {"metadata": {"protocol": "rest-json", "apiVersion": "2015-07-09"}, "operations": {
         "CreateRestApi": {"http": {"method": "POST"}, "input": {"shape": "CreateRestApiRequest"}},
+        "UpdateRestApi": {"http": {"method": "PATCH"}, "input": {"shape": "UpdateRestApiRequest"},
+                          "output": {"shape": "RestApi"}},
         "PutMethod": {"http": {"method": "PUT"}, "input": {"shape": "PutMethodRequest"}},
         "CreateDeployment": {"http": {"method": "POST"}, "input": {"shape": "CreateDeploymentRequest"}},
         "CreateAuthorizer": {"http": {"method": "POST"}, "input": {"shape": "CreateAuthorizerRequest"}}}, "shapes": {
         "CreateRestApiRequest": {"type": "structure", "members": {
-            "name": {"shape": "String"}, "disableExecuteApiEndpoint": {"shape": "Boolean"}}},
+            "name": {"shape": "String"}, "disableExecuteApiEndpoint": {"shape": "Boolean"},
+            "endpointConfiguration": {"shape": "EndpointConfiguration"}}},
+        "UpdateRestApiRequest": {"type": "structure", "members": {
+            "restApiId": {"shape": "String", "location": "uri", "locationName": "restapi_id"},
+            "patchOperations": {"shape": "ListOfPatchOperation"}}},
+        "RestApi": {"type": "structure", "members": {
+            "id": {"shape": "String"}, "name": {"shape": "String"}, "disableExecuteApiEndpoint": {"shape": "Boolean"},
+            "endpointConfiguration": {"shape": "EndpointConfiguration"}}},
+        "EndpointConfiguration": {"type": "structure", "members": {"types": {"shape": "ListOfEndpointType"}}},
+        "ListOfEndpointType": {"type": "list", "member": {"shape": "EndpointType"}},
+        "ListOfPatchOperation": {"type": "list", "member": {"shape": "PatchOperation"}},
+        "PatchOperation": {"type": "structure", "members": {
+            "op": {"shape": "String"}, "path": {"shape": "String"}, "value": {"shape": "String"}}},
         "PutMethodRequest": {"type": "structure", "members": {
             "restApiId": {"shape": "String", "location": "uri", "locationName": "restapi_id"},
             "apiKeyRequired": {"shape": "Boolean"}, "authorizationType": {"shape": "String"}}},
         "CreateDeploymentRequest": {"type": "structure", "members": {"stageName": {"shape": "String"}}},
         "CreateAuthorizerRequest": {"type": "structure", "members": {
             "type": {"shape": "AuthorizerType"}, "authorizerUri": {"shape": "String"}}},
-        "String": {"type": "string"}, "Boolean": {"type": "boolean"}, "AuthorizerType": {"type": "string"}}}
+        "String": {"type": "string"}, "Boolean": {"type": "boolean"}, "AuthorizerType": {"type": "string"},
+        "EndpointType": {"type": "string"}}}
     v2 = {"metadata": {"protocol": "rest-json", "apiVersion": "2018-11-29"}, "operations": {
         "CreateRoute": {"http": {"method": "POST"}, "input": {"shape": "CreateRouteRequest"}},
         "CreateApi": {"http": {"method": "POST"}, "input": {"shape": "CreateApiRequest"}},
@@ -3037,7 +3052,10 @@ def apigateway_models() -> dict:
 
 APIGATEWAY_ROWS = (
     {"model": "apigateway", "key": "apigateway:Request/ApiName", "operations": ["CreateRestApi", "UpdateRestApi"]},
-    {"model": "apigateway", "key": "apigateway:Request/DisableExecuteApiEndpoint", "operations": ["CreateRestApi"]},
+    {"model": "apigateway", "key": "apigateway:Request/DisableExecuteApiEndpoint",
+     "operations": ["CreateRestApi", "DeleteRestApi"]},
+    {"model": "apigateway", "key": "apigateway:Request/EndpointType", "operations": ["CreateRestApi", "UpdateRestApi"]},
+    {"model": "apigateway", "key": "apigateway:Request/PortalDisplayName", "operations": ["CreateRestApi"]},
     {"model": "apigateway", "key": "apigateway:Request/ApiKeyRequired", "operations": ["CreateMethod", "PutMethod"]},
     {"model": "apigateway", "key": "apigateway:Request/StageName", "operations": ["CreateDeployment"]},
     {"model": "apigateway", "key": "apigateway:Request/AuthorizerType", "operations": ["CreateAuthorizer"]},
@@ -3067,38 +3085,63 @@ def apigateway_tables(monkeypatch):
     r.available_keys.cache_clear()
 
 
+def request_key_member(client: str, member: str, shape: str, *apis: str) -> dict:
+    """A member of one client's request a key is read from, in the API `apis` names alone."""
+    return {"clients": [client], "member": member, "shape": shape, "model": client, "apis": list(apis)}
+
+
 def test_a_request_key_is_read_by_its_name_after_request_in_the_operations_its_row_names(apigateway_tables):
     found = apigateway_tables.available_keys(None, "apigateway")
-    v2 = ["rest-json/2018-11-29"]
-    assert found == {
-        ("CreateApi", "apigateway:Request/DisableExecuteApiEndpoint"): {
-            "clients": ["apigatewayv2"], "member": "disableExecuteApiEndpoint", "shape": "__string",
-            "model": "apigatewayv2", "apis": []},
-        # v1's request carries no authorizerType, so v2's is read in v2's request alone.
-        ("CreateAuthorizer", "apigateway:Request/AuthorizerType"): {
-            "clients": ["apigatewayv2"], "member": "authorizerType", "shape": "AuthorizerType",
-            "model": "apigatewayv2", "apis": v2},
+    assert {key: read for key, read in found.items() if key[0] not in ("CreateRestApi", "UpdateRestApi")} == {
+        ("CreateApi", "apigateway:Request/DisableExecuteApiEndpoint"): [
+            request_key_member("apigatewayv2", "disableExecuteApiEndpoint", "__string")],
+        # v1's request names it `type` and v2's `authorizerType`, so each is read in a request of its own API alone.
+        ("CreateAuthorizer", "apigateway:Request/AuthorizerType"): [
+            request_key_member("apigatewayv2", "authorizerType", "AuthorizerType", "rest-json/2018-11-29"),
+            request_key_member("apigateway", "type", "AuthorizerType", "rest-json/2015-07-09")],
         # v1's request carries an authorizerUri, but v1's page names CreateAuthorizer for no AuthorizerUri.
-        ("CreateAuthorizer", "apigateway:Request/AuthorizerUri"): {
-            "clients": ["apigatewayv2"], "member": "authorizerUri", "shape": "__string", "model": "apigatewayv2",
-            "apis": v2},
+        ("CreateAuthorizer", "apigateway:Request/AuthorizerUri"): [
+            request_key_member("apigatewayv2", "authorizerUri", "__string", "rest-json/2018-11-29")],
         # Each client's request sends it as stageName, so either is read alike.
-        ("CreateDeployment", "apigateway:Request/StageName"): {
-            "clients": ["apigateway", "apigatewayv2"], "member": "stageName", "shape": "String",
-            "model": "apigateway", "apis": []},
-        ("CreateRestApi", "apigateway:Request/DisableExecuteApiEndpoint"): {
-            "clients": ["apigateway"], "member": "disableExecuteApiEndpoint", "shape": "Boolean",
-            "model": "apigateway", "apis": []},
+        ("CreateDeployment", "apigateway:Request/StageName"): [
+            {"clients": ["apigateway", "apigatewayv2"], "member": "stageName", "shape": "String",
+             "model": "apigateway", "apis": []}],
         # v2's member is read as its body carries it, under its locationName.
-        ("CreateRoute", "apigateway:Request/ApiKeyRequired"): {
-            "clients": ["apigatewayv2"], "member": "apiKeyRequired", "shape": "__boolean", "model": "apigatewayv2",
-            "apis": []},
-        ("PutMethod", "apigateway:Request/ApiKeyRequired"): {
-            "clients": ["apigateway"], "member": "apiKeyRequired", "shape": "Boolean", "model": "apigateway",
-            "apis": []},
+        ("CreateRoute", "apigateway:Request/ApiKeyRequired"): [
+            request_key_member("apigatewayv2", "apiKeyRequired", "__boolean")],
+        ("PutMethod", "apigateway:Request/ApiKeyRequired"): [
+            request_key_member("apigateway", "apiKeyRequired", "Boolean")],
     }
-    # Not read: CreateRestApi's request names no ApiName; CreateMethod is no operation; a Resource/ key is the stored
-    # resource's; a row naming no operation names none to read it in.
+    # Not read: CreateMethod is no operation; a Resource/ key is the stored resource's; a row naming no operation
+    # names none to read it in.
+
+
+def test_a_request_key_is_read_from_the_member_its_request_names_otherwise(apigateway_tables):
+    found = apigateway_tables.available_keys(None, "apigateway")
+    assert {key: read for (operation, key), read in found.items() if operation == "CreateRestApi"} == {
+        "apigateway:Request/ApiName": [request_key_member("apigateway", "name", "String")],
+        "apigateway:Request/DisableExecuteApiEndpoint": [
+            request_key_member("apigateway", "disableExecuteApiEndpoint", "Boolean")],
+        "apigateway:Request/EndpointType": [
+            request_key_member("apigateway", "endpointConfiguration.types.*", "EndpointType")],
+    }
+    # Not read: no member of the request is known to hold a PortalDisplayName.
+
+
+def test_an_update_of_patch_operations_gives_a_key_the_value_of_its_member_s_path(apigateway_tables):
+    found = apigateway_tables.available_keys(None, "apigateway")
+    assert {key: read for (operation, key), read in found.items() if operation == "UpdateRestApi"} == {
+        "apigateway:Request/ApiName": [
+            request_key_member("apigateway", "patchOperations[path=/name].value", "String")],
+        # Its row names DeleteRestApi, which carries no value, for the update that does (`MEANT_OPERATIONS`).
+        "apigateway:Request/DisableExecuteApiEndpoint": [
+            request_key_member("apigateway", "patchOperations[path=/disableExecuteApiEndpoint].value", "Boolean")],
+        # An operation names an entry of a list under the list's path.
+        "apigateway:Request/EndpointType": [
+            request_key_member("apigateway", "patchOperations[path=/endpointConfiguration/types/*].value",
+                               "EndpointType")],
+    }
+    assert not any(operation == "DeleteRestApi" for operation, _ in found)
 
 
 def test_an_operation_both_clients_have_reads_a_key_for_each_api_whose_page_and_request_give_it(apigateway_tables,
@@ -3106,11 +3149,11 @@ def test_an_operation_both_clients_have_reads_a_key_for_each_api_whose_page_and_
     rows = [*APIGATEWAY_ROWS, {"model": "apigateway", "key": "apigateway:Request/AuthorizerUri",
                                "operations": ["CreateAuthorizer"]}]
     monkeypatch.setattr(apigateway_tables, "available_rows", lambda namespace: rows)
-    found = apigateway_tables.available_keys(None, "apigateway")
+    [read] = apigateway_tables.available_keys(None, "apigateway")[
+        ("CreateAuthorizer", "apigateway:Request/AuthorizerUri")]
     # Both pages name it and both requests carry it alike: read in either, for no API in particular.
-    assert found[("CreateAuthorizer", "apigateway:Request/AuthorizerUri")]["clients"] == ["apigateway", "apigatewayv2"]
-    assert found[("CreateAuthorizer", "apigateway:Request/AuthorizerUri")]["apis"] == []
-    assert found[("CreateAuthorizer", "apigateway:Request/AuthorizerType")]["apis"] == ["rest-json/2018-11-29"]
+    assert read["clients"] == ["apigateway", "apigatewayv2"]
+    assert read["apis"] == []
 
 
 def test_a_member_of_one_api_is_not_read_where_another_api_s_request_reads_as_the_same(apigateway_tables,
@@ -3121,7 +3164,7 @@ def test_a_member_of_one_api_is_not_read_where_another_api_s_request_reads_as_th
     found = apigateway_tables.available_keys(None, "apigateway")
     # v1's request would read as v2's, whose authorizerType v1's does not carry.
     assert ("CreateAuthorizer", "apigateway:Request/AuthorizerType") not in found
-    assert found[("CreateDeployment", "apigateway:Request/StageName")]["apis"] == []
+    assert [read["apis"] for read in found[("CreateDeployment", "apigateway:Request/StageName")]] == [[]]
 
 
 def test_a_request_key_s_entry_is_its_operation_s_where_the_reference_lists_it_on_what_authorizes_it(
@@ -3148,15 +3191,36 @@ def test_a_request_key_s_entry_is_its_operation_s_where_the_reference_lists_it_o
 def test_the_vendored_table_reads_api_gateway_s_request_keys():
     document = json.loads(OUTPUT.read_text())
     assert document["members"]["apigateway:CreateRestApi"] == {
-        "apigateway:Request/DisableExecuteApiEndpoint": ["disableExecuteApiEndpoint"]}
-    assert document["members"]["apigateway:CreateRoute"] == {"apigateway:Request/ApiKeyRequired": ["apiKeyRequired"]}
+        "apigateway:Request/ApiName": ["name"],
+        "apigateway:Request/DisableExecuteApiEndpoint": ["disableExecuteApiEndpoint"],
+        "apigateway:Request/EndpointType": ["endpointConfiguration.types.*"],
+        "apigateway:Request/SecurityPolicy": ["securityPolicy"]}
+    assert document["members"]["apigateway:UpdateRestApi"] == {
+        "apigateway:Request/ApiName": ["patchOperations[path=/name].value"],
+        "apigateway:Request/DisableExecuteApiEndpoint": ["patchOperations[path=/disableExecuteApiEndpoint].value"],
+        "apigateway:Request/EndpointType": ["patchOperations[path=/endpointConfiguration/types/*].value"],
+        "apigateway:Request/SecurityPolicy": ["patchOperations[path=/securityPolicy].value"]}
+    assert document["members"]["apigateway:CreateRoute"] == {
+        "apigateway:Request/ApiKeyRequired": ["apiKeyRequired"],
+        "apigateway:Request/RouteAuthorizationType": ["authorizationType"]}
     assert document["members"]["apigateway:CreateDeployment"] == {"apigateway:Request/StageName": ["stageName"]}
-    assert document["memberTypes"]["apigateway:PutMethod"] == {"apiKeyRequired": "boolean"}
-    # v2's request alone carries an authorizerType and v2's page alone names AuthorizerUri for CreateAuthorizer, so
-    # each is read in a request of v2's API alone; CreateDeployment's stageName in either.
+    assert document["memberTypes"]["apigateway:PutMethod"] == {"apiKeyRequired": "boolean",
+                                                               "authorizationType": "string"}
+    # v2's request alone carries an authorizerType, v1's alone names it type, and v2's page alone names AuthorizerUri
+    # for CreateAuthorizer, so each is read in a request of its own API alone; CreateDeployment's stageName in either.
     assert document["memberApis"]["apigateway:CreateAuthorizer"] == {
-        "authorizerType": ["rest-json/2018-11-29"], "authorizerUri": ["rest-json/2018-11-29"]}
+        "authorizerType": ["rest-json/2018-11-29"], "authorizerUri": ["rest-json/2018-11-29"],
+        "type": ["rest-json/2015-07-09"]}
     assert "apigateway:CreateDeployment" not in document["memberApis"]
+    # "The DisableExecuteApiEndpoint condition key is always populated" on a create, and a route without an
+    # authorization has the type NONE; an update leaving either out changes neither.
+    defaults = {action: values for action, values in document["memberDefaults"].items()
+                if action.startswith("apigateway:")}
+    assert defaults == {
+        "apigateway:CreateApi": {"apigateway:Request/DisableExecuteApiEndpoint": "false"},
+        "apigateway:CreateRestApi": {"apigateway:Request/DisableExecuteApiEndpoint": "false"},
+        "apigateway:CreateRoute": {"apigateway:Request/RouteAuthorizationType": "NONE"},
+        "apigateway:PutMethod": {"apigateway:Request/RouteAuthorizationType": "NONE"}}
 
 
 def test_a_request_key_table_s_namespace_is_its_keys_and_one_of_two_namespaces_is_refused(monkeypatch, tmp_path):

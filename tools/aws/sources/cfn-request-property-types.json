@@ -6,7 +6,11 @@
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
+    "AWS::ApiGateway::DomainName": "AWS::ApiGateway::DomainName",
+    "AWS::ApiGateway::RestApi": "AWS::ApiGateway::RestApi",
+    "AWS::ApiGateway::Stage": "AWS::ApiGateway::Stage",
     "AWS::ApiGatewayV2::DomainName": "AWS::ApiGatewayV2::DomainName",
+    "AWS::ApiGatewayV2::Stage": "AWS::ApiGatewayV2::Stage",
     "AWS::BedrockAgentCore::Runtime": "AWS::BedrockAgentCore::Runtime",
     "AWS::CodeBuild::Project": "AWS::CodeBuild::Project",
     "AWS::ECS::CapacityProvider": "AWS::ECS::CapacityProvider",
@@ -21,6 +25,220 @@
     "AWS::StepFunctions::StateMachineAlias": "AWS::StepFunctions::StateMachineAlias"
   },
   "shapes": {
+    "AWS::ApiGateway::DomainName": {
+      "type": "structure",
+      "members": {
+        "DomainName": "String",
+        "DomainNameArn": "String",
+        "DistributionDomainName": "String",
+        "DistributionHostedZoneId": "String",
+        "EndpointConfiguration": "AWS::ApiGateway::DomainName/EndpointConfiguration",
+        "MutualTlsAuthentication": "AWS::ApiGateway::DomainName/MutualTlsAuthentication",
+        "RegionalDomainName": "String",
+        "RegionalHostedZoneId": "String",
+        "CertificateArn": "String",
+        "RegionalCertificateArn": "String",
+        "OwnershipVerificationCertificateArn": "String",
+        "SecurityPolicy": "String",
+        "EndpointAccessMode": "String",
+        "RoutingMode": "String",
+        "Tags": "AWS::ApiGateway::DomainName.Tags"
+      }
+    },
+    "AWS::ApiGateway::DomainName.Tags": {
+      "type": "list",
+      "member": "AWS::ApiGateway::DomainName/Tag"
+    },
+    "AWS::ApiGateway::DomainName/EndpointConfiguration": {
+      "type": "structure",
+      "members": {
+        "Types": "AWS::ApiGateway::DomainName/EndpointConfiguration.Types",
+        "IpAddressType": "String"
+      }
+    },
+    "AWS::ApiGateway::DomainName/EndpointConfiguration.Types": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::ApiGateway::DomainName/MutualTlsAuthentication": {
+      "type": "structure",
+      "members": {
+        "TruststoreUri": "String",
+        "TruststoreVersion": "String"
+      }
+    },
+    "AWS::ApiGateway::DomainName/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      }
+    },
+    "AWS::ApiGateway::RestApi": {
+      "type": "structure",
+      "members": {
+        "Policy": "Json",
+        "BodyS3Location": "AWS::ApiGateway::RestApi/S3Location",
+        "Description": "String",
+        "MinimumCompressionSize": "Integer",
+        "Parameters": "Json",
+        "CloneFrom": "String",
+        "Mode": "String",
+        "RestApiId": "String",
+        "DisableExecuteApiEndpoint": "Boolean",
+        "FailOnWarnings": "Boolean",
+        "BinaryMediaTypes": "AWS::ApiGateway::RestApi.BinaryMediaTypes",
+        "Name": "String",
+        "RootResourceId": "String",
+        "Version": "String",
+        "SecurityPolicy": "String",
+        "ApiKeySourceType": "String",
+        "EndpointConfiguration": "AWS::ApiGateway::RestApi/EndpointConfiguration",
+        "Body": "Json",
+        "Tags": "AWS::ApiGateway::RestApi.Tags",
+        "EndpointAccessMode": "String"
+      }
+    },
+    "AWS::ApiGateway::RestApi.BinaryMediaTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::ApiGateway::RestApi.Tags": {
+      "type": "list",
+      "member": "AWS::ApiGateway::RestApi/Tag",
+      "uniqueItems": false
+    },
+    "AWS::ApiGateway::RestApi/EndpointConfiguration": {
+      "type": "structure",
+      "members": {
+        "IpAddressType": "String",
+        "Types": "AWS::ApiGateway::RestApi/EndpointConfiguration.Types",
+        "VpcEndpointIds": "AWS::ApiGateway::RestApi/EndpointConfiguration.VpcEndpointIds"
+      }
+    },
+    "AWS::ApiGateway::RestApi/EndpointConfiguration.Types": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::ApiGateway::RestApi/EndpointConfiguration.VpcEndpointIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::ApiGateway::RestApi/S3Location": {
+      "type": "structure",
+      "members": {
+        "Bucket": "String",
+        "ETag": "String",
+        "Version": "String",
+        "Key": "String"
+      }
+    },
+    "AWS::ApiGateway::RestApi/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::ApiGateway::Stage": {
+      "type": "structure",
+      "members": {
+        "AccessLogSetting": "AWS::ApiGateway::Stage/AccessLogSetting",
+        "CacheClusterEnabled": "Boolean",
+        "CacheClusterSize": "String",
+        "CanarySetting": "AWS::ApiGateway::Stage/CanarySetting",
+        "ClientCertificateId": "String",
+        "DeploymentId": "String",
+        "Description": "String",
+        "DocumentationVersion": "String",
+        "MethodSettings": "AWS::ApiGateway::Stage.MethodSettings",
+        "RestApiId": "String",
+        "StageName": "String",
+        "Tags": "AWS::ApiGateway::Stage.Tags",
+        "TracingEnabled": "Boolean",
+        "Variables": "AWS::ApiGateway::Stage.Variables"
+      },
+      "required": [
+        "RestApiId"
+      ]
+    },
+    "AWS::ApiGateway::Stage.MethodSettings": {
+      "type": "list",
+      "member": "AWS::ApiGateway::Stage/MethodSetting",
+      "uniqueItems": true
+    },
+    "AWS::ApiGateway::Stage.Tags": {
+      "type": "list",
+      "member": "AWS::ApiGateway::Stage/Tag",
+      "uniqueItems": false
+    },
+    "AWS::ApiGateway::Stage.Variables": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::ApiGateway::Stage/AccessLogSetting": {
+      "type": "structure",
+      "members": {
+        "DestinationArn": "String",
+        "Format": "String"
+      }
+    },
+    "AWS::ApiGateway::Stage/CanarySetting": {
+      "type": "structure",
+      "members": {
+        "DeploymentId": "String",
+        "PercentTraffic": "Double",
+        "StageVariableOverrides": "AWS::ApiGateway::Stage/CanarySetting.StageVariableOverrides",
+        "UseStageCache": "Boolean"
+      }
+    },
+    "AWS::ApiGateway::Stage/CanarySetting.StageVariableOverrides": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::ApiGateway::Stage/MethodSetting": {
+      "type": "structure",
+      "members": {
+        "CacheDataEncrypted": "Boolean",
+        "CacheTtlInSeconds": "Integer",
+        "CachingEnabled": "Boolean",
+        "DataTraceEnabled": "Boolean",
+        "HttpMethod": "String",
+        "LoggingLevel": "String",
+        "MetricsEnabled": "Boolean",
+        "ResourcePath": "String",
+        "ThrottlingBurstLimit": "Integer",
+        "ThrottlingRateLimit": "Double"
+      }
+    },
+    "AWS::ApiGateway::Stage/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::ApiGateway::Stage/Tag.Key",
+        "Value": "AWS::ApiGateway::Stage/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::ApiGateway::Stage/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::ApiGateway::Stage/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
     "AWS::ApiGatewayV2::DomainName": {
       "type": "structure",
       "members": {
@@ -62,6 +280,43 @@
       "members": {
         "TruststoreVersion": "String",
         "TruststoreUri": "String"
+      }
+    },
+    "AWS::ApiGatewayV2::Stage": {
+      "type": "structure",
+      "members": {
+        "ClientCertificateId": "String",
+        "DeploymentId": "String",
+        "Description": "String",
+        "AutoDeploy": "Boolean",
+        "AccessLogSettings": "AWS::ApiGatewayV2::Stage/AccessLogSettings",
+        "RouteSettings": "Json",
+        "StageName": "String",
+        "StageVariables": "Json",
+        "ApiId": "String",
+        "DefaultRouteSettings": "AWS::ApiGatewayV2::Stage/RouteSettings",
+        "Tags": "Json"
+      },
+      "required": [
+        "StageName",
+        "ApiId"
+      ]
+    },
+    "AWS::ApiGatewayV2::Stage/AccessLogSettings": {
+      "type": "structure",
+      "members": {
+        "Format": "String",
+        "DestinationArn": "String"
+      }
+    },
+    "AWS::ApiGatewayV2::Stage/RouteSettings": {
+      "type": "structure",
+      "members": {
+        "LoggingLevel": "String",
+        "DataTraceEnabled": "Boolean",
+        "ThrottlingBurstLimit": "Integer",
+        "DetailedMetricsEnabled": "Boolean",
+        "ThrottlingRateLimit": "Double"
       }
     },
     "AWS::BedrockAgentCore::Runtime": {

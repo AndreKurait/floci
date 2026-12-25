@@ -70,6 +70,8 @@ public final class CfnHandlerAccess {
     private static final String TAG_KEYS = "aws:TagKeys";
     private static final String REQUEST_TAG = "aws:RequestTag/";
     private static final List<String> ANY_TAGS = List.of(REQUEST_TAG + "*", TAG_KEYS);
+    /** The properties of an API with its OpenAPI definition. */
+    private static final List<String> API_DOCUMENT = List.of("Body", "BodyS3Location");
 
     private final CfnResourceAccess access;
     private final Predicate<String> asksItself;
@@ -118,7 +120,7 @@ public final class CfnHandlerAccess {
                 : Stream.concat(Stream.of(TAG_KEYS, REQUEST_TAG + "aws:*"),
                         stackTagKeys.stream().map(key -> REQUEST_TAG + key)).toList();
         refuse(anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null, null, List.of(), known,
-                mayHave(need, open)), bodies(need, given, region), region)));
+                mayHave(need, open, given)), bodies(need, given, region), region)));
         Need create = needs.getFirst();
         String call = needs.size() == 1 ? create.call() : null;
         for (String property : CfnHandlerRequests.granting(resourceType)) {
@@ -149,12 +151,18 @@ public final class CfnHandlerAccess {
     }
 
     /** The keys the request of {@code need} may have beside those it is known to, {@code tags} among them. */
-    private static List<String> mayHave(Need need, List<String> tags) {
-        List<String> open = need.requestTags() ? tags : ANY_TAGS;
-        // The Region a bucket's create names is known from the stack's, and so is that it names none.
-        return !CfnHandlerRequests.makesBucket(need.call()) ? open
-                : Stream.concat(open.stream(), Stream.of(IamPolicyEvaluator.NOT_OPEN
-                        + CfnHandlerRequests.BUCKET_REGION)).toList();
+    private static List<String> mayHave(Need need, List<String> tags, Function<String, JsonNode> given) {
+        List<String> open = new ArrayList<>(need.requestTags() ? tags : ANY_TAGS);
+        if (CfnHandlerRequests.makesBucket(need.call())) {
+            // The Region a bucket's create names is known from the stack's, and so is that it names none.
+            open.add(IamPolicyEvaluator.NOT_OPEN + CfnHandlerRequests.BUCKET_REGION);
+        }
+        if ("apigateway:CreateRestApi".equals(need.call()) && API_DOCUMENT.stream().map(given)
+                .anyMatch(CfnHandlerAccess::gives)) {
+            // The API is imported then, and its OpenAPI definition may say what the properties do not.
+            open.add("apigateway:Request/DisableExecuteApiEndpoint");
+        }
+        return open;
     }
 
     /** Of the requests that make a resource, those for what {@code given} makes it from, as a snapshot is. */

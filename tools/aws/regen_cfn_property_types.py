@@ -389,7 +389,11 @@ RESOURCE_TYPES = [
 # The other types that name, inside a structure, what the request that creates or updates them is checked on: a resource
 # (iam-request-resources.json) or what a condition key reads (request-condition-keys.json).
 REQUEST_TYPES = [
+    'AWS::ApiGateway::DomainName',
+    'AWS::ApiGateway::RestApi',
+    'AWS::ApiGateway::Stage',
     'AWS::ApiGatewayV2::DomainName',
+    'AWS::ApiGatewayV2::Stage',
     'AWS::BedrockAgentCore::Runtime',
     'AWS::CodeBuild::Project',
     'AWS::ECS::CapacityProvider',

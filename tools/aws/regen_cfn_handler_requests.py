@@ -191,6 +191,8 @@ OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 LISTED = "[]"
 # An entry of a list at the path of a condition key, which one of its members tells from the others: `.*(name)`.
 ENTRY = re.compile(r"\.\*\((\w+)\)")
+# The value a patch operation gives the member at the path it names, with `/*` after the one of a list.
+PATCHED = re.compile(r"\w+\[path=/(?P<path>[^]*]+?)(?:/\*)?]\.value$")
 ASSUMES = "sts:AssumeRole"
 
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
@@ -324,6 +326,16 @@ DOMAIN_CERTIFICATES = {
     "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
     "own": {"MutualTlsAuthentication": ("apigateway:AddCertificateToDomain",
                                         "apigateway:RemoveCertificateFromDomain")}}
+STAGE_LOGS = {
+    # "Specifies settings for logging access in this stage", which UpdateStage takes and CreateStage does not.
+    "page": TEMPLATE.format("apigateway-stage"), "own": {"AccessLogSetting": ("apigateway:PATCH",)},
+    "reads": {"patchOperations[path=/accessLogSettings/destinationArn].value": "AccessLogSetting/DestinationArn",
+              "patchOperations[path=/accessLogSettings/format].value": "AccessLogSetting/Format"}}
+API_DOCUMENT = ("Body", "BodyS3Location")
+HTTP_API = {
+    # "To import an HTTP API, you must specify a Body or BodyS3Location": ImportApi, a PUT, takes one, CreateApi none.
+    "page": TEMPLATE.format("apigatewayv2-api"),
+    "with": {"apigateway:PUT": API_DOCUMENT}, "without": {"apigateway:POST": API_DOCUMENT}}
 WAF_ACCESS = "https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html"
 INSTANCE_ATTRIBUTES = {
     # "Groups": "Replaces the security groups of the instance with the specified security groups."; "SourceDestCheck":
@@ -825,6 +837,15 @@ PAGES = {
     ("AWS::EC2::VPCGatewayAttachment", UPDATE): GATEWAY,
     ("AWS::ApiGateway::DomainName", CREATE): DOMAIN_CERTIFICATES,
     ("AWS::ApiGateway::DomainName", UPDATE): DOMAIN_CERTIFICATES,
+    # What the operations of an UpdateRestApi replace. A PutRestApi takes an OpenAPI document alone.
+    ("AWS::ApiGateway::RestApi", UPDATE): {
+        "page": "https://docs.aws.amazon.com/apigateway/latest/api/patch-operations.html",
+        "writes": by("apigateway:PATCH", "ApiKeySourceType", "BinaryMediaTypes", "Description",
+                     "DisableExecuteApiEndpoint", "EndpointAccessMode", "EndpointConfiguration",
+                     "MinimumCompressionSize", "Name", "SecurityPolicy")},
+    ("AWS::ApiGateway::Stage", CREATE): STAGE_LOGS,
+    ("AWS::ApiGateway::Stage", UPDATE): STAGE_LOGS,
+    ("AWS::ApiGatewayV2::Api", CREATE): HTTP_API,
     ("AWS::ApiGatewayV2::DomainName", CREATE): DOMAIN_CERTIFICATES,
     ("AWS::ApiGatewayV2::DomainName", UPDATE): DOMAIN_CERTIFICATES,
     ("AWS::AppSync::GraphQLApi", UPDATE): GRAPHQL_API,
@@ -1094,7 +1115,8 @@ def conditions(keys: dict[str, list[str]], named: Collection[str], properties: l
                held: Callable[[str, list[str]], list[str] | None] = lambda name, steps: None) -> dict[str, str]:
     """The property giving each member the condition keys read, besides those naming the resource: a member of the
     SDK's input, as `inputs` names the one at a path of the wire, a list as `Layers[]`. One inside a structure is given
-    where the structure's property has it, by its own name, letter case aside, and at its own place (`held`)."""
+    where the structure's property has it, by its own name, letter case aside, and at its own place (`held`), and one
+    that a patch operation changes by the path it names (`patchOperations[path=/name].value`)."""
     by_name = {name.lower(): name for name in properties}
     found, inside = {}, {}
     for path in sorted({each for paths in keys.values() for path in paths
@@ -1104,6 +1126,13 @@ def conditions(keys: dict[str, list[str]], named: Collection[str], properties: l
             document = path.partition("#")[0]
             if (given := by_name.get(document.lower())) is not None and document not in named:
                 found[document + "#"] = given
+            continue
+        if (patch := PATCHED.match(path)) is not None:
+            name, *steps = patch["path"].split("/")
+            given = by_name.get(name.lower())
+            place = [] if not steps else held(given, steps)
+            if given is not None and place is not None:
+                found[path] = "/".join((given, *place))
             continue
         listed = path.endswith(".*")
         member = path.removesuffix(".*")
@@ -1291,6 +1320,7 @@ class Needs:
         self.requests = requests["operations"]
         self.condition_keys = condition_keys["members"]
         self.present = condition_keys.get("presentMembers", {})
+        self.member_apis = condition_keys.get("memberApis", {})
         self.inputs = condition_keys.get("inputMembers", {})
         self.associated = condition_keys.get("associatedKeys", {})
         self.key_values = condition_keys.get("keyValues", {})
@@ -1514,7 +1544,11 @@ class Needs:
                 if action not in self.grants and action not in own or self.needed(resource_type, operation) == [action]:
                     continue
                 giving, taking = (GIVING + VERBS[CREATE], TAKING + VERBS[DELETE]) if action in own else (GIVING, TAKING)
-                for call in self.calls_of(resource_type, action) or [action]:
+                calls = self.calls_of(resource_type, action)
+                if self.api(resource_type):
+                    # An HTTP method authorizes calls on every type of the API: the one meant is on this.
+                    calls = [call for call in calls if without_verb(call.split(":")[1]) in nouns(resource_type)]
+                for call in calls or [action]:
                     name = call.split(":")[1]
                     verb = next((verb for verb in giving + taking if name.startswith(verb)), None)
                     if verb is None or operation == CREATE and verb in taking:
@@ -1678,7 +1712,9 @@ class Needs:
         named = {step for member in members for step in (member, member.split(".")[0])}
         # A key says of a member whether the request has it, so every request that does is given it.
         present = {key: [member] for key, member in self.present.get(call, {}).items()}
-        keys = self.condition_keys.get(call, {}) | present
+        apis = self.member_apis.get(call, {})
+        keys = {key: [path for path in paths if api is None or api.version in apis.get(path, [api.version])]
+                for key, paths in (self.condition_keys.get(call, {}) | present).items()}
         always = {key for key in keys if operation == CREATE or key in present or key in self.associated.get(call, {})}
         reads = self.condition_reads.get(call, {}) | present
         read, changed = (conditions({key: reads[key] for key in chosen}, named, properties, self.inputs.get(call),

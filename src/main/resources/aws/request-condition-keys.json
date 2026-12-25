@@ -39,6 +39,7 @@
       "airflow:TeamNames"
     ],
     "apigateway:CreateApi": [
+      "apigateway:Request/ApiName",
       "apigateway:Request/DisableExecuteApiEndpoint"
     ],
     "apigateway:CreateAuthorizer": [
@@ -49,25 +50,38 @@
       "apigateway:Request/StageName"
     ],
     "apigateway:CreateDomainName": [
-      "apigateway:Request/EndpointType"
+      "apigateway:Request/EndpointType",
+      "apigateway:Request/MtlsTrustStoreUri",
+      "apigateway:Request/MtlsTrustStoreVersion",
+      "apigateway:Request/SecurityPolicy"
     ],
     "apigateway:CreateDomainNameAccessAssociation": [
       "apigateway:Request/AccessAssociationSource",
       "apigateway:Request/DomainNameArn"
     ],
     "apigateway:CreateRestApi": [
-      "apigateway:Request/DisableExecuteApiEndpoint"
+      "apigateway:Request/ApiName",
+      "apigateway:Request/DisableExecuteApiEndpoint",
+      "apigateway:Request/EndpointType",
+      "apigateway:Request/SecurityPolicy"
     ],
     "apigateway:CreateRoute": [
-      "apigateway:Request/ApiKeyRequired"
+      "apigateway:Request/ApiKeyRequired",
+      "apigateway:Request/RouteAuthorizationType"
     ],
     "apigateway:CreateRoutingRule": [
       "apigateway:Request/Priority"
     ],
+    "apigateway:CreateStage": [
+      "apigateway:Request/AccessLoggingDestination",
+      "apigateway:Request/AccessLoggingFormat"
+    ],
     "apigateway:PutMethod": [
-      "apigateway:Request/ApiKeyRequired"
+      "apigateway:Request/ApiKeyRequired",
+      "apigateway:Request/RouteAuthorizationType"
     ],
     "apigateway:UpdateApi": [
+      "apigateway:Request/ApiName",
       "apigateway:Request/DisableExecuteApiEndpoint"
     ],
     "apigateway:UpdateAuthorizer": [
@@ -75,10 +89,24 @@
       "apigateway:Request/AuthorizerUri"
     ],
     "apigateway:UpdateDomainName": [
-      "apigateway:Request/EndpointType"
+      "apigateway:Request/EndpointType",
+      "apigateway:Request/MtlsTrustStoreUri",
+      "apigateway:Request/MtlsTrustStoreVersion",
+      "apigateway:Request/SecurityPolicy"
+    ],
+    "apigateway:UpdateRestApi": [
+      "apigateway:Request/ApiName",
+      "apigateway:Request/DisableExecuteApiEndpoint",
+      "apigateway:Request/EndpointType",
+      "apigateway:Request/SecurityPolicy"
     ],
     "apigateway:UpdateRoute": [
-      "apigateway:Request/ApiKeyRequired"
+      "apigateway:Request/ApiKeyRequired",
+      "apigateway:Request/RouteAuthorizationType"
+    ],
+    "apigateway:UpdateStage": [
+      "apigateway:Request/AccessLoggingDestination",
+      "apigateway:Request/AccessLoggingFormat"
     ],
     "appsync:CreateGraphqlApi": [
       "appsync:Visibility"
@@ -3802,8 +3830,17 @@
     "apigateway:Request/AccessAssociationSource": [
       "String"
     ],
+    "apigateway:Request/AccessLoggingDestination": [
+      "String"
+    ],
+    "apigateway:Request/AccessLoggingFormat": [
+      "String"
+    ],
     "apigateway:Request/ApiKeyRequired": [
       "ArrayOfBool"
+    ],
+    "apigateway:Request/ApiName": [
+      "String"
     ],
     "apigateway:Request/AuthorizerType": [
       "ArrayOfString"
@@ -3820,8 +3857,20 @@
     "apigateway:Request/EndpointType": [
       "ArrayOfString"
     ],
+    "apigateway:Request/MtlsTrustStoreUri": [
+      "String"
+    ],
+    "apigateway:Request/MtlsTrustStoreVersion": [
+      "String"
+    ],
     "apigateway:Request/Priority": [
       "Numeric"
+    ],
+    "apigateway:Request/RouteAuthorizationType": [
+      "ArrayOfString"
+    ],
+    "apigateway:Request/SecurityPolicy": [
+      "ArrayOfString"
     ],
     "apigateway:Request/StageName": [
       "String"
@@ -5823,6 +5872,12 @@
         "Method",
         "RestApi",
         "Route"
+      ],
+      "apigateway:Request/RouteAuthorizationType": [
+        "Api",
+        "Method",
+        "RestApi",
+        "Route"
       ]
     },
     "apigateway:POST": {
@@ -5830,10 +5885,20 @@
         "Apis",
         "RestApis",
         "Routes"
+      ],
+      "apigateway:Request/RouteAuthorizationType": [
+        "Apis",
+        "RestApis",
+        "Routes"
       ]
     },
     "apigateway:PUT": {
       "apigateway:Request/ApiKeyRequired": [
+        "Api",
+        "Apis",
+        "RestApi"
+      ],
+      "apigateway:Request/RouteAuthorizationType": [
         "Api",
         "Apis",
         "RestApi"
@@ -6827,13 +6892,17 @@
       ]
     },
     "apigateway:CreateApi": {
+      "apigateway:Request/ApiName": [
+        "name"
+      ],
       "apigateway:Request/DisableExecuteApiEndpoint": [
         "disableExecuteApiEndpoint"
       ]
     },
     "apigateway:CreateAuthorizer": {
       "apigateway:Request/AuthorizerType": [
-        "authorizerType"
+        "authorizerType",
+        "type"
       ],
       "apigateway:Request/AuthorizerUri": [
         "authorizerUri"
@@ -6846,7 +6915,18 @@
     },
     "apigateway:CreateDomainName": {
       "apigateway:Request/EndpointType": [
-        "domainNameConfigurations.*.endpointType"
+        "domainNameConfigurations.*.endpointType",
+        "endpointConfiguration.types.*"
+      ],
+      "apigateway:Request/MtlsTrustStoreUri": [
+        "mutualTlsAuthentication.truststoreUri"
+      ],
+      "apigateway:Request/MtlsTrustStoreVersion": [
+        "mutualTlsAuthentication.truststoreVersion"
+      ],
+      "apigateway:Request/SecurityPolicy": [
+        "domainNameConfigurations.*.securityPolicy",
+        "securityPolicy"
       ]
     },
     "apigateway:CreateDomainNameAccessAssociation": {
@@ -6858,13 +6938,25 @@
       ]
     },
     "apigateway:CreateRestApi": {
+      "apigateway:Request/ApiName": [
+        "name"
+      ],
       "apigateway:Request/DisableExecuteApiEndpoint": [
         "disableExecuteApiEndpoint"
+      ],
+      "apigateway:Request/EndpointType": [
+        "endpointConfiguration.types.*"
+      ],
+      "apigateway:Request/SecurityPolicy": [
+        "securityPolicy"
       ]
     },
     "apigateway:CreateRoute": {
       "apigateway:Request/ApiKeyRequired": [
         "apiKeyRequired"
+      ],
+      "apigateway:Request/RouteAuthorizationType": [
+        "authorizationType"
       ]
     },
     "apigateway:CreateRoutingRule": {
@@ -6872,19 +6964,34 @@
         "priority"
       ]
     },
+    "apigateway:CreateStage": {
+      "apigateway:Request/AccessLoggingDestination": [
+        "accessLogSettings.destinationArn"
+      ],
+      "apigateway:Request/AccessLoggingFormat": [
+        "accessLogSettings.format"
+      ]
+    },
     "apigateway:PutMethod": {
       "apigateway:Request/ApiKeyRequired": [
         "apiKeyRequired"
+      ],
+      "apigateway:Request/RouteAuthorizationType": [
+        "authorizationType"
       ]
     },
     "apigateway:UpdateApi": {
+      "apigateway:Request/ApiName": [
+        "name"
+      ],
       "apigateway:Request/DisableExecuteApiEndpoint": [
         "disableExecuteApiEndpoint"
       ]
     },
     "apigateway:UpdateAuthorizer": {
       "apigateway:Request/AuthorizerType": [
-        "authorizerType"
+        "authorizerType",
+        "patchOperations[path=/type].value"
       ],
       "apigateway:Request/AuthorizerUri": [
         "authorizerUri"
@@ -6892,12 +6999,52 @@
     },
     "apigateway:UpdateDomainName": {
       "apigateway:Request/EndpointType": [
-        "domainNameConfigurations.*.endpointType"
+        "domainNameConfigurations.*.endpointType",
+        "patchOperations[path=/endpointConfiguration/types/*].value"
+      ],
+      "apigateway:Request/MtlsTrustStoreUri": [
+        "mutualTlsAuthentication.truststoreUri",
+        "patchOperations[path=/mutualTlsAuthentication/truststoreUri].value"
+      ],
+      "apigateway:Request/MtlsTrustStoreVersion": [
+        "mutualTlsAuthentication.truststoreVersion",
+        "patchOperations[path=/mutualTlsAuthentication/truststoreVersion].value"
+      ],
+      "apigateway:Request/SecurityPolicy": [
+        "domainNameConfigurations.*.securityPolicy",
+        "patchOperations[path=/securityPolicy].value"
+      ]
+    },
+    "apigateway:UpdateRestApi": {
+      "apigateway:Request/ApiName": [
+        "patchOperations[path=/name].value"
+      ],
+      "apigateway:Request/DisableExecuteApiEndpoint": [
+        "patchOperations[path=/disableExecuteApiEndpoint].value"
+      ],
+      "apigateway:Request/EndpointType": [
+        "patchOperations[path=/endpointConfiguration/types/*].value"
+      ],
+      "apigateway:Request/SecurityPolicy": [
+        "patchOperations[path=/securityPolicy].value"
       ]
     },
     "apigateway:UpdateRoute": {
       "apigateway:Request/ApiKeyRequired": [
         "apiKeyRequired"
+      ],
+      "apigateway:Request/RouteAuthorizationType": [
+        "authorizationType"
+      ]
+    },
+    "apigateway:UpdateStage": {
+      "apigateway:Request/AccessLoggingDestination": [
+        "accessLogSettings.destinationArn",
+        "patchOperations[path=/accessLogSettings/destinationArn].value"
+      ],
+      "apigateway:Request/AccessLoggingFormat": [
+        "accessLogSettings.format",
+        "patchOperations[path=/accessLogSettings/format].value"
       ]
     },
     "appsync:CreateGraphqlApi": {
@@ -12862,46 +13009,84 @@
       "Options.ValidationMethod": "ValidationMethod"
     },
     "apigateway:CreateApi": {
-      "disableExecuteApiEndpoint": "__boolean"
+      "disableExecuteApiEndpoint": "__boolean",
+      "name": "StringWithLengthBetween1And128"
     },
     "apigateway:CreateAuthorizer": {
       "authorizerType": "AuthorizerType",
-      "authorizerUri": "UriWithLengthBetween1And2048"
+      "authorizerUri": "UriWithLengthBetween1And2048",
+      "type": "AuthorizerType"
     },
     "apigateway:CreateDeployment": {
       "stageName": "String"
     },
     "apigateway:CreateDomainName": {
-      "domainNameConfigurations.*.endpointType": "EndpointType"
+      "domainNameConfigurations.*.endpointType": "EndpointType",
+      "domainNameConfigurations.*.securityPolicy": "SecurityPolicy",
+      "endpointConfiguration.types.*": "EndpointType",
+      "mutualTlsAuthentication.truststoreUri": "String",
+      "mutualTlsAuthentication.truststoreVersion": "String",
+      "securityPolicy": "SecurityPolicy"
     },
     "apigateway:CreateDomainNameAccessAssociation": {
       "accessAssociationSource": "String",
       "domainNameArn": "String"
     },
     "apigateway:CreateRestApi": {
-      "disableExecuteApiEndpoint": "Boolean"
+      "disableExecuteApiEndpoint": "Boolean",
+      "endpointConfiguration.types.*": "EndpointType",
+      "name": "String",
+      "securityPolicy": "SecurityPolicy"
     },
     "apigateway:CreateRoute": {
-      "apiKeyRequired": "__boolean"
+      "apiKeyRequired": "__boolean",
+      "authorizationType": "AuthorizationType"
     },
     "apigateway:CreateRoutingRule": {
       "priority": "RoutingRulePriority"
     },
+    "apigateway:CreateStage": {
+      "accessLogSettings.destinationArn": "Arn",
+      "accessLogSettings.format": "StringWithLengthBetween1And1024"
+    },
     "apigateway:PutMethod": {
-      "apiKeyRequired": "Boolean"
+      "apiKeyRequired": "Boolean",
+      "authorizationType": "String"
     },
     "apigateway:UpdateApi": {
-      "disableExecuteApiEndpoint": "__boolean"
+      "disableExecuteApiEndpoint": "__boolean",
+      "name": "StringWithLengthBetween1And128"
     },
     "apigateway:UpdateAuthorizer": {
       "authorizerType": "AuthorizerType",
-      "authorizerUri": "UriWithLengthBetween1And2048"
+      "authorizerUri": "UriWithLengthBetween1And2048",
+      "patchOperations[path=/type].value": "AuthorizerType"
     },
     "apigateway:UpdateDomainName": {
-      "domainNameConfigurations.*.endpointType": "EndpointType"
+      "domainNameConfigurations.*.endpointType": "EndpointType",
+      "domainNameConfigurations.*.securityPolicy": "SecurityPolicy",
+      "mutualTlsAuthentication.truststoreUri": "UriWithLengthBetween1And2048",
+      "mutualTlsAuthentication.truststoreVersion": "StringWithLengthBetween1And64",
+      "patchOperations[path=/endpointConfiguration/types/*].value": "EndpointType",
+      "patchOperations[path=/mutualTlsAuthentication/truststoreUri].value": "String",
+      "patchOperations[path=/mutualTlsAuthentication/truststoreVersion].value": "String",
+      "patchOperations[path=/securityPolicy].value": "SecurityPolicy"
+    },
+    "apigateway:UpdateRestApi": {
+      "patchOperations[path=/disableExecuteApiEndpoint].value": "Boolean",
+      "patchOperations[path=/endpointConfiguration/types/*].value": "EndpointType",
+      "patchOperations[path=/name].value": "String",
+      "patchOperations[path=/securityPolicy].value": "SecurityPolicy"
     },
     "apigateway:UpdateRoute": {
-      "apiKeyRequired": "__boolean"
+      "apiKeyRequired": "__boolean",
+      "authorizationType": "AuthorizationType"
+    },
+    "apigateway:UpdateStage": {
+      "accessLogSettings.destinationArn": "Arn",
+      "accessLogSettings.format": "StringWithLengthBetween1And1024",
+      "patchOperations[path=/accessLogSettings/destinationArn].value": "String",
+      "patchOperations[path=/accessLogSettings/format].value": "String"
     },
     "appsync:CreateGraphqlApi": {
       "visibility": "GraphQLApiVisibility"
@@ -15626,46 +15811,84 @@
       "Options.ValidationMethod": "string"
     },
     "apigateway:CreateApi": {
-      "disableExecuteApiEndpoint": "boolean"
+      "disableExecuteApiEndpoint": "boolean",
+      "name": "string"
     },
     "apigateway:CreateAuthorizer": {
       "authorizerType": "string",
-      "authorizerUri": "string"
+      "authorizerUri": "string",
+      "type": "string"
     },
     "apigateway:CreateDeployment": {
       "stageName": "string"
     },
     "apigateway:CreateDomainName": {
-      "domainNameConfigurations.*.endpointType": "string"
+      "domainNameConfigurations.*.endpointType": "string",
+      "domainNameConfigurations.*.securityPolicy": "string",
+      "endpointConfiguration.types.*": "string",
+      "mutualTlsAuthentication.truststoreUri": "string",
+      "mutualTlsAuthentication.truststoreVersion": "string",
+      "securityPolicy": "string"
     },
     "apigateway:CreateDomainNameAccessAssociation": {
       "accessAssociationSource": "string",
       "domainNameArn": "string"
     },
     "apigateway:CreateRestApi": {
-      "disableExecuteApiEndpoint": "boolean"
+      "disableExecuteApiEndpoint": "boolean",
+      "endpointConfiguration.types.*": "string",
+      "name": "string",
+      "securityPolicy": "string"
     },
     "apigateway:CreateRoute": {
-      "apiKeyRequired": "boolean"
+      "apiKeyRequired": "boolean",
+      "authorizationType": "string"
     },
     "apigateway:CreateRoutingRule": {
       "priority": "integer"
     },
+    "apigateway:CreateStage": {
+      "accessLogSettings.destinationArn": "string",
+      "accessLogSettings.format": "string"
+    },
     "apigateway:PutMethod": {
-      "apiKeyRequired": "boolean"
+      "apiKeyRequired": "boolean",
+      "authorizationType": "string"
     },
     "apigateway:UpdateApi": {
-      "disableExecuteApiEndpoint": "boolean"
+      "disableExecuteApiEndpoint": "boolean",
+      "name": "string"
     },
     "apigateway:UpdateAuthorizer": {
       "authorizerType": "string",
-      "authorizerUri": "string"
+      "authorizerUri": "string",
+      "patchOperations[path=/type].value": "string"
     },
     "apigateway:UpdateDomainName": {
-      "domainNameConfigurations.*.endpointType": "string"
+      "domainNameConfigurations.*.endpointType": "string",
+      "domainNameConfigurations.*.securityPolicy": "string",
+      "mutualTlsAuthentication.truststoreUri": "string",
+      "mutualTlsAuthentication.truststoreVersion": "string",
+      "patchOperations[path=/endpointConfiguration/types/*].value": "string",
+      "patchOperations[path=/mutualTlsAuthentication/truststoreUri].value": "string",
+      "patchOperations[path=/mutualTlsAuthentication/truststoreVersion].value": "string",
+      "patchOperations[path=/securityPolicy].value": "string"
+    },
+    "apigateway:UpdateRestApi": {
+      "patchOperations[path=/disableExecuteApiEndpoint].value": "boolean",
+      "patchOperations[path=/endpointConfiguration/types/*].value": "string",
+      "patchOperations[path=/name].value": "string",
+      "patchOperations[path=/securityPolicy].value": "string"
     },
     "apigateway:UpdateRoute": {
-      "apiKeyRequired": "boolean"
+      "apiKeyRequired": "boolean",
+      "authorizationType": "string"
+    },
+    "apigateway:UpdateStage": {
+      "accessLogSettings.destinationArn": "string",
+      "accessLogSettings.format": "string",
+      "patchOperations[path=/accessLogSettings/destinationArn].value": "string",
+      "patchOperations[path=/accessLogSettings/format].value": "string"
     },
     "appsync:CreateGraphqlApi": {
       "visibility": "string"
@@ -18783,10 +19006,30 @@
       ],
       "authorizerUri": [
         "rest-json/2018-11-29"
+      ],
+      "type": [
+        "rest-json/2015-07-09"
       ]
     },
     "apigateway:CreateDomainName": {
       "domainNameConfigurations.*.endpointType": [
+        "rest-json/2018-11-29"
+      ],
+      "domainNameConfigurations.*.securityPolicy": [
+        "rest-json/2018-11-29"
+      ],
+      "endpointConfiguration.types.*": [
+        "rest-json/2015-07-09"
+      ],
+      "securityPolicy": [
+        "rest-json/2015-07-09"
+      ]
+    },
+    "apigateway:CreateStage": {
+      "accessLogSettings.destinationArn": [
+        "rest-json/2018-11-29"
+      ],
+      "accessLogSettings.format": [
         "rest-json/2018-11-29"
       ]
     },
@@ -18796,11 +19039,49 @@
       ],
       "authorizerUri": [
         "rest-json/2018-11-29"
+      ],
+      "patchOperations[path=/type].value": [
+        "rest-json/2015-07-09"
       ]
     },
     "apigateway:UpdateDomainName": {
       "domainNameConfigurations.*.endpointType": [
         "rest-json/2018-11-29"
+      ],
+      "domainNameConfigurations.*.securityPolicy": [
+        "rest-json/2018-11-29"
+      ],
+      "mutualTlsAuthentication.truststoreUri": [
+        "rest-json/2018-11-29"
+      ],
+      "mutualTlsAuthentication.truststoreVersion": [
+        "rest-json/2018-11-29"
+      ],
+      "patchOperations[path=/endpointConfiguration/types/*].value": [
+        "rest-json/2015-07-09"
+      ],
+      "patchOperations[path=/mutualTlsAuthentication/truststoreUri].value": [
+        "rest-json/2015-07-09"
+      ],
+      "patchOperations[path=/mutualTlsAuthentication/truststoreVersion].value": [
+        "rest-json/2015-07-09"
+      ],
+      "patchOperations[path=/securityPolicy].value": [
+        "rest-json/2015-07-09"
+      ]
+    },
+    "apigateway:UpdateStage": {
+      "accessLogSettings.destinationArn": [
+        "rest-json/2018-11-29"
+      ],
+      "accessLogSettings.format": [
+        "rest-json/2018-11-29"
+      ],
+      "patchOperations[path=/accessLogSettings/destinationArn].value": [
+        "rest-json/2015-07-09"
+      ],
+      "patchOperations[path=/accessLogSettings/format].value": [
+        "rest-json/2015-07-09"
       ]
     },
     "elasticloadbalancing:CreateLoadBalancer": {
@@ -18879,11 +19160,14 @@
     "apigateway:CreateRestApi": "rest-json",
     "apigateway:CreateRoute": "rest-json",
     "apigateway:CreateRoutingRule": "rest-json",
+    "apigateway:CreateStage": "rest-json",
     "apigateway:PutMethod": "rest-json",
     "apigateway:UpdateApi": "rest-json",
     "apigateway:UpdateAuthorizer": "rest-json",
     "apigateway:UpdateDomainName": "rest-json",
+    "apigateway:UpdateRestApi": "rest-json",
     "apigateway:UpdateRoute": "rest-json",
+    "apigateway:UpdateStage": "rest-json",
     "appsync:CreateGraphqlApi": "rest-json",
     "autoscaling:AttachLoadBalancerTargetGroups": "query",
     "autoscaling:AttachLoadBalancers": "query",
@@ -19455,6 +19739,18 @@
     "kms:CallerAccount"
   ],
   "memberDefaults": {
+    "apigateway:CreateApi": {
+      "apigateway:Request/DisableExecuteApiEndpoint": "false"
+    },
+    "apigateway:CreateRestApi": {
+      "apigateway:Request/DisableExecuteApiEndpoint": "false"
+    },
+    "apigateway:CreateRoute": {
+      "apigateway:Request/RouteAuthorizationType": "NONE"
+    },
+    "apigateway:PutMethod": {
+      "apigateway:Request/RouteAuthorizationType": "NONE"
+    },
     "kms:Decrypt": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
     },

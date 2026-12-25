@@ -137,7 +137,7 @@ def test_every_type_that_names_what_a_condition_key_reads_inside_a_structure_has
     shapes = r.property_shapes()
     # Types whose schema has none of those members at the place and by the name the request has them.
     named_otherwise = {
-        "AWS::ApiGateway::DomainName", "AWS::CertificateManager::Certificate", "AWS::EC2::NetworkInterface",
+        "AWS::CertificateManager::Certificate", "AWS::EC2::NetworkInterface",
         "AWS::EC2::NetworkInterfaceAttachment", "AWS::EC2::Subnet", "AWS::EC2::VPC", "AWS::EC2::Volume",
         "AWS::ElasticLoadBalancing::LoadBalancer", "AWS::Lambda::WebFunction", "AWS::Route53::HostedZone",
         "AWS::Route53::RecordSet", "AWS::S3::Bucket", "AWS::SSO::Instance", "AWS::SecretsManager::Secret",
@@ -147,7 +147,7 @@ def test_every_type_that_names_what_a_condition_key_reads_inside_a_structure_has
         for need in (each for work in ("create", "update") for each in entry.get("needs", {}).get(work, [])):
             inputs = keys["inputMembers"].get(need.get("call"), {})
             if resource_type not in shapes and any(
-                    "." in inputs.get(path, path).removesuffix(".*")
+                    "." in inputs.get(path, path).removesuffix(".*").removesuffix("].value")
                     for paths in keys["members"].get(need.get("call"), {}).values() for path in paths):
                 unread.add(resource_type)
     assert unread == named_otherwise
@@ -289,6 +289,28 @@ def test_no_action_writes_a_changed_property_that_a_condition_key_reads_of_anoth
         for name in set().union(*read.values()) - entry.get("granting", {}).keys():
             writers = [action for action, names in entry.get("writes", {}).items() if name in names] or list(read)
             assert all(name in read[action] for action in writers), (resource_type, name)
+
+
+@pytest.mark.parametrize("resource_type, member, given", [
+    ("AWS::ApiGateway::DomainName", "/securityPolicy", "SecurityPolicy"),
+    ("AWS::ApiGateway::RestApi", "/endpointConfiguration/types/*", "EndpointConfiguration/Types"),
+    ("AWS::ApiGateway::RestApi", "/name", "Name")])
+def test_an_update_of_patch_operations_has_the_property_that_each_path_names(resource_type, member, given):
+    entry = json.loads(r.OUTPUT.read_text())["types"][resource_type]["needs"]["update"]
+    changed = next(need["changed"] for need in entry if need["action"] == "apigateway:PATCH")
+    assert changed[f"patchOperations[path={member}].value"] == given
+    # The other API's members are not those of its requests.
+    assert not any(name.startswith("domainNameConfigurations") for name in changed)
+
+
+def test_the_access_logs_of_a_stage_are_an_update_of_it_and_of_nothing_else():
+    stage = json.loads(r.OUTPUT.read_text())["types"]["AWS::ApiGateway::Stage"]
+    create, = stage["granting"]["AccessLogSetting"]["create"]
+    update, = stage["needs"]["update"]
+    assert create["call"] == update["call"] == "apigateway:UpdateStage"
+    assert create["conditions"] == update["changed"] == {
+        f"patchOperations[path=/accessLogSettings/{member}].value": f"AccessLogSetting/{given}"
+        for member, given in (("destinationArn", "DestinationArn"), ("format", "Format"))}
 
 
 def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():

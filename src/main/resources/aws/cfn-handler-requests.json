@@ -947,7 +947,8 @@
               "restApiId": "RestApiId"
             },
             "conditions": {
-              "authorizerUri": "AuthorizerUri"
+              "authorizerUri": "AuthorizerUri",
+              "type": "Type"
             }
           }
         ],
@@ -960,7 +961,8 @@
               "authorizerId": "AuthorizerId"
             },
             "changed": {
-              "authorizerUri": "AuthorizerUri"
+              "authorizerUri": "AuthorizerUri",
+              "patchOperations[path=/type].value": "Type"
             }
           }
         ],
@@ -1136,6 +1138,12 @@
           {
             "action": "apigateway:POST",
             "call": "apigateway:CreateDomainName",
+            "conditions": {
+              "endpointConfiguration.types[]": "EndpointConfiguration/Types",
+              "mutualTlsAuthentication.truststoreUri": "MutualTlsAuthentication/TruststoreUri",
+              "mutualTlsAuthentication.truststoreVersion": "MutualTlsAuthentication/TruststoreVersion",
+              "securityPolicy": "SecurityPolicy"
+            },
             "requestTags": true
           }
         ],
@@ -1145,6 +1153,14 @@
             "call": "apigateway:UpdateDomainName",
             "members": {
               "domainName": "DomainName"
+            },
+            "changed": {
+              "mutualTlsAuthentication.truststoreUri": "MutualTlsAuthentication/TruststoreUri",
+              "mutualTlsAuthentication.truststoreVersion": "MutualTlsAuthentication/TruststoreVersion",
+              "patchOperations[path=/endpointConfiguration/types/*].value": "EndpointConfiguration/Types",
+              "patchOperations[path=/mutualTlsAuthentication/truststoreUri].value": "MutualTlsAuthentication/TruststoreUri",
+              "patchOperations[path=/mutualTlsAuthentication/truststoreVersion].value": "MutualTlsAuthentication/TruststoreVersion",
+              "patchOperations[path=/securityPolicy].value": "SecurityPolicy"
             }
           }
         ],
@@ -1246,7 +1262,8 @@
               "httpMethod": "HttpMethod"
             },
             "conditions": {
-              "apiKeyRequired": "ApiKeyRequired"
+              "apiKeyRequired": "ApiKeyRequired",
+              "authorizationType": "AuthorizationType"
             }
           }
         ],
@@ -1260,7 +1277,8 @@
               "httpMethod": "HttpMethod"
             },
             "changed": {
-              "apiKeyRequired": "ApiKeyRequired"
+              "apiKeyRequired": "ApiKeyRequired",
+              "authorizationType": "AuthorizationType"
             }
           }
         ],
@@ -1399,7 +1417,10 @@
             "action": "apigateway:POST",
             "call": "apigateway:CreateRestApi",
             "conditions": {
-              "disableExecuteApiEndpoint": "DisableExecuteApiEndpoint"
+              "disableExecuteApiEndpoint": "DisableExecuteApiEndpoint",
+              "endpointConfiguration.types[]": "EndpointConfiguration/Types",
+              "name": "Name",
+              "securityPolicy": "SecurityPolicy"
             },
             "requestTags": true
           }
@@ -1410,6 +1431,12 @@
             "call": "apigateway:UpdateRestApi",
             "members": {
               "restApiId": "RestApiId"
+            },
+            "changed": {
+              "patchOperations[path=/disableExecuteApiEndpoint].value": "DisableExecuteApiEndpoint",
+              "patchOperations[path=/endpointConfiguration/types/*].value": "EndpointConfiguration/Types",
+              "patchOperations[path=/name].value": "Name",
+              "patchOperations[path=/securityPolicy].value": "SecurityPolicy"
             }
           },
           {
@@ -1445,6 +1472,17 @@
         ]
       },
       "writes": {
+        "apigateway:PATCH": [
+          "ApiKeySourceType",
+          "BinaryMediaTypes",
+          "Description",
+          "DisableExecuteApiEndpoint",
+          "EndpointAccessMode",
+          "EndpointConfiguration",
+          "MinimumCompressionSize",
+          "Name",
+          "SecurityPolicy"
+        ],
         "apigateway:PUT": [
           "Body",
           "FailOnWarnings",
@@ -1495,6 +1533,10 @@
             "members": {
               "restApiId": "RestApiId",
               "stageName": "StageName"
+            },
+            "changed": {
+              "patchOperations[path=/accessLogSettings/destinationArn].value": "AccessLogSetting/DestinationArn",
+              "patchOperations[path=/accessLogSettings/format].value": "AccessLogSetting/Format"
             }
           }
         ],
@@ -1522,6 +1564,24 @@
             "apart": true
           }
         ]
+      },
+      "granting": {
+        "AccessLogSetting": {
+          "create": [
+            {
+              "action": "apigateway:PATCH",
+              "call": "apigateway:UpdateStage",
+              "members": {
+                "restApiId": "RestApiId",
+                "stageName": "StageName"
+              },
+              "conditions": {
+                "patchOperations[path=/accessLogSettings/destinationArn].value": "AccessLogSetting/DestinationArn",
+                "patchOperations[path=/accessLogSettings/format].value": "AccessLogSetting/Format"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::ApiGateway::UsagePlan": {
@@ -1646,14 +1706,23 @@
             "action": "apigateway:POST",
             "call": "apigateway:CreateApi",
             "conditions": {
-              "disableExecuteApiEndpoint": "DisableExecuteApiEndpoint"
+              "disableExecuteApiEndpoint": "DisableExecuteApiEndpoint",
+              "name": "Name"
             },
+            "without": [
+              "Body",
+              "BodyS3Location"
+            ],
             "requestTags": true,
             "tagsIncluded": true
           },
           {
             "action": "apigateway:PUT",
-            "call": "apigateway:ImportApi"
+            "call": "apigateway:ImportApi",
+            "with": [
+              "Body",
+              "BodyS3Location"
+            ]
           }
         ],
         "update": [
@@ -1664,7 +1733,8 @@
               "ApiId": "ApiId"
             },
             "changed": {
-              "disableExecuteApiEndpoint": "DisableExecuteApiEndpoint"
+              "disableExecuteApiEndpoint": "DisableExecuteApiEndpoint",
+              "name": "Name"
             }
           },
           {
@@ -1861,7 +1931,10 @@
             "action": "apigateway:POST",
             "call": "apigateway:CreateDomainName",
             "conditions": {
-              "domainNameConfigurations[].endpointType": "DomainNameConfigurations[]/EndpointType"
+              "domainNameConfigurations[].endpointType": "DomainNameConfigurations[]/EndpointType",
+              "domainNameConfigurations[].securityPolicy": "DomainNameConfigurations[]/SecurityPolicy",
+              "mutualTlsAuthentication.truststoreUri": "MutualTlsAuthentication/TruststoreUri",
+              "mutualTlsAuthentication.truststoreVersion": "MutualTlsAuthentication/TruststoreVersion"
             },
             "requestTags": true,
             "tagsIncluded": true
@@ -1875,7 +1948,12 @@
               "DomainName": "DomainName"
             },
             "changed": {
-              "domainNameConfigurations[].endpointType": "DomainNameConfigurations[]/EndpointType"
+              "domainNameConfigurations[].endpointType": "DomainNameConfigurations[]/EndpointType",
+              "domainNameConfigurations[].securityPolicy": "DomainNameConfigurations[]/SecurityPolicy",
+              "mutualTlsAuthentication.truststoreUri": "MutualTlsAuthentication/TruststoreUri",
+              "mutualTlsAuthentication.truststoreVersion": "MutualTlsAuthentication/TruststoreVersion",
+              "patchOperations[path=/mutualTlsAuthentication/truststoreUri].value": "MutualTlsAuthentication/TruststoreUri",
+              "patchOperations[path=/mutualTlsAuthentication/truststoreVersion].value": "MutualTlsAuthentication/TruststoreVersion"
             }
           }
         ],
@@ -2023,7 +2101,8 @@
               "ApiId": "ApiId"
             },
             "conditions": {
-              "apiKeyRequired": "ApiKeyRequired"
+              "apiKeyRequired": "ApiKeyRequired",
+              "authorizationType": "AuthorizationType"
             }
           }
         ],
@@ -2036,7 +2115,8 @@
               "RouteId": "RouteId"
             },
             "changed": {
-              "apiKeyRequired": "ApiKeyRequired"
+              "apiKeyRequired": "ApiKeyRequired",
+              "authorizationType": "AuthorizationType"
             }
           }
         ],
@@ -2106,6 +2186,10 @@
             "members": {
               "ApiId": "ApiId"
             },
+            "conditions": {
+              "accessLogSettings.destinationArn": "AccessLogSettings/DestinationArn",
+              "accessLogSettings.format": "AccessLogSettings/Format"
+            },
             "requestTags": true,
             "tagsIncluded": true
           }
@@ -2117,6 +2201,12 @@
             "members": {
               "ApiId": "ApiId",
               "StageName": "StageName"
+            },
+            "changed": {
+              "accessLogSettings.destinationArn": "AccessLogSettings/DestinationArn",
+              "accessLogSettings.format": "AccessLogSettings/Format",
+              "patchOperations[path=/accessLogSettings/destinationArn].value": "AccessLogSettings/DestinationArn",
+              "patchOperations[path=/accessLogSettings/format].value": "AccessLogSettings/Format"
             }
           }
         ],
