@@ -1513,7 +1513,8 @@ class IamRestRouteEnforcementIntegrationTest {
      * <em>package</em> ({@code package/<domain>/<repository>/<format>/<namespace>/<package>}, the namespace empty for
      * an unscoped npm package), before either is looked up (measured on AWS, recorded in
      * {@code tools/aws/sources/measured/codeartifact-copy-package-versions.json}). The two grants that way round let
-     * the copy through to CodeArtifact, and the same two the other way round are refused.
+     * the copy through to CodeArtifact, which looks for the package in a container of its own;
+     * {@link #aCopyGrantedOnAnyOtherResourceIsRefused} has the refusals, which need none.
      *
      * <p>Test divergence: this test used to grant {@code CopyPackageVersions} on the destination repository and
      * expect 200 past the check for a package the empty source repository does not hold. AWS refuses that grant
@@ -1523,15 +1524,7 @@ class IamRestRouteEnforcementIntegrationTest {
      */
     @Test
     void aCopyIsCheckedAsReadOnItsSourceAndCopyOnItsDestinationPackage() {
-        String domain = "route-copy-" + suffix();
-        adminOf("codeartifact").queryParam("domain", domain).body("{}").post("/v1/domain").then().statusCode(200);
-        cleanup.register(() -> adminOf("codeartifact").queryParam("domain", domain).delete("/v1/domain"));
-        for (String repository : new String[] {"source", "destination"}) {
-            adminOf("codeartifact").queryParam("domain", domain).queryParam("repository", repository).body("{}")
-                    .post("/v1/repository").then().statusCode(200);
-            cleanup.register(() -> adminOf("codeartifact").queryParam("domain", domain)
-                    .queryParam("repository", repository).delete("/v1/repository"));
-        }
+        String domain = domainToCopyIn();
         String repositories = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":repository/" + domain + "/";
         String packages = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":package/" + domain + "/";
         String user = user("route-copy");
@@ -1545,6 +1538,15 @@ class IamRestRouteEnforcementIntegrationTest {
         policy(user, allow("codeartifact:ReadFromRepository", repositories + "source") + ","
                 + allow("codeartifact:CopyPackageVersions", packages + "destination/*"));
         copy(user, domain).statusCode(404);
+    }
+
+    @Test
+    void aCopyGrantedOnAnyOtherResourceIsRefused() {
+        String domain = domainToCopyIn();
+        String repositories = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":repository/" + domain + "/";
+        String packages = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":package/" + domain + "/";
+        String user = user("route-copy");
+
         // The grants the other way round are refused: Read on the destination, Copy on the source's package.
         policy(user, allow("codeartifact:ReadFromRepository", repositories + "destination") + ","
                 + allow("codeartifact:CopyPackageVersions", packages + "destination/npm//left-pad"));
@@ -1563,6 +1565,20 @@ class IamRestRouteEnforcementIntegrationTest {
         refused(copy(user, domain), "codeartifact:ReadFromRepository");
     }
 
+    /** Creates a CodeArtifact domain with the repositories {@link #copy} copies between, all removed afterwards. */
+    private String domainToCopyIn() {
+        String domain = "route-copy-" + suffix();
+        adminOf("codeartifact").queryParam("domain", domain).body("{}").post("/v1/domain").then().statusCode(200);
+        cleanup.register(() -> adminOf("codeartifact").queryParam("domain", domain).delete("/v1/domain"));
+        for (String repository : new String[] {"source", "destination"}) {
+            adminOf("codeartifact").queryParam("domain", domain).queryParam("repository", repository).body("{}")
+                    .post("/v1/repository").then().statusCode(200);
+            cleanup.register(() -> adminOf("codeartifact").queryParam("domain", domain)
+                    .queryParam("repository", repository).delete("/v1/repository"));
+        }
+        return domain;
+    }
+
     private ValidatableResponse copy(String user, String domain) {
         return as(user, "codeartifact").queryParam("domain", domain).queryParam("source-repository", "source")
                 .queryParam("destination-repository", "destination").queryParam("format", "npm")
@@ -1573,11 +1589,33 @@ class IamRestRouteEnforcementIntegrationTest {
     /**
      * A CodeArtifact request naming a package with no {@code namespace}, as a PyPI or an unscoped npm package is, is
      * checked on the package with its namespace empty, as the CodeArtifact user guide writes its ARN
-     * ({@code package/my_domain/my_repo/npm//react}): a grant on that ARN lets the request through, and one on the
-     * package under a namespace does not.
+     * ({@code package/my_domain/my_repo/npm//react}): a grant on that ARN lets the request through to CodeArtifact,
+     * which looks for the package in a container of its own, and one on the package under a namespace does not
+     * ({@link #aGrantOnANamespaceDoesNotReachAPackageWithNone}).
      */
     @Test
     void aPackageWithNoNamespaceIsCheckedWithItsNamespaceEmpty() {
+        String domain = domainWithAPythonRepository();
+        String packages = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":package/" + domain + "/python/pypi/";
+        String user = user("route-pypi");
+
+        policy(user, allow("codeartifact:DescribePackage", packages + "/requests"));
+        // Past the check, CodeArtifact answers that the repository holds no such package.
+        describePackage(user, domain).statusCode(404);
+    }
+
+    @Test
+    void aGrantOnANamespaceDoesNotReachAPackageWithNone() {
+        String domain = domainWithAPythonRepository();
+        String packages = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":package/" + domain + "/python/pypi/";
+        String user = user("route-pypi");
+
+        policy(user, allow("codeartifact:DescribePackage", packages + "scope/requests"));
+        refused(describePackage(user, domain), "codeartifact:DescribePackage");
+    }
+
+    /** Creates a CodeArtifact domain with the repository {@link #describePackage} reads, both removed afterwards. */
+    private String domainWithAPythonRepository() {
         String domain = "route-pypi-" + suffix();
         adminOf("codeartifact").queryParam("domain", domain).body("{}").post("/v1/domain").then().statusCode(200);
         cleanup.register(() -> adminOf("codeartifact").queryParam("domain", domain).delete("/v1/domain"));
@@ -1585,14 +1623,7 @@ class IamRestRouteEnforcementIntegrationTest {
                 .post("/v1/repository").then().statusCode(200);
         cleanup.register(() -> adminOf("codeartifact").queryParam("domain", domain).queryParam("repository", "python")
                 .delete("/v1/repository"));
-        String packages = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":package/" + domain + "/python/pypi/";
-        String user = user("route-pypi");
-
-        policy(user, allow("codeartifact:DescribePackage", packages + "scope/requests"));
-        refused(describePackage(user, domain), "codeartifact:DescribePackage");
-        policy(user, allow("codeartifact:DescribePackage", packages + "/requests"));
-        // Past the check, CodeArtifact answers that the repository holds no such package.
-        describePackage(user, domain).statusCode(404);
+        return domain;
     }
 
     private ValidatableResponse describePackage(String user, String domain) {
