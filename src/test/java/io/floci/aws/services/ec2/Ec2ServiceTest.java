@@ -15798,19 +15798,21 @@ class Ec2ServiceTest {
         String unused = service.createSecurityGroup("us-east-1", "unused", "unused", vpc).getGroupId();
         String byDefault = groupNamed(service, vpc, "default").getGroupId();
         VpcEndpoint logs = interfaceEndpoint(service, vpc, subnet, "logs", List.of(given));
-        verify(manager).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
+        verify(manager).refreshServiceEndpoints(vpc);
         clearInvocations(manager);
 
         changeEveryRule(service, unused);
         changeEveryRule(service, byDefault);
-        verify(manager, never()).refreshSecurityGroups(anyString(), anyString(), anyMap(), anyMap());
+        verify(manager, never()).refreshServiceEndpoints(anyString());
         changeEveryRule(service, given);
-        verify(manager, times(6)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
+        verify(manager, times(6)).refreshServiceEndpoints(vpc);
 
         VpcEndpoint scan = interfaceEndpoint(service, vpc, subnet, "inspector-scan", List.of());
         clearInvocations(manager);
         changeEveryRule(service, byDefault);
-        verify(manager, times(6)).refreshSecurityGroups(eq("000000000000"), eq("us-east-1"), anyMap(), anyMap());
+        verify(manager, times(6)).refreshServiceEndpoints(vpc);
+        // That one hands over the groups as they were before it waits, and fails for an interface with a newer one.
+        verify(manager, never()).refreshSecurityGroups(anyString(), anyString(), anyMap(), anyMap());
 
         Map<List<String>, Set<String>> groups = service.serviceEndpoints("000000000000", "us-east-1", vpc).stream()
                 .collect(Collectors.toMap(SecurityGroupNftCompiler.ServiceEndpoint::addresses,

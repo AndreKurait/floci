@@ -311,6 +311,13 @@ public class Ec2ContainerManager {
         }
     }
 
+    /** Once an Interface endpoint for an AWS service in {@code vpcId} or a rule of its groups changed. */
+    public void refreshServiceEndpoints(String vpcId) {
+        if (firewallManager != null && firewallManager.enabled()) {
+            firewallManager.refreshServiceEndpoints(vpcId);
+        }
+    }
+
     /** Whether a protected interface holds any of {@code groupIds}, so a change to their rules changes a policy. */
     public boolean enforcesSecurityGroups(String accountId, String region, Set<String> groupIds) {
         return firewallManager != null && firewallManager.enabled()

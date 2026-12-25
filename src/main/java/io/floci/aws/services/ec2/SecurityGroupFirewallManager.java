@@ -2268,6 +2268,20 @@ public class SecurityGroupFirewallManager
         policyPass(false);
     }
 
+    /**
+     * Brings the policies in a VPC up to its Interface endpoints for AWS services, which every plan reads as they are
+     * now. A VPC without a namespace needs no pass, as one that comes later plans with them. Like {@link #enforcesAny}
+     * this is read without the monitor, and in the same order.
+     */
+    public void refreshServiceEndpoints(String vpcId) {
+        if (registering.values().stream().anyMatch(endpoint -> vpcId.equals(endpoint.vpcId()))
+                || endpoints.values().stream().anyMatch(current -> vpcId.equals(current.endpoint().vpcId()))) {
+            synchronized (this) {
+                policyPass(false);
+            }
+        }
+    }
+
     private int policyWriteConcurrency() {
         return config.network().securityGroupEnforcement().policyWriteConcurrency();
     }
