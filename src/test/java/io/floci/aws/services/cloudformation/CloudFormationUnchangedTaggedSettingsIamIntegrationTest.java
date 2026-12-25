@@ -111,7 +111,18 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .read(rest("codeartifact", "GET",
                                 "/v1/package-group?domain={name}&package-group=%2Fnpm%2Fteam%2F%2A", null), "outside")
                         .then("'RestrictionMode':'BLOCK'", "'RestrictionMode':'ALLOW'",
-                                "codeartifact:UpdatePackageGroupOriginConfiguration"));
+                                "codeartifact:UpdatePackageGroupOriginConfiguration"),
+                kept("AWS::KinesisFirehose::DeliveryStream", """
+                        'DeliveryStreamName':'{name}','DeliveryStreamType':'DirectPut',
+                        'DeliveryStreamEncryptionConfigurationInput':{'KeyType':'AWS_OWNED_CMK'},
+                        'S3DestinationConfiguration':{'BucketARN':'arn:aws:s3:::logs','RoleARN':'{role}',
+                        'Prefix':'first/'}""" + LIST)
+                        .tags("firehose:TagDeliveryStream")
+                        .change(json("firehose", "Firehose_20150804.StopDeliveryStreamEncryption",
+                                "{'DeliveryStreamName':'{name}'}"))
+                        .read(json("firehose", "Firehose_20150804.DescribeDeliveryStream",
+                                "{'DeliveryStreamName':'{name}'}"), "\"DISABLED\"")
+                        .then("'first/'", "'second/'", "firehose:UpdateDestination"));
     }
 
     static Stream<Kept> watchers() {

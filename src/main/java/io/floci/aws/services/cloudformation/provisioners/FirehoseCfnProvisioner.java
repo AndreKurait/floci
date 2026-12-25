@@ -37,6 +37,7 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String TYPE = "AWS::KinesisFirehose::DeliveryStream";
+    private static final String ENCRYPTION = "DeliveryStreamEncryptionConfigurationInput";
     private static final int DELIVERY_STREAM_NAME_MAX_LENGTH = 64;
     private static final int DEFAULT_BUFFER_SIZE_MB = 5;
     private static final int DEFAULT_BUFFER_INTERVAL_SECONDS = 300;
@@ -133,9 +134,16 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
         if (update) {
             DeliveryStreamDescription existing = firehoseService.describeDeliveryStream(name);
             arn = existing.getDeliveryStreamARN();
-            updateDestination(name, existing, s3, redshift, http);
-            reconcileEncryption(name, props, ctx);
-            reconcileTags(name, existing, tags);
+            // The encryption and the tags have actions of their own, so each is written only where it changes.
+            if (!ctx.leavesAllBut(TYPE, props, ENCRYPTION, "Tags")) {
+                updateDestination(name, existing, s3, redshift, http);
+            }
+            if (!ctx.leaves(TYPE, props, ENCRYPTION)) {
+                reconcileEncryption(name, props, ctx);
+            }
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(name, existing, tags);
+            }
         } else {
             ctx.requireCreate(r, props);
             arn = create(name, s3, redshift, http, source, tags, props, ctx);
@@ -187,14 +195,14 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
      * schema's update handler declares StopDeliveryStreamEncryption.
      */
     private void reconcileEncryption(String name, JsonNode props, ProvisionContext ctx) {
-        JsonNode input = resolved(props, "DeliveryStreamEncryptionConfigurationInput", ctx);
+        JsonNode input = resolved(props, ENCRYPTION, ctx);
         if (input != null) {
             String keyType = ctx.resolveOptional(input, "KeyType");
             if (keyType == null || keyType.isBlank()) {
                 throw new AwsException("InvalidArgumentException", "KeyType is required.", 400);
             }
             firehoseService.startDeliveryStreamEncryption(name, keyType, ctx.resolveOptional(input, "KeyARN"));
-        } else if (ctx.previouslyDeclared("DeliveryStreamEncryptionConfigurationInput")) {
+        } else if (ctx.previouslyDeclared(ENCRYPTION)) {
             firehoseService.stopDeliveryStreamEncryption(name);
         }
     }
