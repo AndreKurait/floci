@@ -466,47 +466,24 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         }
 
         ctx.requireCreate(r, props);
-        if (provisionedCount == null && ctx.previouslyDeclared("ProvisionedConcurrencyConfig")) {
-            dropProvisionedBeforeMove(functionName, aliasName, provisionedCount, ctx);
-        }
-        LambdaAlias alias;
-        boolean created = false;
-        try {
-            alias = functions.call("CreateAlias", ctx.region(), functionName, Map.of("Name", aliasName),
-                    () -> lambdaService.createAlias(ctx.region(), functionName, aliasName,
-                            functionVersion, description, routingConfig));
-            created = true;
-            r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
-        } catch (AwsException e) {
-            // An alias surviving from a prior deploy makes create conflict; converge on it rather
-            // than failing the stack, so a redeploy is idempotent.
-            if (!"ResourceConflictException".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Alias {0} exists on {1}, updating instead", aliasName, functionName);
-            // An absent RoutingConfig clears any previous weights, since an empty map clears in
-            // LambdaService#updateAlias while null keeps what is there.
-            alias = updateAlias(ctx.region(), functionName, aliasName,
-                    functionVersion, description, routingConfig != null ? routingConfig : Map.of());
-            if (description == null && ctx.changes(r.getResourceType(), props).dropped().contains("Description")) {
-                alias = clearDescription(ctx.region(), functionName, aliasName);
-            }
-        }
-
+        // An alias that has the name and is not this resource's stays as it is: Lambda refuses the create.
+        LambdaAlias alias = functions.call("CreateAlias", ctx.region(), functionName, Map.of("Name", aliasName),
+                () -> lambdaService.createAlias(ctx.region(), functionName, aliasName,
+                        functionVersion, description, routingConfig));
+        r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         r.setPhysicalId(alias.getAliasArn());
         r.getAttributes().put("AliasArn", alias.getAliasArn());
-        boolean ownsAlias = created;
         Runnable reconcileCapacity = () -> {
             try {
-                reconcileProvisionedConcurrency(functionName, aliasName, provisionedCount, ctx, ownsAlias, props);
+                reconcileProvisionedConcurrency(functionName, aliasName, provisionedCount, ctx, true, props);
             } catch (RuntimeException failure) {
-                if (ownsAlias && !ctx.isUpdate() && !ctx.retainFailedResources()) {
+                if (!ctx.isUpdate() && !ctx.retainFailedResources()) {
                     deleteCreatedAlias(ctx.region(), functionName, aliasName, failure);
                 }
                 throw failure;
             }
         };
-        if (created && ctx.isUpdate()) {
+        if (ctx.isUpdate()) {
             CfnRollback.guarded(r, ctx, true,
                     () -> delete("AWS::Lambda::Alias", r.getPhysicalId(), ctx.region()),
                     () -> { }, reconcileCapacity);

@@ -1109,9 +1109,10 @@ is provisioned.
 Failed initial creation keeps the new alias's identity and ownership until stack rollback removes
 it. If an update creates an alias and initialization fails, it removes that new alias before
 returning the failure. Cleanup failures propagate and retain the created alias for later cleanup;
-each cleanup operation makes at most three attempts. Reused aliases retain their existing
-configuration snapshots and CodeDeploy rollback behavior. Alias deletion tolerates only a typed
-`ResourceNotFoundException` with HTTP 404.
+each cleanup operation makes at most three attempts. An alias the resource already has keeps its
+configuration snapshots and CodeDeploy rollback behavior. A name that another alias of the function
+has fails the resource with Lambda's `ResourceConflictException`, and that alias stays as it is.
+Alias deletion tolerates only a typed `ResourceNotFoundException` with HTTP 404.
 
 Published versions with `SnapStart.ApplyOn=PublishedVersions` reject provisioned concurrency
 with `ResourceConflictException`, including through an alias. A configured alias cannot

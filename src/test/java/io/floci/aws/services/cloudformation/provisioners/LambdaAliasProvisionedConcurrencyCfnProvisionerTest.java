@@ -92,22 +92,21 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
         verify(lambda, never()).deleteAlias(anyString(), anyString(), anyString());
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void failedInitializationDoesNotMarkAReusedAliasForDeletion(boolean update) throws Exception {
-        noCurrentAlias();
+    @Test
+    void failedInitializationDoesNotMarkAKeptAliasForDeletion() throws Exception {
         LambdaAlias alias = new LambdaAlias();
         alias.setAliasArn(ARN);
-        when(lambda.createAlias(anyString(), anyString(), anyString(), anyString(), isNull(), isNull()))
-                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists", 409));
+        alias.setName("live");
+        when(lambda.getAlias("us-east-1", "pc-function", "live")).thenReturn(alias);
+        when(pool.get(anyString(), anyString(), anyString(), anyString())).thenThrow(
+                new AwsException("ProvisionedConcurrencyConfigNotFoundException", "none", 404));
         when(lambda.updateAlias(anyString(), anyString(), anyString(), anyString(), isNull(), eq(Map.of())))
                 .thenReturn(alias);
         when(pool.put(anyString(), anyString(), anyString(), eq(2), anyString()))
                 .thenReturn(status(2, 0, "FAILED", "runtime initialization failed"));
         ProvisionContext create = context();
-        ProvisionContext context = update
-                ? new ProvisionContext(create.engine(), create.region(), create.accountId(), create.stackName(), ARN)
-                : create;
+        ProvisionContext context = new ProvisionContext(create.engine(), create.region(), create.accountId(),
+                create.stackName(), ARN);
         StackResource resource = resource();
 
         assertThrows(AwsException.class, () -> provisioner.provision(resource, properties(), context));
@@ -348,19 +347,18 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
     }
 
     @Test
-    void removingPreviouslyDeclaredCapacityDeletesOnlyThatAliasAllocation() throws Exception {
+    void anotherAliasNameWithoutTheCapacityTouchesNoAllocationUnderThatName() throws Exception {
         alias();
-        ObjectNode prior = properties();
-        ObjectNode next = prior.deepCopy();
+        ObjectNode prior = properties().put("Name", "prior");
+        ObjectNode next = properties();
         next.remove("ProvisionedConcurrencyConfig");
         ProvisionContext create = context();
         ProvisionContext update = new ProvisionContext(create.engine(), create.region(), create.accountId(),
-                create.stackName(), ARN, event -> {}, prior);
+                create.stackName(), ARN.replace(":live", ":prior"), event -> {}, prior);
 
         provisioner.provision(resource(), next, update);
 
-        verify(pool).delete("us-east-1", "pc-function", "live", "000000000000");
-        verifyNoMoreInteractions(pool);
+        verifyNoInteractions(pool);
     }
 
     @Test

@@ -806,33 +806,34 @@ class LambdaVersionAliasCfnProvisionerTest {
     }
 
     @Test
-    void aliasSurvivingAPriorDeployIsUpdatedRatherThanFailingTheStack() {
-        // Floci deletes and recreates a stack on redeploy; an alias that outlived the delete makes
-        // createAlias conflict. Converging on it keeps a redeploy idempotent instead of leaving the
-        // stack in ROLLBACK.
-        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
-                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
-        // A template that declares no RoutingConfig means the alias carries no weights, so the
-        // update clears them with an empty map rather than keeping whatever was there.
-        when(lambda.updateAlias(eq("us-east-1"), eq("my-fn"), eq("production"), eq("4"), isNull(), eq(Map.of())))
-                .thenReturn(alias("4"));
+    void anAliasThatIsThereAlreadyIsNotTakenOver() throws Exception {
+        AwsException taken = new AwsException("ResourceConflictException", "Alias already exists: production", 409);
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenThrow(taken);
+        StackResource created = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
 
-        ObjectNode props = mapper.createObjectNode();
-        props.put("FunctionName", "my-fn");
-        props.put("Name", "production");
-        props.put("FunctionVersion", "4");
-        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        assertSame(taken, assertThrows(AwsException.class,
+                () -> provisioner.provision(created, mapper.readTree(WITH_PROVISIONED), ctx())));
 
-        provisioner.provision(r, props, ctx());
+        assertNull(created.getPhysicalId());
 
-        verify(lambda).updateAlias(eq("us-east-1"), eq("my-fn"), eq("production"), eq("4"), isNull(), eq(Map.of()));
-        assertEquals(ALIAS_ARN, r.getPhysicalId());
+        String staging = ALIAS_ARN.replace(":production", ":staging");
+        StackResource renamed = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        renamed.setPhysicalId(staging);
+        ProvisionContext rename = ProvisionContexts.update("us-east-1", "000000000000", "my-stack", staging,
+                WITH_PROVISIONED.replace("\"production\"", "\"staging\""));
+
+        assertSame(taken, assertThrows(AwsException.class,
+                () -> provisioner.provision(renamed, mapper.readTree(WITHOUT_PROVISIONED), rename)));
+
+        assertEquals(staging, renamed.getPhysicalId());
+        // Taken over, the alias would move to the template's version at once and go when the stack goes.
+        verify(lambda, never()).updateAlias(any(), any(), any(), any(), any(), any());
+        verify(lambda, never()).deleteAlias(any(), any(), any());
+        verifyNoInteractions(concurrency);
     }
 
     @Test
-    void aliasFailureOtherThanConflictPropagates() {
-        // Only the already-exists case is convergeable. A missing function (for example) must fail
-        // the stack rather than be silently swallowed by the fallback.
+    void aFunctionThatIsMissingFailsTheAlias() {
         when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Function not found: my-fn", 404));
 
@@ -1109,8 +1110,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void droppedProvisionedConcurrencyIsDeletedBeforeTheAliasMoves() throws Exception {
-        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
-                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        doReturn(alias("3")).when(lambda).getAlias("us-east-1", "my-fn", "production");
         when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("4"));
         StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
         r.setPhysicalId(ALIAS_ARN);
@@ -1142,8 +1142,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void provisionedConcurrencyDroppedFromTheTemplateIsDeletedOnUpdate() throws Exception {
-        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
-                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        doReturn(alias("3")).when(lambda).getAlias("us-east-1", "my-fn", "production");
         when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
         StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
         r.setPhysicalId(ALIAS_ARN);
@@ -1157,8 +1156,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void aliasThatNeverDeclaredProvisionedConcurrencyLeavesItAlone() throws Exception {
-        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
-                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        doReturn(alias("3")).when(lambda).getAlias("us-east-1", "my-fn", "production");
         when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
         StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
         r.setPhysicalId(ALIAS_ARN);
@@ -1172,8 +1170,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void unchangedProvisionedConcurrencyIsNotPutAgainWhenTheAliasMoves() throws Exception {
-        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
-                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        doReturn(alias("3")).when(lambda).getAlias("us-east-1", "my-fn", "production");
         when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("4"));
         StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
         r.setPhysicalId(ALIAS_ARN);
@@ -1183,16 +1180,16 @@ class LambdaVersionAliasCfnProvisionerTest {
 
         verify(concurrency, never()).put(any(), any(), any(), anyInt(), anyString());
         verify(concurrency, never()).delete(any(), any(), any(), anyString());
-        verify(concurrency).get("us-east-1", "my-fn", "production", "000000000000");
+        // Once for what a rollback puts back and once for whether it is ready on the new version.
+        verify(concurrency, times(2)).get("us-east-1", "my-fn", "production", "000000000000");
     }
 
     @Test
     void aliasMovedOntoAVersionWhoseAllocationFailsFailsTheUpdate() throws Exception {
-        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
-                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        doReturn(alias("3")).when(lambda).getAlias("us-east-1", "my-fn", "production");
         when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("4"));
         when(concurrency.get("us-east-1", "my-fn", "production", "000000000000"))
-                .thenReturn(provisionedStatus("IN_PROGRESS", null),
+                .thenReturn(provisionedStatus("READY", null), provisionedStatus("IN_PROGRESS", null),
                         provisionedStatus("FAILED", "Init failed for version 4"));
         StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
         r.setPhysicalId(ALIAS_ARN);
@@ -1205,7 +1202,8 @@ class LambdaVersionAliasCfnProvisionerTest {
                                         WITH_PROVISIONED)));
 
         assertTrue(thrown.getMessage().contains("Init failed for version 4"), thrown.getMessage());
-        verify(concurrency, never()).put(any(), any(), any(), anyInt(), anyString());
+        verify(lambda).updateAlias("us-east-1", "my-fn", "production", "3", "", Map.of());
+        verify(concurrency).put("us-east-1", "my-fn", "production", 2, "000000000000");
         verify(lambda, never()).deleteAlias(any(), any(), any());
     }
 

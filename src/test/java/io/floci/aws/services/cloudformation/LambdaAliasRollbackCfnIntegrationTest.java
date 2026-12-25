@@ -9,6 +9,8 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.GetAliasResponse;
 
+import java.util.List;
+
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,6 +43,25 @@ class LambdaAliasRollbackCfnIntegrationTest {
         assertEquals("initial", alias.description());
         assertTrue(alias.routingConfig() == null || alias.routingConfig().additionalVersionWeights().isEmpty(),
                 "the traffic split the update added is gone: " + alias.routingConfig());
+    }
+
+    @Test
+    void anAliasSomebodyElseMadeIsNotTakenOverByAnotherName() {
+        LambdaClient lambda = stack.client(LambdaClient.builder());
+        String function = stack.name() + "-fn";
+        Stack created = stack.create(template(function, false, "").replace("\"live\"", "\"staging\""));
+        String first = output(created, "FirstVersion");
+        lambda.createAlias(request -> request.functionName(function).name("live").functionVersion(first)
+                .description("theirs"));
+
+        stack.update(template(function, true, ""), "UPDATE_ROLLBACK_COMPLETE");
+
+        String reason = CfnStackWaits.failedResourceReason(stack.name());
+        assertTrue(reason.contains("Alias already exists"), reason);
+        assertEquals(List.of("live theirs " + first, "staging initial " + first),
+                lambda.listAliases(request -> request.functionName(function)).aliases().stream()
+                        .map(alias -> alias.name() + " " + alias.description() + " " + alias.functionVersion())
+                        .sorted().toList());
     }
 
     private static String template(String function, boolean moved, String failing) {
