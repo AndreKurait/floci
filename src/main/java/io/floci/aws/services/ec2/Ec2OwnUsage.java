@@ -245,10 +245,9 @@ public class Ec2OwnUsage implements ContainerTeardown {
                 + "SwapFree: %2$d kB\n").formatted(memoryKib, swap == null ? 0 : swap.kib()));
         files.put("swaps", "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
                 + (swap == null ? "" : "%-40spartition\t%d\t\t0\t\t-2\n".formatted(swap.device(), swap.kib())));
-        if (swap != null) {
-            // For the helper, which has the use from the container's cgroup.
-            files.put("swap", swap.device() + " " + swap.kib());
-        }
+        // For the helper, which has the use from the container's cgroup. Empty without a swap space, because the
+        // instance can have had one in an earlier container.
+        files.put("swap", swap == null ? "" : swap.device() + " " + swap.kib());
         ByteArrayOutputStream archive = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(archive)) {
             tar.putArchiveEntry(new TarArchiveEntry(instanceId + "/"));
