@@ -1983,6 +1983,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         List<String> securityGroupIds = resolveStringList(props, "VpcSecurityGroupIds", engine);
         // refused before a cluster is created or modified, as the API refuses a request it cannot take
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
+        if (!created) {
+            apiSettings = apiSettings.orElse(
+                    previousApiSettings(ctx.priorProperties(), ctx.priorEngine()).leftOut(cluster));
+        }
         if (created || modifies) {
             apiSettings.validate(rdsService, region, id, created,
                     created ? resolveOptional(props, "Engine", engine) : cluster.getEngineIdentifier());
@@ -2004,7 +2008,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     cluster = rdsService.modifyDbCluster(
                             id,
                             masterPassword(props, engine, region),
-                            parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
+                            // not sent when the template leaves it out, as AWS's handler does not send it then
+                            parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
                             parseServerlessV2Capacity(props, "MinCapacity", engine),
                             parseServerlessV2Capacity(props, "MaxCapacity", engine),
                             parseServerlessV2SecondsUntilAutoPause(props, engine), manageOnUpdate, secretKmsKeyId,

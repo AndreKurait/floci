@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The backup retention period, tag copying, CloudWatch Logs exports and Performance Insights members of
  * {@code AWS::RDS::DBCluster}, read back through {@code DescribeDBClusters}: a created cluster has them, an
- * update changes them in place, a template that leaves one out leaves it as it is, and a failed update
+ * update changes them in place, one that drops a setting sends what AWS's handler does, and a failed update
  * puts back the ones the previous template declared, and of the others what AWS's handler does.
  */
 @QuarkusTest
@@ -54,21 +54,53 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
     }
 
     @Test
-    void aTemplateThatLeavesTheSettingsOutLeavesThemAsTheyAreAndAnEmptyExportListClearsTheExports() {
+    void aTemplateThatDropsTheSettingsEndsTheRetentionPeriodAndItsLogTypesAndLeavesTheOthers() {
         String clusterId = output(stack.create(template(settings(7, true, "[\"postgresql\"]", 31), false)),
                 "ClusterId");
+        stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
+                .cloudwatchLogsExportConfiguration(logs -> logs.enableLogTypes("upgrade")));
 
         stack.update(template("", false), "UPDATE_COMPLETE");
         DBCluster left = describe(clusterId);
-        assertEquals(7, left.backupRetentionPeriod());
+        assertEquals(1, left.backupRetentionPeriod());
         assertTrue(left.copyTagsToSnapshot());
-        assertEquals(List.of("postgresql"), left.enabledCloudwatchLogsExports());
+        assertEquals(List.of("upgrade"), left.enabledCloudwatchLogsExports());
         assertEquals(31, left.performanceInsightsRetentionPeriod());
 
         stack.update(template(", \"EnableCloudwatchLogsExports\": []", false), "UPDATE_COMPLETE");
-        DBCluster cleared = describe(clusterId);
-        assertTrue(cleared.enabledCloudwatchLogsExports().isEmpty());
-        assertEquals(7, cleared.backupRetentionPeriod());
+        assertTrue(describe(clusterId).enabledCloudwatchLogsExports().isEmpty());
+    }
+
+    @Test
+    void aRetentionPeriodThatNoTemplateDeclaredGoesToTheDefaultInAnUpdate() {
+        String clusterId = output(stack.create(template("", false)), "ClusterId");
+        stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
+                .backupRetentionPeriod(5));
+
+        stack.update(template(", \"CopyTagsToSnapshot\": true", false), "UPDATE_COMPLETE");
+
+        assertTrue(describe(clusterId).copyTagsToSnapshot());
+        assertEquals(1, describe(clusterId).backupRetentionPeriod());
+    }
+
+    @Test
+    void anUpdateChangesIamSignInOnlyWhenItsTemplateDeclaresIt() {
+        String iam = ", \"EnableIAMDatabaseAuthentication\": ";
+        String clusterId = output(stack.create(template(iam + true, false)), "ClusterId");
+
+        stack.update(template(", \"CopyTagsToSnapshot\": true", false), "UPDATE_COMPLETE");
+        assertTrue(describe(clusterId).copyTagsToSnapshot());
+        assertTrue(describe(clusterId).iamDatabaseAuthenticationEnabled());
+
+        stack.update(template(iam + false, false), "UPDATE_COMPLETE");
+        assertFalse(describe(clusterId).iamDatabaseAuthenticationEnabled());
+
+        // Turned on outside the stack, it stays, too.
+        stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
+                .enableIAMDatabaseAuthentication(true));
+        stack.update(template(", \"CopyTagsToSnapshot\": false", false), "UPDATE_COMPLETE");
+        assertFalse(describe(clusterId).copyTagsToSnapshot());
+        assertTrue(describe(clusterId).iamDatabaseAuthenticationEnabled());
     }
 
     @Test
@@ -104,11 +136,11 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
         assertTrue(restored.iamDatabaseAuthenticationEnabled());
         assertEquals("07:00-08:00", restored.preferredBackupWindow());
 
-        // A setting made outside the stack goes back to that, and deletes no backup that it kept.
+        // Every request for a template that leaves the period out has the default, whatever was set outside the stack.
         stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
                 .backupRetentionPeriod(5));
         stack.update(failing, "UPDATE_ROLLBACK_COMPLETE");
-        assertEquals(5, describe(clusterId).backupRetentionPeriod());
+        assertEquals(1, describe(clusterId).backupRetentionPeriod());
     }
 
     @Test
