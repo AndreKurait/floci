@@ -4,6 +4,7 @@ import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.services.route53.model.AliasTarget;
+import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import org.junit.jupiter.api.Test;
@@ -162,6 +163,35 @@ class Route53WeightedDnsRecordSourceTest {
     }
 
     @Test
+    void ipBasedRecordsAnswerForTheClientsLocation() {
+        List<ResourceRecordSet> records = List.of(located("office", "192.0.2.1"), located("home", "192.0.2.2"));
+        assertEquals(List.of("192.0.2.2"), answerIn("home", records).addresses());
+        assertEquals(List.of("192.0.2.1"), answerIn("office", records).addresses());
+        for (String location : new String[] {"elsewhere", null}) {
+            DnsAnswer none = answerIn(location, records);
+            assertEquals(0, none.responseCode());
+            assertEquals(List.of(), none.addresses());
+            assertEquals(List.of("192.0.2.3"), answerIn(location, List.of(records.get(0), located("*", "192.0.2.3"),
+                    records.get(1))).addresses());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"weighted", "simple", "collection", "location", "healthCheck"})
+    void anIpBasedGroupWithAnotherKindOfRecordIsRefused(String kind) {
+        ResourceRecordSet other = located("home", "192.0.2.2");
+        switch (kind) {
+            case "weighted" -> other = weighted("weighted", 1, "192.0.2.2");
+            case "simple" -> other.setCidrRoutingConfig(null);
+            case "collection" -> other.setCidrRoutingConfig(routing("another", "home"));
+            case "location" -> other.setCidrRoutingConfig(routing("collection", "office"));
+            case "healthCheck" -> other.setHealthCheckId("health-check");
+            default -> throw new AssertionError(kind);
+        }
+        assertEquals(5, answerIn("office", List.of(located("office", "192.0.2.1"), other)).responseCode());
+    }
+
+    @Test
     void missingQueryTypeRetainsAuthoritativeNoData() {
         DnsAnswer answer = source(List.of(weighted("target", 1, "192.0.2.1")), noDraw(), null)
                 .resolveAuthoritative(NAME, 28).orElseThrow();
@@ -186,6 +216,10 @@ class Route53WeightedDnsRecordSourceTest {
 
     private static Route53DnsRecordSource source(List<ResourceRecordSet> records, LongUnaryOperator draw,
                                                 EmbeddedDnsServer dns) {
+        return new Route53DnsRecordSource(zones(records), null, new DnsLookupHelper(), dns, draw);
+    }
+
+    private static Route53Service zones(List<ResourceRecordSet> records) {
         ResourceRecordSet soa = new ResourceRecordSet();
         soa.setName("example.test.");
         soa.setType("SOA");
@@ -196,7 +230,29 @@ class Route53WeightedDnsRecordSourceTest {
         Route53Service zones = mock(Route53Service.class);
         when(zones.publicDnsZones(NAME)).thenReturn(List.of(
                 new Route53Service.PublicDnsZone("ZEXAMPLE", "example.test.", records, all)));
-        return new Route53DnsRecordSource(zones, null, new DnsLookupHelper(), dns, draw);
+        return zones;
+    }
+
+    private static DnsAnswer answerIn(String location, List<ResourceRecordSet> records) {
+        String client = "198.51.100.7";
+        Route53Service zones = zones(records);
+        when(zones.cidrLocation("ZEXAMPLE", "collection", client)).thenReturn(Optional.ofNullable(location));
+        return new Route53DnsRecordSource(zones, null, new DnsLookupHelper(), null, noDraw())
+                .resolveAuthoritative(NAME, 1, null, null, client).orElseThrow();
+    }
+
+    private static ResourceRecordSet located(String location, String value) {
+        ResourceRecordSet record = weighted("in " + location, 1, value);
+        record.setWeight(null);
+        record.setCidrRoutingConfig(routing("collection", location));
+        return record;
+    }
+
+    private static CidrRoutingConfig routing(String collection, String location) {
+        CidrRoutingConfig routing = new CidrRoutingConfig();
+        routing.setCollectionId(collection);
+        routing.setLocationName(location);
+        return routing;
     }
 
     private static ResourceRecordSet weighted(String identifier, long weight, String value) {

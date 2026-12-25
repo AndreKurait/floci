@@ -11,8 +11,10 @@ import io.netty.util.NetUtil;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Function;
 
 /** Evaluates a DNS answer from one explicitly selected zone, without recursive network lookups. */
 final class Route53TestDnsAnswer {
@@ -42,16 +44,29 @@ final class Route53TestDnsAnswer {
         return id;
     }
 
+    /**
+     * The CIDR block that the query comes from, or null when the request leaves that to Route 53: of the client's
+     * address, "the default value is 24 bits for IPv4 addresses and 64 bits for IPv6 addresses".
+     */
+    static String client(String resolverIp, String subnetIp, String subnetMask) {
+        if (subnetIp == null) {
+            return Route53CidrCollections.client(resolverIp, null);
+        }
+        return Route53CidrCollections.client(subnetIp, subnetMask != null && !subnetMask.isEmpty()
+                ? Integer.valueOf(subnetMask) : NetUtil.isValidIpV4Address(subnetIp) ? 24 : 64);
+    }
+
     static Route53Service.TestDnsAnswerResult answer(HostedZone zone, List<ResourceRecordSet> records,
-                                                    List<String> nameServers, String recordName, String recordType) {
+                                                    List<String> nameServers, String recordName, String recordType,
+                                                    Function<String, Optional<String>> clientLocation) {
         String normalizedName = Route53Service.normalizeRecordName(recordName);
-        Answer answer = resolve(zone, records, normalizedName, recordType, new HashSet<>());
+        Answer answer = resolve(zone, records, normalizedName, recordType, clientLocation, new HashSet<>());
         return new Route53Service.TestDnsAnswerResult(nameServers.getFirst(), "UDP", recordName, recordType,
                 answer.code(), answer.values());
     }
 
     private static Answer resolve(HostedZone zone, List<ResourceRecordSet> records, String name, String type,
-                                  Set<String> visited) {
+                                  Function<String, Optional<String>> clientLocation, Set<String> visited) {
         String apex = Route53Service.normalizeRecordName(zone.getName());
         if (!".".equals(apex) && !DomainNames.isWithin(name, apex)
                 || visited.size() >= MAX_ALIAS_DEPTH || !visited.add(name)) {
@@ -79,7 +94,7 @@ final class Route53TestDnsAnswer {
         List<ResourceRecordSet> selected;
         try {
             selected = Route53RecordSelection.select(matches, type,
-                    bound -> ThreadLocalRandom.current().nextLong(bound));
+                    bound -> ThreadLocalRandom.current().nextLong(bound), clientLocation);
         } catch (IllegalArgumentException e) {
             return new Answer("REFUSED", List.of());
         }
@@ -96,7 +111,7 @@ final class Route53TestDnsAnswer {
                     return new Answer("REFUSED", List.of());
                 }
                 Answer target = resolve(zone, records, Route53Service.normalizeRecordName(alias.getDnsName()), type,
-                        new HashSet<>(visited));
+                        clientLocation, new HashSet<>(visited));
                 if (!"NOERROR".equals(target.code())) {
                     return target;
                 }

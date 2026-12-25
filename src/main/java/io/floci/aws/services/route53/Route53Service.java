@@ -13,6 +13,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ChangeInfo;
+import io.floci.aws.services.route53.model.CidrCollection;
+import io.floci.aws.services.route53.model.CidrCollectionChange;
 import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.DelegationSet;
 import io.floci.aws.services.route53.model.GeoLocation;
@@ -75,6 +77,7 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
     private final StorageBackend<String, Map<String, String>> tagStore;
     private final StorageBackend<String, List<VpcAssociation>> vpcAuthorizationStore;
     private final StorageBackend<String, QueryLoggingConfig> queryLoggingStore;
+    private final Route53CidrCollections cidrCollections;
     private final Route53QueryLogDestinations queryLogDestinations;
     private final List<String> nameServers;
     private final List<Boolean> configuredNameServerSlots;
@@ -113,6 +116,8 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
                 new TypeReference<Map<String, List<VpcAssociation>>>() {});
         this.queryLoggingStore = factory.create("route53", "route53-query-logging-configs.json",
                 new TypeReference<Map<String, QueryLoggingConfig>>() {});
+        this.cidrCollections = new Route53CidrCollections(factory.create("route53", "route53-cidr-collections.json",
+                new TypeReference<Map<String, CidrCollection>>() {}));
         this.queryLogDestinations = queryLogDestinations;
 
         EmulatorConfig.Route53ServiceConfig r53 = config.services().route53();
@@ -149,8 +154,10 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         if (zone.isPrivateZone()) {
             throw new AwsException("InvalidInput", "TestDNSAnswer supports public hosted zones only.", 400);
         }
+        String client = Route53TestDnsAnswer.client(resolverIp, subnetIp, subnetMask);
         return Route53TestDnsAnswer.answer(zone, recordStore.get(id).orElse(List.of()),
-                assignedNameServers(zone), recordName, recordType);
+                assignedNameServers(zone), recordName, recordType,
+                collection -> cidrCollections.locationOf(regionResolver.getAccountId(), collection, client));
     }
 
     public synchronized DelegationSet createReusableDelegationSet(String callerReference, String hostedZoneId) {
@@ -678,6 +685,11 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
             validateChange(action, rrs, current, zone.getName());
             applyChange(action, rrs, current);
         }
+        for (Map<String, Object> change : changes) {
+            if (!"DELETE".equals(change.get("action"))) {
+                requireValidCidrRouting(zone, (ResourceRecordSet) change.get("rrs"), current);
+            }
+        }
 
         zone.setResourceRecordSetCount(current.size());
         zoneStore.put(zoneId, zone);
@@ -860,6 +872,54 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
                 .toList());
         all.sort(Comparator.comparing(QueryLoggingConfig::getId));
         return Route53Pagination.page(all, nextToken, maxResults, QueryLoggingConfig::getId);
+    }
+
+    // ── CIDR collections ──────────────────────────────────────────────────────
+
+    public synchronized CidrCollection createCidrCollection(String name, String callerReference) {
+        return cidrCollections.create(name, callerReference);
+    }
+
+    public CidrCollection getCidrCollection(String id) {
+        return cidrCollections.get(id);
+    }
+
+    public String cidrCollectionArn(String id) {
+        return regionResolver.buildGlobalArn("route53", "", Route53ResourceType.CIDR_COLLECTION.resource(id));
+    }
+
+    List<CidrCollection> listCidrCollections() {
+        return cidrCollections.all();
+    }
+
+    /** @param version the version the collection must have, or null for any */
+    public synchronized ChangeInfo changeCidrCollection(String id, Long version, List<CidrCollectionChange> changes) {
+        cidrCollections.change(id, version, changes);
+        return newChange(null);
+    }
+
+    /** Leaves the collection with the CIDR blocks of {@code locations} and no others. */
+    public synchronized void replaceCidrLocations(String id, List<CidrCollectionChange> locations) {
+        cidrCollections.replace(id, locations);
+    }
+
+    /** @param withBlocks whether the collection goes with its CIDR blocks, which the API wants to be gone first */
+    public synchronized void deleteCidrCollection(String id, boolean withBlocks) {
+        CidrCollection collection = cidrCollections.get(id);
+        boolean routed = recordStore.scan(zoneId -> true).stream().flatMap(List::stream)
+                .map(ResourceRecordSet::getCidrRoutingConfig)
+                .anyMatch(routing -> routing != null && id.equals(routing.getCollectionId()));
+        if (routed || !withBlocks && !collection.blocks().isEmpty()) {
+            throw new AwsException("CidrCollectionInUseException",
+                    "The CIDR collection " + id + " is in use or isn't empty.", 400);
+        }
+        cidrCollections.delete(id);
+    }
+
+    /** The location, in a collection of the hosted zone's account, of a query that comes from {@code clientAddress}. */
+    Optional<String> cidrLocation(String zoneId, String collectionId, String clientAddress) {
+        return cidrCollections.locationOf(getHostedZoneAcrossAccounts(zoneId).accountId(), collectionId,
+                Route53CidrCollections.client(clientAddress, null));
     }
 
     // ── DNSSEC signing ────────────────────────────────────────────────────────
@@ -1647,6 +1707,30 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
                         "Tried to delete resource record set " + deleteTargetDescription(rrs)
                                 + " but the values provided do not match the current values", 400);
             }
+        }
+    }
+
+    /**
+     * "You cannot use IP-based routing policy for records in a private hosted zone", and "all resource record sets for
+     * the same record set name and type must reference the same collection"
+     * (https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy-ipbased.html).
+     */
+    private static void requireValidCidrRouting(HostedZone zone, ResourceRecordSet changed,
+                                                List<ResourceRecordSet> current) {
+        if (changed.getCidrRoutingConfig() == null) {
+            return;
+        }
+        if (zone.isPrivateZone()) {
+            throw new AwsException("InvalidChangeBatch",
+                    "IP-based routing is not supported for records in a private hosted zone.", 400);
+        }
+        String name = normalizeRecordName(changed.getName());
+        String collection = changed.getCidrRoutingConfig().getCollectionId();
+        if (current.stream().anyMatch(other -> other.getCidrRoutingConfig() != null
+                && other.getType().equals(changed.getType()) && normalizeRecordName(other.getName()).equals(name)
+                && !Objects.equals(other.getCidrRoutingConfig().getCollectionId(), collection))) {
+            throw new AwsException("InvalidChangeBatch", "All IP-based records with the name " + changed.getName()
+                    + " and the type " + changed.getType() + " must reference the same CIDR collection.", 400);
         }
     }
 

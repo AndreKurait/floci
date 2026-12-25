@@ -8,7 +8,8 @@ public enum Route53ResourceType implements ArnResourcePrefix {
     HOSTED_ZONE("hostedzone/"),
     CHANGE("change/"),
     HEALTH_CHECK("healthcheck/"),
-    QUERY_LOGGING_CONFIG("queryloggingconfig/");
+    QUERY_LOGGING_CONFIG("queryloggingconfig/"),
+    CIDR_COLLECTION("cidrcollection/");
 
     private final String prefix;
 

@@ -37,6 +37,12 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 | `GetQueryLoggingConfig` | `GET /2013-04-01/queryloggingconfig/{Id}` |
 | `DeleteQueryLoggingConfig` | `DELETE /2013-04-01/queryloggingconfig/{Id}` |
 | `ListQueryLoggingConfigs` | `GET /2013-04-01/queryloggingconfig`. Filters by `hostedzoneid`; paginates with `maxresults` / `nexttoken`. |
+| `CreateCidrCollection` | `POST /2013-04-01/cidrcollection`. The same name and caller reference return the collection there is. See [IP-based routing](#ip-based-routing). |
+| `ListCidrCollections` | `GET /2013-04-01/cidrcollection`. Paginates with `maxresults` / `nexttoken`, as the two lists below. |
+| `ChangeCidrCollection` | `POST /2013-04-01/cidrcollection/{CidrCollectionId}` |
+| `ListCidrLocations` | `GET /2013-04-01/cidrcollection/{CidrCollectionId}` |
+| `ListCidrBlocks` | `GET /2013-04-01/cidrcollection/{CidrCollectionId}/cidrblocks`. Filters by `location`. |
+| `DeleteCidrCollection` | `DELETE /2013-04-01/cidrcollection/{CidrCollectionId}` |
 | `ListTagsForResource` | `GET /2013-04-01/tags/{ResourceType}/{ResourceId}` |
 | `ChangeTagsForResource` | `POST /2013-04-01/tags/{ResourceType}/{ResourceId}` |
 | `GetAccountLimit` | `GET /2013-04-01/accountlimit/{Type}` |
@@ -80,15 +86,18 @@ It returns stored DNS presentation values (including quoted TXT chunks), the
 submitted record name and type, a member of the zone's assigned delegation set,
 and a DNS response code. Exact names, wildcards, empty nonterminals, `NXDOMAIN`
 and `NOERROR` without answer data follow the existing record lookup rules.
-Simple records, weighted selection, and `A`/`AAAA` aliases to records in the
-same zone are supported. Subdomain NS delegations are referrals and are not
-returned as answer data; DS records at a delegation owner remain parent-zone
+Simple records, weighted and [IP-based](#ip-based-routing) selection, and
+`A`/`AAAA` aliases to records in the same zone are supported. Subdomain NS
+delegations are referrals and are not returned as answer data; DS records at a delegation owner remain parent-zone
 answers.
 
 The operation validates IPv4/IPv6 resolver and EDNS client subnet options.
-Location-dependent, failover, health-evaluated, and other unsupported routing
+Geolocation, latency, failover, health-evaluated, and other unsupported routing
 policies return `REFUSED`; resolver and subnet options do not alter simple or
-weighted selection. External aliases, CNAME chasing, alias cycles, alias chains
+weighted selection. For IP-based records the client is the EDNS client subnet,
+24 bits of an IPv4 and 64 bits of an IPv6 address when no mask is given, or the
+resolver without one. A request with neither gets the default record. External
+aliases, CNAME chasing, alias cycles, alias chains
 beyond eight visited names, and queries outside the selected zone also return
 `REFUSED`. This is an in-process answer
 simulation with `Protocol=UDP`; it does not contact external resolvers or
@@ -161,6 +170,25 @@ A single simple ALB alias resolves with either `EvaluateTargetHealth` setting. R
 This provides DNS answers; routing an alias hostname through an ALB's HTTP or TLS listener is a separate data-plane capability. Other public alias target types, health-based record selection, and delegation referrals are not implemented. Queries for supported types that require these features, ambiguous duplicate public zones or alias targets, or malformed stored records return REFUSED without claiming authority. UDP responses honor legacy/EDNS size limits and set truncation when necessary. Clients can retry over TCP, which supports messages up to 65,535 bytes, fragmented input, pipelining and connection reuse. TCP admission is bounded to 128 connections and 16 pending queries per connection; idle connections expire after 30 seconds.
 
 An `A` or `AAAA` query for a name under an emulator suffix (`localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME`, a `FLOCI_DNS_EXTRA_SUFFIXES` suffix, or, with `FLOCI_DNS_SPOOF_AWS_ENDPOINTS`, every AWS partition's suffix such as `amazonaws.com`) gets the emulator-name answer whatever a public zone answers there: Floci's address for `A`, and NOERROR without addresses for `AAAA`. This holds for a zone named like the suffix, below it or above it, and for every answer the zone has for the name: its address records and aliases, NOERROR without data at its apex, at an empty non-terminal or at a name holding only other types, NXDOMAIN, and REFUSED. AWS does the same: a public zone named like an endpoint domain, such as `s3.eu-west-1.amazonaws.com`, changes no address answer under it. The one exception is a name under an AWS suffix that no AWS endpoint has, such as `app.us-east-1.example.amazonaws.com`: there a public zone answers as it does under any other suffix, with its address records, with the target of its alias or `CNAME`, and with NXDOMAIN or NOERROR without data for what it does not hold. Only what the zone refuses, such as an alias to a target that Floci does not serve, gets Floci's address. A name there that one of Floci's own services answers, such as an RDS endpoint served in its VPC, keeps that service's answer. Any other alias there gets Floci's answer too, whatever its target, a load balancer with [addresses in a VPC](elb.md#addresses-in-a-vpc) included: that load balancer's nodes are reached through its own DNS name, which Elastic Load Balancing answers before any public zone. A zone named `localhost.floci.io` therefore leaves Floci's own names resolvable, its own hostname included, and a Cognito custom domain aliased to its CloudFront distribution in such a zone resolves to Floci. On AWS, a client asking the zone's own name servers still gets the zone's records; Floci is both the resolver and those name servers, so a client asking Floci directly, such as `dig @127.0.0.1 -p 5353`, gets Floci's answer too. `TXT`, `NS`, and `SOA` queries keep the zone's answers, and a query with more than one question, a class other than IN, or a non-standard opcode or flag stays REFUSED. Other query types retain the existing emulator-name and upstream resolution paths. Private-zone and VPC forwarding-rule precedence remains unchanged.
+
+## IP-based routing
+
+A CIDR collection holds named locations of CIDR blocks, and the records with a `CidrRoutingConfig` answer each for one
+of its locations
+([IP-based routing](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy-ipbased.html)). A query to
+the embedded DNS server, and `TestDNSAnswer`, get the record of the location with the longest CIDR block around the
+client, or else the record of the default location `*`. Without a default record the answer is NOERROR without data.
+
+- A block belongs to one location: IPv4 blocks have 1 to 24 bits, IPv6 blocks 1 to 48. `ChangeCidrCollection` makes all
+  of its changes or none, what it takes away first, and counts the version up by one. With another `CollectionVersion`
+  than the collection has it answers `CidrCollectionVersionMismatchException`.
+- An account has at most 5 collections, each with at most 1000 blocks.
+- `DeleteCidrCollection` refuses a collection that has blocks or that a record names, with
+  `CidrCollectionInUseException`.
+- `ChangeResourceRecordSets` refuses, with `InvalidChangeBatch`, IP-based records in a private hosted zone and records
+  of one name and type that name different collections. It does not check that the collection or the location exists.
+- A group with a health check, with an alias that evaluates its target's health, or with records of another routing
+  policy is REFUSED.
 
 ## Default Nameservers
 
@@ -338,5 +366,5 @@ the record. DELETE still requires matching record values and routing properties.
 - Traffic policies and traffic policy instances
 - Delivery of DNS query logs
 - Signed DNS answers: DNSSEC signing has its state and its records, but no `RRSIG` or `DNSKEY` is served
-- Public authoritative record types other than A, AAAA, TXT, NS, and SOA; routing policies other than the weighted selection above; delegation referrals
+- Public authoritative record types other than A, AAAA, TXT, NS, and SOA; routing policies other than the weighted and IP-based selection above; delegation referrals
 

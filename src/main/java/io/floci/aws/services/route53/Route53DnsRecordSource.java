@@ -150,7 +150,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
             String recordType = recordType(type);
             // A CNAME owns its name for every query type. As in a private zone, the answer is
             // flattened to the target's A records.
-            for (ResourceRecordSet record : selectPublicRecords(zone.matchingRecords(), "CNAME")) {
+            for (ResourceRecordSet record : selectPublicRecords(zone, zone.matchingRecords(), "CNAME", clientAddress)) {
                 Optional<DnsAnswer> target = record.getAliasTarget() != null ? Optional.empty()
                         : resolveCnameTarget(record, new HashSet<>(), 0, origin, listenerAddress, clientAddress);
                 if (target.isEmpty()) {
@@ -162,7 +162,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
                 }
             }
             DnsAnswer stored = publicRecords(zone, zone.matchingRecords(), normalized, type, listenerAddress, origin,
-                    Set.of(normalized));
+                    clientAddress, Set.of(normalized));
             if (stored.responseCode() != 0) {
                 return Optional.of(DnsAnswer.refused());
             }
@@ -207,11 +207,12 @@ public class Route53DnsRecordSource implements DnsRecordSource {
      * @param visited the names of the zone that led here, by alias from the question on
      */
     private DnsAnswer publicRecords(Route53Service.PublicDnsZone zone, List<ResourceRecordSet> matching, String asked,
-                                    int type, String listenerAddress, ClientVpc origin, Set<String> visited) {
+                                    int type, String listenerAddress, ClientVpc origin, String clientAddress,
+                                    Set<String> visited) {
         List<DnsRecord> answers = new ArrayList<>();
         int ttl = Integer.MAX_VALUE;
         boolean upstream = false;
-        for (ResourceRecordSet record : selectPublicRecords(matching, recordType(type))) {
+        for (ResourceRecordSet record : selectPublicRecords(zone, matching, recordType(type), clientAddress)) {
             AliasTarget alias = record.getAliasTarget();
             if (alias != null) {
                 if (embeddedDnsServer == null || (type != 1 && type != 28)
@@ -221,7 +222,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
                 }
                 Optional<String> beside = zone.recordNamedBy(alias);
                 DnsAnswer target = beside.isPresent()
-                        ? aliasInZone(zone, beside.get(), asked, type, listenerAddress, origin, visited)
+                        ? aliasInZone(zone, beside.get(), asked, type, listenerAddress, origin, clientAddress, visited)
                         : embeddedDnsServer.resolvePublicAliasTarget(asked, alias.getDnsName(), alias.getHostedZoneId(),
                                 type, listenerAddress, origin).orElseGet(DnsAnswer::refused);
                 if (target.responseCode() != 0 || target.records().stream().anyMatch(value -> value.type() != type)) {
@@ -264,14 +265,15 @@ public class Route53DnsRecordSource implements DnsRecordSource {
      * record is not there. An alias that leads back to itself has no answer.
      */
     private DnsAnswer aliasInZone(Route53Service.PublicDnsZone zone, String name, String asked, int type,
-                                  String listenerAddress, ClientVpc origin, Set<String> visited) {
+                                  String listenerAddress, ClientVpc origin, String clientAddress,
+                                  Set<String> visited) {
         if (visited.contains(name) || visited.size() >= MAX_CNAME_DEPTH || Route53Service.isDelegated(zone, name)) {
             return DnsAnswer.refused();
         }
         Set<String> led = new HashSet<>(visited);
         led.add(name);
         return publicRecords(zone, Route53Service.findRecordsForName(name, List.of(zone.records())), asked, type,
-                listenerAddress, origin, led);
+                listenerAddress, origin, clientAddress, led);
     }
 
     private static String recordType(int type) {
@@ -373,13 +375,17 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         return records.isEmpty() ? DnsAnswer.noData() : DnsAnswer.typedRecords(records, ttl);
     }
 
-    private List<ResourceRecordSet> selectPublicRecords(List<ResourceRecordSet> records, String type) {
+    private List<ResourceRecordSet> selectPublicRecords(Route53Service.PublicDnsZone zone,
+                                                        List<ResourceRecordSet> records, String type,
+                                                        String clientAddress) {
         List<ResourceRecordSet> matching = records.stream().filter(record -> type.equals(record.getType())).toList();
         if (matching.size() > 1 && matching.stream().anyMatch(record -> record.getAliasTarget() != null)
-                && matching.stream().anyMatch(record -> record.getWeight() == null)) {
+                && matching.stream().anyMatch(record -> record.getWeight() == null
+                        && record.getCidrRoutingConfig() == null)) {
             throw new IllegalArgumentException("Multiple simple public alias records");
         }
-        return Route53RecordSelection.select(records, type, weightedDraw);
+        return Route53RecordSelection.select(records, type, weightedDraw,
+                collection -> route53Service.cidrLocation(zone.id(), collection, clientAddress));
     }
 
     @Override

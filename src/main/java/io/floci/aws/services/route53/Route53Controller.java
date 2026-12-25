@@ -3,12 +3,16 @@ package io.floci.aws.services.route53;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.route53.Route53Service.CreateZoneResult;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ChangeInfo;
+import io.floci.aws.services.route53.model.CidrCollection;
+import io.floci.aws.services.route53.model.CidrCollectionChange;
 import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.DelegationSet;
 import io.floci.aws.services.route53.model.GeoLocation;
@@ -40,12 +44,15 @@ import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 @Path("/2013-04-01")
@@ -55,7 +62,7 @@ public class Route53Controller {
     private static final String XML = "application/xml";
 
     private static final Set<String> CHANGE_ACTIONS = Set.of("CREATE", "DELETE", "UPSERT");
-    private static final int QUERY_LOGGING_PAGE_LIMIT = 100;
+    private static final int PAGE_LIMIT = 100;
     /** Where a change batch's elements sit below the request's root, as Route 53's schema nests them. */
     private static final String CHANGES = "ChangeBatch/Changes";
     private static final String CHANGE = CHANGES + "/Change";
@@ -790,7 +797,7 @@ public class Route53Controller {
     /** {@code maxresults} is a count of 1 to 100, 100 when absent. */
     private static int pageSize(String maxResults) {
         if (maxResults == null || maxResults.isBlank()) {
-            return QUERY_LOGGING_PAGE_LIMIT;
+            return PAGE_LIMIT;
         }
         int value;
         try {
@@ -798,9 +805,8 @@ public class Route53Controller {
         } catch (NumberFormatException e) {
             value = 0;
         }
-        if (value < 1 || value > QUERY_LOGGING_PAGE_LIMIT) {
-            throw new AwsException("InvalidInput", "maxresults must be a number from 1 to "
-                    + QUERY_LOGGING_PAGE_LIMIT + ".", 400);
+        if (value < 1 || value > PAGE_LIMIT) {
+            throw new AwsException("InvalidInput", "maxresults must be a number from 1 to " + PAGE_LIMIT + ".", 400);
         }
         return value;
     }
@@ -820,6 +826,147 @@ public class Route53Controller {
                 .elem("CloudWatchLogsLogGroupArn", config.getCloudWatchLogsLogGroupArn())
                 .end("QueryLoggingConfig")
                 .build();
+    }
+
+    // ── CIDR collections ──────────────────────────────────────────────────────
+
+    @POST
+    @Path("/cidrcollection")
+    public Response createCidrCollection(String body) {
+        try {
+            CidrCollection collection = service.createCidrCollection(XmlParser.extractFirst(body, "Name", null),
+                    XmlParser.extractFirst(body, "CallerReference", null));
+            XmlBuilder xml = new XmlBuilder().start("CreateCidrCollectionResponse", NS).start("Collection");
+            cidrCollection(xml, collection).end("Collection").end("CreateCidrCollectionResponse");
+            return Response.created(URI.create("/2013-04-01/" + Route53ResourceType.CIDR_COLLECTION.resource(
+                    collection.id()))).type(XML).entity(xml.build()).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @GET
+    @Path("/cidrcollection")
+    public Response listCidrCollections(@QueryParam("nexttoken") String nextToken,
+                                        @QueryParam("maxresults") String maxResults) {
+        return page("ListCidrCollectionsResponse", "CidrCollections", () -> cidrPage(service.listCidrCollections(),
+                CidrCollection::id, nextToken, maxResults), this::cidrCollection);
+    }
+
+    @POST
+    @Path("/cidrcollection/{CidrCollectionId}")
+    public Response changeCidrCollection(@PathParam("CidrCollectionId") String id, String body) {
+        try {
+            XmlParser.XmlElement request = XmlParser.parseDocumentElementTree(body);
+            XmlParser.XmlElement changes = request == null ? null : request.child("Changes");
+            if (changes == null) {
+                throw new AwsException("InvalidInput", "Changes is required.", 400);
+            }
+            ChangeInfo change = service.changeCidrCollection(id, collectionVersion(request),
+                    changes.children().stream().map(Route53Controller::cidrChange).toList());
+            return Response.ok(new XmlBuilder().start("ChangeCidrCollectionResponse", NS).elem("Id", change.getId())
+                    .end("ChangeCidrCollectionResponse").build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    private static Long collectionVersion(XmlParser.XmlElement request) {
+        String version = text(request, "CollectionVersion");
+        if (version == null) {
+            return null;
+        }
+        if (!version.matches("[1-9][0-9]{0,17}")) {
+            throw new AwsException("InvalidInput", "CollectionVersion must be a number of at least 1.", 400);
+        }
+        return Long.valueOf(version);
+    }
+
+    private static CidrCollectionChange cidrChange(XmlParser.XmlElement change) {
+        String action = text(change, "Action");
+        if (!"PUT".equals(action) && !"DELETE_IF_EXISTS".equals(action)) {
+            throw new AwsException("InvalidInput", "Action must be PUT or DELETE_IF_EXISTS.", 400);
+        }
+        XmlParser.XmlElement blocks = change.child("CidrList");
+        return new CidrCollectionChange(text(change, "LocationName"), "PUT".equals(action),
+                blocks == null ? List.of() : blocks.children().stream().map(XmlParser.XmlElement::text).toList());
+    }
+
+    private static String text(XmlParser.XmlElement parent, String name) {
+        XmlParser.XmlElement child = parent.child(name);
+        return child == null ? null : child.text();
+    }
+
+    @GET
+    @Path("/cidrcollection/{CidrCollectionId}")
+    public Response listCidrLocations(@PathParam("CidrCollectionId") String id,
+                                      @QueryParam("nexttoken") String nextToken,
+                                      @QueryParam("maxresults") String maxResults) {
+        return page("ListCidrLocationsResponse", "CidrLocations", () -> cidrPage(
+                service.getCidrCollection(id).blocks().values().stream().distinct().sorted().toList(),
+                Function.identity(), nextToken, maxResults), (xml, location) -> xml.elem("LocationName", location));
+    }
+
+    @GET
+    @Path("/cidrcollection/{CidrCollectionId}/cidrblocks")
+    public Response listCidrBlocks(@PathParam("CidrCollectionId") String id, @QueryParam("location") String location,
+                                   @QueryParam("nexttoken") String nextToken,
+                                   @QueryParam("maxresults") String maxResults) {
+        return page("ListCidrBlocksResponse", "CidrBlocks", () -> {
+            CidrCollection collection = service.getCidrCollection(id);
+            if (location != null && !collection.blocks().containsValue(location)) {
+                throw new AwsException("NoSuchCidrLocationException", "The CIDR collection " + id
+                        + " has no location named " + location + ".", 404);
+            }
+            Function<Map.Entry<String, String>, String> place = block -> block.getValue() + " " + block.getKey();
+            return cidrPage(collection.blocks().entrySet().stream()
+                    .filter(block -> location == null || location.equals(block.getValue()))
+                    .sorted(Comparator.comparing(place)).toList(), place, nextToken, maxResults);
+        }, (xml, block) -> xml.elem("CidrBlock", block.getKey()).elem("LocationName", block.getValue()));
+    }
+
+    @DELETE
+    @Path("/cidrcollection/{CidrCollectionId}")
+    public Response deleteCidrCollection(@PathParam("CidrCollectionId") String id) {
+        try {
+            service.deleteCidrCollection(id, false);
+            return Response.ok(new XmlBuilder().start("DeleteCidrCollectionResponse", NS)
+                    .end("DeleteCidrCollectionResponse").build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    private XmlBuilder cidrCollection(XmlBuilder xml, CidrCollection collection) {
+        return xml.elem("Arn", service.cidrCollectionArn(collection.id()))
+                .elem("Id", collection.id()).elem("Name", collection.name()).elem("Version", collection.version());
+    }
+
+    private static <T> PaginatedResult<T> cidrPage(List<T> sorted, Function<T, String> cursorOf, String nextToken,
+                                                   String maxResults) {
+        return Pagination.paginate(sorted, cursorOf, pageSize(maxResults), nextToken, "cidrcollection",
+                token -> new AwsException("InvalidInput", "The value of nexttoken is not valid.", 400));
+    }
+
+    /** A page of a list whose elements the API's model does not name, so that each is a {@code member}. */
+    private <T> Response page(String response, String list, Supplier<PaginatedResult<T>> items,
+                              BiConsumer<XmlBuilder, T> member) {
+        try {
+            PaginatedResult<T> page = items.get();
+            XmlBuilder xml = new XmlBuilder().start(response, NS).start(list);
+            page.items().forEach(item -> {
+                xml.start("member");
+                member.accept(xml, item);
+                xml.end("member");
+            });
+            xml.end(list);
+            if (page.nextToken() != null) {
+                xml.elem("NextToken", page.nextToken());
+            }
+            return Response.ok(xml.end(response).build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
     }
 
     // ── Tags ──────────────────────────────────────────────────────────────────
