@@ -760,6 +760,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_APS_ENABLED` | `true` | Enable the AMP service |
+| `FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the anomaly detectors' `AWS/Prometheus` metrics to CloudWatch once a minute |
 | `FLOCI_SERVICES_APS_CORTEX_IMAGE` | `quay.io/cortexproject/cortex:v1.22.0@sha256:29627bff114372a26b5c867887d4568a0d04adb976a9babe601e3d4c4b62c961` | Docker image of the Cortex that serves the workspaces' Prometheus-compatible APIs |
 | `FLOCI_SERVICES_APS_SCRAPER_IMAGE` | `prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c` | Docker image of the Prometheus agent each scraper's collector runs |
 | `FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE` | `public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0@sha256:955e240b27d7fd3c7995fd937db4b963975948eb553f656d8c37a564e5b5e07d` | Docker image of the OpenTelemetry collector (AWS's ADOT build) a scraper writing to a CloudWatch dataset runs |

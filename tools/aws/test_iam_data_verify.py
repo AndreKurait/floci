@@ -54,12 +54,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(48, len(calls))
+        self.assertEqual(49, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(48, len(calls))
+        self.assertEqual(49, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -89,7 +89,8 @@ class IamDataVerifyTest(unittest.TestCase):
                           "documented-routes-verify", "aps-prometheus-apis-verify",
                           "aps-quotas-verify", "aps-default-scraper-configuration-verify",
                           "aps-eks-access-entry-verify", "eks-access-policy-permissions-verify",
-                          "aps-scraper-limitations-verify", "sts-session-limits-verify",
+                          "aps-scraper-limitations-verify", "aps-cloudwatch-metrics-verify",
+                          "sts-session-limits-verify",
                           "resource-policy-requirements-verify"], calls)
 
     def test_the_documented_routes_check_covers_the_aps_routes_fetcher(self):
@@ -147,6 +148,14 @@ class IamDataVerifyTest(unittest.TestCase):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_scraper_limitations.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["aps-scraper-limitations-verify"], calls)
+
+    def test_the_aps_cloudwatch_metrics_check_covers_its_generator_and_the_enrichment_table(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_cloudwatch_metrics.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["aps-cloudwatch-metrics-verify"], calls)
+        result, calls = self.run_gate(self.changed_file("src/main/resources/aws/cloudwatch-otel-enrichment.json\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("aps-cloudwatch-metrics-verify", calls)
 
     def test_the_public_access_trusted_keys_check_covers_its_fetcher_and_generator(self):
         for path in ("tools/aws/fetch_public_access_trusted_keys.py", "tools/aws/regen_public_access_trusted_keys.py",
@@ -659,7 +668,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
         self.assertCountEqual(expected, blank_calls)
         self.assertEqual(0, default.returncode, default.stdout)
         self.assertEqual(0, empty.returncode, empty.stdout)
-        self.assertEqual(48, len(expected))
+        self.assertEqual(49, len(expected))
         self.assertIn("scheduler-templated-targets-verify", expected)
         self.assertIn("aps-quotas-verify", expected)
         self.assertIn("aps-prometheus-apis-verify", expected)
@@ -694,7 +703,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
     def test_failure_does_not_hide_later_verifier_results(self):
         result, calls = self.run_gate("", fail_target="iam-namespaces-verify")
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual(48, len(calls))
+        self.assertEqual(49, len(calls))
         self.assertIn("aps-quotas-verify", calls)
         self.assertIn("aps-prometheus-apis-verify", calls)
         self.assertIn("slr-verify", calls)
