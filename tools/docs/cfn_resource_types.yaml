@@ -389,6 +389,8 @@ notes:
   AWS::EFS::FileSystem: 'metadata only, there is no NFS data plane'
   AWS::EFS::MountTarget: '`SecurityGroups` update in place, every other property replaces'
   AWS::EFS::AccessPoint: '`AccessPointTags` update in place, every other property replaces'
+  AWS::ElasticLoadBalancingV2::LoadBalancer: 'another `Scheme`, `Type` or `Name` replaces it; under a `Name` that stays, only another `Type` does, and the rest fails'
+  AWS::ElasticLoadBalancingV2::TargetGroup: 'another `Port`, `Protocol`, `ProtocolVersion`, `VpcId`, `TargetType`, `IpAddressType` or `Name` replaces it; under a `Name` that stays the update fails'
   AWS::ElasticLoadBalancingV2::ListenerCertificate: '`Certificates` update in place, a `ListenerArn` change replaces it'
   AWS::ElasticLoadBalancingV2::TrustStore: '`Ref` returns the ARN; the bundle is read from S3 when the stack makes the trust store and when one of the three bundle properties changes, not when the object alone does'
   AWS::ElasticLoadBalancingV2::TrustStoreRevocation: '`Ref` returns the ARN of the trust store; `RevocationId` is the ID of the first of its lists; any change replaces it, and the new lists are in force before the old ones go'

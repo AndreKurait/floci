@@ -766,8 +766,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         String lbScheme = scheme != null ? scheme : "internet-facing";
         String ipType = ipAddressType != null ? ipAddressType : "ipv4";
         Map<String, LoadBalancer> regionLbs = loadBalancers.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
+        // A name is taken per type: a network load balancer can have the name of an application one.
         LoadBalancer existing = regionLbs.values().stream()
-                .filter(lb -> lb.getLoadBalancerName().equals(name))
+                .filter(lb -> lb.getLoadBalancerName().equals(name) && lbType.equals(lb.getType()))
                 .findFirst()
                 .orElse(null);
         if (existing != null) {
@@ -779,11 +780,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     existed.set(true);
                     return existing;
                 }
-                throw new AwsException("DuplicateLoadBalancerName",
-                        "A load balancer with the same name '" + name + "' exists, but with different settings", 400);
             }
             throw new AwsException("DuplicateLoadBalancerName",
-                    "A load balancer with name '" + name + "' already exists.", 400);
+                    "A load balancer with the same name '" + name + "' exists, but with different settings", 400);
         }
 
         String typePrefix = lbTypePrefix(lbType);
@@ -1061,7 +1060,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (names != null && !names.isEmpty()) {
             Set<String> nameSet = new HashSet<>(names);
             result = result.stream().filter(lb -> nameSet.contains(lb.getLoadBalancerName())).collect(Collectors.toList());
-            if (result.size() != nameSet.size()) {
+            // Load balancers of two types can have one name.
+            if (result.stream().map(LoadBalancer::getLoadBalancerName).distinct().count() != nameSet.size()) {
                 throw new AwsException("LoadBalancerNotFound",
                         "One or more load balancers not found.", 400);
             }
@@ -1890,7 +1890,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 .anyMatch(tg -> tg.getTargetGroupName().equals(name));
         if (duplicate) {
             throw new AwsException("DuplicateTargetGroupName",
-                    "A target group with name '" + name + "' already exists.", 400);
+                    "A target group with the same name '" + name + "' exists, but with different settings", 400);
         }
 
         String id = randomHex16();

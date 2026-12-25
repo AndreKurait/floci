@@ -2,6 +2,7 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
@@ -15,15 +16,18 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.Tag;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -114,7 +118,6 @@ class ElbV2CreateIdempotencyIntegrationTest {
         try (Fixture fixture = new Fixture(region)) {
             LoadBalancer original = fixture.create(fixture.request().build());
             List<CreateLoadBalancerRequest> conflicts = List.of(
-                    fixture.request().type("network").build(),
                     fixture.request().scheme("internal").build(),
                     fixture.request().ipAddressType("dualstack").build(),
                     fixture.request().subnets(fixture.subnets.getFirst()).build(),
@@ -128,6 +131,22 @@ class ElbV2CreateIdempotencyIntegrationTest {
             }
             assertEquals(original.loadBalancerArn(), fixture.elb.describeLoadBalancers(r -> r.names(fixture.name))
                     .loadBalancers().getFirst().loadBalancerArn());
+        }
+    }
+
+    /** Names are taken per type, so a network load balancer gets one of its own under the same name. */
+    @Test
+    void aLoadBalancerOfAnotherTypeCanHaveTheSameName() {
+        try (Fixture fixture = new Fixture("us-east-1")) {
+            LoadBalancer application = fixture.create(fixture.request().build());
+            LoadBalancer network = fixture.create(fixture.request().type("network").build());
+
+            assertNotEquals(application.loadBalancerArn(), network.loadBalancerArn());
+            assertEquals(Set.of(application.loadBalancerArn(), network.loadBalancerArn()),
+                    fixture.elb.describeLoadBalancers(r -> r.names(fixture.name)).loadBalancers().stream()
+                            .map(LoadBalancer::loadBalancerArn).collect(Collectors.toSet()));
+            assertEquals(network.loadBalancerArn(),
+                    fixture.create(fixture.request().type("network").build()).loadBalancerArn());
         }
     }
 

@@ -363,6 +363,12 @@ class CfnReplacementIntegrationTest {
                                 + " 'VpcB': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.73.0.0/16'}}"),
                         "", "AWS::EC2::NetworkAcl", json("'VpcId': {'Ref': 'VpcA'}"), json("'VpcId': {'Ref': 'VpcB'}"),
                         "True", false, null),
+                createOnlyRow("target group VpcId",
+                        json("'VpcA': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.75.0.0/16'}},"
+                                + " 'VpcB': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.76.0.0/16'}}"),
+                        "", "AWS::ElasticLoadBalancingV2::TargetGroup",
+                        json("'Protocol': 'HTTP', 'Port': 80, 'VpcId': {'Ref': 'VpcA'}"),
+                        json("'Protocol': 'HTTP', 'Port': 80, 'VpcId': {'Ref': 'VpcB'}"), "True", false, null),
                 createOnlyRow("Batch job queue JobQueueType",
                         json("'Compute': {'Type': 'AWS::Batch::ComputeEnvironment', 'Properties': {'Type': 'UNMANAGED'}}"),
                         "", "AWS::Batch::JobQueue", json("'JobQueueType': 'ECS', " + JOB_QUEUE),

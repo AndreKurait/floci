@@ -522,14 +522,16 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * back from the {@code LoadBalancerName} attribute before a new one is generated; the switch
      * generated afresh on every pass and left the previous balancer behind. The balancer the resource
      * already has under the name is kept, which is what makes an unchanged update a no-op; anybody else's is
-     * left alone and the name refused, or the stack would delete it with its own. A changed name (create-only)
-     * creates the replacement and hands the displaced balancer to the replacement cleanup.
+     * left alone and the name refused, or the stack would delete it with its own. A changed create-only property
+     * creates the replacement and hands the displaced balancer to the replacement cleanup. Under a name the
+     * template keeps, only another type leaves the name free, and Elastic Load Balancing refuses the rest.
      */
     private void provisionLoadBalancer(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> declaredAttributes = ElbV2CfnLoadBalancerAttributes.declared(props, ctx);
         String declaredSourceNat = ctx.resolveOptional(props, "EnablePrefixForIpv6SourceNat");
-        String name = nameOrPrior(ctx.resolveOptional(props, "Name"), r.getAttributes().get("LoadBalancerName"),
-                ctx, r.getLogicalId());
+        boolean replaces = ctx.isUpdate() && ctx.changes(LOAD_BALANCER, props).requiresReplacement();
+        String name = nameOrPrior(ctx.resolveOptional(props, "Name"),
+                replaces ? null : r.getAttributes().get("LoadBalancerName"), ctx, r.getLogicalId());
         String scheme = ctx.resolveOptional(props, "Scheme");
         String type = ctx.resolveOptional(props, "Type");
         String ipAddressType = ctx.resolveOptional(props, "IpAddressType");
@@ -538,7 +540,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         LoadBalancer prior = ctx.isUpdate() ? elbV2Service.getLoadBalancer(ctx.region(), ctx.priorPhysicalId()) : null;
-        if (prior == null || !name.equals(prior.getLoadBalancerName())) {
+        if (prior == null || replaces || !name.equals(prior.getLoadBalancerName())) {
             ctx.requireCreate(r, props);
         }
         LoadBalancer lb;
@@ -548,7 +550,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     network.subnets(), securityGroups, tags, network.addresses());
             created = !ctx.reusesPriorEntity(lb.getLoadBalancerArn());
         } catch (AwsException e) {
-            if (!"DuplicateLoadBalancerName".equals(e.getErrorCode())) {
+            if (replaces || !"DuplicateLoadBalancerName".equals(e.getErrorCode())) {
                 throw e;
             }
             lb = elbV2Service.describeLoadBalancers(ctx.region(), null, List.of(name), null, null).stream()
@@ -763,13 +765,15 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * provision created, on a create or a replacement, is deleted again, and a kept one gets back the
      * registrations and health settings it had.
      *
-     * <p>The name of a group that is not the resource's is refused, or the stack would delete that group with its own.
+     * <p>Another port, protocol, VPC or target type makes another group. Elastic Load Balancing refuses that
+     * one under the name of the group it replaces, and any under the name of a group that is not the resource's.
      */
     private void provisionTargetGroup(StackResource r, JsonNode props, ProvisionContext ctx,
                                       Map<String, String> attributesBefore) {
         Map<String, String> declaredAttributes = ElbV2CfnTargetGroupAttributes.declared(props, ctx);
-        String name = nameOrPrior(ctx.resolveOptional(props, "Name"), r.getAttributes().get("TargetGroupName"),
-                ctx, r.getLogicalId());
+        boolean replaces = ctx.isUpdate() && ctx.changes(TARGET_GROUP, props).requiresReplacement();
+        String name = nameOrPrior(ctx.resolveOptional(props, "Name"),
+                replaces ? null : r.getAttributes().get("TargetGroupName"), ctx, r.getLogicalId());
         String protocol = ctx.resolveOptional(props, "Protocol");
         String protocolVersion = ctx.resolveOptional(props, "ProtocolVersion");
         Integer port = ctx.resolveOptionalInt(props, "Port");
@@ -785,7 +789,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String declaredRecord = MAPPER.valueToTree(targets).toString();
 
         TargetGroup prior = ctx.isUpdate() ? elbV2Service.getTargetGroup(ctx.region(), ctx.priorPhysicalId()) : null;
-        if (prior == null || !name.equals(prior.getTargetGroupName())) {
+        if (prior == null || replaces || !name.equals(prior.getTargetGroupName())) {
             ctx.requireCreate(r, props);
         }
         TargetGroup tg;
@@ -798,7 +802,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     ipAddressType, tags);
             created = true;
         } catch (AwsException e) {
-            if (!"DuplicateTargetGroupName".equals(e.getErrorCode())) {
+            if (replaces || !"DuplicateTargetGroupName".equals(e.getErrorCode())) {
                 throw e;
             }
             tg = elbV2Service.describeTargetGroups(ctx.region(), null, null, List.of(name)).stream()
