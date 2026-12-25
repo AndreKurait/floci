@@ -52,7 +52,11 @@ class ApiGatewayRestExecuteApiHostIntegrationTest {
             given().header("Authorization", authorization).contentType(ContentType.JSON)
                     .body("{\"stageName\":\"test\"}").post("/restapis/" + apiId + "/deployments")
                     .then().statusCode(201);
-            given().header("Host", apiId + ".execute-api." + region + "." + suffix)
+            String host = apiId + ".execute-api." + region + "." + suffix;
+            given().header("Host", host)
+                    .get("/test/ping").then().statusCode(200).body("route", equalTo("ping"));
+            // The host names the API and its Region. A method without an authorizer asks for no credential.
+            given().header("Host", host).header("Authorization", managementAccount(owner, "ap-south-1"))
                     .get("/test/ping").then().statusCode(200).body("route", equalTo("ping"));
             given().header("Authorization", managementAccount("000000000000", region))
                     .get("/restapis/" + apiId).then().statusCode(404);
