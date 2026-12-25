@@ -169,6 +169,10 @@ public class GlueIcebergCatalog {
             throw IcebergRestException.badRequest("Cannot create a namespace with a null level");
         }
         String namespace = namespace(JsonNodes.asText(levels.get(0)), singleLevelOnly);
+        if (namespace.isEmpty()) {
+            // The name of a Glue database and of an S3 Tables namespace has at least one character.
+            throw IcebergRestException.badRequest("Cannot create a namespace with an empty level");
+        }
         store.createNamespace(namespace, strings(request.path("properties")));
         ObjectNode result = mapper.createObjectNode();
         result.putArray("namespace").add(namespace);

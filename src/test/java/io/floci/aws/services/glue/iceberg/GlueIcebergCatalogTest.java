@@ -10,8 +10,11 @@ import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -21,6 +24,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -31,6 +35,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -156,6 +161,22 @@ class GlueIcebergCatalogTest {
 
         assertEquals(400, e.code());
         verify(glue, never()).createDatabase(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"\"", "{}", "{\"a\":\"lake\"}", "[]", "[\"lake\"]"})
+    void aNamespaceWhoseOneLevelHasNoTextIsRefusedForBothEndpoints(String level) throws Exception {
+        JsonNode request = mapper.readTree("{\"namespace\":[" + level + "]}");
+        IcebergCatalogStore bucket = mock(IcebergCatalogStore.class);
+
+        for (Executable create : List.<Executable>of(() -> catalog.createNamespace(":", request),
+                () -> catalog.createNamespace(bucket, S3TablesIcebergCatalog.SINGLE_LEVEL_NAMESPACES, request))) {
+            IcebergRestException e = assertThrows(IcebergRestException.class, create);
+            assertEquals(400, e.code());
+            assertEquals("Cannot create a namespace with an empty level", e.getMessage());
+        }
+        verify(glue, never()).createDatabase(any());
+        verify(bucket, never()).createNamespace(any(), any());
     }
 
     @Test
