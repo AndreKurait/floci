@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -37,7 +38,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -60,6 +60,17 @@ class CloudFormationEc2VolumeFinalSnapshotIntegrationTest {
 
     @BeforeEach
     void blockDevicesOn() {
+        installWorkingBlockDevices();
+        cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
+    }
+
+    /**
+     * A block device manager is never stubbed once the server can call it, because a timer thread
+     * that calls it between {@code when} and {@code thenAnswer} takes the stubbing over: a test that
+     * needs another answer, at its start or half way, installs a new manager with it.
+     */
+    private void installBlockDevices(Consumer<Ec2VolumeBlockDeviceManager> overrides) {
         blockDevices = StubbedMocks.install(Ec2VolumeBlockDeviceManager.class, mock -> {
             when(mock.isAvailable()).thenReturn(true);
             when(mock.copiesSnapshotData()).thenReturn(true);
@@ -67,9 +78,12 @@ class CloudFormationEc2VolumeFinalSnapshotIntegrationTest {
             when(mock.snapshotVolume(anyString(), any(), anyString(), anyInt())).thenReturn(true);
             when(mock.deleteSnapshotData(anyString())).thenReturn(true);
             when(mock.deleteVolume(anyString())).thenReturn(true);
+            overrides.accept(mock);
         });
-        cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
-        ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
+    }
+
+    private void installWorkingBlockDevices() {
+        installBlockDevices(mock -> { });
     }
 
     @AfterEach
@@ -82,10 +96,11 @@ class CloudFormationEc2VolumeFinalSnapshotIntegrationTest {
     void theVolumeStaysUntilItsDataIsInTheSnapshot() throws Exception {
         CountDownLatch copying = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(blockDevices.snapshotVolume(anyString(), any(), anyString(), anyInt())).thenAnswer(call -> {
-            copying.countDown();
-            return release.await(60, TimeUnit.SECONDS);
-        });
+        installBlockDevices(mock -> when(mock.snapshotVolume(anyString(), any(), anyString(), anyInt()))
+                .thenAnswer(call -> {
+                    copying.countDown();
+                    return release.await(60, TimeUnit.SECONDS);
+                }));
         String volumeId = createVolumeStack();
 
         cfn.deleteStack(request -> request.stackName(stackName));
@@ -112,8 +127,10 @@ class CloudFormationEc2VolumeFinalSnapshotIntegrationTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aVolumeWhoseDataCannotBeCopiedIsKeptAndTheDeleteFailsWithTheReason(boolean copies) {
-        when(blockDevices.copiesSnapshotData()).thenReturn(copies);
-        when(blockDevices.snapshotVolume(anyString(), any(), anyString(), anyInt())).thenReturn(false);
+        installBlockDevices(mock -> {
+            when(mock.copiesSnapshotData()).thenReturn(copies);
+            when(mock.snapshotVolume(anyString(), any(), anyString(), anyInt())).thenReturn(false);
+        });
         String volumeId = createVolumeStack();
 
         failDelete();
@@ -134,14 +151,14 @@ class CloudFormationEc2VolumeFinalSnapshotIntegrationTest {
     /** The file may be gone by then, so the snapshot taken before is the one to keep. */
     @Test
     void aRetryAfterTheVolumesFileCouldNotBeRemovedKeepsTheSnapshot() {
-        when(blockDevices.deleteVolume(anyString())).thenReturn(false);
+        installBlockDevices(mock -> when(mock.deleteVolume(anyString())).thenReturn(false));
         String volumeId = createVolumeStack();
         failDelete();
         String taken = onlySnapshot(volumeId).snapshotId();
         assertEquals("deleting", volumeState(volumeId));
         assertEquals("IncorrectState", assertThrows(Ec2Exception.class,
                 () -> ec2.createSnapshot(request -> request.volumeId(volumeId))).awsErrorDetails().errorCode());
-        when(blockDevices.deleteVolume(anyString())).thenReturn(true);
+        installWorkingBlockDevices();
 
         CfnStackWaits.deleteStack(cfn, stackName);
 
@@ -150,12 +167,13 @@ class CloudFormationEc2VolumeFinalSnapshotIntegrationTest {
 
     @Test
     void aRetryAfterADeleteRefusedForAVolumeInUseReplacesTheSnapshot() {
-        when(blockDevices.deleteVolume(anyString())).thenThrow(new AwsException("VolumeInUse", "still held", 400));
+        installBlockDevices(mock -> when(mock.deleteVolume(anyString()))
+                .thenThrow(new AwsException("VolumeInUse", "still held", 400)));
         String volumeId = createVolumeStack();
         failDelete();
         String taken = onlySnapshot(volumeId).snapshotId();
         assertEquals("available", volumeState(volumeId));
-        doReturn(true).when(blockDevices).deleteVolume(anyString());
+        installWorkingBlockDevices();
 
         CfnStackWaits.deleteStack(cfn, stackName);
 

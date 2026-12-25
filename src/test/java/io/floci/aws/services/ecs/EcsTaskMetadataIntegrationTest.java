@@ -55,16 +55,19 @@ class EcsTaskMetadataIntegrationTest {
     @BeforeEach
     void resolveOneMetadataId() {
         task = task();
-        ecsService = StubbedMocks.install(EcsService.class,
-                mock -> when(mock.findByMetadataId(anyString())).thenAnswer(invocation ->
-                        METADATA_ID.equals(invocation.getArgument(0))
-                                ? Optional.of(new EcsService.MetadataTarget(task,
-                                        task.getContainers().getFirst(), taskDefinition()))
-                                : Optional.empty()));
+        ecsService = StubbedMocks.install(EcsService.class, this::stubMetadataLookup);
         containerManager = StubbedMocks.install(EcsContainerManager.class, mock -> {
             when(mock.sampleContainerStats(anyString())).thenReturn(Optional.empty());
             when(mock.sampleContainerStats(anyList())).thenReturn(Map.of());
         });
+    }
+
+    private void stubMetadataLookup(EcsService mock) {
+        when(mock.findByMetadataId(anyString())).thenAnswer(invocation ->
+                METADATA_ID.equals(invocation.getArgument(0))
+                        ? Optional.of(new EcsService.MetadataTarget(task,
+                                task.getContainers().getFirst(), taskDefinition()))
+                        : Optional.empty());
     }
 
     @Test
@@ -96,7 +99,10 @@ class EcsTaskMetadataIntegrationTest {
 
     @Test
     void taskWithTagsIsRoutedAlongsideTheTaskPath() {
-        when(ecsService.listTagsForResource(TASK_ARN)).thenReturn(Map.of("owner", "platform"));
+        ecsService = StubbedMocks.install(EcsService.class, mock -> {
+            stubMetadataLookup(mock);
+            when(mock.listTagsForResource(TASK_ARN)).thenReturn(Map.of("owner", "platform"));
+        });
         // taskWithTags is the container agent's path, so only an EC2 task has it.
         task.setLaunchType(LaunchType.EC2);
 
@@ -116,8 +122,11 @@ class EcsTaskMetadataIntegrationTest {
         String taskArn = "arn:aws:ecs:eu-west-1:111111111111:task/metadata-cluster/route123";
         task.setTaskArn(taskArn);
         task.setLaunchType(LaunchType.EC2);
-        when(ecsService.listTagsForResource(taskArn)).thenAnswer(invocation ->
-                Map.of("readIn", regionResolver.getAccountId() + " " + regionResolver.getRegion()));
+        ecsService = StubbedMocks.install(EcsService.class, mock -> {
+            stubMetadataLookup(mock);
+            when(mock.listTagsForResource(taskArn)).thenAnswer(invocation ->
+                    Map.of("readIn", regionResolver.getAccountId() + " " + regionResolver.getRegion()));
+        });
 
         given()
         .when()

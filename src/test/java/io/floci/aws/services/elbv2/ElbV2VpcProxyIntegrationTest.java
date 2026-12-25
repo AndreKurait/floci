@@ -40,7 +40,8 @@ class ElbV2VpcProxyIntegrationTest extends ElbV2BackendConnectionTestSupport {
             requests.incrementAndGet();
             request.response().end("direct target");
         });
-        when(networks.proxy(anyString())).thenThrow(new IllegalStateException("ALB backend network is not ready"));
+        networks = StubbedMocks.install(ElbV2VpcNetworkManager.class, mock -> when(mock.proxy(anyString()))
+                .thenThrow(new IllegalStateException("ALB backend network is not ready")));
 
         assertEquals(503, given().baseUri("http://127.0.0.1").port(listenerPort)
                 .header("Connection", upgrade ? "Upgrade" : "close")
@@ -61,7 +62,8 @@ class ElbV2VpcProxyIntegrationTest extends ElbV2BackendConnectionTestSupport {
                 .listen(ElbV2VpcNetworkManager.PROXY_PORT, "127.0.0.2")
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         try {
-            when(networks.proxy(anyString())).thenReturn(new BackendProxy("127.0.0.2"));
+            networks = StubbedMocks.install(ElbV2VpcNetworkManager.class,
+                    mock -> when(mock.proxy(anyString())).thenReturn(new BackendProxy("127.0.0.2")));
             assertEquals(502, given().baseUri("http://127.0.0.1").port(listenerPort)
                     .header("Connection", upgrade ? "Upgrade" : "close")
                     .header("Upgrade", upgrade ? "websocket" : "unused")
