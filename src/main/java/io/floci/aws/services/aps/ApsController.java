@@ -1,5 +1,6 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
@@ -14,6 +15,7 @@ import io.floci.aws.services.aps.model.RequestReceipt;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.aws.services.aps.model.WorkspacePolicy;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -58,21 +60,26 @@ import java.util.Map;
 @Consumes(MediaType.APPLICATION_JSON)
 public class ApsController {
 
-    /** The operation whose request names a workspace's customer managed key. */
-    private static final String CREATE_WORKSPACE = "CreateWorkspace";
-
     private final ApsService service;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private final IamEnforcementFilter enforcement;
     private final ApsWorkspaceKeys keys;
 
     @Inject
     public ApsController(ApsService service, RegionResolver regionResolver, ObjectMapper objectMapper,
-                         ApsWorkspaceKeys keys) {
+                         IamEnforcementFilter enforcement, ApsWorkspaceKeys keys) {
         this.service = service;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
+        this.enforcement = enforcement;
         this.keys = keys;
+    }
+
+    /** With no request filter: a logging configuration is neither made, changed nor removed through it. */
+    ApsController(ApsService service, RegionResolver regionResolver, ObjectMapper objectMapper,
+                  ApsWorkspaceKeys keys) {
+        this(service, regionResolver, objectMapper, null, keys);
     }
 
     @POST
@@ -85,7 +92,7 @@ public class ApsController {
         Map<String, String> tags = asStringMap(body.get("tags"), "tags");
         String clientToken = asString(body.get("clientToken"), "clientToken");
         // The model's constraints, so a kmsKeyArn given is a KMS key's ARN.
-        ApsRequestShapes.check(CREATE_WORKSPACE, objectMapper.valueToTree(body));
+        ApsRequestShapes.check(ApsWorkspaceKeys.CREATE_WORKSPACE, objectMapper.valueToTree(body));
         // The Region the request's credential names, signed in its Authorization header or its query string.
         String region = regionResolver.getRegion();
 
@@ -94,10 +101,8 @@ public class ApsController {
         // earlier create is answered as it was.
         String authorization = IamEnforcementFilter.requestAuthorization(
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters());
-        PrometheusWorkspace workspace = service.createWorkspace(region, alias, tags, kmsKeyArn, clientToken, () -> {
-            keys.authorize(CREATE_WORKSPACE, kmsKeyArn, region, authorization);
-            return keys.make(CREATE_WORKSPACE, kmsKeyArn, region);
-        });
+        PrometheusWorkspace workspace = service.createWorkspace(region, alias, tags, kmsKeyArn, clientToken,
+                workspaceArn -> keys.create(kmsKeyArn, workspaceArn, Caller.signer(authorization)));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("workspaceId", workspace.getWorkspaceId());
@@ -309,8 +314,11 @@ public class ApsController {
 
     @POST
     @Path("/workspaces/{workspaceId}/logging")
-    public Response createLoggingConfiguration(@PathParam("workspaceId") String workspaceId,
+    public Response createLoggingConfiguration(@Context HttpHeaders headers,
+                                               @Context UriInfo uri,
+                                               @PathParam("workspaceId") String workspaceId,
                                                Map<String, Object> request) {
+        authorizeDelivery(headers, uri, "logs:CreateLogDelivery");
         ObjectNode checked = checked("CreateLoggingConfiguration", workspaceId, request);
         LoggingConfiguration configuration = service.createLoggingConfiguration(regionResolver.getRegion(),
                 workspaceId, checked.path("logGroupArn").asString(), textOrNull(checked, "clientToken"));
@@ -337,8 +345,11 @@ public class ApsController {
 
     @PUT
     @Path("/workspaces/{workspaceId}/logging")
-    public Response updateLoggingConfiguration(@PathParam("workspaceId") String workspaceId,
+    public Response updateLoggingConfiguration(@Context HttpHeaders headers,
+                                               @Context UriInfo uri,
+                                               @PathParam("workspaceId") String workspaceId,
                                                Map<String, Object> request) {
+        authorizeDelivery(headers, uri, "logs:UpdateLogDelivery");
         ObjectNode checked = checked("UpdateLoggingConfiguration", workspaceId, request);
         RequestReceipt answer = service.updateLoggingConfiguration(regionResolver.getRegion(),
                 workspaceId, checked.path("logGroupArn").asString(), textOrNull(checked, "clientToken"));
@@ -347,8 +358,11 @@ public class ApsController {
 
     @DELETE
     @Path("/workspaces/{workspaceId}/logging")
-    public Response deleteLoggingConfiguration(@PathParam("workspaceId") String workspaceId,
+    public Response deleteLoggingConfiguration(@Context HttpHeaders headers,
+                                               @Context UriInfo uri,
+                                               @PathParam("workspaceId") String workspaceId,
                                                @QueryParam("clientToken") String clientToken) {
+        authorizeDelivery(headers, uri, "logs:DeleteLogDelivery");
         checked("DeleteLoggingConfiguration", workspaceId, clientToken == null ? null
                 : Map.of("clientToken", clientToken));
         service.deleteLoggingConfiguration(regionResolver.getRegion(), workspaceId, clientToken);
@@ -357,8 +371,11 @@ public class ApsController {
 
     @POST
     @Path("/workspaces/{workspaceId}/logging/query")
-    public Response createQueryLoggingConfiguration(@PathParam("workspaceId") String workspaceId,
+    public Response createQueryLoggingConfiguration(@Context HttpHeaders headers,
+                                                    @Context UriInfo uri,
+                                                    @PathParam("workspaceId") String workspaceId,
                                                     Map<String, Object> request) {
+        authorizeDelivery(headers, uri, "logs:CreateLogDelivery");
         ObjectNode checked = checked("CreateQueryLoggingConfiguration", workspaceId, request);
         JsonNode destination = checked.path("destinations").path(0);
         QueryLoggingConfiguration configuration = service.createQueryLoggingConfiguration(
@@ -390,8 +407,11 @@ public class ApsController {
 
     @PUT
     @Path("/workspaces/{workspaceId}/logging/query")
-    public Response updateQueryLoggingConfiguration(@PathParam("workspaceId") String workspaceId,
+    public Response updateQueryLoggingConfiguration(@Context HttpHeaders headers,
+                                                    @Context UriInfo uri,
+                                                    @PathParam("workspaceId") String workspaceId,
                                                     Map<String, Object> request) {
+        authorizeDelivery(headers, uri, "logs:UpdateLogDelivery");
         ObjectNode checked = checked("UpdateQueryLoggingConfiguration", workspaceId, request);
         JsonNode destination = checked.path("destinations").path(0);
         RequestReceipt answer = service.updateQueryLoggingConfiguration(regionResolver.getRegion(),
@@ -402,12 +422,41 @@ public class ApsController {
 
     @DELETE
     @Path("/workspaces/{workspaceId}/logging/query")
-    public Response deleteQueryLoggingConfiguration(@PathParam("workspaceId") String workspaceId,
+    public Response deleteQueryLoggingConfiguration(@Context HttpHeaders headers,
+                                                    @Context UriInfo uri,
+                                                    @PathParam("workspaceId") String workspaceId,
                                                     @QueryParam("clientToken") String clientToken) {
+        authorizeDelivery(headers, uri, "logs:DeleteLogDelivery");
         checked("DeleteQueryLoggingConfiguration", workspaceId, clientToken == null ? null
                 : Map.of("clientToken", clientToken));
         service.deleteQueryLoggingConfiguration(regionResolver.getRegion(), workspaceId, clientToken);
         return Response.status(202).build();
+    }
+
+    /**
+     * With IAM enforcement on, the caller must also be allowed {@code logsAction}, on every resource. AWS sends a
+     * workspace's logs as a CloudWatch Logs delivery, which the caller configuring them sets up, changes or removes:
+     * the AMP user guide lists these actions among the permissions to attach "before calling
+     * create-logging-configuration", and the Service Authorization Reference gives them no resource type. Checked
+     * before the request is read, so a refused one stores nothing and sends no log. Not checked:
+     * {@code logs:PutResourcePolicy}, {@code logs:DescribeResourcePolicies} and {@code logs:DescribeLogGroups}, which
+     * AWS needs to write the log group's delivery policy, a policy Floci does not model; and
+     * {@code logs:GetLogDelivery} and {@code logs:ListLogDeliveries}, which read.
+     */
+    private void authorizeDelivery(HttpHeaders headers, UriInfo uri, String logsAction) {
+        if (enforcement == null) {
+            throw new IllegalStateException("No request filter to authorize " + logsAction + " with");
+        }
+        String caller = IamEnforcementFilter.requestAuthorization(headers.getHeaderString(HttpHeaders.AUTHORIZATION),
+                uri.getQueryParameters());
+        try {
+            enforcement.authorizeAdditionalResource(caller, logsAction, "*");
+        } catch (AwsException refused) {
+            if (!"AccessDenied".equals(refused.getErrorCode())) {
+                throw refused;
+            }
+            throw new AwsException("AccessDeniedException", refused.getMessage(), 403);
+        }
     }
 
     @PUT
