@@ -46,6 +46,8 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     private static final Logger LOG = Logger.getLogger(LambdaVersionAliasCfnProvisioner.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String SNAPSHOT_ATTR = "__FlociLambdaAliasUpdateSnapshot";
+    /** Marks a version that was there when the stack asked for one, as its function had not changed since. */
+    private static final String FOUND_ATTR = "__FlociLambdaVersionFound";
     /** How long an alias waits for its provisioned concurrency to initialize, and how often it looks. */
     private static final Duration READINESS_TIMEOUT = Duration.ofMinutes(5);
     private static final Duration READINESS_POLL = Duration.ofMillis(200);
@@ -108,6 +110,17 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         return Set.of("AWS::Lambda::Version", "AWS::Lambda::Alias");
     }
 
+    /** Publishing gives the version that is there when the function has not changed, so two resources can have it. */
+    @Override
+    public boolean writesOverExisting(String resourceType) {
+        return "AWS::Lambda::Version".equals(resourceType);
+    }
+
+    @Override
+    public boolean undoTakeover(StackResource resource, String region) {
+        return resource.getAttributes().containsKey(FOUND_ATTR);
+    }
+
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         // The update committed, so what an in-place change snapshotted for a rollback is spent. clearUpdate runs
@@ -119,6 +132,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
         switch (r.getResourceType()) {
             case "AWS::Lambda::Version" -> provisionVersion(r, props, ctx);
             case "AWS::Lambda::Alias" -> provisionAlias(r, props, ctx);
@@ -209,11 +223,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             functions.requireRuntimeVersion(ctx.region(), functionName, runtimePolicy.runtimeVersionArn());
         }
         LambdaFunction version = functions.call("PublishVersion", ctx.region(), functionName, Map.of(), () -> {
-            if (ctx.isUpdate()) {
-                // Read for the rollback alone, so the stack needs no permission to list for it.
-                lambdaService.listVersionsByFunction(ctx.region(), functionName)
-                        .forEach(published -> versionsBefore.add(published.getVersion()));
-            }
+            // Read for the rollback alone, so the stack needs no permission to list for it.
+            lambdaService.listVersionsByFunction(ctx.region(), functionName)
+                    .forEach(published -> versionsBefore.add(published.getVersion()));
             return lambdaService.publishVersion(ctx.region(), functionName, description, codeSha256);
         });
         boolean publishedHere = !versionsBefore.contains(version.getVersion());
@@ -223,6 +235,11 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         r.setPhysicalId(version.getFunctionArn());
         r.getAttributes().put("Version", version.getVersion());
         r.getAttributes().put("FunctionArn", version.getFunctionArn());
+        if (publishedHere) {
+            r.getAttributes().remove(FOUND_ATTR);
+        } else {
+            r.getAttributes().put(FOUND_ATTR, "true");
+        }
         if (hasSettings) {
             applyVersionSettings(r, version, provisionedCount, runtimePolicy, publishedHere, ctx);
         }

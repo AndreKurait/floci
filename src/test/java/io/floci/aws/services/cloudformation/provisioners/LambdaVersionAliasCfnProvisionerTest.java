@@ -320,16 +320,44 @@ class LambdaVersionAliasCfnProvisionerTest {
     }
 
     @Test
-    void aVersionWithoutSettingsReadsNoVersionList() {
+    void aVersionWithoutSettingsIsPublishedAlone() {
         when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
         ObjectNode props = mapper.createObjectNode();
         props.put("FunctionName", "my-fn");
 
         provisioner.provision(resource("AWS::Lambda::Version", "MyFuncVersion"), props, ctx());
 
-        verify(lambda, never()).listVersionsByFunction(any(), any());
         verify(lambda, never()).putRuntimeManagementConfig(any(), any(), any(), any(), any());
         verifyNoInteractions(concurrency);
+    }
+
+    /** What a rollback could not delete is left to the next update that commits, not to the rollback of a later one. */
+    @Test
+    void aLaterFailedUpdateDoesNotRetryTheDeleteAnEarlierRollbackLeft() throws Exception {
+        String former = "arn:aws:lambda:us-east-1:000000000000:function:old-fn";
+        String kept = "{\"FunctionName\": \"old-fn\"}";
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+        r.setPhysicalId(former + ":1");
+        for (String name : List.of("old-fn", "my-fn")) {
+            LambdaFunction function = new LambdaFunction();
+            function.setFunctionArn("arn:aws:lambda:us-east-1:000000000000:function:" + name);
+            when(lambda.getFunction("us-east-1", name)).thenReturn(function);
+        }
+        when(lambda.listVersionsByFunction("us-east-1", "old-fn")).thenReturn(List.of(versionNumbered("1")));
+        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        provisioner.provision(r, mapper.readTree("{\"FunctionName\": \"my-fn\"}"),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", former + ":1", kept));
+        String replacement = publishedVersion().getFunctionArn();
+        doThrow(new AwsException("ServiceException", "simulated", 500))
+                .when(lambda).deleteFunction("us-east-1", replacement, "3");
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r, event -> { }));
+
+        provisioner.provision(r, mapper.readTree(kept),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", former + ":1", kept));
+
+        assertTrue(provisioner.rollbackUpdate(r, event -> { }));
+        assertEquals(former + ":1", r.getPhysicalId());
+        verify(lambda, times(1)).deleteFunction(any(), any(), any());
     }
 
     @Test

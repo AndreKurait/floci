@@ -104,6 +104,54 @@ class CloudFormationLambdaVersionReplacementIntegrationTest {
         assertStackHas(from);
     }
 
+    /** Another version of the stack is given the one that is there, as its function has not changed since. */
+    @Test
+    void aVersionAnotherResourceNamesByNowStays() {
+        CfnStackWaits.updateStack(cfn, stack, template("", "To", "first", other()), "UPDATE_COMPLETE");
+
+        assertVersions(from, "1");
+        assertVersions(to, "1");
+        assertStackHas(to);
+        assertStackHas("Other", from);
+
+        CfnStackWaits.updateStack(cfn, stack, template("", "From", "first", ""), "UPDATE_COMPLETE");
+
+        assertVersions(from, "1");
+        assertVersions(to);
+        assertStackHas(from);
+    }
+
+    @Test
+    void aVersionGivenToASecondResourceStaysWhenThatOneIsRolledBack() {
+        CfnStackWaits.updateStack(cfn, stack,
+                template("", "From", "first", other() + CfnStackWaits.failingResourceAfter("Other")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertVersions(from, "1");
+        assertStackHas(from);
+    }
+
+    @Test
+    void theRollbackOfACreateLeavesAVersionThatWasThere() {
+        lambda.publishVersion(request -> request.functionName(to).description("first"));
+        String second = stack + "-second";
+
+        CfnStackWaits.createStack(cfn, second, """
+                {"Resources": {"Version": {"Type": "AWS::Lambda::Version", "Properties": {
+                  "FunctionName": "%s", "Description": "first"}}%s}}
+                """.formatted(to, CfnStackWaits.failingResourceAfter("Version")), "ROLLBACK_COMPLETE");
+        CfnStackWaits.deleteStack(cfn, second);
+
+        assertVersions(to, "1");
+    }
+
+    private static String other() {
+        return """
+                ,
+                "Other": {"Type": "AWS::Lambda::Version", "DependsOn": ["Version"], "Properties": {
+                  "FunctionName": {"Ref": "From"}, "Description": "first"}}""";
+    }
+
     private void assertVersions(String function, String... published) {
         assertEquals(List.of(published), lambda.listVersionsByFunction(request -> request.functionName(function))
                 .versions().stream().map(FunctionConfiguration::version).filter(version -> !"$LATEST".equals(version))
@@ -111,8 +159,12 @@ class CloudFormationLambdaVersionReplacementIntegrationTest {
     }
 
     private void assertStackHas(String function) {
+        assertStackHas("Version", function);
+    }
+
+    private void assertStackHas(String resource, String function) {
         assertEquals("arn:aws:lambda:us-east-1:000000000000:function:" + function + ":1",
-                cfn.describeStackResource(request -> request.stackName(stack).logicalResourceId("Version"))
+                cfn.describeStackResource(request -> request.stackName(stack).logicalResourceId(resource))
                         .stackResourceDetail().physicalResourceId());
     }
 
