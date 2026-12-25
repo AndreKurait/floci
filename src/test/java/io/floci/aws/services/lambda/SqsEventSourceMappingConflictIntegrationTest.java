@@ -20,6 +20,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.EventSourceMappingConfiguration;
+import software.amazon.awssdk.services.lambda.model.InvalidParameterValueException;
 import software.amazon.awssdk.services.lambda.model.ResourceConflictException;
 
 import java.net.URI;
@@ -88,6 +89,22 @@ class SqsEventSourceMappingConflictIntegrationTest {
 
         delete(first);
         assertEquals(Set.of(map(function, queueArn)), mapped());
+    }
+
+    /** A mapping is made in the Region its request is sent to and checked in, never in that of the ARNs it gives. */
+    @Test
+    void aFunctionAndAQueueOfAnotherRegionAreNotMapped() {
+        try (LambdaClient elsewhere = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, Region.EU_WEST_1,
+                endpoint)) {
+            String arn = "arn:aws:lambda:" + REGION.id() + ":" + ACCOUNT + ":function:" + function;
+
+            InvalidParameterValueException refused = assertThrows(InvalidParameterValueException.class,
+                    () -> elsewhere.createEventSourceMapping(r -> r.functionName(arn).eventSourceArn(queueArn)));
+
+            assertEquals("Region 'us-east-1' in ARN does not match request region 'eu-west-1'",
+                    refused.awsErrorDetails().errorMessage());
+            assertEquals(Set.of(), mapped());
+        }
     }
 
     @Test

@@ -2510,12 +2510,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 resolvedRegion = AwsArnUtils.regionOrDefault(eventSourceArn, region);
             }
 
-            // The function is the one the request names, in its ARN's region or else the request's, and never one of
-            // the same name in the event source's region.
-            String functionRegion = fnRef.region() != null ? fnRef.region() : region;
-            if (!functionRegion.equals(resolvedRegion)) {
+            // The function is the one the request names, in the request's region, and never one of the same name in
+            // the event source's region: a mapping is of the region it is made in, where the request was checked.
+            LambdaArnUtils.enforceRegion(region, fnRef);
+            if (!region.equals(resolvedRegion)) {
                 throw new AwsException("InvalidParameterValueException",
-                        "Function ARN region '" + functionRegion + "' does not match event source region '" + resolvedRegion + "'", 400);
+                        "Function ARN region '" + region + "' does not match event source region '" + resolvedRegion + "'", 400);
             }
         }
 
