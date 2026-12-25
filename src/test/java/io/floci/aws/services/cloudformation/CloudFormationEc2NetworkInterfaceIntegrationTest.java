@@ -12,6 +12,8 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
+import software.amazon.awssdk.services.ec2.model.Ipv4PrefixSpecification;
+import software.amazon.awssdk.services.ec2.model.Ipv6PrefixSpecification;
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
 import software.amazon.awssdk.services.ec2.model.NetworkInterfaceIpv6Address;
 import software.amazon.awssdk.services.ec2.model.NetworkInterfacePrivateIpAddress;
@@ -126,6 +128,41 @@ class CloudFormationEc2NetworkInterfaceIntegrationTest {
     }
 
     @Test
+    void thePrefixesOfAnInterfaceChangeInPlace() {
+        String before = ipv4Prefixes("10.0.1.64/28", "10.0.1.80/28") + ",\"Ipv6PrefixCount\":2";
+        String after = ipv4Prefixes("10.0.1.80/28", "10.0.1.112/28") + ",\"Ipv6PrefixCount\":1";
+        String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template(before, ""),
+                "CREATE_COMPLETE"), "Id");
+        NetworkInterface made = networkInterface(id);
+        assertEquals(List.of("10.0.1.64/28", "10.0.1.80/28"), ipv4Prefixes(made));
+        assertEquals(2, ipv6Prefixes(made).size());
+
+        CfnStackWaits.updateStack(cfn, stackName, template(after, CfnStackWaits.failingResourceAfter("Port")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(ipv4Prefixes(made), ipv4Prefixes(networkInterface(id)));
+        assertEquals(ipv6Prefixes(made), ipv6Prefixes(networkInterface(id)));
+        CfnStackWaits.updateStack(cfn, stackName, template(after, ""), "UPDATE_COMPLETE");
+        assertEquals(List.of("10.0.1.112/28", "10.0.1.80/28"), ipv4Prefixes(networkInterface(id)));
+        assertEquals(ipv6Prefixes(made).subList(0, 1), ipv6Prefixes(networkInterface(id)));
+
+        CfnStackWaits.updateStack(cfn, stackName, template("""
+                "Ipv4PrefixCount": 3, "Ipv6Prefixes": [{"Ipv6Prefix": {"Fn::Select": [5, {"Fn::Cidr": [
+                  {"Fn::Select": [0, {"Fn::Cidr": [{"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]},
+                    4, "64"]}]}, 6, "48"]}]}}]""", ""), "UPDATE_COMPLETE");
+        List<String> counted = ipv4Prefixes(networkInterface(id));
+        assertEquals(3, counted.size());
+        assertTrue(counted.containsAll(List.of("10.0.1.80/28", "10.0.1.112/28")));
+        List<String> named = ipv6Prefixes(networkInterface(id));
+        assertEquals(1, named.size());
+        assertThat(named.getFirst(), containsString(":5::/80"));
+
+        // A property the template drops leaves the prefixes.
+        CfnStackWaits.updateStack(cfn, stackName, template("\"Description\":\"plain\"", ""), "UPDATE_COMPLETE");
+        assertEquals(counted, ipv4Prefixes(networkInterface(id)));
+        assertEquals(named, ipv6Prefixes(networkInterface(id)));
+    }
+
+    @Test
     void anInterfaceIsAttachedAndItsTerminationSettingChanges() {
         String attached = template("\"Description\":\"second\"", """
                 ,
@@ -192,6 +229,11 @@ class CloudFormationEc2NetworkInterfaceIntegrationTest {
                         .collect(Collectors.joining()) + "],";
     }
 
+    private static String ipv4Prefixes(String... prefixes) {
+        return "\"Ipv4Prefixes\":" + Stream.of(prefixes).map("{\"Ipv4Prefix\":\"%s\"}"::formatted)
+                .collect(Collectors.joining(",", "[", "]"));
+    }
+
     private static String counted(int secondaries) {
         return "\"SecondaryPrivateIpAddressCount\":" + secondaries;
     }
@@ -206,6 +248,14 @@ class CloudFormationEc2NetworkInterfaceIntegrationTest {
 
     private static List<String> ipv4(NetworkInterface held) {
         return held.privateIpAddresses().stream().map(NetworkInterfacePrivateIpAddress::privateIpAddress).toList();
+    }
+
+    private static List<String> ipv4Prefixes(NetworkInterface held) {
+        return held.ipv4Prefixes().stream().map(Ipv4PrefixSpecification::ipv4Prefix).sorted().toList();
+    }
+
+    private static List<String> ipv6Prefixes(NetworkInterface held) {
+        return held.ipv6Prefixes().stream().map(Ipv6PrefixSpecification::ipv6Prefix).sorted().toList();
     }
 
     /** The address with this end in the first subnet of the VPC's IPv6 block. */
