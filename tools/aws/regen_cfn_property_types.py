@@ -320,6 +320,7 @@ RESOURCE_TYPES = [
     'AWS::RolesAnywhere::CRL',
     'AWS::RolesAnywhere::Profile',
     'AWS::RolesAnywhere::TrustAnchor',
+    'AWS::Route53::CidrCollection',
     'AWS::Route53::DNSSEC',
     'AWS::Route53::DelegationSet',
     'AWS::Route53::KeySigningKey',

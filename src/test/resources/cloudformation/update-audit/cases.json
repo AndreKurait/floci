@@ -2227,6 +2227,12 @@
     "a": {"CSS": ".banner-customizable { background-color: red; }"},
     "b": {"CSS": ".banner-customizable { background-color: blue; }"}
   },
+  "CidrCollection": {
+    "type": "AWS::Route53::CidrCollection",
+    "fixed": {"Name": "{S}"},
+    "a": {"Locations": [{"LocationName": "kept", "CidrList": ["10.1.0.0/16", "10.2.0.0/16"]}, {"LocationName": "gone", "CidrList": ["2001:db8::/32"]}]},
+    "b": {"Locations": [{"LocationName": "kept", "CidrList": ["10.1.0.0/16"]}, {"LocationName": "new", "CidrList": ["10.2.0.0/16", "203.0.113.0/24"]}]}
+  },
   "KeySigningKey": {
     "type": "AWS::Route53::KeySigningKey",
     "extra": {"Z": {"Type": "AWS::Route53::HostedZone", "Properties": {"Name": "dnssec-{S}.example"}}, "K": {"Type": "AWS::KMS::Key", "Properties": {"KeySpec": "ECC_NIST_P256", "KeyUsage": "SIGN_VERIFY", "KeyPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}]}}}},

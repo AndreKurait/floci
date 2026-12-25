@@ -266,6 +266,7 @@
     "AWS::RolesAnywhere::CRL": "AWS::RolesAnywhere::CRL",
     "AWS::RolesAnywhere::Profile": "AWS::RolesAnywhere::Profile",
     "AWS::RolesAnywhere::TrustAnchor": "AWS::RolesAnywhere::TrustAnchor",
+    "AWS::Route53::CidrCollection": "AWS::Route53::CidrCollection",
     "AWS::Route53::DNSSEC": "AWS::Route53::DNSSEC",
     "AWS::Route53::DelegationSet": "AWS::Route53::DelegationSet",
     "AWS::Route53::KeySigningKey": "AWS::Route53::KeySigningKey",
@@ -29091,6 +29092,50 @@
     },
     "AWS::RolesAnywhere::TrustAnchor/TrustAnchorType": {
       "type": "string"
+    },
+    "AWS::Route53::CidrCollection": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Name": "AWS::Route53::CidrCollection.Name",
+        "Arn": "String",
+        "Locations": "AWS::Route53::CidrCollection.Locations"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::Route53::CidrCollection.Locations": {
+      "type": "list",
+      "member": "AWS::Route53::CidrCollection/Location",
+      "uniqueItems": true
+    },
+    "AWS::Route53::CidrCollection.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[0-9A-Za-z_\\-]+$"
+    },
+    "AWS::Route53::CidrCollection/Location": {
+      "type": "structure",
+      "members": {
+        "LocationName": "AWS::Route53::CidrCollection/Location.LocationName",
+        "CidrList": "AWS::Route53::CidrCollection/Location.CidrList"
+      },
+      "required": [
+        "LocationName",
+        "CidrList"
+      ]
+    },
+    "AWS::Route53::CidrCollection/Location.CidrList": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Route53::CidrCollection/Location.LocationName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16
     },
     "AWS::Route53::DNSSEC": {
       "type": "structure",

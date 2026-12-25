@@ -31794,6 +31794,50 @@
         ]
       }
     },
+    "AWS::Route53::CidrCollection": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53:CreateCidrCollection",
+            "call": "route53:CreateCidrCollection"
+          }
+        ],
+        "update": [
+          {
+            "action": "route53:ChangeCidrCollection",
+            "call": "route53:ChangeCidrCollection",
+            "members": {
+              "Id": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53:DeleteCidrCollection",
+            "call": "route53:DeleteCidrCollection",
+            "members": {
+              "Id": "Id"
+            }
+          }
+        ]
+      },
+      "granting": {
+        "Locations": {
+          "create": [
+            {
+              "action": "route53:ChangeCidrCollection",
+              "call": "route53:ChangeCidrCollection",
+              "members": {
+                "Id": "Id"
+              }
+            }
+          ]
+        }
+      }
+    },
     "AWS::Route53::DNSSEC": {
       "identifier": [
         "HostedZoneId"

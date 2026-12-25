@@ -519,6 +519,7 @@ notes:
   AWS::ResourceExplorer2::DefaultViewAssociation: '`Ref` returns the account; takes over the default view the Region has'
   AWS::ResourceExplorer2::Index: 'takes the place of the index Floci has in the default Region by itself; any other index there fails the create'
   AWS::ResourceExplorer2::View: '`Ref` returns the ARN; dropped `Filters` or `IncludedProperties` are cleared'
+  AWS::Route53::CidrCollection: '`Ref` returns the ID; `Locations` are all the locations the collection has'
   AWS::Route53::DNSSEC: '`Ref` returns the hosted zone''s ID; the zone needs an active key-signing key, so the resource has to depend on it; it fails for a zone that is signed already; no DNS answer is signed'
   AWS::Route53::KeySigningKey: '`Ref` returns the hosted zone''s ID and the key''s name, joined by `|`; the KMS key has to be in `us-east-1`; the delete deactivates the key first, which fails while the zone''s signing needs it'
   AWS::Route53::DelegationSet: '`Ref` returns the ARN; one a hosted zone uses isn''t deleted'

@@ -190,6 +190,11 @@ client, or else the record of the default location `*`. Without a default record
 - A group with a health check, with an alias that evaluates its target's health, or with records of another routing
   policy is REFUSED.
 
+`AWS::Route53::CidrCollection` makes a collection with the `Locations` of the template and no others; `Ref` and
+`Fn::GetAtt` `Id` give its ID. An update of `Locations` changes the collection, a new `Name` makes another one. With IAM
+enforcement on, `Locations` need `route53:ChangeCidrCollection` beside `route53:CreateCidrCollection`, and the deletion
+of a collection that has blocks needs it beside `route53:DeleteCidrCollection`.
+
 ## Default Nameservers
 
 For a public hosted zone, CloudFormation's `Fn::GetAtt` returns `NameServers` as a list of DNS names. A custom resource can use that list directly as a property. [CloudFormation hosted zone attributes](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-route53-hostedzone.html#aws-resource-route53-hostedzone-return-values)

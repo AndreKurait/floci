@@ -298,6 +298,7 @@ import io.floci.aws.services.cloudformation.provisioners.ResourceGroupsCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RolesAnywhereCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Route53CidrCollectionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53DelegationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53DnssecCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53ResolverCfnProvisioner;
@@ -1249,6 +1250,8 @@ final class CfnProvisionerFixture {
             if (route53Service != null) {
                 discovered.add(new Route53CfnProvisioner(route53Service, CfnResourceAccesses.unchecked()));
                 discovered.add(new Route53DelegationCfnProvisioner(route53Service, mock(RegionResolver.class)));
+                discovered.add(new Route53CidrCollectionCfnProvisioner(route53Service,
+                        CfnResourceAccesses.unchecked()));
             }
             if (cloudTrailService != null) {
                 discovered.add(new CloudTrailCfnProvisioner(cloudTrailService));

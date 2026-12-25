@@ -2342,6 +2342,9 @@
     "RequireInstanceProperties"
   ],
   "AWS::RolesAnywhere::TrustAnchor": [],
+  "AWS::Route53::CidrCollection": [
+    "Name"
+  ],
   "AWS::Route53::DNSSEC": [
     "HostedZoneId"
   ],

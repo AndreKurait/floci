@@ -508,6 +508,7 @@ AWS::ResourceGroups::Group	ResourceGroupsCfnProvisioner
 AWS::RolesAnywhere::CRL	RolesAnywhereCfnProvisioner
 AWS::RolesAnywhere::Profile	RolesAnywhereCfnProvisioner
 AWS::RolesAnywhere::TrustAnchor	RolesAnywhereCfnProvisioner
+AWS::Route53::CidrCollection	Route53CidrCollectionCfnProvisioner
 AWS::Route53::DNSSEC	Route53DnssecCfnProvisioner
 AWS::Route53::DelegationSet	Route53DelegationCfnProvisioner
 AWS::Route53::HealthCheck	Route53CfnProvisioner

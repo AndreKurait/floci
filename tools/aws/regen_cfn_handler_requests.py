@@ -1048,6 +1048,8 @@ PAGES = {
     ("AWS::CodeBuild::Project", UPDATE): PROJECT,
     # "You can specify only one Amazon VPC when you create a private hosted zone [...] To associate additional Amazon VPCs
     # with the hosted zone, use AssociateVPCWithHostedZone after you create a hosted zone."
+    # "create or delete CIDR blocks within a CIDR collection": CreateCidrCollection takes none.
+    ("AWS::Route53::CidrCollection", CREATE): reference("route53", Locations=("route53:ChangeCidrCollection",)),
     ("AWS::Route53::HostedZone", CREATE): reference("route53", **ZONE_LOGGING) | {
         "reads": {f"VPC.{name}": f"VPCs[0]/{name}" for name in ("VPCId", "VPCRegion")}},
     ("AWS::Route53::HostedZone", UPDATE): ZONE,

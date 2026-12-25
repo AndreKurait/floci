@@ -10,6 +10,7 @@ Bucket	ba	s3-buckets.intelligentTieringConfigurations	an empty map is no configu
 Bucket	ba	s3-buckets.inventoryConfigurations	an empty map is no configuration
 Bucket	ba	s3-buckets.notificationConfiguration	an empty configuration is no notification
 Bucket	ba	s3-buckets.versioning	versioning that was on can be suspended, not removed
+CidrCollection	both	route53-cidr-collections.version	each change of a collection gives it its next version
 Cluster	ba	cwlogs-groups	the log group of Container Insights stays when it is turned off
 DataSyncLocationHDFS	ba	datasync-locations.configuration.KerberosPrincipal	open: no AWS page says what dropping it does
 DataSyncLocationSMB	ba	datasync-locations.configuration.KerberosPrincipal	open: no AWS page says what dropping it does
