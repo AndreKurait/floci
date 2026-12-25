@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -588,6 +589,38 @@ class Ec2NetworkAclCfnProvisionerTest {
         verify(ec2, never()).replaceNetworkAclAssociation(eq("us-east-1"), eq("aclassoc-1"), any());
         assertEquals("aclassoc-1", r.getPhysicalId());
         assertEquals("aclassoc-1", r.getAttributes().get("AssociationId"));
+    }
+
+    @Test
+    void anAssociationPointedAtAnotherSubnetPutsTheFormerSubnetOnTheDefaultAclAtTheEndOfTheUpdate() {
+        NetworkAcl aclA = acl("acl-a", "vpc-123", false, assoc("aclassoc-1", "acl-a", "subnet-1"));
+        NetworkAcl standard = acl("acl-default", "vpc-123", true, assoc("aclassoc-9", "acl-default", "subnet-2"));
+        when(ec2.describeNetworkAcls("us-east-1", List.of(), Map.of())).thenReturn(List.of(aclA, standard));
+        when(ec2.describeNetworkAcls("us-east-1", List.of(),
+                Map.of("association.network-acl-association-id", List.of("aclassoc-1")))).thenReturn(List.of(aclA));
+        when(ec2.describeNetworkAcls("us-east-1", List.of(),
+                Map.of("vpc-id", List.of("vpc-123"), "default", List.of("true")))).thenReturn(List.of(standard));
+        when(ec2.replaceNetworkAclAssociation("us-east-1", "aclassoc-9", "acl-a"))
+                .thenReturn(assoc("aclassoc-10", "acl-a", "subnet-2"));
+        StackResource r = namedAssociation("aclassoc-1");
+        provisioner.provision(r, association("subnet-2", "acl-a"), updateCtx("aclassoc-1"));
+        verify(ec2, never()).replaceNetworkAclAssociation(eq("us-east-1"), eq("aclassoc-1"), any());
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+
+        verify(ec2).replaceNetworkAclAssociation("us-east-1", "aclassoc-1", "acl-default");
+        assertEquals("aclassoc-10", r.getPhysicalId());
+    }
+
+    @Test
+    void anAssociationMovedToAnotherAclLeavesNothingToCleanUp() {
+        StackResource r = subnetMovedOntoANewAcl();
+        clearInvocations(ec2);
+
+        provisioner.completeUpdate(r);
+
+        verify(ec2, never()).replaceNetworkAclAssociation(any(), any(), any());
+        assertEquals("aclassoc-2", r.getPhysicalId());
     }
 
     @Test

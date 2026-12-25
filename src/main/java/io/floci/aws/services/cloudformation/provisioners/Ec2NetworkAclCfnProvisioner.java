@@ -13,6 +13,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -261,6 +262,7 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
         String subnetId = ctx.resolveOptional(props, "SubnetId");
         String aclId = ctx.resolveOptional(props, "NetworkAclId");
         r.getAttributes().remove(ASSOCIATION_SNAPSHOT_ATTR);
+        Map<String, String> before = new HashMap<>(r.getAttributes());
         // CFN semantics: move the subnet from its current (default) ACL onto the
         // given one. Find the subnet's live association, then replace it.
         NetworkAclAssociation live = liveAssociation(region, subnetId);
@@ -276,6 +278,10 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot != null) {
             r.getAttributes().put(ASSOCIATION_SNAPSHOT_ATTR, snapshot.toString());
         }
+        // An association never changes its subnet. The one of the former subnet stays until the cleanup, which
+        // puts that subnet back on its VPC's default ACL.
+        String priorSubnetId = snapshot == null ? null : CfnRollback.snapshotText(snapshot, "priorSubnetId");
+        ReplacementCleanup.record(r, ctx, before, priorSubnetId != null && !priorSubnetId.equals(subnetId));
     }
 
     /** The subnet's live association, in whichever ACL holds it, or null when the subnet has none. */
@@ -350,11 +356,11 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
                 named = current;
             }
         }
-        if (named != null) {
+        resource.getAttributes().remove(ASSOCIATION_SNAPSHOT_ATTR);
+        if (!ReplacementCleanup.rollback(resource, this::delete) && named != null) {
             resource.setPhysicalId(named);
             resource.getAttributes().put("AssociationId", named);
         }
-        resource.getAttributes().remove(ASSOCIATION_SNAPSHOT_ATTR);
         return true;
     }
 

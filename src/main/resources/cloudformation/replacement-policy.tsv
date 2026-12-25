@@ -240,7 +240,7 @@ AWS::EC2::SnapshotBlockPublicAccess	engine
 AWS::EC2::Subnet	engine
 AWS::EC2::SubnetCidrBlock	engine
 AWS::EC2::SubnetCidrReservation	engine
-AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
+AWS::EC2::SubnetNetworkAclAssociation	own:Another network ACL moves the association, which gives it another ID; another subnet is recorded as a replacement.
 AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::TransitGateway	engine
 AWS::EC2::TransitGatewayAttachment	engine
