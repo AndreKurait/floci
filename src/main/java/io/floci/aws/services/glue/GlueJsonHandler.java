@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.glue.iceberg.GlueIcebergInputs;
 import io.floci.aws.services.glue.model.Classifier;
 import io.floci.aws.services.glue.model.Connection;
 import io.floci.aws.services.glue.model.ConnectionInput;
@@ -121,6 +122,7 @@ public class GlueJsonHandler {
     private final ObjectMapper mapper;
     private final GlueCustomEntityService customEntities;
     private final GlueTableOptimizers tableOptimizers;
+    private final GlueIcebergInputs icebergInputs;
 
     public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
                            GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
@@ -152,7 +154,7 @@ public class GlueJsonHandler {
                            GlueJobConnectionResolver connectionResolver, ObjectMapper mapper,
                            GlueCustomEntityService customEntities) {
         this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
-                connectionResolver, mapper, customEntities, null);
+                connectionResolver, mapper, customEntities, null, null);
     }
 
     @Inject
@@ -165,7 +167,8 @@ public class GlueJsonHandler {
                            GlueJobConnectionResolver connectionResolver,
                            ObjectMapper mapper,
                            GlueCustomEntityService customEntities,
-                           GlueTableOptimizers tableOptimizers) {
+                           GlueTableOptimizers tableOptimizers,
+                           GlueIcebergInputs icebergInputs) {
         this.glueService = glueService;
         this.jobRunService = jobRunService;
         this.crawlerRunService = crawlerRunService;
@@ -176,6 +179,7 @@ public class GlueJsonHandler {
         this.mapper = mapper;
         this.customEntities = customEntities;
         this.tableOptimizers = tableOptimizers;
+        this.icebergInputs = icebergInputs;
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
@@ -284,11 +288,13 @@ public class GlueJsonHandler {
             }
             case "CreateTable" -> {
                 String dbName = JsonNodes.asText(request.path("DatabaseName"));
-                // Without a TableInput AWS takes the request for an Iceberg table's, which Floci does not create.
+                if (request.path("OpenTableFormatInput").hasNonNull("IcebergInput")) {
+                    icebergInputs.create(dbName, tableInput(request), request, caller);
+                    yield Response.ok().build();
+                }
+                // Without a TableInput AWS takes the request for an Iceberg table's.
                 if (!request.hasNonNull("TableInput")) {
-                    throw GlueErrors.invalidInput(request.hasNonNull("OpenTableFormatInput")
-                            ? "TableInput is required: an Iceberg table's OpenTableFormatInput alone is not supported"
-                            : "CreateIcebergTableInput cannot be equal to null");
+                    throw GlueErrors.invalidInput("CreateIcebergTableInput cannot be equal to null");
                 }
                 glueService.createTable(dbName, tableInput(request));
                 yield Response.ok().build();
@@ -341,6 +347,10 @@ public class GlueJsonHandler {
             }
             case "UpdateTable" -> {
                 String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                if (request.path("UpdateOpenTableFormatInput").hasNonNull("UpdateIcebergInput")) {
+                    icebergInputs.update(dbName, tableInput(request), request, caller);
+                    yield Response.ok().build();
+                }
                 if (!request.hasNonNull("TableInput")) {
                     throw GlueErrors.invalidInput("TableInput is required");
                 }

@@ -100,7 +100,7 @@ class GlueIcebergCatalogTest {
 
     private String writtenMetadataKey() {
         ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
-        verify(s3).putObject(eq("lake-bucket"), key.capture(), any(), eq("application/json"), isNull());
+        verify(s3).putObject(eq("lake-bucket"), key.capture(), any(), eq("application/json"), isNull(), any());
         return key.getValue();
     }
 
@@ -136,7 +136,7 @@ class GlueIcebergCatalogTest {
     @Test
     void aRefusalOfS3sIsAForbiddenErrorAndNotABadRequest() throws Exception {
         tableExists();
-        when(s3.putObject(any(), any(), any(), any(), any()))
+        when(s3.putObject(any(), any(), any(), any(), any(), any()))
                 .thenThrow(new AwsException("AccessDenied", "not authorized to perform: kms:GenerateDataKey", 403));
 
         IcebergRestException write = assertThrows(IcebergRestException.class, () -> catalog.commitTable(":", "lake",
@@ -198,7 +198,7 @@ class GlueIcebergCatalogTest {
 
         assertEquals("BadRequestException", e.type());
         assertEquals("Invalid schema: null", e.getMessage());
-        verify(s3, never()).putObject(any(), any(), any(), any(), any());
+        verify(s3, never()).putObject(any(), any(), any(), any(), any(), any());
         verify(glue, never()).createTable(any(), any());
     }
 

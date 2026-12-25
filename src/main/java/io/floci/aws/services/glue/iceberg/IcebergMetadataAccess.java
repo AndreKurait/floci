@@ -1,8 +1,11 @@
 package io.floci.aws.services.glue.iceberg;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -16,8 +19,8 @@ import java.util.Map;
  * default catalog keeps the file in a bucket of its owner's, and neither the request nor the table names a role to
  * reach it with, so the catalog reaches it as its caller: S3 has to allow the caller the object, by the caller's
  * policies and the bucket's, as a request a service makes for its caller. Athena's requests come through Athena
- * ({@link RequestContext#getForwardedVia}); no AWS page says how {@code aws:CalledVia} names Glue. Nothing is checked
- * with IAM enforcement off.
+ * ({@link RequestContext#getForwardedVia}); no AWS page says how {@code aws:CalledVia} names Glue. The caller of a
+ * request a CloudFormation stack makes is the identity the stack acts as. Nothing is checked with IAM enforcement off.
  */
 @ApplicationScoped
 public class IcebergMetadataAccess {
@@ -25,30 +28,57 @@ public class IcebergMetadataAccess {
     private final IamEnforcementFilter enforcement;
     private final RequestContext requestContext;
     private final S3Service s3;
+    private final RoleResourceAccessAuthorizer roleAccess;
+    private final IamConditionContextResolver conditions;
 
     @Inject
-    public IcebergMetadataAccess(IamEnforcementFilter enforcement, RequestContext requestContext, S3Service s3) {
+    public IcebergMetadataAccess(IamEnforcementFilter enforcement, RequestContext requestContext, S3Service s3,
+                                 RoleResourceAccessAuthorizer roleAccess, IamConditionContextResolver conditions) {
         this.enforcement = enforcement;
         this.requestContext = requestContext;
         this.s3 = s3;
+        this.roleAccess = roleAccess;
+        this.conditions = conditions;
     }
 
     /**
      * Refuses the catalog's request unless its caller may take {@code action}, S3's, on the object, and unless it has
-     * a caller at all.
+     * a caller at all: {@code session} for a request a stack makes, the signer of the request being served where that
+     * is null.
      */
-    void require(String action, String bucket, String key) {
+    void require(Caller.Session session, String action, String bucket, String key) {
         if (!enforcement.enforces()) {
             return;
         }
         String service = requestContext.getForwardedVia();
         Map<String, List<String>> keys = service != null ? IamEnforcementFilter.withForwardedCall(Map.of(), service)
                 : IamEnforcementFilter.withUnnamedForwardedCall(Map.of());
+        String object = S3ResourceArns.object(s3.bucketPartition(bucket), bucket, key);
+        if (session != null) {
+            requireOf(session, action, bucket, object, keys);
+            return;
+        }
         try {
-            enforcement.authorizeDelegatedResource(action,
-                    S3ResourceArns.object(s3.bucketPartition(bucket), bucket, key), keys);
+            enforcement.authorizeDelegatedResource(action, object, keys);
         } catch (AwsException e) {
             throw IcebergRestException.refused(e);
         }
+    }
+
+    private void requireOf(Caller.Session session, String action, String bucket, String object,
+                           Map<String, List<String>> keys) {
+        if (session.policies() == null || session.session() == null) {
+            throw IcebergRestException.refused("The request names no caller.");
+        }
+        String region;
+        try {
+            region = s3.getBucketRegion(bucket);
+        } catch (AwsException e) {
+            throw IcebergRestException.badRequest("Cannot use the bucket " + bucket + ": " + e.getMessage());
+        }
+        roleAccess.sessionRefusal(session.policies(), session.session(), action, object, region,
+                conditions.withResourceContext(keys, action, object), null).ifPresent(refusal -> {
+                    throw IcebergRestException.refused(refusal);
+                });
     }
 }

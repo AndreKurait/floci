@@ -7,6 +7,7 @@ import io.floci.aws.services.glue.GlueCatalogService;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3tables.S3TablesService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -50,7 +51,7 @@ public class GlueIcebergCatalog {
     static final String DEFAULT_CATALOG = ":";
     private static final String GET_OBJECT = "s3:GetObject";
     private static final String PUT_OBJECT = "s3:PutObject";
-    private static final String SINGLE_LEVEL_NAMESPACES = "AWS Glue supports single-level namespaces only";
+    static final String SINGLE_LEVEL_NAMESPACES = "AWS Glue supports single-level namespaces only";
     private static final Pattern METADATA_VERSION = Pattern.compile("^(\\d+)-.*\\.metadata\\.json$");
     private static final Pattern ACCOUNT_QUALIFIER = Pattern.compile("^(\\d{12}):(.+)$");
     /**
@@ -559,10 +560,10 @@ public class GlueIcebergCatalog {
     private ObjectNode readMetadata(IcebergCatalogStore store, String metadataLocation) {
         if (!store.managesLocations()) {
             IcebergGlueTables.S3Location location = s3Location(metadataLocation);
-            metadataAccess.require(GET_OBJECT, location.bucket(), location.key());
+            metadataAccess.require(store.caller(), GET_OBJECT, location.bucket(), location.key());
         }
         try {
-            return (ObjectNode) IcebergGlueTables.readMetadata(s3, mapper, metadataLocation);
+            return (ObjectNode) IcebergGlueTables.readMetadata(s3, mapper, metadataLocation, store.caller());
         } catch (IllegalArgumentException e) {
             throw IcebergRestException.badRequest(e.getMessage());
         } catch (AwsException e) {
@@ -584,11 +585,12 @@ public class GlueIcebergCatalog {
         String metadataLocation = JsonNodes.asText(metadata.path("location")) + "/metadata/" + fileName;
         IcebergGlueTables.S3Location location = s3Location(metadataLocation);
         if (!store.managesLocations()) {
-            metadataAccess.require(PUT_OBJECT, location.bucket(), location.key());
+            metadataAccess.require(store.caller(), PUT_OBJECT, location.bucket(), location.key());
         }
         try {
             s3.putObject(location.bucket(), location.key(),
-                    mapper.writeValueAsString(metadata).getBytes(StandardCharsets.UTF_8), "application/json", null);
+                    mapper.writeValueAsString(metadata).getBytes(StandardCharsets.UTF_8), "application/json", null,
+                    new PutObjectOptions().withCallerSession(store.caller()));
         } catch (AwsException e) {
             throw refused(e) ? IcebergRestException.refused(e)
                     : IcebergRestException.badRequest("Cannot write table metadata " + metadataLocation + ": "

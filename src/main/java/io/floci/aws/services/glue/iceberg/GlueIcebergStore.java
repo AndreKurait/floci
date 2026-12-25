@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.GlueTableResolver;
 import io.floci.aws.services.glue.model.Database;
+import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -24,10 +26,32 @@ final class GlueIcebergStore implements IcebergCatalogStore {
 
     private static final String PARAM_PREVIOUS_METADATA_LOCATION = "previous_metadata_location";
 
+    /**
+     * What one of Glue's own requests says beside its Iceberg table: {@code input}, its {@code TableInput}, null where
+     * it has none, the version it changes, null for the current one, and whether that version is kept.
+     */
+    record TableRequest(Table input, String versionId, boolean skipArchive) {
+        private static final TableRequest NONE = new TableRequest(null, null, false);
+    }
+
     private final GlueService glue;
+    private final TableRequest request;
+    private final Caller.Session caller;
 
     GlueIcebergStore(GlueService glue) {
+        this(glue, TableRequest.NONE, null);
+    }
+
+    /** The catalog for one of Glue's own requests, made by {@code caller} ({@link #caller()}). */
+    GlueIcebergStore(GlueService glue, TableRequest request, Caller.Session caller) {
         this.glue = glue;
+        this.request = request;
+        this.caller = caller;
+    }
+
+    @Override
+    public Caller.Session caller() {
+        return caller;
     }
 
     @Override
@@ -136,7 +160,7 @@ final class GlueIcebergStore implements IcebergCatalogStore {
         }
         boolean iceberg = GlueTableResolver.isIcebergTable(table);
         return Optional.of(new StoredTable(iceberg ? GlueTableResolver.icebergMetadataLocation(table) : null,
-                table.getVersionId(), null, iceberg));
+                request.versionId() == null ? table.getVersionId() : request.versionId(), null, iceberg));
     }
 
     @Override
@@ -157,7 +181,7 @@ final class GlueIcebergStore implements IcebergCatalogStore {
     public void create(String namespace, String name, ObjectNode metadata, String metadataLocation,
                        StoredTable reserved) {
         try {
-            glue.createTable(namespace, icebergTable(name, metadata, metadataLocation, null));
+            glue.createTable(namespace, described(icebergTable(name, metadata, metadataLocation, request.input())));
         } catch (AwsException e) {
             throw translated(e, namespace, null);
         }
@@ -171,10 +195,11 @@ final class GlueIcebergStore implements IcebergCatalogStore {
         } catch (AwsException e) {
             throw translated(e, namespace, name);
         }
-        Table updated = icebergTable(existing.getName(), metadata, metadataLocation, existing);
+        Table updated = icebergTable(existing.getName(), metadata, metadataLocation,
+                request.input() == null ? existing : request.input());
         updated.getParameters().put(PARAM_PREVIOUS_METADATA_LOCATION, base.metadataLocation());
         try {
-            glue.updateTable(namespace, updated, base.token(), false);
+            glue.updateTable(namespace, described(updated), base.token(), request.skipArchive());
         } catch (AwsException e) {
             if ("ConcurrentModificationException".equals(e.getErrorCode())) {
                 throw new IcebergRestException(409, "CommitFailedException",
@@ -215,19 +240,35 @@ final class GlueIcebergStore implements IcebergCatalogStore {
     }
 
     /**
-     * The Glue table holding an Iceberg table, as {@link IcebergGlueTables#glueTable} builds it; what {@code existing}
+     * The Glue table holding an Iceberg table, as {@link IcebergGlueTables#glueTable} builds it; what {@code described}
      * holds beyond that (a description, an owner, other parameters) carries over.
      */
-    private static Table icebergTable(String name, ObjectNode metadata, String metadataLocation, Table existing) {
+    private static Table icebergTable(String name, ObjectNode metadata, String metadataLocation, Table described) {
         Table table = IcebergGlueTables.glueTable(name, metadata, metadataLocation);
-        if (existing != null) {
-            table.setDescription(existing.getDescription());
-            table.setOwner(existing.getOwner());
-            if (existing.getParameters() != null) {
-                Map<String, String> parameters = new HashMap<>(existing.getParameters());
+        if (described != null) {
+            table.setDescription(described.getDescription());
+            table.setOwner(described.getOwner());
+            table.setRetention(described.getRetention());
+            table.setLastAccessTime(described.getLastAccessTime());
+            if (described.getParameters() != null) {
+                Map<String, String> parameters = new HashMap<>(described.getParameters());
                 parameters.putAll(table.getParameters());
                 table.setParameters(parameters);
             }
+        }
+        return table;
+    }
+
+    /**
+     * {@code table} with what the request's own storage descriptor says beside its columns and location, which are the
+     * Iceberg table's.
+     */
+    private Table described(Table table) {
+        StorageDescriptor given = request.input() == null ? null : request.input().getStorageDescriptor();
+        if (given != null) {
+            given.setColumns(table.getStorageDescriptor().getColumns());
+            given.setLocation(table.getStorageDescriptor().getLocation());
+            table.setStorageDescriptor(given);
         }
         return table;
     }

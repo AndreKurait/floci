@@ -59,8 +59,8 @@
 # for every operation, is generated from botocore's CUR model by tools/aws/regen_cur_shapes.py.
 # src/main/resources/aws/ce-request-shapes.json, the request constraints of Cost Explorer's cost categories, is
 # generated from botocore's Cost Explorer model by tools/aws/regen_ce_shapes.py.
-# src/main/resources/aws/glue-request-shapes.json, the request constraints of Glue's table optimizers, is generated
-# from botocore's Glue model by tools/aws/regen_glue_shapes.py.
+# src/main/resources/aws/glue-request-shapes.json, the request constraints of Glue's table optimizers and Iceberg
+# tables, is generated from botocore's Glue model by tools/aws/regen_glue_shapes.py.
 # src/main/resources/aws/stepfunctions-request-shapes.json, the Step Functions request constraints for every
 # operation, is generated from botocore's Step Functions model by tools/aws/regen_stepfunctions_shapes.py.
 # src/main/resources/aws/sagemaker-request-shapes.json, the SageMaker request constraints of the notebook instance,

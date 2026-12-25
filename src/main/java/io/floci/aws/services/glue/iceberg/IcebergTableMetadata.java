@@ -200,6 +200,7 @@ final class IcebergTableMetadata {
                 case "add-spec" -> {
                     ObjectNode spec = objectMember(update, "spec", "partition spec").deepCopy();
                     spec.remove("type");
+                    assignPartitionFieldIds(metadata, spec);
                     lastAddedSpec = reuseOrAdd(metadata.withArray("partition-specs"), "spec-id", spec);
                     long maxField = NO_PARTITION_FIELDS;
                     for (JsonNode field : spec.path("fields")) {
@@ -365,7 +366,7 @@ final class IcebergTableMetadata {
     /**
      * Adds a schema, partition spec or sort order as Iceberg's catalog does: an identical one already there is
      * reused, anything else takes the next free id, so an id already in the table never comes to mean something
-     * else. Answers the id it has.
+     * else. Sort order 0 is the unsorted one. Answers the id it has.
      */
     private static int reuseOrAdd(ArrayNode array, String idField, ObjectNode element) {
         for (JsonNode existing : array) {
@@ -378,9 +379,42 @@ final class IcebergTableMetadata {
             }
         }
         int id = nextId(array, idField);
+        if ("order-id".equals(idField)) {
+            boolean unsorted = element.path("fields").isEmpty();
+            id = unsorted && !hasId(array, idField, 0) ? 0 : Math.max(1, id);
+        }
         element.put(idField, id);
         array.add(element);
         return id;
+    }
+
+    /**
+     * Gives each field of {@code spec} that names no {@code field-id}, which a request may leave out, the one a field
+     * with its source and transform has in another spec of the table, else the next free one.
+     */
+    private static void assignPartitionFieldIds(ObjectNode metadata, ObjectNode spec) {
+        int last = JsonNodes.asInt(metadata.path("last-partition-id"), NO_PARTITION_FIELDS);
+        for (JsonNode field : spec.path("fields")) {
+            last = Math.max(last, JsonNodes.asInt(field.path("field-id"), 0));
+        }
+        for (JsonNode field : spec.path("fields")) {
+            if (field instanceof ObjectNode unassigned && !field.hasNonNull("field-id")) {
+                JsonNode held = partitionFieldId(metadata, field);
+                unassigned.put("field-id", held.isMissingNode() ? ++last : JsonNodes.asInt(held, 0));
+            }
+        }
+    }
+
+    private static JsonNode partitionFieldId(JsonNode metadata, JsonNode field) {
+        for (JsonNode spec : metadata.path("partition-specs")) {
+            for (JsonNode held : spec.path("fields")) {
+                if (held.path("source-id").equals(field.path("source-id"))
+                        && held.path("transform").equals(field.path("transform"))) {
+                    return held.path("field-id");
+                }
+            }
+        }
+        return JSON.missingNode();
     }
 
     /** The id an update names, -1 being the one this commit last added, refused when the table has none such. */
@@ -429,6 +463,10 @@ final class IcebergTableMetadata {
             next = Math.max(next, JsonNodes.asInt(element.path(idField), 0) + 1);
         }
         return next;
+    }
+
+    private static boolean hasId(ArrayNode array, String idField, int id) {
+        return array.valueStream().anyMatch(element -> JsonNodes.asInt(element.path(idField), 0) == id);
     }
 
     private static long maxFieldId(JsonNode type) {

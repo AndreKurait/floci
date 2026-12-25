@@ -9,7 +9,9 @@
     "BatchGetTableOptimizer": "BatchGetTableOptimizerRequest",
     "UpdateTableOptimizer": "UpdateTableOptimizerRequest",
     "DeleteTableOptimizer": "DeleteTableOptimizerRequest",
-    "ListTableOptimizerRuns": "ListTableOptimizerRunsRequest"
+    "ListTableOptimizerRuns": "ListTableOptimizerRunsRequest",
+    "CreateTable": "CreateTableRequest",
+    "UpdateTable": "UpdateTableRequest"
   },
   "shapes": {
     "ArnString": {
@@ -39,9 +41,24 @@
         "Entries": "BatchGetTableOptimizerEntries"
       }
     },
+    "Boolean": {
+      "type": "boolean"
+    },
     "CatalogIdString": {
       "type": "string",
       "min": 1,
+      "max": 255,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*"
+    },
+    "ColumnNameString": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*"
+    },
+    "CommentString": {
+      "type": "string",
+      "min": 0,
       "max": 255,
       "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*"
     },
@@ -58,6 +75,20 @@
         "sort",
         "z-order"
       ]
+    },
+    "CreateIcebergTableInput": {
+      "type": "structure",
+      "required": [
+        "Location",
+        "Schema"
+      ],
+      "members": {
+        "Location": "LocationString",
+        "Schema": "IcebergSchema",
+        "PartitionSpec": "IcebergPartitionSpec",
+        "WriteOrder": "IcebergSortOrder",
+        "Properties": "StringToStringMap"
+      }
     },
     "CreateTableOptimizerRequest": {
       "type": "structure",
@@ -76,6 +107,12 @@
         "TableOptimizerConfiguration": "TableOptimizerConfiguration"
       }
     },
+    "CreateTableRequest": {
+      "type": "structure",
+      "members": {
+        "OpenTableFormatInput": "OpenTableFormatInput"
+      }
+    },
     "DeleteTableOptimizerRequest": {
       "type": "structure",
       "required": [
@@ -90,6 +127,16 @@
         "TableName": "NameString",
         "Type": "TableOptimizerType"
       }
+    },
+    "EncryptedKeyMetadataString": {
+      "type": "string",
+      "max": 2056,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    },
+    "EncryptionKeyIdString": {
+      "type": "string",
+      "max": 2056,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
     },
     "GetTableOptimizerRequest": {
       "type": "structure",
@@ -114,6 +161,37 @@
         "deleteFileThreshold": "NullableInteger"
       }
     },
+    "IcebergEncryptedKey": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "EncryptedKeyMetadata"
+      ],
+      "members": {
+        "KeyId": "EncryptionKeyIdString",
+        "EncryptedKeyMetadata": "EncryptedKeyMetadataString",
+        "EncryptedById": "EncryptionKeyIdString",
+        "Properties": "StringToStringMap"
+      }
+    },
+    "IcebergInput": {
+      "type": "structure",
+      "required": [
+        "MetadataOperation"
+      ],
+      "members": {
+        "MetadataOperation": "MetadataOperation",
+        "Version": "VersionString",
+        "CreateIcebergTableInput": "CreateIcebergTableInput"
+      }
+    },
+    "IcebergNullOrder": {
+      "type": "string",
+      "enum": [
+        "nulls-first",
+        "nulls-last"
+      ]
+    },
     "IcebergOrphanFileDeletionConfiguration": {
       "type": "structure",
       "members": {
@@ -121,6 +199,34 @@
         "location": "MessageString",
         "runRateInHours": "NullableInteger"
       }
+    },
+    "IcebergPartitionField": {
+      "type": "structure",
+      "required": [
+        "SourceId",
+        "Transform",
+        "Name"
+      ],
+      "members": {
+        "SourceId": "Integer",
+        "Transform": "IcebergTransformString",
+        "Name": "ColumnNameString",
+        "FieldId": "Integer"
+      }
+    },
+    "IcebergPartitionSpec": {
+      "type": "structure",
+      "required": [
+        "Fields"
+      ],
+      "members": {
+        "Fields": "IcebergPartitionSpecFieldList",
+        "SpecId": "Integer"
+      }
+    },
+    "IcebergPartitionSpecFieldList": {
+      "type": "list",
+      "member": "IcebergPartitionField"
     },
     "IcebergRetentionConfiguration": {
       "type": "structure",
@@ -130,6 +236,127 @@
         "cleanExpiredFiles": "NullableBoolean",
         "runRateInHours": "NullableInteger"
       }
+    },
+    "IcebergSchema": {
+      "type": "structure",
+      "required": [
+        "Fields"
+      ],
+      "members": {
+        "SchemaId": "Integer",
+        "IdentifierFieldIds": "IntegerList",
+        "Type": "IcebergStructTypeEnum",
+        "Fields": "IcebergStructFieldList"
+      }
+    },
+    "IcebergSortDirection": {
+      "type": "string",
+      "enum": [
+        "asc",
+        "desc"
+      ]
+    },
+    "IcebergSortField": {
+      "type": "structure",
+      "required": [
+        "SourceId",
+        "Transform",
+        "Direction",
+        "NullOrder"
+      ],
+      "members": {
+        "SourceId": "Integer",
+        "Transform": "IcebergTransformString",
+        "Direction": "IcebergSortDirection",
+        "NullOrder": "IcebergNullOrder"
+      }
+    },
+    "IcebergSortOrder": {
+      "type": "structure",
+      "required": [
+        "OrderId",
+        "Fields"
+      ],
+      "members": {
+        "OrderId": "Integer",
+        "Fields": "IcebergSortOrderFieldList"
+      }
+    },
+    "IcebergSortOrderFieldList": {
+      "type": "list",
+      "member": "IcebergSortField"
+    },
+    "IcebergStructField": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "Name",
+        "Type",
+        "Required"
+      ],
+      "members": {
+        "Id": "Integer",
+        "Name": "ColumnNameString",
+        "Required": "Boolean",
+        "Doc": "CommentString"
+      }
+    },
+    "IcebergStructFieldList": {
+      "type": "list",
+      "member": "IcebergStructField"
+    },
+    "IcebergStructTypeEnum": {
+      "type": "string",
+      "enum": [
+        "struct"
+      ]
+    },
+    "IcebergTableUpdate": {
+      "type": "structure",
+      "required": [
+        "Schema",
+        "Location"
+      ],
+      "members": {
+        "Schema": "IcebergSchema",
+        "PartitionSpec": "IcebergPartitionSpec",
+        "SortOrder": "IcebergSortOrder",
+        "Location": "LocationString",
+        "Properties": "StringToStringMap",
+        "Action": "IcebergUpdateAction",
+        "EncryptionKey": "IcebergEncryptedKey",
+        "KeyId": "EncryptionKeyIdString"
+      }
+    },
+    "IcebergTableUpdateList": {
+      "type": "list",
+      "member": "IcebergTableUpdate"
+    },
+    "IcebergTransformString": {
+      "type": "string"
+    },
+    "IcebergUpdateAction": {
+      "type": "string",
+      "enum": [
+        "add-schema",
+        "set-current-schema",
+        "add-spec",
+        "set-default-spec",
+        "add-sort-order",
+        "set-default-sort-order",
+        "set-location",
+        "set-properties",
+        "remove-properties",
+        "add-encryption-key",
+        "remove-encryption-key"
+      ]
+    },
+    "Integer": {
+      "type": "integer"
+    },
+    "IntegerList": {
+      "type": "list",
+      "member": "Integer"
     },
     "ListTableOptimizerRunsRequest": {
       "type": "structure",
@@ -151,11 +378,22 @@
     "ListTableOptimizerRunsToken": {
       "type": "string"
     },
+    "LocationString": {
+      "type": "string",
+      "max": 2056,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    },
     "MaxListTableOptimizerRunsTokenResults": {
       "type": "integer"
     },
     "MessageString": {
       "type": "string"
+    },
+    "MetadataOperation": {
+      "type": "string",
+      "enum": [
+        "CREATE"
+      ]
     },
     "NameString": {
       "type": "string",
@@ -169,6 +407,15 @@
     "NullableInteger": {
       "type": "integer"
     },
+    "NullableString": {
+      "type": "string"
+    },
+    "OpenTableFormatInput": {
+      "type": "structure",
+      "members": {
+        "IcebergInput": "IcebergInput"
+      }
+    },
     "OrphanFileDeletionConfiguration": {
       "type": "structure",
       "members": {
@@ -180,6 +427,11 @@
       "members": {
         "icebergConfiguration": "IcebergRetentionConfiguration"
       }
+    },
+    "StringToStringMap": {
+      "type": "map",
+      "key": "NullableString",
+      "value": "NullableString"
     },
     "TableOptimizerConfiguration": {
       "type": "structure",
@@ -206,6 +458,30 @@
         "glueConnectionName": "glueConnectionNameString"
       }
     },
+    "UpdateIcebergInput": {
+      "type": "structure",
+      "required": [
+        "UpdateIcebergTableInput"
+      ],
+      "members": {
+        "UpdateIcebergTableInput": "UpdateIcebergTableInput"
+      }
+    },
+    "UpdateIcebergTableInput": {
+      "type": "structure",
+      "required": [
+        "Updates"
+      ],
+      "members": {
+        "Updates": "IcebergTableUpdateList"
+      }
+    },
+    "UpdateOpenTableFormatInput": {
+      "type": "structure",
+      "members": {
+        "UpdateIcebergInput": "UpdateIcebergInput"
+      }
+    },
     "UpdateTableOptimizerRequest": {
       "type": "structure",
       "required": [
@@ -222,6 +498,18 @@
         "Type": "TableOptimizerType",
         "TableOptimizerConfiguration": "TableOptimizerConfiguration"
       }
+    },
+    "UpdateTableRequest": {
+      "type": "structure",
+      "members": {
+        "UpdateOpenTableFormatInput": "UpdateOpenTableFormatInput"
+      }
+    },
+    "VersionString": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*"
     },
     "databaseNameString": {
       "type": "string",

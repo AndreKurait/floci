@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue.iceberg;
 
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -25,6 +26,14 @@ interface IcebergCatalogStore {
 
     /** What a namespace properties update removed, could not find, and updated. */
     record PropertyChanges(List<String> removed, List<String> missing, List<String> updated) {
+    }
+
+    /**
+     * The identity the metadata files are read and written as where no request is signed by it, the one a CloudFormation
+     * stack acts as. Null for the signer of the request being served.
+     */
+    default Caller.Session caller() {
+        return null;
     }
 
     /** Whether the store decides where a table lives, so a table's location is never the client's to name. */
