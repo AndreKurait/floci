@@ -124,7 +124,11 @@ public class EventSourceReadAccess {
         if (roleTrust.refuses(function.getRole(), function.getFunctionArn())) {
             return Optional.of("Lambda cannot assume the role " + function.getRole() + ".");
         }
-        return refusal(function.getRole(), sourceArn).map(Refusal::reason);
+        Optional<Refusal> refusal = AwsArnUtils.isArnFor(sourceArn, "sqs")
+                ? sources.pollRefusal(function.getRole(), sourceArn,
+                        IamAuthorizedActions.eventSourceMappingRoleActions("sqs"))
+                : refusal(function.getRole(), sourceArn);
+        return refusal.map(Refusal::reason);
     }
 
     private boolean enforced() {

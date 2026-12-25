@@ -22,6 +22,12 @@ public class SourceReadAuthorizer {
     public record Refusal(String action, String reason) {
     }
 
+    /** Why the role may not perform {@code action} on {@code resource} in {@code region}, or nothing when it may. */
+    @FunctionalInterface
+    private interface RoleCheck {
+        Optional<String> refusal(String action, String resource, String region);
+    }
+
     private final RoleResourceAccessAuthorizer roleAccess;
 
     @Inject
@@ -38,6 +44,21 @@ public class SourceReadAuthorizer {
      */
     public Optional<Refusal> refusal(String roleArn, String source, Collection<String> resources,
                                      Map<String, List<String>> needed) {
+        return refusal(roleArn, source, resources, needed, (action, resource, region) ->
+                roleAccess.failClosedResourceRefusal(roleArn, action, resource, region, Map.of()));
+    }
+
+    /**
+     * As {@link #refusal(String, String, Collection, Map)}, for a mapping's poll of {@code queueArn}
+     * ({@link RoleResourceAccessAuthorizer#pollRefusal}).
+     */
+    public Optional<Refusal> pollRefusal(String roleArn, String queueArn, Map<String, List<String>> needed) {
+        return refusal(roleArn, queueArn, List.of(queueArn), needed, (action, queue, region) ->
+                roleAccess.pollRefusal(roleArn, action, queue, region));
+    }
+
+    private static Optional<Refusal> refusal(String roleArn, String source, Collection<String> resources,
+                                             Map<String, List<String>> needed, RoleCheck check) {
         Optional<String> unusable = unusable(AwsArnUtils.parse(roleArn).partition(), source);
         if (unusable.isPresent()) {
             return Optional.of(new Refusal(null, unusable.get()));
@@ -50,8 +71,7 @@ public class SourceReadAuthorizer {
                     continue;
                 }
                 for (String action : type.getValue()) {
-                    Optional<String> refusal = roleAccess.failClosedResourceRefusal(roleArn, action, resource,
-                            read.region(), Map.of());
+                    Optional<String> refusal = check.refusal(action, resource, read.region());
                     if (refusal.isPresent()) {
                         return Optional.of(new Refusal(action, refusal.get()));
                     }

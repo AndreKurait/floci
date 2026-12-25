@@ -18,6 +18,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -258,6 +259,36 @@ class EventSourceMappingRoleReadIntegrationTest {
         assertTrue(delivered().getFirst().contains(carried(source, "theirs")), delivered().getFirst());
     }
 
+    /** Of a mapping that delivers, AWS's evaluation suite records the Deny for everyone and the one naming the role. */
+    @Test
+    void aDenyOfTheQueuesPolicyStopsAPollUnlessItOnlyNamesTheRole() throws Exception {
+        String arn = sourceIn(ACCOUNT, Source.QUEUE, "own");
+        allow(arn, Source.QUEUE.actions.stream());
+        EventSourceMapping mapping = map(arn);
+
+        for (String denied : List.of("*", "arn:aws:iam::" + ACCOUNT + ":root")) {
+            putQueuePolicy(ACCOUNT, denyingReceive(denied, arn));
+            poll(Source.QUEUE, mapping);
+            assertEquals(List.of(), delivered(), denied);
+        }
+
+        putQueuePolicy(ACCOUNT, denyingReceive(role, arn));
+        poll(Source.QUEUE, mapping);
+        assertEquals(1, delivered().size());
+    }
+
+    private static String denyingReceive(String principal, String queueArn) {
+        return policyOf("""
+                {"Effect":"Deny","Principal":{"AWS":"%s"},"Action":"sqs:ReceiveMessage","Resource":"%s"}"""
+                .formatted(principal, queueArn));
+    }
+
+    private void putQueuePolicy(String account, String policy) {
+        SqsClient sqs = client(SqsClient.builder(), account);
+        sqs.setQueueAttributes(r -> r.queueUrl(sqs.getQueueUrl(q -> q.queueName(name)).queueUrl())
+                .attributes(Map.of(QueueAttributeName.POLICY, policy)));
+    }
+
     @ParameterizedTest
     @EnumSource
     void aDenyOfTheSourceHoldsHoweverItsArnIsSpelled(Source source) {
@@ -362,11 +393,7 @@ class EventSourceMappingRoleReadIntegrationTest {
     /** Lets the role read {@code arn}, a source of the other account, in the source's own policy. */
     private void share(Source source, String arn) {
         switch (source) {
-            case QUEUE -> {
-                SqsClient sqs = client(SqsClient.builder(), OTHER_ACCOUNT);
-                sqs.setQueueAttributes(r -> r.queueUrl(sqs.getQueueUrl(q -> q.queueName(name)).queueUrl())
-                        .attributes(Map.of(QueueAttributeName.POLICY, sharing(source.actions, arn))));
-            }
+            case QUEUE -> putQueuePolicy(OTHER_ACCOUNT, sharing(source.actions, arn));
             case STREAM, STREAM_CONSUMER -> {
                 KinesisClient kinesis = client(KinesisClient.builder(), OTHER_ACCOUNT);
                 String stream = streamOf(arn);

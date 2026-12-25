@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.BeansOnce;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestConditionSpelling;
@@ -715,6 +716,24 @@ public class RoleResourceAccessAuthorizer {
     public Optional<String> failClosedResourceRefusal(String roleArn, String action, String resourceArn,
                                                       String requestedRegion,
                                                       Map<String, List<String>> conditionKeys) {
+        return failClosedResourceRefusal(roleArn, action, resourceArn, requestedRegion, conditionKeys, true);
+    }
+
+    /**
+     * As {@link #failClosedResourceRefusal(String, String, String, String, Map)}, for a poll of a queue, which Lambda
+     * makes with the role's permissions but not as the role: a Deny of the queue's policy that names the role does not
+     * stop it, and one for everyone does, as AWS's evaluation suite records it
+     * (https://github.com/aws/aws-emulator-evaluation-suite, "check_queue_policy_deny_suppresses_esm_delivery"). A
+     * Deny that names the role's account, which it does not record, stops it too.
+     */
+    Optional<String> pollRefusal(String roleArn, String action, String queueArn, String requestedRegion) {
+        return failClosedResourceRefusal(roleArn, action, queueArn, requestedRegion, Map.of(), false);
+    }
+
+    private Optional<String> failClosedResourceRefusal(String roleArn, String action, String resourceArn,
+                                                       String requestedRegion,
+                                                       Map<String, List<String>> conditionKeys,
+                                                       boolean deniedByName) {
         Map<String, List<String>> withResource;
         try {
             withResource = conditionContext.withResourceContext(conditionKeys, action, resourceArn);
@@ -723,7 +742,7 @@ public class RoleResourceAccessAuthorizer {
                     roleArn, action);
             return Optional.of(denied(roleArn, action, resourceArn, PolicyType.IDENTITY_BASED_POLICY.noAllow(action)));
         }
-        return refusal(roleArn, action, resourceArn, requestedRegion, withResource);
+        return refusal(roleArn, action, resourceArn, requestedRegion, withResource, null, deniedByName);
     }
 
     /**
@@ -761,6 +780,13 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> refusal(String roleArn, String action, String resourceArn, String requestedRegion,
                                     Map<String, List<String>> conditionKeys, JsonNode request) {
+        return refusal(roleArn, action, resourceArn, requestedRegion, conditionKeys, request, true);
+    }
+
+    /** {@code deniedByName} tells whether a Deny of the resource's policy applies that only names the role. */
+    private Optional<String> refusal(String roleArn, String action, String resourceArn, String requestedRegion,
+                                     Map<String, List<String>> conditionKeys, JsonNode request,
+                                     boolean deniedByName) {
         AwsArnUtils.Arn resource = ANY_RESOURCE.equals(resourceArn) ? null : AwsArnUtils.parse(resourceArn);
         Optional<IamRole> invokingRole = role(roleArn);
         if (invokingRole.isEmpty()) {
@@ -776,8 +802,9 @@ public class RoleResourceAccessAuthorizer {
                 key.regionMatches(true, 0, principalTagPrefix, 0, principalTagPrefix.length()));
         serviceSession(invokingRole.get()).putPrincipalKeys(serviceContext);
         IamConditionContextResolver.putServiceCallTransport(serviceContext);
-        return principalRefusal(iamService.resolvePrincipalContext(invokingRoleArn), invokingRoleArn,
-                RequestPrincipal.roleSession(sessionArn, invokingRoleArn), sessionArn, action, resourceArn,
+        RequestPrincipal session = RequestPrincipal.roleSession(sessionArn, invokingRoleArn);
+        return principalRefusal(iamService.resolvePrincipalContext(invokingRoleArn), invokingRoleArn, session,
+                deniedByName ? session : accountOf(invokingRoleArn), sessionArn, action, resourceArn,
                 requestedRegion, serviceContext, request);
     }
 
@@ -795,7 +822,8 @@ public class RoleResourceAccessAuthorizer {
                 key.regionMatches(true, 0, principalTagPrefix, 0, principalTagPrefix.length()));
         session.putPrincipalKeys(serviceContext);
         IamConditionContextResolver.putServiceCallTransport(serviceContext);
-        return principalRefusal(caller, session.principalArn(), RequestPrincipal.caller(session), session.callerArn(),
+        RequestPrincipal principal = RequestPrincipal.caller(session);
+        return principalRefusal(caller, session.principalArn(), principal, principal, session.callerArn(),
                 action, resourceArn, requestedRegion, serviceContext, request);
     }
 
@@ -843,20 +871,29 @@ public class RoleResourceAccessAuthorizer {
         IamService.CallerArns caller = now.get().caller();
         Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
         caller.putPrincipalKeys(serviceContext);
-        return principalRefusal(now.get().context(), caller.principalArn(), RequestPrincipal.caller(caller),
+        RequestPrincipal tokenCreator = RequestPrincipal.caller(caller);
+        return principalRefusal(now.get().context(), caller.principalArn(), tokenCreator, tokenCreator,
                 caller.callerArn(), action, resourceArn, requestedRegion, serviceContext, null);
+    }
+
+    private static RequestPrincipal accountOf(String principalArn) {
+        AwsArnUtils.Arn principal = AwsArnUtils.parse(principalArn);
+        return RequestPrincipal.iam(AwsArnUtils.Arn.global(principal.partition(), "iam", principal.accountId(),
+                IamResourceType.ROOT.prefix()).toString());
     }
 
     /**
      * Why {@code principal}, the identity of {@code principalArn} that {@code requestPrincipal} is to a resource policy
      * and {@code callerArn} to an access denied message, may not perform {@code action} on {@code resourceArn}, or
      * nothing when it may: its policies and its account's service control policies together with the resource's own
-     * policy and the grants on the resource that allow the call, read from the JSON body {@code request} where they
-     * need it and it is known, with the global condition keys added to {@code serviceContext}.
+     * policy, whose Deny has to apply to {@code deniedAs} too, and the grants on the resource that allow the call, read
+     * from the JSON body {@code request} where they need it and it is known, with the global condition keys added to
+     * {@code serviceContext}.
      */
     private Optional<String> principalRefusal(CallerContext principal, String principalArn,
-                                              RequestPrincipal requestPrincipal, String callerArn, String action,
-                                              String resourceArn, String requestedRegion,
+                                              RequestPrincipal requestPrincipal, RequestPrincipal deniedAs,
+                                              String callerArn, String action, String resourceArn,
+                                              String requestedRegion,
                                               Map<String, List<String>> serviceContext, JsonNode request) {
         AwsArnUtils.Arn resource = ANY_RESOURCE.equals(resourceArn) ? null : AwsArnUtils.parse(resourceArn);
         String principalAccount = AwsArnUtils.parse(principalArn).accountId();
@@ -888,8 +925,8 @@ public class RoleResourceAccessAuthorizer {
 
         ResourcePolicyDecision resourcePolicy = ResourcePolicyProviders.withGrants(resourcePolicies, evaluator,
                 IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
-                        documents.isEmpty() ? null : documents, requestPrincipal, action, resourceArn, context),
-                        !documents.isEmpty(), resourceArn),
+                        documents.isEmpty() ? null : documents, requestPrincipal, deniedAs, action, resourceArn,
+                        context), !documents.isEmpty(), resourceArn),
                 requestPrincipal, action, resourceArn, context, request == null ? null : () -> request);
         if (ownedByPrincipal) {
             resourcePolicy = resourcePolicy.withoutAnotherAccountsAllow();

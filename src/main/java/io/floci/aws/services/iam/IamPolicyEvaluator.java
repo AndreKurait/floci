@@ -668,6 +668,20 @@ public class IamPolicyEvaluator {
             String action,
             String resource,
             Map<String, List<String>> conditionCtx) {
+        return evaluateResourcePolicyFor(resourcePolicies, principal, principal, action, resource, conditionCtx);
+    }
+
+    /**
+     * As {@link #evaluateResourcePolicyFor(List, RequestPrincipal, String, String, Map)}, but a Deny that applies to
+     * {@code principal} counts only where the policy denies the request to {@code deniedAs} as well.
+     */
+    ResourcePolicyDecision evaluateResourcePolicyFor(
+            List<String> resourcePolicies,
+            RequestPrincipal principal,
+            RequestPrincipal deniedAs,
+            String action,
+            String resource,
+            Map<String, List<String>> conditionCtx) {
         if (resourcePolicies == null || resourcePolicies.isEmpty()) {
             return ResourcePolicyDecision.NEUTRAL;
         }
@@ -677,7 +691,9 @@ public class IamPolicyEvaluator {
         Map<String, List<String>> ctx = resourcePolicyContext(conditionCtx, resource);
         String loweredAction = lowercase(action);
         List<PolicyStatement> stmts = parseAll(resourcePolicies);
-        if (firstResourceExplicitDeny(stmts, principal, loweredAction, resource, ctx) >= 0) {
+        if (firstResourceExplicitDeny(stmts, principal, loweredAction, resource, ctx) >= 0
+                && (deniedAs == principal
+                        || firstResourceExplicitDeny(stmts, deniedAs, loweredAction, resource, ctx) >= 0)) {
             return ResourcePolicyDecision.EXPLICIT_DENY;
         }
         if (anyResourceDirectAllow(stmts, principal, loweredAction, resource, ctx, null)) {
