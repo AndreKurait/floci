@@ -73,7 +73,8 @@ changed. The role has to exist in the group's account and trust `codedeploy.amaz
 [its Regional form](https://docs.aws.amazon.com/codedeploy/latest/userguide/getting-started-create-service-role.html),
 and its trust policy sees the deployment group's ARN as
 [`aws:SourceArn`](https://docs.aws.amazon.com/codedeploy/latest/userguide/security_confused_deputy.html). A stack that
-creates or updates a group with such a role fails with the same message. A stack update that leaves the group's
+creates or updates a group with such a role fails with the same message. A value that does not start with `arn:` is
+refused with `ARNs must start with 'arn:': <value>` instead. A stack update that leaves the group's
 properties as they are does not check the role, and a stack rollback puts the previous role back without checking it.
 
 ### Deployment Configs

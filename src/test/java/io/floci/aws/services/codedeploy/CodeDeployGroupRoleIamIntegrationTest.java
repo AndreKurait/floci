@@ -76,6 +76,15 @@ class CodeDeployGroupRoleIamIntegrationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"not-a-role-arn", ""})
+    void aValueThatIsNoArnIsRefusedAsOne(String role) {
+        AwsServiceException error = assertAwsError("InvalidRoleException", 400, () -> createGroup("group", role));
+
+        assertEquals("ARNs must start with 'arn:': " + role, error.awsErrorDetails().errorMessage());
+        assertAwsError("DeploymentGroupDoesNotExistException", 400, () -> group("group"));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {CODEDEPLOY, "codedeploy.us-east-1.amazonaws.com"})
     void aRoleThatTrustsCodeDeployIsAccepted(String principal) {
         String role = role(principal);

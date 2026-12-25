@@ -1038,8 +1038,9 @@ public class CodeDeployService {
         if (serviceRoleArn != null && serviceRoles.refusal(serviceRoleArn, regionResolver.getAccountId(),
                 ServicePrincipals.of("codedeploy"), deploymentGroupArn(region, appName, groupName),
                 List.of()).isPresent()) {
-            throw new AwsException("InvalidRoleException", "AWS CodeDeploy does not have the permissions "
-                    + "required to assume the role " + serviceRoleArn + ".", 400);
+            throw new AwsException("InvalidRoleException", AwsArnUtils.looksLikeArn(serviceRoleArn)
+                    ? "AWS CodeDeploy does not have the permissions required to assume the role " + serviceRoleArn + "."
+                    : "ARNs must start with 'arn:': " + serviceRoleArn, 400);
         }
     }
 
