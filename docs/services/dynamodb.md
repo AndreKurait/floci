@@ -66,6 +66,15 @@ table of that name, the one DynamoDB acts on.
 - An `UpdateTimeToLive` of a global table is also checked on the table in the Region of each of its replicas, as that page
   says it needs its action "in all Regions containing replicas". The request does not name them, so they are read from
   the table.
+- An `UpdateTableReplicaAutoScaling` also needs what DynamoDB asks of
+  [Application Auto Scaling](applicationautoscaling.md) for it, checked before anything is written and as the caller's
+  own request there would be: `application-autoscaling:DescribeScalableTargets` and `DescribeScalingPolicies` in the
+  Region of each replica, `RegisterScalableTarget` and `PutScalingPolicy` for each target it sets, and
+  `DeleteScalingPolicy` and `DeregisterScalableTarget` for the policies and targets it removes. `aws:RequestedRegion` is
+  the replica's Region and `aws:CalledVia` names DynamoDB. That page has the caller hold these "on the table resource",
+  but none of the actions is on a table: they are on a `scalable-target`, or on `*` for the reads, so a policy naming
+  only the table's ARN does not allow them. The page's actions on scheduled actions and scaling activities are not
+  checked, as the request makes no such call.
 - A `StartBulkPutItems` is checked as each action the
   [bulk put items page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
   lists for it, on its scope: `dynamodb:StartBulkOperation` on `bulk-operation/*` and `dynamodb:BulkPutItems` on

@@ -271,7 +271,7 @@ public class NativeDynamoDbJsonHandler {
             }
             case "UpdateTableReplicaAutoScaling" -> {
                 dynamoDbService.requireTableCallArn(textOrNull(request, "TableName"), region);
-                yield Response.ok(replicaAutoScalingService.update(request, region)).build();
+                yield Response.ok(replicaAutoScalingService.update(request, region, caller)).build();
             }
             case "CreateTable" -> handleCreateTable(request, region);
             case "DeleteTable" -> handleDeleteTable(request, region);

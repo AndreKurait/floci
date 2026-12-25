@@ -12,6 +12,7 @@ import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BiConsumer;
 
 /**
  * DescribeTableReplicaAutoScaling and UpdateTableReplicaAutoScaling. DynamoDB keeps no auto scaling
@@ -52,14 +54,16 @@ public class DynamoDbReplicaAutoScalingService {
 
     private final DynamoDbService dynamoDbService;
     private final ApplicationAutoScalingService autoScaling;
+    private final DynamoDbAutoScalingAccess access;
     private final ObjectMapper objectMapper;
 
     @Inject
     public DynamoDbReplicaAutoScalingService(DynamoDbService dynamoDbService,
                                              ApplicationAutoScalingService autoScaling,
-                                             ObjectMapper objectMapper) {
+                                             DynamoDbAutoScalingAccess access, ObjectMapper objectMapper) {
         this.dynamoDbService = dynamoDbService;
         this.autoScaling = autoScaling;
+        this.access = access;
         this.objectMapper = objectMapper;
     }
 
@@ -68,16 +72,21 @@ public class DynamoDbReplicaAutoScalingService {
     }
 
     /**
-     * Every change is checked, against the request and against the targets that already exist, before
-     * any is applied, so a refused request leaves the settings of every replica as they were.
+     * Every change is checked, against the request, against the targets that already exist and for {@code caller},
+     * before any is applied, so a refused request leaves the settings of every replica as they were.
      */
-    public ObjectNode update(JsonNode request, String region) {
-        plan(request, region).run();
+    public ObjectNode update(JsonNode request, String region, Caller caller) {
+        plan(request, region, (regions, changes) -> requireMayUpdate(caller, regions, changes)).run();
         return response(table(request, region), region);
     }
 
     /** Checks an update and returns what applies it, for a caller with other changes to check first. */
     Runnable plan(JsonNode request, String region) {
+        return plan(request, region, (regions, changes) -> { });
+    }
+
+    /** As above, with {@code allowed} given the Region of each replica and the changes, to refuse them. */
+    private Runnable plan(JsonNode request, String region, BiConsumer<List<String>, List<Change>> allowed) {
         List<String> violations = new ArrayList<>();
         sizeAtLeastOne(request, "GlobalSecondaryIndexUpdates", "globalSecondaryIndexUpdates", violations);
         sizeAtLeastOne(request, "ReplicaUpdates", "replicaUpdates", violations);
@@ -132,10 +141,47 @@ public class DynamoDbReplicaAutoScalingService {
                         READ_METRIC, indexUpdate.path("ProvisionedReadCapacityAutoScalingUpdate"));
             }
         }
+        allowed.accept(replicaRegions, changes);
         for (Change change : changes) {
             change.requireAcceptable();
         }
         return () -> changes.forEach(this::apply);
+    }
+
+    /**
+     * Refuses a caller for whom DynamoDB may not make each request the update makes: the settings of every replica are
+     * read, those named are set, and the policies and targets they take the place of or turn off are removed.
+     */
+    private void requireMayUpdate(Caller caller, List<String> replicaRegions, List<Change> changes) {
+        for (String region : replicaRegions) {
+            access.require(caller, "DescribeScalableTargets", null, null, region);
+            access.require(caller, "DescribeScalingPolicies", null, null, region);
+        }
+        for (Change change : changes) {
+            if (!change.turnsOff()) {
+                require(caller, "RegisterScalableTarget", change);
+                require(caller, "PutScalingPolicy", change);
+            }
+            if (!removedPolicies(change).isEmpty()) {
+                require(caller, "DeleteScalingPolicy", change);
+            }
+            if (change.turnsOff() && change.existing() != null) {
+                require(caller, "DeregisterScalableTarget", change);
+            }
+        }
+    }
+
+    private void require(Caller caller, String operation, Change change) {
+        access.require(caller, operation, change.resourceId(), change.dimension(), change.region());
+    }
+
+    /** The policies {@code change} removes: all of a target it turns off, and those its own takes the place of. */
+    private List<ScalingPolicy> removedPolicies(Change change) {
+        return autoScaling.describeScalingPolicies(NAMESPACE, change.resourceId(), change.dimension(), null,
+                change.region()).stream()
+                .filter(policy -> change.turnsOff() || !change.policyName().equals(policy.getPolicyName())
+                        && TARGET_TRACKING.equals(policy.getPolicyType()))
+                .toList();
     }
 
     /** Every Region named must hold a replica and every index exist, all named in one refusal (AWS, measured). */
@@ -353,7 +399,7 @@ public class DynamoDbReplicaAutoScalingService {
         JsonNode update = change.update();
         SuspendedState suspended = null;
         Boolean disabled = flag(update.path("AutoScalingDisabled"));
-        if (Boolean.TRUE.equals(disabled)) {
+        if (change.turnsOff()) {
             // Turning auto scaling off deregisters the target and its policies, in this Region (AWS, measured).
             if (change.existing() != null) {
                 autoScaling.deregisterScalableTarget(NAMESPACE, change.resourceId(), change.dimension(), change.region());
@@ -386,17 +432,12 @@ public class DynamoDbReplicaAutoScalingService {
             if (configNode.path("ScaleOutCooldown").isNumber()) {
                 config.setScaleOutCooldown(configNode.path("ScaleOutCooldown").asInt());
             }
-            // The name the DynamoDB console and these APIs give the policy when none is supplied.
-            String name = JsonNodes.asText(policy.path("PolicyName"), change.metric() + ":" + change.resourceId());
-            autoScaling.putScalingPolicy(name, TARGET_TRACKING, NAMESPACE, change.resourceId(), change.dimension(),
-                    config, null, change.region());
+            autoScaling.putScalingPolicy(change.policyName(), TARGET_TRACKING, NAMESPACE, change.resourceId(),
+                    change.dimension(), config, null, change.region());
             // An update replaces the dimension's policy rather than adding one beside it (AWS, measured).
-            for (ScalingPolicy other : autoScaling.describeScalingPolicies(NAMESPACE, change.resourceId(),
-                    change.dimension(), null, change.region())) {
-                if (!name.equals(other.getPolicyName()) && TARGET_TRACKING.equals(other.getPolicyType())) {
-                    autoScaling.deleteScalingPolicy(other.getPolicyName(), NAMESPACE, change.resourceId(),
-                            change.dimension(), change.region());
-                }
+            for (ScalingPolicy other : removedPolicies(change)) {
+                autoScaling.deleteScalingPolicy(other.getPolicyName(), NAMESPACE, change.resourceId(),
+                        change.dimension(), change.region());
             }
         }
     }
@@ -560,12 +601,21 @@ public class DynamoDbReplicaAutoScalingService {
     private record Change(String region, String resourceId, String dimension, String metric, JsonNode update,
                           ScalableTarget existing) {
 
+        boolean turnsOff() {
+            return Boolean.TRUE.equals(flag(update.path("AutoScalingDisabled")));
+        }
+
+        /** The policy's name, or the one the DynamoDB console and these APIs give it when none is supplied. */
+        String policyName() {
+            return JsonNodes.asText(update.path("ScalingPolicyUpdate").path("PolicyName"), metric + ":" + resourceId);
+        }
+
         /**
          * What Application Auto Scaling would refuse once the change is under way, answered as it answers: a target it
          * does not have yet needs both bounds, and a policy name must not be blank, which the model's pattern allows.
          */
         void requireAcceptable() {
-            if (Boolean.TRUE.equals(flag(update.path("AutoScalingDisabled")))) {
+            if (turnsOff()) {
                 return;
             }
             if (existing == null) {

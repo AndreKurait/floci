@@ -2,6 +2,8 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -12,6 +14,7 @@ import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -58,6 +61,7 @@ class ForwardedRequestAuthorizerTest {
             false, null, null, new ForwardedContext("EncryptionContext", null, null, null, false,
                     Map.of("SecretARN", "arn", "SecretVersionId", "given")));
     private static final Map<String, String> VERSION = Map.of("SecretVersionId", "v1");
+    private static final String REGISTER = "application-autoscaling:RegisterScalableTarget";
     private static final Decision ALLOWED = new Decision.Allowed();
     private static final Decision REFUSED = new Decision.Refused("refused");
 
@@ -194,6 +198,42 @@ class ForwardedRequestAuthorizerTest {
         }
 
         verifyNoInteractions(roles, services, kms);
+    }
+
+    /**
+     * A request a service makes for a role is decided as called in the request's own Region, through the service; one
+     * for nobody known is refused, and nothing is checked with enforcement off.
+     */
+    @Test
+    void aRequestMadeForACallerIsCheckedAsCalledThroughItsService() {
+        SentRequest request = SentRequest.json(JsonNodeFactory.instance.objectNode().put("ServiceNamespace", "dynamodb"));
+        String target = "arn:aws:application-autoscaling:eu-west-1:111111111111:scalable-target/*";
+        when(roles.requestRefusalAs(eq(REGISTER), eq(request), eq("aws"), eq(REGION), eq("111111111111"), any()))
+                .thenAnswer(call -> call.getArgument(5, RoleResourceAccessAuthorizer.CheckDecision.class)
+                        .refusal(new RequestChecks.Check(REGISTER, target, Map.of()), Map.of("own:key", List.of("v"))));
+        when(roles.refusal(eq(ROLE), eq(REGISTER), eq(target), eq(REGION), any(), eq(request.body())))
+                .thenReturn(Optional.of("refused"));
+
+        assertEquals(Optional.of("refused"), madeFor(Caller.role(ROLE), request));
+
+        ArgumentCaptor<Map<String, List<String>>> keys = ArgumentCaptor.captor();
+        verify(roles).refusal(any(), any(), any(), any(), keys.capture(), any());
+        Map<String, List<String>> called = IamConditionContextResolver.withGlobalContext(keys.getValue(), target,
+                "us-east-1", "111111111111", "111111111111");
+        assertEquals(List.of("v"), called.get("own:key"));
+        assertEquals(List.of(REGION), called.get("aws:RequestedRegion"));
+        assertEquals(List.of("true"), called.get("aws:ViaAWSService"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), called.get("aws:CalledVia"));
+
+        assertEquals(Optional.of("The request names no caller."), madeFor(Caller.signer(null), request));
+        assertEquals(Optional.of("The request names no caller."), madeFor(null, request));
+        when(filter.enforces()).thenReturn(false);
+        assertEquals(Optional.empty(), madeFor(null, request));
+    }
+
+    private Optional<String> madeFor(Caller caller, SentRequest request) {
+        return authorizer.madeForRefusal(caller, "dynamodb.amazonaws.com", REGISTER, request, "aws", REGION,
+                "111111111111");
     }
 
     @Test
