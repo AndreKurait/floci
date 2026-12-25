@@ -414,10 +414,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 topicName, attributes, Map.of(), ctx.region());
         Topic topic = creation.topic();
         boolean created = creation.created();
-        // CreateTopic answers with the topic that has the name. One this resource does not have stays as it is,
-        // unless it is one the resource still has to delete.
-        boolean takenBack = !created && !ctx.reusesPriorEntity(topic.getTopicArn());
-        if (takenBack && !ReplacementCleanup.owes(r, topic.getTopicArn()::equals)) {
+        // CreateTopic answers with the topic that has the name. One this resource does not have stays as it is.
+        if (!created && !ctx.reusesPriorEntity(topic.getTopicArn())) {
             throw new AwsException("AlreadyExists", "Topic creation failed because the topic already exists", 400);
         }
         if (ctx.isUpdate() && !created) {
@@ -432,7 +430,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             desired.putAll(attributes);
             // CloudFormation sets the archive policy only when the template changed it, so a policy
             // changed outside the stack stays while the update does something else.
-            if (!takenBack && ctx.leaves(TOPIC, props, "ArchivePolicy")) {
+            if (ctx.leaves(TOPIC, props, "ArchivePolicy")) {
                 desired.remove("ArchivePolicy");
             }
             if (fifo) {
@@ -463,12 +461,6 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
             if (dropped.contains("DisplayName")) {
                 desired.put("DisplayName", "");
-            }
-            if (takenBack) {
-                // The template the topic was made with may have set what this one does not name.
-                SNAPSHOT_ATTRIBUTES.stream().filter(name -> !attributes.containsKey(name)
-                        && topic.getAttributes().containsKey(name)).forEach(name -> desired.put(name, null));
-                desired.putIfAbsent("DisplayName", "");
             }
         }
         Map<String, String> liveTags = ctx.isUpdate() && !created
@@ -569,7 +561,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore, replaced, created);
+        ReplacementCleanup.record(r, ctx, attributesBefore, replaced);
     }
 
     private boolean restoreTopic(StackResource resource, String topicArn, String region,

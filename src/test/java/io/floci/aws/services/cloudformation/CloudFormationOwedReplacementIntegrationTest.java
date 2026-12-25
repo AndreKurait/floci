@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.configservice.AwsConfigService;
+import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
@@ -12,19 +13,25 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.config.ConfigClient;
 import software.amazon.awssdk.services.config.model.ConfigRule;
+import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
+import software.amazon.awssdk.services.eventbridge.model.Rule;
+import software.amazon.awssdk.services.eventbridge.model.Tag;
 import software.amazon.awssdk.services.sns.SnsClient;
+import software.amazon.awssdk.services.sns.model.Topic;
 
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 
 /**
  * An update made a replacement, its rollback could not delete it, and {@code ResourcesToSkip} left it behind. The
- * resource still owes it a delete, so its name is not taken by somebody else when a later update asks for it again.
+ * resource still owes it a delete, so for some types its name is not taken by somebody else when a later update asks
+ * for it again.
  */
 @QuarkusTest
 class CloudFormationOwedReplacementIntegrationTest {
@@ -37,28 +44,58 @@ class CloudFormationOwedReplacementIntegrationTest {
     @InjectSpy
     AwsConfigService configService;
 
+    @InjectSpy
+    EventBridgeService eventBridgeService;
+
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-owed");
 
+    /** A topic keeps what its template gave it, such as its subscriptions, so it is deleted and not taken back. */
     @Test
-    void aTopicTheRollbackLeftBehindIsTakenBack() {
+    void aTopicTheRollbackLeftBehindIsRefusedUntilItIsDeleted() {
         SnsClient sns = stack.client(SnsClient.builder());
         String second = arn("second");
         stack.create(topic("first", "\"DisplayName\": \"one\"", ""));
         doThrow(NOT_DELETED).when(snsService).deleteTopic(second, "us-east-1");
-        leaveBehind(topic("second", "\"DisplayName\": \"two\", \"SignatureVersion\": \"2\"",
-                CfnStackWaits.failingResourceAfter("Named")));
+        leaveBehind(topic("second", "\"DisplayName\": \"two\"", CfnStackWaits.failingResourceAfter("Named")));
         doCallRealMethod().when(snsService).deleteTopic(second, "us-east-1");
+
+        stack.update(topic("second", "\"DisplayName\": \"three\"", ""), "UPDATE_ROLLBACK_COMPLETE");
+
         assertEquals("two", sns.getTopicAttributes(r -> r.topicArn(second)).attributes().get("DisplayName"));
+        stack.update(topic("third", "\"DisplayName\": \"three\"", ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(arn("third")), topics(sns));
+        stack.update(topic("second", "\"DisplayName\": \"four\"", ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(second), topics(sns));
+        assertEquals("four", sns.getTopicAttributes(r -> r.topicArn(second)).attributes().get("DisplayName"));
+    }
 
-        stack.update(topic("second", "\"Tags\": [{\"Key\": \"team\", \"Value\": \"three\"}]", ""), "UPDATE_COMPLETE");
+    // Catches: a tag of the failed template left on the rule the next update takes back.
+    @Test
+    void aRuleTheRollbackLeftBehindIsTakenBackWithTheTagsOfTheNewTemplateAlone() {
+        EventBridgeClient events = stack.client(EventBridgeClient.builder());
+        String second = stack.name() + "-second";
+        stack.create(rule("first", "team", ""));
+        doThrow(NOT_DELETED).when(eventBridgeService).deleteRule(eq(second), any(), anyString());
+        leaveBehind(rule("second", "failed", CfnStackWaits.failingResourceAfter("Named")));
+        doCallRealMethod().when(eventBridgeService).deleteRule(eq(second), any(), anyString());
+        String arn = events.describeRule(r -> r.name(second)).arn();
+        assertEquals(List.of("failed"), tagKeys(events, arn));
 
-        Map<String, String> attributes = sns.getTopicAttributes(r -> r.topicArn(second)).attributes();
-        assertEquals("", attributes.getOrDefault("DisplayName", ""));
-        assertFalse("2".equals(attributes.get("SignatureVersion")), "a setting of the failed template");
-        assertEquals("three", sns.listTagsForResource(r -> r.resourceArn(second)).tags().getFirst().value());
-        assertEquals(List.of(second), sns.listTopics().topics().stream().map(topic -> topic.topicArn())
-                .filter(arn -> arn.contains(stack.name())).toList());
+        stack.update(rule("second", "team", ""), "UPDATE_COMPLETE");
+
+        assertEquals(List.of("team"), tagKeys(events, arn));
+        assertEquals(List.of(second), events.listRules(r -> r.namePrefix(stack.name())).rules().stream()
+                .map(Rule::name).toList());
+    }
+
+    private static List<String> tagKeys(EventBridgeClient events, String arn) {
+        return events.listTagsForResource(r -> r.resourceARN(arn)).tags().stream().map(Tag::key).toList();
+    }
+
+    private List<String> topics(SnsClient sns) {
+        return sns.listTopics().topics().stream().map(Topic::topicArn).filter(arn -> arn.contains(stack.name()))
+                .toList();
     }
 
     @Test
@@ -100,6 +137,11 @@ class CloudFormationOwedReplacementIntegrationTest {
 
     private String topic(String name, String properties, String later) {
         return template("AWS::SNS::Topic", "TopicName", name, properties, later);
+    }
+
+    private String rule(String name, String tag, String later) {
+        return template("AWS::Events::Rule", "Name", name, "\"ScheduleExpression\": \"rate(1 day)\", "
+                + "\"State\": \"DISABLED\", \"Tags\": [{\"Key\": \"" + tag + "\", \"Value\": \"x\"}]", later);
     }
 
     private String configRule(String name, String description, String later) {

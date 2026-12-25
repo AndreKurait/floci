@@ -309,9 +309,11 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 }
                 removeStaleTargets(ruleName, busName, targets, ctx.region());
             }
-            if (exists) {
-                // PutRule leaves the tags of a rule that is there.
+            // PutRule leaves the tags of a rule that is there. One taken back has those of the template that made it.
+            if (kept) {
                 MovedTags.move(r, props, ctx, rule.getArn(), this::tagCalls);
+            } else if (exists) {
+                MovedTags.moveAll(r, props, ctx, rule.getArn(), this::tagCalls);
             }
             r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
         } catch (RuntimeException updateFailure) {
