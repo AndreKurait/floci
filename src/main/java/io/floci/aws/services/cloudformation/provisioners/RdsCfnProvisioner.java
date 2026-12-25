@@ -1715,14 +1715,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 "EnableIAMDatabaseAuthentication", "DeletionProtection", "PreferredBackupWindow",
                 "PreferredMaintenanceWindow", "ManageMasterUserPassword", "MasterUserSecret");
 
-        static DbClusterInPlaceState of(DbCluster c) {
+        /** The state of {@code c} before an update that makes {@code changes}. */
+        static DbClusterInPlaceState of(DbCluster c, DbClusterApiSettings changes) {
             return new DbClusterInPlaceState(c.getMasterPassword(), c.isIamDatabaseAuthenticationEnabled(),
                     c.getServerlessV2MinCapacity(), c.getServerlessV2MaxCapacity(),
                     c.getServerlessV2SecondsUntilAutoPause(), List.copyOf(c.getVpcSecurityGroupIds()),
                     c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(), c.isDeletionProtection(),
                     c.isHttpEndpointEnabled(), c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(),
                     c.getMasterUserSecretArn() != null, c.getMasterUserSecretKmsKeyId(),
-                    DbClusterApiSettings.NONE);
+                    changes.undeclaredBefore(c));
         }
 
         /**
@@ -1730,7 +1731,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
          * the caller, instead of from the live cluster: an operator's change made outside the stack
          * is not what CloudFormation sends back on rollback. The live windows stay in the record to
          * settle an overlap (see {@link #restore}). {@code declaredSettings} are the ones the previous
-         * template declared, and the only ones put back.
+         * template declared, and the only ones put back besides {@link DbClusterApiSettings#undeclaredBefore}.
          */
         DbClusterInPlaceState declaring(String password, Boolean iam, String backup, String maintenance,
                                         Boolean protection, boolean endpoint, Boolean manage, String secretKms,
@@ -1788,10 +1789,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             boolean scaling = min != null && max != null;
             Boolean managed = p.path("managed").isNull() || p.path("managed").isMissingNode() ? null
                     : JsonNodes.asBoolean(p.path("managed"), false);
-            Boolean restoredManage = declared(p, "ManageMasterUserPassword") ? managed : null;
+            String restoredPassword = declared(p, "MasterUserPassword") ? password : null;
+            // As AWS's handler, which turns off management that only the failed update declared. RDS asks for a
+            // password then, so without one to go back to the cluster stays managed.
+            Boolean restoredManage = declared(p, "ManageMasterUserPassword")
+                    || Boolean.FALSE.equals(managed) && restoredPassword != null ? managed : null;
             String restoredSecretKms = declared(p, "MasterUserSecret") && Boolean.TRUE.equals(restoredManage)
                     ? textOrNull(p.path("secretKmsKeyId")) : null;
-            rds.modifyDbCluster(id, declared(p, "MasterUserPassword") ? password : null,
+            rds.modifyDbCluster(id, restoredPassword,
                     declared(p, "EnableIAMDatabaseAuthentication") ? JsonNodes.asBoolean(p.path("iam"), false) : null,
                     scaling ? min : null, scaling ? max : null, scaling ? autoPause : null,
                     restoredManage, restoredSecretKms, null, false, false, region, caller);
@@ -1987,8 +1992,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String globalClusterId = resolveOptional(props, "GlobalClusterIdentifier", engine);
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
         DbClusterInPlaceState stateBefore = cluster == null ? null
-                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster), ctx, region, modifies,
-                        setsHttpEndpoint);
+                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, apiSettings), ctx, region,
+                        modifies, setsHttpEndpoint);
         String passwordReference = modifies ? previousPasswordReference(ctx) : null;
         // the role changes the update made and has not undone, so a failed update puts them back
         RoleReconcile roleChanges = new RoleReconcile(null, new ArrayList<>(), new ArrayList<>());
@@ -2234,12 +2239,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         ? parseOptionalStrictBoolProp(prior, "ManageMasterUserPassword", priorEngine) : null,
                 ctx.previouslyDeclared("MasterUserSecret") && prior.has("MasterUserSecret")
                         ? resolveOptional(prior.get("MasterUserSecret"), "KmsKeyId", priorEngine) : null,
-                previousApiSettings(prior, priorEngine));
+                previousApiSettings(prior, priorEngine).orElse(live.settings()));
     }
 
     /**
      * The settings of {@link DbClusterApiSettings} the previous template declared, none when they no
-     * longer resolve: this update does not touch what it did not declare, so those stay as they are.
+     * longer resolve.
      */
     private DbClusterApiSettings previousApiSettings(JsonNode prior, CloudFormationTemplateEngine priorEngine) {
         try {

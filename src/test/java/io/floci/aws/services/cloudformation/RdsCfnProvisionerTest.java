@@ -3623,8 +3623,11 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
-    void aRollbackPutsBackNoSettingThePreviousTemplateLeftOut() {
-        StackResource r = updateClusterInPlace(mock(DbCluster.class), "{" + CLUSTER_BASE + "}",
+    void aRollbackPutsBackOnlyTheRetentionPeriodAndLogTypesOfWhatThePreviousTemplateLeftOut() {
+        DbCluster before = mock(DbCluster.class);
+        when(before.getBackupRetentionPeriod()).thenReturn(3);
+        when(before.getEnabledCloudwatchLogsExports()).thenReturn(List.of("upgrade"));
+        StackResource r = updateClusterInPlace(before, "{" + CLUSTER_BASE + "}",
                 "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":14,\"CopyTagsToSnapshot\":true,"
                         + "\"EnableCloudwatchLogsExports\":[\"postgresql\"],\"PerformanceInsightsEnabled\":true}");
         when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
@@ -3632,9 +3635,42 @@ class RdsCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
+        verify(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 3);
+        verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", null,
+                List.of("upgrade"), null);
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void aRollbackLeavesARetentionPeriodAndLogTypesThatNoTemplateDeclared() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class), "{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + ",\"CopyTagsToSnapshot\":true}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        Mockito.clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
         verify(rdsService, never()).setBackupRetentionPeriod(any(), any(), anyInt());
         verify(rdsService, never()).setClusterSnapshotAndLogSettings(any(), any(), any(), any(), any());
-        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    /** RDS stops managing a password only for one to use instead, which the previous template has to have declared. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRollbackEndsTheManagementOnlyTheFailedUpdateDeclaredForThePasswordBefore(boolean declaredPassword) {
+        DbCluster before = mock(DbCluster.class);
+        when(before.getMasterPassword()).thenReturn("previous-Pw-1");
+        StackResource r = updateClusterInPlace(before, "{" + CLUSTER_BASE
+                        + (declaredPassword ? ",\"MasterUserPassword\":\"previous-Pw-1\"}" : "}"),
+                "{" + CLUSTER_BASE + ",\"ManageMasterUserPassword\":true}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        Mockito.clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbCluster(eq("mycluster"), eq(declaredPassword ? "previous-Pw-1" : null), isNull(),
+                any(), any(), any(), eq(declaredPassword ? false : null), isNull(), any(), anyBoolean(), anyBoolean(),
+                eq("us-east-1"), any());
     }
 
     @Test

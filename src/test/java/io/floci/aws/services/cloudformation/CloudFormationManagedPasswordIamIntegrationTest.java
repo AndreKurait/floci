@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
@@ -54,6 +55,9 @@ import static io.restassured.config.EncoderConfig.encoderConfig;
 import static io.restassured.config.RestAssuredConfig.config;
 import static io.restassured.http.ContentType.TEXT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -256,6 +260,47 @@ class CloudFormationManagedPasswordIamIntegrationTest {
         root.continueUpdateRollback(request -> request.stackName(stack));
         CfnStackWaits.awaitStatus(root, stack, "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(List.of(key), keysOfSecrets(id));
+    }
+
+    /** The way to sign in that a failed update opened stays until someone who may change the cluster ends it. */
+    @Test
+    void aClusterIsSignedInToAsBeforeOnceWhoMayChangesItBack() {
+        String id = uniqueName("signed-in-");
+        String stack = uniqueName("signed-in-");
+        root.createStack(request -> request.stackName(stack)
+                .templateBody(cluster(id, "\"MasterUserPassword\": \"the-first-password\", "
+                        + "\"EnableIAMDatabaseAuthentication\": false")));
+        stacks.add(stack);
+        assertComplete(stack);
+
+        String failing = cluster(id, "\"ManageMasterUserPassword\": true, \"EnableIAMDatabaseAuthentication\": true, "
+                + "\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]").replace("\"Resources\": {",
+                "\"Resources\": {\"Later\": {\"Type\": \"AWS::SNS::Topic\", \"DependsOn\": \"Database\"}, ");
+        String untag = "rds:RemoveTagsFromResource";
+        allow(STACKS, STORE, statement("Allow", "kms:*", "*"), statement("Deny", untag, "*"));
+        caller.updateStack(request -> request.stackName(stack).templateBody(failing));
+        CfnStackWaits.awaitStatus(root, stack, "UPDATE_ROLLBACK_FAILED");
+        assertTrue(reasons(stack).contains(untag), reasons(stack));
+        assertTrue(database(id).isIamDatabaseAuthenticationEnabled());
+        assertNotNull(database(id).getMasterUserSecretArn());
+
+        String modify = "rds:ModifyDBCluster";
+        allow(STACKS, STORE, statement("Deny", modify, "*"));
+        caller.continueUpdateRollback(request -> request.stackName(stack));
+        CfnStackWaits.awaitStatus(root, stack, "UPDATE_ROLLBACK_FAILED");
+        assertTrue(reasons(stack).contains("is not authorized to perform: " + modify), reasons(stack));
+        assertTrue(database(id).isIamDatabaseAuthenticationEnabled());
+
+        allow(STACKS);
+        caller.continueUpdateRollback(request -> request.stackName(stack));
+        CfnStackWaits.awaitStatus(root, stack, "UPDATE_ROLLBACK_COMPLETE");
+        assertFalse(database(id).isIamDatabaseAuthenticationEnabled());
+        assertNull(database(id).getMasterUserSecretArn());
+        assertEquals("the-first-password", database(id).getMasterPassword());
+    }
+
+    private DbCluster database(String id) {
+        return RequestScopes.callAs(ACCOUNT, REGION, () -> rds.getDbCluster(id, REGION));
     }
 
     @ParameterizedTest

@@ -273,6 +273,12 @@ default security group. `ModifyDBCluster` leaves the groups alone unless it name
 A CloudFormation update that drops `VpcSecurityGroupIds` the previous template declared puts the
 cluster back on its VPC's default security group, as AWS does; groups the stack never declared are left
 alone, and `DeletionProtection` and the two windows keep their stored values.
+When an update fails, the rollback puts back the cluster settings the previous template declared. Of the ones it
+left out, `BackupRetentionPeriod` and `EnableCloudwatchLogsExports` go back to what the cluster had, and
+`ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.
+Every other keeps the failed update's value, IAM database authentication and a master password among them, as
+[AWS's handler](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420)
+sends nothing for a property the template leaves out.
 
 `CreateDBCluster` and `ModifyDBCluster` check each id in `VpcSecurityGroupIds` against EC2 the way
 they are checked for a DB instance (see [VPC security groups](#vpc-security-groups)): a group that does

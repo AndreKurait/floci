@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import tools.jackson.databind.JsonNode;
@@ -34,6 +35,28 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
 
     /** Not {@code settings}: an instance's rollback record keeps its stored settings under that name. */
     private static final String KEY = "clusterSettings";
+
+    /**
+     * What {@code cluster} has of the settings that a rollback changes back although the previous template does not
+     * declare them, as far as an update with these settings changes them. AWS's handler sends the default retention
+     * period then, which a cluster has unless it was changed outside the stack, and turns off the log types that only
+     * the failed update declared. For every other setting it sends nothing, so the update's value stays:
+     * https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
+     */
+    DbClusterApiSettings undeclaredBefore(DbCluster cluster) {
+        return new DbClusterApiSettings(backupRetentionPeriod == null ? null : cluster.getBackupRetentionPeriod(),
+                null, logExports == null ? null : List.copyOf(cluster.getEnabledCloudwatchLogsExports()),
+                null, null, null, DbClusterEngineSettings.NONE, null, null, null);
+    }
+
+    /** These settings, with the retention period and log types of {@code other} where these declare none. */
+    DbClusterApiSettings orElse(DbClusterApiSettings other) {
+        return new DbClusterApiSettings(
+                backupRetentionPeriod != null ? backupRetentionPeriod : other.backupRetentionPeriod(),
+                copyTagsToSnapshot, logExports != null ? logExports : other.logExports(), performanceInsightsEnabled,
+                performanceInsightsRetentionPeriod, databaseInsightsMode, engineSettings, monitoringInterval,
+                monitoringRoleArn, performanceInsightsKmsKeyId);
+    }
 
     DbClusterMonitoringSettings monitoring() {
         return new DbClusterMonitoringSettings(monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,

@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The backup retention period, tag copying, CloudWatch Logs exports and Performance Insights members of
  * {@code AWS::RDS::DBCluster}, read back through {@code DescribeDBClusters}: a created cluster has them, an
  * update changes them in place, a template that leaves one out leaves it as it is, and a failed update
- * puts back the ones the previous template declared.
+ * puts back the ones the previous template declared, and of the others what AWS's handler does.
  */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
@@ -84,6 +84,31 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
         assertTrue(restored.copyTagsToSnapshot());
         assertEquals(List.of("postgresql"), restored.enabledCloudwatchLogsExports());
         assertEquals(31, restored.performanceInsightsRetentionPeriod());
+    }
+
+    @Test
+    void aFailedUpdatePutsBackTheRetentionPeriodAndLogTypesAlsoWhenThePreviousTemplateLeftThemOut() {
+        String clusterId = output(stack.create(template("", false)), "ClusterId");
+        assertEquals(1, describe(clusterId).backupRetentionPeriod());
+
+        String failing = template(settings(14, true, "[\"postgresql\"]", 62)
+                + ", \"EnableIAMDatabaseAuthentication\": true, \"PreferredBackupWindow\": \"07:00-08:00\"", true);
+        stack.update(failing, "UPDATE_ROLLBACK_COMPLETE");
+
+        DBCluster restored = describe(clusterId);
+        assertEquals(1, restored.backupRetentionPeriod());
+        assertTrue(restored.enabledCloudwatchLogsExports().isEmpty());
+        // CloudFormation sends nothing for these, so they stay as the failed update set them.
+        assertTrue(restored.copyTagsToSnapshot());
+        assertEquals(62, restored.performanceInsightsRetentionPeriod());
+        assertTrue(restored.iamDatabaseAuthenticationEnabled());
+        assertEquals("07:00-08:00", restored.preferredBackupWindow());
+
+        // A setting made outside the stack goes back to that, and deletes no backup that it kept.
+        stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
+                .backupRetentionPeriod(5));
+        stack.update(failing, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(5, describe(clusterId).backupRetentionPeriod());
     }
 
     @Test
