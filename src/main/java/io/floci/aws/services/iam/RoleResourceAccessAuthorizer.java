@@ -961,9 +961,10 @@ public class RoleResourceAccessAuthorizer {
         SimulationDecision boundary = role.boundaryPolicyDocument() == null
                 ? SimulationDecision.ALLOWED
                 : simulate(List.of(role.boundaryPolicyDocument()), action, resource, context);
-        SimulationDecision session = role.sessionPolicyDocument() == null
+        List<String> sessionPolicies = role.sessionPolicyDocuments();
+        SimulationDecision session = sessionPolicies.isEmpty()
                 ? SimulationDecision.ALLOWED
-                : simulate(List.of(role.sessionPolicyDocument()), action, resource, context);
+                : simulate(sessionPolicies, action, resource, context);
         boolean crossAccount = relationship == ResourceAccountRelationship.CROSS_ACCOUNT;
 
         if (scps.contains(SimulationDecision.EXPLICIT_DENY)) {

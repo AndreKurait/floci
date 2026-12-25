@@ -590,6 +590,21 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(refusal.orElseThrow(), containsString("because no session policy allows the " + ACTION));
     }
 
+    /** A managed session policy refuses as the inline one does, and the refusal names the session policy for it too. */
+    @ParameterizedTest
+    @CsvSource({"Allow, s3:GetObject, because no session policy allows the " + ACTION,
+            "Deny, lambda:*, with an explicit deny in a session policy"})
+    void aManagedSessionPolicyIsTheRefusalsReason(String effect, String action, String reason) {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING))
+                .withManagedSessionPolicies(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"%s","Action":"%s","Resource":"*"}]}"""
+                        .formatted(effect, action))));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.orElseThrow(), containsString(reason));
+    }
+
     /**
      * A grant pinned to the role through aws:PrincipalArn reaches the session the service assumed directly, past its
      * permissions boundary, while one naming the role's ARN stays limited by it (IAM User Guide, "IAM role
