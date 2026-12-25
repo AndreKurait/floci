@@ -89,6 +89,20 @@ class RdsPointInTimeTargetIamIntegrationTest {
         restored(null, backups);
     }
 
+    /** An identifier of spaces names no source and hides none: beside a resource ID the restore is refused. */
+    @Test
+    void aSourceIdentifierOfSpacesBesideAResourceIdIsRefused() {
+        assertEquals("InvalidParameterCombination", refusal(root));
+        allow(statement("Allow", RESTORE, "*") + "," + statement("Deny", RESTORE, db(target)));
+        assertEquals("AccessDenied", refusal(limited));
+    }
+
+    private String refusal(RdsClient client) {
+        return assertThrows(RdsException.class, () -> client.restoreDBInstanceToPointInTime(request -> request
+                .targetDBInstanceIdentifier(target).sourceDBInstanceIdentifier(" ").sourceDbiResourceId(resourceId)
+                .useLatestRestorableTime(true))).awsErrorDetails().errorCode();
+    }
+
     private void restored(String byResourceId, String byBackups) {
         restore(byResourceId, byBackups);
         root.deleteDBInstance(request -> request.dbInstanceIdentifier(target).skipFinalSnapshot(true));

@@ -2392,8 +2392,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      */
     private synchronized PointInTimeSource resolvePointInTimeSource(String byId, String byResourceId,
                                                                     String byBackupsArn, String region, Instant now) {
-        int named = (isBlank(byId) ? 0 : 1) + (isBlank(byResourceId) ? 0 : 1) + (isBlank(byBackupsArn) ? 0 : 1);
-        if (named != 1) {
+        // One of spaces counts, as it does for the authorization of the request: only an empty one is left out.
+        long named = Stream.of(byId, byResourceId, byBackupsArn).filter(source -> source != null && !source.isEmpty())
+                .count();
+        if (named != 1 || isBlank(byId) && isBlank(byResourceId) && isBlank(byBackupsArn)) {
             throw new AwsException("InvalidParameterCombination",
                     "Specify exactly one of SourceDBInstanceIdentifier, SourceDbiResourceId and "
                     + "SourceDBInstanceAutomatedBackupsArn.", 400);
