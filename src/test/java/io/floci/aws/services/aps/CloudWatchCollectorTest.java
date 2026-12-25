@@ -29,7 +29,7 @@ class CloudWatchCollectorTest {
         assertEquals(Map.of("sigv4auth", Map.of("region", "eu-west-2", "service", "monitoring")),
                 collector.get("extensions"));
         assertEquals(Map.of("prometheus", Map.of("config", Map.of(
-                        "global", Map.of("scrape_interval", "30s"),
+                        "global", Map.of("scrape_interval", "30s", "body_size_limit", "50MB"),
                         "scrape_configs", List.of(Map.of("job_name", "apiserver",
                                 "kubernetes_sd_configs", List.of(Map.of("role", "endpoints")),
                                 "follow_redirects", false))))),
@@ -71,7 +71,8 @@ class CloudWatchCollectorTest {
         Map<String, Object> collector = collector("remote_write:\n  - url: http://elsewhere/write\n"
                 + "remote_read:\n  - url: http://elsewhere/read\nscrape_configs: []\n");
 
-        assertEquals(Map.of("scrape_configs", List.of()), at(collector, "receivers", "prometheus", "config"));
+        assertEquals(Map.of("scrape_configs", List.of(), "global", Map.of("body_size_limit", "50MB")),
+                at(collector, "receivers", "prometheus", "config"));
     }
 
     @Test

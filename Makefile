@@ -149,6 +149,9 @@
 # src/main/resources/aws/eks-access-policy-permissions.json, the Kubernetes permissions each EKS access policy gives,
 # is read from the EKS user guide's page reviewing them, its tables' rows keyed as the AMP guide prints an access
 # entry policy's rules, by tools/aws/regen_eks_access_policy_permissions.py (make eks-access-policy-permissions-sync).
+# src/main/resources/aws/aps-scraper-limitations.json, the limitations of AMP's scrapers and of their configurations,
+# is copied from the AMP user guide's managed collector page by tools/aws/regen_aps_scraper_limitations.py
+# (make aps-scraper-limitations-sync).
 # src/main/resources/aws/public-access-trusted-keys.json, the condition keys S3, Lambda and Aurora DSQL
 # trust to keep a resource policy that allows everyone from being public, is generated from each
 # service's block public access page and the data type AWS gives each key, which
@@ -252,6 +255,7 @@ PREFIX ?= $(HOME)/.local
         aps-default-scraper-configuration-verify \
         aps-eks-access-entry-sync aps-eks-access-entry-check aps-eks-access-entry-verify \
         eks-access-policy-permissions-sync eks-access-policy-permissions-check eks-access-policy-permissions-verify \
+        aps-scraper-limitations-sync aps-scraper-limitations-check aps-scraper-limitations-verify \
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
         sns-source-owner-sync sns-source-owner-check sns-source-owner-verify \
         lambda-permission-conditions-sync lambda-permission-conditions-check lambda-permission-conditions-verify \
@@ -1022,6 +1026,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory aps-default-scraper-configuration-check
 	@$(MAKE) --no-print-directory aps-eks-access-entry-check
 	@$(MAKE) --no-print-directory eks-access-policy-permissions-check
+	@$(MAKE) --no-print-directory aps-scraper-limitations-check
 	@$(PYTHON) tools/aws/regen_sts_cloudtrail_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/sts-cloudtrail-shapes.json is out of date."; \
@@ -1546,6 +1551,9 @@ EKS_ACCESS_POLICY_PERMISSIONS_PATHS := src/main/resources/aws/eks-access-policy-
 	tools/aws/regen_aps_eks_access_entry.py tools/aws/regen_aps_prometheus_apis.py \
 	src/main/resources/aws/aps-eks-access-entry.json tools/aws/request_shapes.py tools/aws/regen_partitions.py \
 	tools/aws/requirements.txt
+APS_SCRAPER_LIMITATIONS_PATHS := src/main/resources/aws/aps-scraper-limitations.json \
+	tools/aws/regen_aps_scraper_limitations.py tools/aws/test_regen_aps_scraper_limitations.py \
+	tools/aws/regen_aps_prometheus_apis.py
 SNS_SOURCE_OWNER_PATHS := src/main/resources/aws/sns-publisher-keys.json \
 	tools/aws/sources/sns-source-keys.json tools/aws/sources/sns-kms-permissions.json \
 	tools/aws/fetch_sns_source_keys.py tools/aws/test_fetch_sns_source_keys.py tools/aws/regen_sns_publisher_keys.py \
@@ -1699,6 +1707,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check aps-default-scraper-configuration-verify "$(APS_DEFAULT_SCRAPER_CONFIGURATION_PATHS)" "the default scraper configuration AMP gives"; \
 	check aps-eks-access-entry-verify "$(APS_EKS_ACCESS_ENTRY_PATHS)" "the access entry AMP makes for a scraper"; \
 	check eks-access-policy-permissions-verify "$(EKS_ACCESS_POLICY_PERMISSIONS_PATHS)" "the Kubernetes permissions EKS access policies give"; \
+	check aps-scraper-limitations-verify "$(APS_SCRAPER_LIMITATIONS_PATHS)" "the limitations of AMP's scrapers"; \
 	check public-access-trusted-keys-verify "$(PUBLIC_ACCESS_TRUSTED_KEYS_PATHS)" "the condition keys services trust to keep a policy private"; \
 	check iot-policy-variables-verify "$(IOT_POLICY_VARIABLES_PATHS)" "the policy variables AWS IoT Core gives a connection"; \
 	check iam-global-condition-keys-verify "$(IAM_GLOBAL_CONDITION_KEYS_PATHS)" "the global condition keys the IAM user guide describes"; \
@@ -2301,3 +2310,17 @@ eks-access-policy-permissions-check: ## CI gate (offline): the vendored permissi
 
 eks-access-policy-permissions-verify: ## CI gate (online): the vendored permissions of the EKS access policies must still be what the EKS user guide says
 	$(PYTHON) tools/aws/regen_eks_access_policy_permissions.py --verify
+
+aps-scraper-limitations-sync: ## Regenerate src/main/resources/aws/aps-scraper-limitations.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_aps_scraper_limitations.py
+
+aps-scraper-limitations-check: ## CI gate (offline): the vendored limitations of AMP's scrapers must be well formed
+	@$(PYTHON) tools/aws/regen_aps_scraper_limitations.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/aps-scraper-limitations.json is malformed."; \
+		echo "       Run 'make aps-scraper-limitations-sync' and commit the result."; \
+		exit 1; \
+	}
+
+aps-scraper-limitations-verify: ## CI gate (online): the vendored limitations of AMP's scrapers must still be what the AMP user guide says
+	$(PYTHON) tools/aws/regen_aps_scraper_limitations.py --verify

@@ -337,6 +337,10 @@ public class ScraperCollectorManager
         Cluster cluster = null;
         if (network.isObject()) {
             String clusterArn = network.path("clusterArn").asString();
+            Optional<String> elsewhere = ScraperLimits.otherRegion("Amazon EKS cluster", clusterArn, region);
+            if (elsewhere.isPresent()) {
+                return elsewhere;
+            }
             cluster = cluster(eks, accountId, region, clusterArn).orElse(null);
             if (cluster == null) {
                 return Optional.of("The Amazon EKS cluster " + clusterArn + " does not exist.");
@@ -368,8 +372,14 @@ public class ScraperCollectorManager
             if (missingDataset.isPresent()) {
                 return missingDataset;
             }
-        } else if (!aps.workspaceExists(workspaceArn)) {
-            return Optional.of("The workspace " + workspaceArn + " does not exist.");
+        } else {
+            Optional<String> elsewhere = ScraperLimits.otherRegion("workspace", workspaceArn, region);
+            if (elsewhere.isPresent()) {
+                return elsewhere;
+            }
+            if (!aps.workspaceExists(workspaceArn)) {
+                return Optional.of("The workspace " + workspaceArn + " does not exist.");
+            }
         }
         if (cluster != null && cluster.getContainerId() == null) {
             // EKS's metadata-only mode runs no API server: there is nothing to scrape.
@@ -1559,8 +1569,9 @@ public class ScraperCollectorManager
     /**
      * The scraper's configuration with Floci's {@code remote_write} in place of any it has: the workspace's remote
      * write endpoint, signed SigV4 in the workspace's Region, and, for a scraper with a managed exporter, the
-     * exporter's job {@link ManagedExporter#pointJob pointed} at it, and every job {@link #withoutRedirects set} to
-     * follow no redirect. Empty when the configuration is no YAML mapping.
+     * exporter's job {@link ManagedExporter#pointJob pointed} at it, every response held to the user guide's size
+     * ({@link ScraperLimits#limitResponses}), and every job {@link #withoutRedirects set} to follow no redirect.
+     * Empty when the configuration is no YAML mapping.
      */
     static Optional<String> configuration(Scraper scraper, String workspaceArn, String flociBaseUrl,
                                           ManagedExporter exporter) {
@@ -1598,6 +1609,7 @@ public class ScraperCollectorManager
         if (exporter != null) {
             exporter.pointJob(mapping, kept, tls);
         }
+        ScraperLimits.limitResponses(mapping);
         withoutRedirects(mapping);
         return Optional.of(CortexYaml.serialize(mapping));
     }
