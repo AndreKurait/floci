@@ -2473,6 +2473,32 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return attachments;
     }
 
+    /** A volume of {@code accountId} and the running instances that it is attached to. */
+    public record VolumeInUse(String accountId, String region, String volumeId, String volumeType,
+                              List<String> instanceIds) {
+    }
+
+    /** Every account's volumes that are attached to a running instance, root volumes included. */
+    public List<VolumeInUse> volumesOfRunningInstances() {
+        List<VolumeInUse> inUse = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<Volume> entry : entriesOfEveryAccount(volumes)) {
+            Volume volume = entry.value();
+            if (volume == null || !"in-use".equals(volume.getState())) {
+                continue;
+            }
+            String account = entry.accountId() != null ? entry.accountId() : defaultAccountId;
+            String region = volume.getRegion() != null ? volume.getRegion() : config.defaultRegion();
+            List<String> instanceIds = List.copyOf(volume.getAttachments()).stream()
+                    .flatMap(attachment -> findInstanceInAccount(account, region, attachment.getInstanceId()).stream())
+                    .filter(instance -> instance.getState() != null && "running".equals(instance.getState().getName()))
+                    .map(Instance::getInstanceId).toList();
+            if (!instanceIds.isEmpty()) {
+                inUse.add(new VolumeInUse(account, region, volume.getVolumeId(), volume.getVolumeType(), instanceIds));
+            }
+        }
+        return inUse;
+    }
+
     /**
      * The instance {@code instanceId} of {@code accountId}, read as {@link #getRequiredInstance} reads it for that
      * account's requests but without a request context: the stored record, a cluster node's copy brought up to date
