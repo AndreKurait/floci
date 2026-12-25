@@ -282,6 +282,9 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     private void provisionComputeEnvironment(StackResource r, JsonNode props, ProvisionContext ctx,
                                              Map<String, String> attributesBefore) {
         String name = stableName(r, ctx, props, "ComputeEnvironmentName");
+        if (ctx.isUpdate() && ctx.changes("AWS::Batch::ComputeEnvironment", props).requiresReplacement()) {
+            name = replacementName(r, ctx, props, "ComputeEnvironmentName");
+        }
         require("AWS::Batch::ComputeEnvironment", "Type", ctx.resolveOptional(props, "Type"));
 
         String arn;
@@ -540,6 +543,21 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             return prior;
         }
         return ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, false);
+    }
+
+    /**
+     * The name of the entity that takes the place of the one this resource had: the template's, which must be another
+     * than that one's, or a new one where it has none.
+     */
+    private String replacementName(StackResource r, ProvisionContext ctx, JsonNode props, String nameKey) {
+        String explicit = ctx.resolveOptional(props, nameKey);
+        if (explicit == null || explicit.isBlank()) {
+            return ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, false);
+        }
+        if (reusesPriorEntity(r, ctx, explicit, nameKey)) {
+            throw CfnExceptions.customNamedReplacement(explicit);
+        }
+        return explicit;
     }
 
     /**
