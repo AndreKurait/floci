@@ -782,7 +782,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   [`ec2:ModifyInstanceAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceAttribute.html),
   and one of the first two of an `AWS::EC2::NetworkInterface`
   [`ec2:ModifyNetworkInterfaceAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyNetworkInterfaceAttribute.html).
-  A create that turns the check off needs the same action. An update of its
+  A create that turns the check off needs the same action. An update that takes addresses or prefixes from the
+  interface, by a lower number or by naming others, needs
+  [`ec2:UnassignPrivateIpAddresses`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_UnassignPrivateIpAddresses.html)
+  or `ec2:UnassignIpv6Addresses`, one that gives it some `ec2:AssignPrivateIpAddresses` or `ec2:AssignIpv6Addresses`,
+  and the rollback of either the other one. An update of an instance's
   `PrivateDnsNameOptions` needs
   [`ec2:ModifyPrivateDnsNameOptions`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyPrivateDnsNameOptions.html).
   User data and the `HostnameType` change on a stopped instance only, so an update of them on a running one also needs

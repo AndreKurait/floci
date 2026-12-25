@@ -35,6 +35,8 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
     private static final String ATTACHMENT = "AWS::EC2::NetworkInterfaceAttachment";
     private static final String SNAPSHOT_ATTR = "__FlociEc2NetworkInterfaceUpdateSnapshot";
     private static final String TAG_KEYS_ATTR = "__FlociEc2NetworkInterfaceTagKeys";
+    private static final List<String> ADDRESSES = List.of("PrivateIpAddresses", "SecondaryPrivateIpAddressCount",
+            "Ipv4Prefixes", "Ipv4PrefixCount", "Ipv6Addresses", "Ipv6AddressCount", "Ipv6Prefixes", "Ipv6PrefixCount");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final Ec2Service ec2;
@@ -133,17 +135,20 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         String region = ctx.region();
         String id = ctx.priorPhysicalId();
         NetworkInterface held = networkInterface(region, id);
-        PrivateAddresses named = privateAddresses(props, ctx);
+        JsonNode written = writtenAddresses(props, ctx);
+        PrivateAddresses named = privateAddresses(written, ctx);
         requireSamePrimaryAddress(named, held);
-        Wanted ipv4 = new Wanted(named.secondaries(), ctx.resolveOptionalInt(props, "SecondaryPrivateIpAddressCount"));
+        Wanted ipv4 = new Wanted(named.secondaries(),
+                ctx.resolveOptionalInt(written, "SecondaryPrivateIpAddressCount"));
         Ec2Service.requireSecondarySource(!ipv4.named().isEmpty(), ipv4.count());
-        Wanted ipv6 = new Wanted(entries(props, "Ipv6Addresses", "Ipv6Address", ctx),
-                ctx.resolveOptionalInt(props, "Ipv6AddressCount"));
+        Wanted ipv6 = new Wanted(entries(written, "Ipv6Addresses", "Ipv6Address", ctx),
+                ctx.resolveOptionalInt(written, "Ipv6AddressCount"));
         Ec2Service.requireIpv6Source(ipv6.named().isEmpty() ? null : "Ipv6Addresses", ipv6.count());
-        PrefixRequest ipv4Prefixes = ipv4Prefixes(props, ctx);
-        PrefixRequest ipv6Prefixes = ipv6Prefixes(props, ctx);
+        PrefixRequest ipv4Prefixes = ipv4Prefixes(written, ctx);
+        PrefixRequest ipv6Prefixes = ipv6Prefixes(written, ctx);
         Ec2Service.requirePrefixesAlone(false, ipv4Prefixes, false, ipv6Prefixes);
-        WantedAddresses wanted = new WantedAddresses(ipv4, Wanted.of(ipv4Prefixes), ipv6, Wanted.of(ipv6Prefixes));
+        AddressMoves moves = new WantedAddresses(ipv4, Wanted.of(ipv4Prefixes), ipv6, Wanted.of(ipv6Prefixes))
+                .moves(held);
         List<String> groups = ctx.resolveStringList(props, "GroupSet");
         String description = ctx.resolveOptional(props, "Description");
         Boolean declaredCheck = ctx.resolveOptionalBoolean(props, "SourceDestCheck");
@@ -153,6 +158,8 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         Map<String, String> currentTags = Ec2Tags.current(ec2, region, id);
+        requireMove(r, id, moves.ipv4(), "PrivateIpAddresses", ctx);
+        requireMove(r, id, moves.ipv6(), "Ipv6Addresses", ctx);
 
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("id", id)
                 .put("description", held.getDescription()).put("sourceDestCheck", held.isSourceDestCheck());
@@ -166,9 +173,31 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
             Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, currentTags);
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
-            settle(region, id, groups, description, check, wanted);
+            settle(region, held, groups, description, check, moves);
             publish(r, networkInterface(region, id));
         });
+    }
+
+    /** The address properties, without those the update leaves: what came or went outside the stack stays so. */
+    private static JsonNode writtenAddresses(JsonNode props, ProvisionContext ctx) {
+        return ((ObjectNode) props.deepCopy()).remove(ADDRESSES.stream()
+                .filter(name -> ctx.leaves(INTERFACE, props, name)).toList());
+    }
+
+    /**
+     * Requires the requests that take addresses from the interface and give it others, and has the rollback ask for
+     * those that undo them. A lower number or another address in a template says only that the property is written.
+     */
+    private static void requireMove(StackResource r, String id, Move move, String addresses, ProvisionContext ctx) {
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("NetworkInterfaceId", id);
+        if (move.takes()) {
+            ctx.requireUpdateCall(r, "ec2:Unassign" + addresses, request);
+            ctx.undoneBy(r, "ec2:Assign" + addresses, request);
+        }
+        if (move.gives()) {
+            ctx.requireUpdateCall(r, "ec2:Assign" + addresses, request);
+            ctx.undoneBy(r, "ec2:Unassign" + addresses, request);
+        }
     }
 
     /** An interface keeps its primary private address, so an update that names another one says so. */
@@ -215,29 +244,47 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         }
     }
 
-    private record WantedAddresses(Wanted ipv4, Wanted ipv4Prefixes, Wanted ipv6, Wanted ipv6Prefixes) { }
+    private record WantedAddresses(Wanted ipv4, Wanted ipv4Prefixes, Wanted ipv6, Wanted ipv6Prefixes) {
+        AddressMoves moves(NetworkInterface held) {
+            return new AddressMoves(
+                    Move.of(ipv4, secondaries(held), ipv4Prefixes, held.getIpv4Prefixes()),
+                    Move.of(ipv6, held.getIpv6Addresses(), ipv6Prefixes, held.getIpv6Prefixes()));
+        }
+    }
+
+    private record AddressMoves(Move ipv4, Move ipv6) { }
+
+    /** The addresses and prefixes of one family that an interface loses, and those it is given. */
+    private record Move(List<String> stale, List<String> stalePrefixes, PrefixRequest given,
+                        PrefixRequest givenPrefixes) {
+        static Move of(Wanted addresses, List<String> held, Wanted prefixes, List<String> heldPrefixes) {
+            return new Move(addresses.leaving(held), prefixes.leaving(heldPrefixes), addresses.missing(held),
+                    prefixes.missing(heldPrefixes));
+        }
+
+        boolean takes() {
+            return !stale.isEmpty() || !stalePrefixes.isEmpty();
+        }
+
+        boolean gives() {
+            return !given.isEmpty() || !givenPrefixes.isEmpty();
+        }
+    }
 
     /**
      * What the interface loses goes first and an address it gets comes last, so that no address is reachable through
      * groups it has neither before nor after. Null and an empty list leave what the interface has.
      */
-    private void settle(String region, String id, List<String> groups, String description, boolean check,
-                        WantedAddresses wanted) {
-        NetworkInterface held = networkInterface(region, id);
-        List<String> staleIpv4 = wanted.ipv4().leaving(secondaries(held));
-        List<String> staleIpv4Prefixes = wanted.ipv4Prefixes().leaving(held.getIpv4Prefixes());
-        List<String> staleIpv6 = wanted.ipv6().leaving(held.getIpv6Addresses());
-        List<String> staleIpv6Prefixes = wanted.ipv6Prefixes().leaving(held.getIpv6Prefixes());
-        PrefixRequest newIpv4 = wanted.ipv4().missing(secondaries(held));
-        PrefixRequest newIpv4Prefixes = wanted.ipv4Prefixes().missing(held.getIpv4Prefixes());
-        PrefixRequest newIpv6 = wanted.ipv6().missing(held.getIpv6Addresses());
-        PrefixRequest newIpv6Prefixes = wanted.ipv6Prefixes().missing(held.getIpv6Prefixes());
-
-        if (!staleIpv4.isEmpty() || !staleIpv4Prefixes.isEmpty()) {
-            ec2.unassignPrivateIpAddresses(region, id, staleIpv4, staleIpv4Prefixes);
+    private void settle(String region, NetworkInterface held, List<String> groups, String description, boolean check,
+                        AddressMoves moves) {
+        String id = held.getNetworkInterfaceId();
+        Move ipv4 = moves.ipv4();
+        Move ipv6 = moves.ipv6();
+        if (ipv4.takes()) {
+            ec2.unassignPrivateIpAddresses(region, id, ipv4.stale(), ipv4.stalePrefixes());
         }
-        if (!staleIpv6.isEmpty() || !staleIpv6Prefixes.isEmpty()) {
-            ec2.unassignIpv6Addresses(region, id, staleIpv6, staleIpv6Prefixes);
+        if (ipv6.takes()) {
+            ec2.unassignIpv6Addresses(region, id, ipv6.stale(), ipv6.stalePrefixes());
         }
         boolean otherGroups = !groups.isEmpty() && !new HashSet<>(groups).equals(new HashSet<>(groupIds(held)));
         boolean otherDescription = description != null && !description.equals(held.getDescription());
@@ -246,11 +293,12 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
             modify(region, id, otherGroups ? groups : List.of(), otherDescription ? description : null,
                     otherCheck ? check : null);
         }
-        if (!newIpv4.isEmpty() || !newIpv4Prefixes.isEmpty()) {
-            ec2.assignPrivateIpAddresses(region, id, newIpv4.named(), newIpv4.count(), false, newIpv4Prefixes);
+        if (ipv4.gives()) {
+            ec2.assignPrivateIpAddresses(region, id, ipv4.given().named(), ipv4.given().count(), false,
+                    ipv4.givenPrefixes());
         }
-        if (!newIpv6.isEmpty() || !newIpv6Prefixes.isEmpty()) {
-            ec2.assignIpv6Addresses(region, id, newIpv6.named(), newIpv6.count(), newIpv6Prefixes);
+        if (ipv6.gives()) {
+            ec2.assignIpv6Addresses(region, id, ipv6.given().named(), ipv6.given().count(), ipv6.givenPrefixes());
         }
     }
 
@@ -283,11 +331,12 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
             deleteOnTermination(region, id, r.getPhysicalId(), before.path("deleteOnTermination").booleanValue());
         } else {
             String description = CfnRollback.snapshotText(before, "description");
-            settle(region, id, texts(before.path("groups")), description == null ? "" : description,
+            NetworkInterface held = networkInterface(region, id);
+            settle(region, held, texts(before.path("groups")), description == null ? "" : description,
                     before.path("sourceDestCheck").booleanValue(),
                     new WantedAddresses(Wanted.before(before, "privateIpAddresses"),
                             Wanted.before(before, "ipv4Prefixes"), Wanted.before(before, "ipv6Addresses"),
-                            Wanted.before(before, "ipv6Prefixes")));
+                            Wanted.before(before, "ipv6Prefixes")).moves(held));
             Ec2Tags.restoreOwned(ec2, region, id, r, TAG_KEYS_ATTR, before);
             publish(r, networkInterface(region, id));
         }
