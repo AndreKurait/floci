@@ -1147,6 +1147,9 @@ floci:
       # What one instance is counted with for that, in MiB. 0 = the memory of its type.
       # FLOCI_SERVICES_EC2_INSTANCE_MEMORY_MB
       instance-memory-mb: 0
+      # How much sooner than others (up to 1000) the kernel ends an instance's processes when this machine has no memory
+      # left. FLOCI_SERVICES_EC2_INSTANCE_OOM_SCORE_ADJ
+      instance-oom-score-adj: 0
       # Run instance containers privileged (when security groups are not enforced) and allow systemd and kubelet
       # images. Privileged guest code controls the Docker host. FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES
       allow-privileged-instances: false

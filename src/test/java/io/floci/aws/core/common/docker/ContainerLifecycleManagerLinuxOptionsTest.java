@@ -86,6 +86,7 @@ class ContainerLifecycleManagerLinuxOptionsTest {
                 .withStorageOpt("size", "1g")
                 .withMemorySwapBytes(1536 * MIB)
                 .withMemorySwappiness(10)
+                .withOomScoreAdj(500)
                 .withPidMode("host")
                 .withApparmorProfile("floci-native")
                 .withStopSignal("SIGRTMIN+3")
@@ -107,6 +108,7 @@ class ContainerLifecycleManagerLinuxOptionsTest {
         assertEquals(512 * MIB, hostConfig.getMemory());
         assertEquals(1536 * MIB, hostConfig.getMemorySwap());
         assertEquals(10L, hostConfig.getMemorySwappiness());
+        assertEquals(500, hostConfig.getOomScoreAdj());
         assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv4.ip_forward", "1"),
                 hostConfig.getSysctls());
         assertEquals("host", hostConfig.getPidMode());
@@ -131,6 +133,7 @@ class ContainerLifecycleManagerLinuxOptionsTest {
         assertNull(hostConfig.getStorageOpt());
         assertNull(hostConfig.getMemorySwap());
         assertNull(hostConfig.getMemorySwappiness());
+        assertNull(hostConfig.getOomScoreAdj());
         assertNull(hostConfig.getSysctls());
         assertNull(hostConfig.getPidMode());
         assertNull(hostConfig.getSecurityOpts());
