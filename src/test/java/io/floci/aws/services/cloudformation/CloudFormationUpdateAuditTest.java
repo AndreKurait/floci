@@ -123,6 +123,7 @@ class CloudFormationUpdateAuditTest {
             + "lastcompleteddeployment|lastsettleddeployment|versionnumber|hostedzoneid|zones\\.id|rootresourceid|"
             + "loggingtime|lastfiredat|lastaccesseddate|apigateway-\\w+\\.id|cachenamespace|runningcount|pendingcount|"
             + "proxyport|(rds|memorydb|elasticache)-[\\w-]+\\.\\w*endpoint\\.port|secretstring\\.port|"
+            + "(memorydb|elasticache)-[\\w-]+\\.containerport|"
             + "neptune-(clusters|instances)\\.port|"
             + "hostkeyfingerprint|instancegroups\\[]\\.id|profileversion|workloadidentityarn|agentcore-identities\\.name|"
             + "(amazonmq-brokers|msk-clusters|opensearch-domains)\\.(volumeid|dockervolumename)|"
