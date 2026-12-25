@@ -138,6 +138,17 @@ class OpenSearchDomainManagerTest {
         verify(builder).withInit();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"OpenSearch_2.19", "Elasticsearch_7.10"})
+    void aNearlyFullMachineKeepsNoDomainFromMakingAnIndex(String engineVersion) {
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion(engineVersion);
+
+        manager.startDomain(domain);
+
+        verify(builder).withEnv("cluster.routing.allocation.disk.threshold_enabled", "false");
+    }
+
     @Test
     void theContainerHoldsTheShardsOfAllTheDomainsDataNodes() {
         Domain domain = domain("000000000000", "us-east-1");
