@@ -1,15 +1,39 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ecs.container.EcsContainerManager;
+import io.floci.aws.services.ecs.container.HostVolumePolicy;
+import io.floci.aws.services.ecs.exec.EcsExecSessionRegistry;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
+import io.floci.aws.services.ecs.model.Deployment;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.ServiceDeployment;
 import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -17,6 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
@@ -24,6 +50,7 @@ import static org.mockito.Mockito.when;
  * selected by task set id rather than by position in a listing: several minted in one clock tick
  * share a createdAt, so their order in the listing is map iteration order.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsServiceDeploymentStatusTest {
 
     private static final String REGION = "us-east-1";
@@ -48,6 +75,43 @@ class EcsServiceDeploymentStatusTest {
         ServiceDeployment done = onlyDeployment(service, "dstat-svc", "dstat-cluster");
         assertEquals("SUCCESSFUL", done.getStatus());
         assertNotNull(done.getFinishedAt(), "a finished deployment reports when it finished");
+    }
+
+    /**
+     * A task-definition change mints a new deployment id, so the timestamps have to move with it.
+     * Reporting the service's creation time would contradict the new id and misrepresent when the
+     * deployment started. One millisecond is the smallest step DescribeServices can show.
+     */
+    @Test
+    void aNewDeploymentCarriesItsOwnStartTimeNotTheServiceCreationTime() {
+        TestTime time = TestTime.create();
+        EcsService service = newMockModeService(time.clock());
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        EcsJsonHandler handler = new EcsJsonHandler(service, mapper,
+                new HostVolumePolicy(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)));
+        service.createCluster("dtime-cluster", REGION);
+        registerTaskDef(service, "dtime-fam-a", "app:1");
+        Instant created = time.now();
+        service.createService("dtime-cluster", "dtime-svc", "dtime-fam-a", 0,
+                LaunchType.FARGATE, List.of(), null, REGION);
+        JsonNode before = describedService(handler, mapper, "dtime-cluster", "dtime-svc");
+        assertEquals(EpochSeconds.fromInstant(created), before.path("createdAt").asDouble());
+        assertEquals(EpochSeconds.fromInstant(created),
+                before.path("deployments").path(0).path("createdAt").asDouble());
+
+        time.advance(Duration.ofMillis(1));
+        TaskDefinition next = registerTaskDef(service, "dtime-fam-b", "app:2");
+        service.updateService("dtime-cluster", "dtime-svc", next.getTaskDefinitionArn(), null, null, REGION);
+
+        JsonNode after = describedService(handler, mapper, "dtime-cluster", "dtime-svc");
+        assertEquals(1, after.path("deployments").size());
+        assertNotEquals(before.path("deployments").path(0).path("id").asString(),
+                after.path("deployments").path(0).path("id").asString());
+        assertEquals(EpochSeconds.fromInstant(created.plusMillis(1)),
+                after.path("deployments").path(0).path("createdAt").asDouble(),
+                "a new deployment carries the instant it started");
+        assertEquals(EpochSeconds.fromInstant(created), after.path("createdAt").asDouble(),
+                "the service keeps the instant it was created");
     }
 
     /** A service already at its requested count has converged, so its deployment is finished. */
@@ -118,12 +182,14 @@ class EcsServiceDeploymentStatusTest {
                 "a deployment with none of its own tasks running is not finished");
         assertNull(rolling.getFinishedAt(), "and carries no finishedAt");
 
-        // One tick launches the new revision's task; now the deployment really has converged,
-        // even though the old task is still draining beside it.
+        // One tick launches the new revision's task, and the next one stops the old task: AWS completes a deployment
+        // once the service has reached a steady state, "at the desired number of tasks".
+        service.reconcileServices();
+        assertEquals("IN_PROGRESS", deploymentOf(service, "dupd-svc", "dupd-cluster", rolled).getStatus(),
+                "its own task is running, and the old one still is");
         service.reconcileServices();
         ServiceDeployment settled = deploymentOf(service, "dupd-svc", "dupd-cluster", rolled);
-        assertEquals("SUCCESSFUL", settled.getStatus(),
-                "its own task is running, so it is finished even while the old one drains");
+        assertEquals("SUCCESSFUL", settled.getStatus());
         assertNotNull(settled.getFinishedAt());
     }
 
@@ -212,9 +278,10 @@ class EcsServiceDeploymentStatusTest {
                 "the second never had a task of its own");
 
         service.reconcileServices();
+        service.reconcileServices();
         assertEquals("SUCCESSFUL",
                 deploymentOf(service, "drapid-svc", "drapid-cluster", newest).getStatus(),
-                "and converges once its own task is up");
+                "and converges once its own task is up and the first one's is gone");
     }
 
     /**
@@ -252,9 +319,87 @@ class EcsServiceDeploymentStatusTest {
                 "no steady-state event while the rollout is in flight");
 
         service.reconcileServices();
+        assertEquals("IN_PROGRESS", service.deploymentsFor(svc).getFirst().getRolloutState(),
+                "the new revision's task is up, and so is the old one's");
+        assertEquals("IN_PROGRESS",
+                deploymentOf(service, "dboth-svc", "dboth-cluster", rolled).getStatus());
+
+        service.reconcileServices();
         assertEquals("COMPLETED", service.deploymentsFor(svc).getFirst().getRolloutState());
         assertEquals("SUCCESSFUL",
                 deploymentOf(service, "dboth-svc", "dboth-cluster", rolled).getStatus());
+    }
+
+    /**
+     * AWS lists a deployment as ACTIVE while it "still has running tasks, but [is] in the process of being replaced". Its
+     * ServicesStable waiter wants one deployment only, so without that entry it ends before the new tasks have started.
+     */
+    @Test
+    void theDeploymentThatIsReplacedStaysListedUntilItsTasksHaveStopped() {
+        TestTime time = TestTime.create();
+        EcsService service = newMockModeService(time.clock());
+        service.createCluster("dold-cluster", REGION);
+        TaskDefinition rev1 = registerTaskDef(service, "dold-fam", "app:1");
+        Instant started = time.now();
+        EcsServiceModel svc = service.createService("dold-cluster", "dold-svc", "dold-fam", 2,
+                LaunchType.FARGATE, List.of(), null, REGION);
+        String first = svc.getDeploymentId();
+        service.reconcileServices();
+        service.reconcileServices();
+        assertEquals(List.of("PRIMARY"), statuses(service, svc));
+        List<EcsTask> oldTasks = runningTasks(service);
+
+        time.advance(Duration.ofSeconds(1));
+        TaskDefinition rev2 = registerTaskDef(service, "dold-fam", "app:2");
+        service.updateService("dold-cluster", "dold-svc", rev2.getTaskDefinitionArn(), null, null, REGION);
+
+        assertEquals(List.of("PRIMARY", "ACTIVE"), statuses(service, svc), "no new task has started yet");
+        assertEquals(0, service.deploymentsFor(svc).getFirst().getRunningCount());
+        Deployment replaced = service.deploymentsFor(svc).getLast();
+        assertEquals(first, replaced.getId());
+        assertEquals(rev1.getTaskDefinitionArn(), replaced.getTaskDefinition());
+        assertEquals(LaunchType.FARGATE, replaced.getLaunchType());
+        assertEquals(2, replaced.getDesiredCount());
+        assertEquals(2, replaced.getRunningCount());
+        assertEquals("COMPLETED", replaced.getRolloutState(), "it had finished before the update");
+        assertEquals("ECS deployment " + first + " completed.", replaced.getRolloutStateReason());
+        assertEquals(started, replaced.getCreatedAt());
+
+        service.reconcileServices();
+        assertEquals(List.of("PRIMARY", "ACTIVE"), statuses(service, svc), "the new tasks run beside the old ones");
+        assertEquals(2, service.deploymentsFor(svc).getFirst().getRunningCount());
+
+        service.reconcileServices();
+        assertEquals(List.of("PRIMARY"), statuses(service, svc));
+        assertEquals("COMPLETED", service.deploymentsFor(svc).getFirst().getRolloutState());
+
+        // A container takes its time to shut down.
+        oldTasks.getFirst().setLastStatus("STOPPING");
+        assertEquals(List.of("PRIMARY", "ACTIVE"), statuses(service, svc));
+        Deployment draining = service.deploymentsFor(svc).getLast();
+        assertEquals(0, draining.getDesiredCount());
+        assertEquals(0, draining.getRunningCount());
+        assertEquals("IN_PROGRESS", service.deploymentsFor(svc).getFirst().getRolloutState());
+        assertTrue(service.eventsFor(svc).isEmpty(), "no steady state before the last old task is gone");
+    }
+
+    /** The same task definition again: the deployments differ by their ids only. */
+    @Test
+    void aForcedDeploymentListsTheOneItReplaces() {
+        EcsService service = EcsServiceFixtures.mockModeService();
+        service.createCluster("dforce-cluster", REGION);
+        registerTaskDef(service, "dforce-fam", "app:1");
+        EcsServiceModel svc = service.createService("dforce-cluster", "dforce-svc", "dforce-fam", 1,
+                LaunchType.FARGATE, List.of(), null, REGION);
+        String first = svc.getDeploymentId();
+        service.reconcileServices();
+        service.reconcileServices();
+
+        service.updateService("dforce-cluster", "dforce-svc", null, null, null, null, true, REGION);
+
+        List<Deployment> deployments = service.deploymentsFor(svc);
+        assertEquals(List.of(svc.getDeploymentId(), first), deployments.stream().map(Deployment::getId).toList());
+        assertEquals(deployments.getFirst().getTaskDefinition(), deployments.getLast().getTaskDefinition());
     }
 
     /**
@@ -467,6 +612,10 @@ class EcsServiceDeploymentStatusTest {
         return deployments.getFirst();
     }
 
+    private static List<String> statuses(EcsService service, EcsServiceModel svc) {
+        return service.deploymentsFor(svc).stream().map(Deployment::getStatus).toList();
+    }
+
     private static List<EcsTask> runningTasks(EcsService service) {
         return EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION)
                 .stream().filter(t -> "RUNNING".equals(t.getLastStatus())).toList();
@@ -478,5 +627,50 @@ class EcsServiceDeploymentStatusTest {
         cd.setImage(image);
         return service.registerTaskDefinition(family, List.of(cd), null, null, null,
                 null, null, List.of(), REGION);
+    }
+
+private static EcsService newMockModeService() {
+        return newMockModeService(Clock.systemUTC());
+    }
+private static EcsService newMockModeService(Clock clock) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ecs().mock()).thenReturn(true);
+        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
+        EcsService service = new EcsService(
+                new RegionResolver(REGION, "000000000000"),
+                mock(EcsContainerManager.class),
+                config,
+                mock(EcsLoadBalancerRegistrar.class),
+                new InMemoryStorageFactory(),
+                null,
+                new EcsExecSessionRegistry(),
+                null,
+                null,
+                clock);
+        service.initializeStorage();
+        return service;
+    }
+private static JsonNode describedService(EcsJsonHandler handler, ObjectMapper mapper, String cluster,
+                                             String name) {
+        ObjectNode request = mapper.createObjectNode().put("cluster", cluster);
+        request.putArray("services").add(name);
+        Response response = handler.handle("DescribeServices", request, REGION);
+        return mapper.valueToTree(response.getEntity()).path("services").path(0);
+    }
+    private static final class InMemoryStorageFactory extends StorageFactory {
+        private final Map<String, StorageBackend<String, ?>> stores = new HashMap<>();
+
+        private InMemoryStorageFactory() {
+            super(null, null);
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <V> AccountAwareStorageBackend<V> create(String serviceName,
+                                                        String fileName,
+                                                        TypeReference<Map<String, V>> typeReference) {
+            return (AccountAwareStorageBackend<V>) stores.computeIfAbsent(fileName,
+                    ignored -> AccountAwareStorageBackend.inMemory("000000000000"));
+        }
     }
 }

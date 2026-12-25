@@ -21,7 +21,8 @@ import static org.mockito.Mockito.when;
  * that drive the service directly. It is in mock mode, and its containers and load balancer
  * registration are mocks, unless a test changes them through {@link #builder()}. Storage is a fresh
  * {@link InMemoryStorageFactory} unless the test passes its own, and is initialised; the reconciler
- * is not scheduled, so tests call {@code reconcileServices()} themselves.
+ * is not scheduled, so tests call {@code reconcileServices()} themselves. In Docker mode a task has
+ * started, or failed to, when the call that launches it returns.
  */
 final class EcsServiceFixtures {
 
@@ -57,6 +58,7 @@ final class EcsServiceFixtures {
         private EcsServiceDiscoveryRegistrar discoveryRegistrar;
         private Clock clock = Clock.systemUTC();
         private boolean dockerMode;
+        private int minHealthCheckGracePeriodSeconds;
 
         private Builder() {
         }
@@ -104,14 +106,24 @@ final class EcsServiceFixtures {
             return this;
         }
 
+        /** The shortest health check grace period of every service; none unless the test gives one. */
+        Builder minHealthCheckGracePeriodSeconds(int seconds) {
+            this.minHealthCheckGracePeriodSeconds = seconds;
+            return this;
+        }
+
         EcsService build() {
             EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
             when(config.services().ecs().mock()).thenReturn(!dockerMode);
+            when(config.services().ecs().minHealthCheckGracePeriodSeconds())
+                    .thenReturn(minHealthCheckGracePeriodSeconds);
             when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
             EcsService service = new EcsService(new RegionResolver(REGION, ACCOUNT), containerManager, config,
                     loadBalancerRegistrar,
                     storageFactory != null ? storageFactory : new InMemoryStorageFactory(ACCOUNT), eventPublisher,
-                    new EcsExecSessionRegistry(), discoveryRegistrar, cloudWatchMetricsService, clock);
+                    new EcsExecSessionRegistry(), discoveryRegistrar, cloudWatchMetricsService, clock,
+                    dockerMode ? EcsTestExecutors.inlineExecutor() : EcsService.newTaskLauncher(),
+                    EcsService.newTaskStopper());
             service.initializeStorage();
             return service;
         }

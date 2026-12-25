@@ -239,6 +239,7 @@ class EcsServiceTaskOwnershipTest {
                 null, REGION).getFirst().getStatus());
         assertEquals("COMPLETED", service.deploymentsFor(svc).getFirst().getRolloutState());
         assertFalse(service.eventsFor(svc).isEmpty());
+        service.reconcileServices();
         verify(publisher, times(1)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
                 any(), eq(REGION));
     }

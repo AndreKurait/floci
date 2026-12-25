@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -16,6 +17,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -47,6 +49,12 @@ public final class ReplacementCleanup {
     @FunctionalInterface
     interface Deleter {
         void delete(String resourceType, String physicalId, String region);
+    }
+
+    /** Why the stack operation being run may not delete an entity, whose attributes are given as far as known. */
+    @FunctionalInterface
+    interface Refusal {
+        Optional<String> of(String resourceType, String physicalId, Map<String, String> attributes);
     }
 
     private ReplacementCleanup() {
@@ -102,7 +110,7 @@ public final class ReplacementCleanup {
                 }
             });
             if (!priorIsStub && !prior.equals(r.getPhysicalId())) {
-                addDisplaced(cleanup, prior, r.getResourceType(), ctx.region(), true);
+                addDisplaced(cleanup, prior, r.getResourceType(), ctx.region(), true, attributesBeforeProvision);
             }
         }
         if (replaced && !replacementCreated) {
@@ -133,6 +141,7 @@ public final class ReplacementCleanup {
      */
     static boolean rollback(StackResource r, Deleter deleter) {
         ObjectNode cleanup = read(r);
+        boolean kept = cleanup != null && cleanup.remove("replacementKept") != null;
         String undeleted = cleanup == null ? null : JsonNodes.asText(cleanup.path("undeletedReplacement"), null);
         if (undeleted != null) {
             JsonNode owed = null;
@@ -141,19 +150,20 @@ public final class ReplacementCleanup {
                     owed = entry;
                 }
             }
-            if (owed == null) {
+            if (owed == null || kept) {
                 cleanup.remove("undeletedReplacement");
                 write(r, cleanup);
                 return true;
             }
             return deleteReplacement(r, cleanup, deleter, JsonNodes.asText(owed.path("resourceType"), r.getResourceType()),
-                    undeleted);
+                    undeleted, attributes(owed.path("attributes")));
         }
         if (cleanup == null || JsonNodes.asText(cleanup.path("priorPhysicalId"), null) == null) {
             return false;
         }
         String prior = JsonNodes.asText(cleanup.path("priorPhysicalId"));
         String replacement = r.getPhysicalId();
+        Map<String, String> attempted = new HashMap<>(r.getAttributes());
         r.setPhysicalId(prior);
         Iterator<String> keys = r.getAttributes().keySet().iterator();
         while (keys.hasNext()) {
@@ -168,14 +178,46 @@ public final class ReplacementCleanup {
         cleanup.remove("priorAttributes");
         cleanup.remove("replacementPreexisting");
         removeDisplaced(cleanup, prior);
+        if (kept) {
+            addDisplaced(cleanup, replacement, r.getResourceType(), region(cleanup), false, attempted);
+        }
         write(r, cleanup);
-        if (replacementPreexisting) {
+        if (replacementPreexisting || kept) {
             return true;
         }
         if (prior.equals(replacement) && !CfnResourceDispatcher.isStub(prior, r.getAttributes())) {
             return true;
         }
-        return deleteReplacement(r, cleanup, deleter, r.getResourceType(), replacement);
+        return deleteReplacement(r, cleanup, deleter, r.getResourceType(), replacement, attempted);
+    }
+
+    /** The replacement {@link #rollback} would delete, or null when it deletes none. */
+    static String rollbackDeletes(StackResource r) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return null;
+        }
+        String undeleted = JsonNodes.asText(cleanup.path("undeletedReplacement"), null);
+        if (undeleted != null) {
+            return owedPhysicalIds(r).contains(undeleted) ? undeleted : null;
+        }
+        String prior = JsonNodes.asText(cleanup.path("priorPhysicalId"), null);
+        if (prior == null || JsonNodes.asBoolean(cleanup.path("replacementPreexisting"), false)) {
+            return null;
+        }
+        return prior.equals(r.getPhysicalId())
+                && !CfnResourceDispatcher.isStub(prior, attributes(cleanup.path("priorAttributes")))
+                ? null : r.getPhysicalId();
+    }
+
+    /**
+     * Has the next {@link #rollback} leave the replacement it would delete standing, owed to the next committed update
+     * or the stack delete, for a stack operation that may not delete it.
+     */
+    static void keepReplacement(StackResource r) {
+        ObjectNode cleanup = read(r);
+        cleanup.put("replacementKept", true);
+        write(r, cleanup);
     }
 
     /**
@@ -183,21 +225,28 @@ public final class ReplacementCleanup {
      * {@link CfnRollback#USES_ATTR_PREFIX} ones, which describe the entity as the public ones do.
      * So are the {@code __Floci...TagKeys} records of the tag keys the stack owns, which name the
      * live entity's tags as {@link Ec2Tags#recordKeys} writes them. So is an ECR repository's
-     * {@link CfnRollback#ECR_EMPTY_ON_DELETE_ATTR}, which decides how the stack deletes it. Other {@code __Floci} keys are
+     * {@link CfnRollback#ECR_EMPTY_ON_DELETE_ATTR}, which decides how the stack deletes it, and the
+     * {@link CfnWrittenPolicy#CLAIMS_ATTR} by which a resource tells others of its stack what it holds, and the
+     * {@link CodePipelineCfnProvisioner#DISABLED_STAGES_ATTR} that names the stages the stack closed, and the
+     * {@link CfnHandlerAccess#IDENTIFIER_ATTR} that names the entity to its service. Other {@code __Floci} keys are
      * rollback bookkeeping that outlives the revert.
      */
     private static boolean restoredOnRevert(String key) {
         return !key.startsWith("__Floci") || key.startsWith(CfnRollback.USES_ATTR_PREFIX)
-                || key.endsWith("TagKeys") || key.equals(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR);
+                || key.endsWith("TagKeys") || key.equals(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR)
+                || key.equals(CfnWrittenPolicy.CLAIMS_ATTR)
+                || key.equals(CodePipelineCfnProvisioner.DISABLED_STAGES_ATTR)
+                || key.equals(CfnHandlerAccess.IDENTIFIER_ATTR);
     }
 
     /** Deletes a rolled-back replacement; one whose delete throws stays owed and named for the retry. */
     private static boolean deleteReplacement(StackResource r, ObjectNode cleanup, Deleter deleter,
-                                             String resourceType, String replacement) {
+                                             String resourceType, String replacement,
+                                             Map<String, String> attributes) {
         try {
             deleter.delete(resourceType, replacement, region(cleanup));
         } catch (RuntimeException deleteFailure) {
-            addDisplaced(cleanup, replacement, resourceType, region(cleanup), false);
+            addDisplaced(cleanup, replacement, resourceType, region(cleanup), false, attributes);
             cleanup.put("undeletedReplacement", replacement);
             write(r, cleanup);
             throw deleteFailure;
@@ -284,9 +333,7 @@ public final class ReplacementCleanup {
     private static JsonNode nextOwed(JsonNode displaced, String currentPhysicalId, boolean retain) {
         JsonNode next = null;
         for (JsonNode entry : displaced) {
-            String physicalId = JsonNodes.asText(entry.path("physicalId"), null);
-            if (physicalId == null || physicalId.equals(currentPhysicalId)
-                    || (retain && JsonNodes.asBoolean(entry.path("retainable"), false))) {
+            if (!isOwed(entry, currentPhysicalId, retain)) {
                 continue;
             }
             if (next == null || JsonNodes.asInt(entry.path("cleanupAttempts"), 0) < JsonNodes.asInt(next.path("cleanupAttempts"), 0)) {
@@ -321,8 +368,74 @@ public final class ReplacementCleanup {
         write(r, cleanup);
     }
 
+    /** Keeps failed-create orphans eligible for a later operation after this cleanup's bounded retries. */
+    static void retainExhaustedOrphansForRetry(StackResource r, String ownedResourceType) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return;
+        }
+        for (JsonNode node : cleanup.path("displaced")) {
+            if (ownedResourceType.equals(node.path("resourceType").asText(null))
+                    && !node.path("retainable").asBoolean(false)
+                    && node.path("cleanupAttempts").asInt(0) >= MAX_ATTEMPTS) {
+                ((ObjectNode) node).put("cleanupAttempts", 0);
+            }
+        }
+        write(r, cleanup);
+    }
+
     private static void drop(StackResource r) {
         r.getAttributes().remove(CfnRollback.REPLACEMENT_CLEANUP_ATTR);
+    }
+
+    /**
+     * Uses up the attempts of every entity {@code refusal} gives a reason for, so that {@link #complete} reports it
+     * with that reason and does not delete it: asking again would be refused again.
+     */
+    static void refuse(StackResource r, Refusal refusal) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return;
+        }
+        boolean retain = "Retain".equals(r.getUpdateReplacePolicy());
+        String liveEntityId = liveEntityId(r);
+        String prior = JsonNodes.asText(cleanup.path("priorPhysicalId"), null);
+        for (JsonNode entry : cleanup.path("displaced")) {
+            if (!isOwed(entry, liveEntityId, retain)
+                    || JsonNodes.asInt(entry.path("cleanupAttempts"), 0) >= MAX_ATTEMPTS) {
+                continue;
+            }
+            String physicalId = JsonNodes.asText(entry.path("physicalId"));
+            refusal.of(JsonNodes.asText(entry.path("resourceType"), r.getResourceType()), physicalId,
+                    attributes(entry.has("attributes") || !physicalId.equals(prior) ? entry.path("attributes")
+                            : cleanup.path("priorAttributes")))
+                    .ifPresent(reason -> ((ObjectNode) entry).put("cleanupAttempts", MAX_ATTEMPTS)
+                            .put("cleanupFailureReason", reason));
+        }
+        write(r, cleanup);
+    }
+
+    private static Map<String, String> attributes(JsonNode recorded) {
+        Map<String, String> attributes = new HashMap<>();
+        recorded.properties().forEach(entry -> attributes.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return attributes;
+    }
+
+    /** Takes {@code heldByOthers}, the physical IDs other resources of the stack hold by now, off the delete list. */
+    static void release(StackResource r, Set<String> heldByOthers) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return;
+        }
+        heldByOthers.forEach(physicalId -> removeDisplaced(cleanup, physicalId));
+        write(r, cleanup);
+    }
+
+    /** Whether the cleanup deletes the entity: not the resource's live one, nor under Retain a displaced one. */
+    private static boolean isOwed(JsonNode entry, String liveEntityId, boolean retain) {
+        String physicalId = JsonNodes.asText(entry.path("physicalId"), null);
+        return physicalId != null && !physicalId.equals(liveEntityId)
+                && !(retain && JsonNodes.asBoolean(entry.path("retainable"), false));
     }
 
     /**
@@ -345,11 +458,10 @@ public final class ReplacementCleanup {
         ArrayNode remaining = MAPPER.createArrayNode();
         for (JsonNode node : displaced) {
             ObjectNode entry = (ObjectNode) node;
-            String physicalId = JsonNodes.asText(entry.path("physicalId"), null);
-            if (physicalId == null || physicalId.equals(liveEntityId)
-                    || (retain && JsonNodes.asBoolean(entry.path("retainable"), false))) {
+            if (!isOwed(entry, liveEntityId, retain)) {
                 continue;
             }
+            String physicalId = JsonNodes.asText(entry.path("physicalId"));
             int entryAttempts = JsonNodes.asInt(entry.path("cleanupAttempts"), 0);
             if (entryAttempts < MAX_ATTEMPTS) {
                 try {
@@ -357,6 +469,7 @@ public final class ReplacementCleanup {
                             JsonNodes.asText(entry.path("region"), null));
                     continue;
                 } catch (RuntimeException deleteFailure) {
+                    adoptNotesMadeDuringDelete(r, entry);
                     entryAttempts++;
                     entry.put("cleanupAttempts", entryAttempts);
                     entry.put("cleanupFailureReason", deleteFailure.getMessage());
@@ -378,6 +491,21 @@ public final class ReplacementCleanup {
                 JsonNodes.asInt(next.path("cleanupAttempts"), 0), JsonNodes.asText(next.path("cleanupFailureReason"), null));
     }
 
+    /** A note a deleter made before it failed is on the stored record, which this pass is about to overwrite. */
+    private static void adoptNotesMadeDuringDelete(StackResource r, ObjectNode entry) {
+        ObjectNode stored = read(r);
+        if (stored == null) {
+            return;
+        }
+        for (JsonNode candidate : stored.path("displaced")) {
+            if (entry.path("physicalId").equals(candidate.path("physicalId"))
+                    && candidate.path("notes") instanceof ObjectNode notes) {
+                entry.set("notes", notes);
+                return;
+            }
+        }
+    }
+
     private static String liveEntityId(StackResource r) {
         return CfnResourceDispatcher.isStub(r.getPhysicalId(), r.getAttributes()) ? null : r.getPhysicalId();
     }
@@ -396,7 +524,7 @@ public final class ReplacementCleanup {
         if (region != null) {
             cleanup.put("region", region);
         }
-        addDisplaced(cleanup, physicalId, resourceType, region, false);
+        addDisplaced(cleanup, physicalId, resourceType, region, false, Map.of());
         write(r, cleanup);
     }
 
@@ -435,8 +563,45 @@ public final class ReplacementCleanup {
         write(into, target);
     }
 
+    /**
+     * Notes a fact about an entity this resource owes a delete that its delete needs and its public attributes do
+     * not say. The note stays with the entity through retries and goes with it; an entity not owed takes none.
+     */
+    static void note(StackResource r, String physicalId, String name, String value) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return;
+        }
+        for (JsonNode entry : cleanup.path("displaced")) {
+            if (physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
+                ObjectNode owed = (ObjectNode) entry;
+                (owed.path("notes") instanceof ObjectNode notes ? notes : owed.putObject("notes")).put(name, value);
+                write(r, cleanup);
+                return;
+            }
+        }
+    }
+
+    /** What {@link #note} recorded for an entity owed a delete, or null when it holds none of that name. */
+    static String noted(StackResource r, String physicalId, String name) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return null;
+        }
+        for (JsonNode entry : cleanup.path("displaced")) {
+            if (physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
+                return JsonNodes.asText(entry.path("notes").path(name), null);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param attributes those the entity had, whose public ones and {@link CfnHandlerAccess#IDENTIFIER_ATTR} say what a
+     *                   delete is allowed on ({@link #refuse})
+     */
     private static void addDisplaced(ObjectNode cleanup, String physicalId, String resourceType, String region,
-                                     boolean retainable) {
+                                     boolean retainable, Map<String, String> attributes) {
         ArrayNode displaced = cleanup.withArray("displaced");
         for (JsonNode entry : displaced) {
             if (physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
@@ -449,6 +614,12 @@ public final class ReplacementCleanup {
         entry.put("region", region);
         entry.put("retainable", retainable);
         entry.put("cleanupAttempts", 0);
+        ObjectNode known = entry.putObject("attributes");
+        attributes.forEach((name, value) -> {
+            if ((!name.startsWith("__Floci") || name.equals(CfnHandlerAccess.IDENTIFIER_ATTR)) && value != null) {
+                known.put(name, value);
+            }
+        });
     }
 
     private static void removeDisplaced(ObjectNode cleanup, String physicalId) {

@@ -11,25 +11,29 @@ import io.floci.aws.services.ses.model.ImportJob;
 import io.floci.aws.services.ses.model.Topic;
 import io.floci.aws.services.ses.model.TopicPreference;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -60,6 +64,13 @@ class SesImportJobServiceTest {
     private static final String ACCOUNT = "000000000000";
     private static final String BUCKET = "imports";
     private static final String LIST = "newsletter";
+    private static final Duration ONE_NANO = Duration.ofNanos(1);
+    private static final Duration RESET_DRAIN_TIMEOUT =
+            Duration.ofMillis(SesImportJobService.RESET_DRAIN_TIMEOUT_MILLIS);
+    private static final Duration RESET_ADMISSION_WAIT =
+            Duration.ofMillis(SesImportJobService.RESET_ADMISSION_WAIT_MILLIS);
+    // Real-time guard on waits for another thread that is already free to finish.
+    private static final Duration STUCK = Duration.ofSeconds(30);
 
     private S3Service s3Service;
     // What SES opens with every read allowed: the object as S3 holds it.
@@ -88,9 +99,12 @@ class SesImportJobServiceTest {
 
     private SesImportJobService newService(Executor workers) {
         return new SesImportJobService(jobStore, suppressionService, contactService,
-                JacksonConfig.jsonMapperBuilder()
-                        .findAndAddModules()
-                        .build(), Clock.systemUTC(), workers, readable);
+                JacksonConfig.jsonMapper(), Clock.systemUTC(), workers, readable);
+    }
+
+    private SesImportJobService newService(Executor workers, SesResetWait resetWait) {
+        return new SesImportJobService(jobStore, suppressionService, contactService,
+                JacksonConfig.jsonMapper(), Clock.systemUTC(), workers, readable, resetWait);
     }
 
     private void stubObject(String key, String content) {
@@ -278,9 +292,8 @@ class SesImportJobServiceTest {
     void sourceSesMayNotRead_failsTheJobWithS3sAccessDenied() {
         List<List<String>> asked = new ArrayList<>();
         SesImportJobService refusing = new SesImportJobService(jobStore, suppressionService,
-                contactService, JacksonConfig.jsonMapperBuilder()
-                .findAndAddModules()
-                .build(), Clock.systemUTC(), Runnable::run, (bucket, key, account) -> {
+                contactService, JacksonConfig.jsonMapper(), Clock.systemUTC(), Runnable::run,
+                (bucket, key, account) -> {
                     asked.add(List.of(bucket, key, account));
                     throw S3Service.accessDeniedException(bucket, key);
                 });
@@ -293,31 +306,29 @@ class SesImportJobServiceTest {
         assertEquals(List.of(List.of(BUCKET, "dir/add.csv", ACCOUNT)), asked);
     }
 
-    /** A body whose closing {@code closed} records. */
-    private static InputStream closing(AtomicBoolean closed) {
-        return new ByteArrayInputStream(new byte[0]) {
-            @Override
-            public void close() {
-                closed.set(true);
+    /** S3 holding {@code object}, with {@code content}, at {@code key}, which it opens for a service let read it. */
+    private void holds(String key, S3Object object, String content) {
+        when(s3Service.openObjectForService(eq(BUCKET), eq(key), eq(null), any())).thenAnswer(invocation -> {
+            Predicate<S3Object> admits = invocation.getArgument(3);
+            if (!admits.test(object)) {
+                throw S3Service.accessDeniedException(BUCKET, key);
             }
-        };
+            return read(object, content);
+        });
     }
 
-    /** The bucket's policy decides on the version SES opened, in the bucket's partition; a refused body is closed. */
+    /** The bucket's policy decides on the version SES opens, in the bucket's partition. */
     @Test
     void sesReadsNoVersionItsBucketsPolicyRefuses() {
         SesServiceAccess access = mock(SesServiceAccess.class);
         when(s3Service.bucketPartition(BUCKET)).thenReturn("aws-cn");
         S3Object opened = new S3Object();
-        AtomicBoolean closed = new AtomicBoolean();
-        when(s3Service.openObject(BUCKET, "add.csv", null)).thenReturn(new S3Service.ObjectRead(opened,
-                closing(closed)));
+        holds("add.csv", opened, "");
         SesImportJobService.SourceReader reader = SesImportJobService.readAsSes(s3Service, access);
 
         AwsException refused = assertThrows(AwsException.class, () -> reader.open(BUCKET, "add.csv", ACCOUNT));
 
         assertEquals("Access Denied", refused.getMessage());
-        assertTrue(closed.get());
         verify(access).mayReadForImport("arn:aws-cn:s3:::imports/add.csv", opened, ACCOUNT);
         verify(access, never()).mayDecryptForImport(any(), any());
     }
@@ -330,7 +341,7 @@ class SesImportJobServiceTest {
     void aMissingObjectIsAccessDeniedUnlessTheBucketsPolicyLetsSesReadAndTellIt() {
         SesServiceAccess access = mock(SesServiceAccess.class);
         when(s3Service.bucketPartition(BUCKET)).thenReturn("aws");
-        when(s3Service.openObject(BUCKET, "missing.csv", null)).thenThrow(
+        when(s3Service.openObjectForService(eq(BUCKET), eq("missing.csv"), eq(null), any())).thenThrow(
                 new AwsException("NoSuchKey", "The specified key does not exist.", 404));
         when(s3Service.currentObjectMissing(BUCKET, "missing.csv")).thenReturn(true);
         SesImportJobService.SourceReader reader = SesImportJobService.readAsSes(s3Service, access);
@@ -353,7 +364,7 @@ class SesImportJobServiceTest {
         SesServiceAccess access = mock(SesServiceAccess.class);
         AwsException noSuchBucket = new AwsException("NoSuchBucket", "The specified bucket does not exist", 404);
         when(s3Service.bucketPartition(BUCKET)).thenReturn("aws");
-        when(s3Service.openObject(BUCKET, "data.csv", null)).thenThrow(noSuchBucket);
+        when(s3Service.openObjectForService(eq(BUCKET), eq("data.csv"), eq(null), any())).thenThrow(noSuchBucket);
         when(s3Service.currentObjectMissing(BUCKET, "data.csv")).thenThrow(noSuchBucket);
 
         assertEquals("NoSuchBucket", assertThrows(AwsException.class,
@@ -364,7 +375,7 @@ class SesImportJobServiceTest {
 
     /**
      * The key decided is the one the version SES opens recorded, so an object replaced after the read was asked for
-     * is never read under its predecessor's key; a refused one's body is closed.
+     * is never read under its predecessor's key.
      */
     @Test
     void sesDecidesTheKeyOfTheVersionItOpens() throws Exception {
@@ -374,15 +385,12 @@ class SesImportJobServiceTest {
         when(access.mayReadForImport("arn:aws:s3:::imports/add.csv", opened, ACCOUNT)).thenReturn(true);
         S3Service.NamedKmsKey key = new S3Service.NamedKmsKey("alias/imports", ACCOUNT, REGION, BUCKET, "add.csv",
                 false, Map.of());
-        AtomicBoolean closed = new AtomicBoolean();
-        when(s3Service.openObject(BUCKET, "add.csv", null)).thenReturn(new S3Service.ObjectRead(opened,
-                closing(closed)));
+        holds("add.csv", opened, "");
         when(s3Service.objectKmsKey(opened)).thenReturn(key);
         SesImportJobService.SourceReader reader = SesImportJobService.readAsSes(s3Service, access);
 
         AwsException refused = assertThrows(AwsException.class, () -> reader.open(BUCKET, "add.csv", ACCOUNT));
         assertEquals("Access Denied", refused.getMessage());
-        assertTrue(closed.get());
 
         when(access.mayDecryptForImport(key, ACCOUNT)).thenReturn(true);
         assertEquals(opened, reader.open(BUCKET, "add.csv", ACCOUNT).object());
@@ -395,7 +403,7 @@ class SesImportJobServiceTest {
         SesServiceAccess access = mock(SesServiceAccess.class);
         when(s3Service.bucketPartition(BUCKET)).thenReturn("aws");
         when(access.mayReadForImport(eq("arn:aws:s3:::imports/add.csv"), any(), eq(ACCOUNT))).thenReturn(true);
-        stubObject("add.csv", "alice@example.com,BOUNCE\n");
+        holds("add.csv", new S3Object(), "alice@example.com,BOUNCE\n");
 
         try (S3Service.ObjectRead read = SesImportJobService.readAsSes(s3Service, access)
                 .open(BUCKET, "add.csv", ACCOUNT)) {
@@ -487,9 +495,7 @@ class SesImportJobServiceTest {
         stubObject("a.csv", "alice@example.com,BOUNCE\n");
         // A ticking clock separates the creation stamps, so creation order can beat job-id order.
         SesImportJobService ticking = new SesImportJobService(jobStore, suppressionService,
-                contactService, JacksonConfig.jsonMapperBuilder()
-                .findAndAddModules()
-                .build(), new MutableClock(), Runnable::run, readable);
+                contactService, JacksonConfig.jsonMapper(), new MutableClock(), Runnable::run, readable);
         List<String> created = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
             created.add(ticking.createSuppressionListImportJob(REGION, ACCOUNT, url("a.csv"), "CSV", "PUT").getJobId());
@@ -598,14 +604,15 @@ class SesImportJobServiceTest {
             return read(new S3Object(), "alice@example.com,BOUNCE\n");
         });
         stubObject("a.csv", "bob@example.com,BOUNCE\n");
-        SesImportJobService threaded = newService(task -> new Thread(task).start());
+        TestTime time = TestTime.create();
+        TimelineResetWait resetWait = new TimelineResetWait(time);
+        SesImportJobService threaded = newService(task -> new Thread(task).start(), resetWait);
         ImportJob slow = threaded.createSuppressionListImportJob(REGION, ACCOUNT, url("slow.csv"), "CSV", "PUT");
         assertTrue(s3Blocked.await(5, TimeUnit.SECONDS));
 
         Thread reset = new Thread(threaded::beforeReset);
         reset.start();
-        reset.join(300);
-        assertTrue(reset.isAlive(), "beforeReset must wait for the running worker");
+        assertEquals(RESET_DRAIN_TIMEOUT, resetWait.awaitPark(), "beforeReset must wait for the running worker");
         // The create has to race the drain, not follow it: a job admitted between beforeReset and
         // the storage wipe is exactly what the admission gate exists to stop.
         AtomicInteger created = new AtomicInteger();
@@ -614,17 +621,23 @@ class SesImportJobServiceTest {
             created.incrementAndGet();
         });
         create.start();
-        create.join(300);
+        assertEquals(RESET_ADMISSION_WAIT, resetWait.awaitPark(), "a create arriving while the drain runs waits");
+        assertEquals(0, created.get());
         assertEquals(0, created.get(), "a create arriving while the drain runs waits");
+        assertTrue(reset.isAlive());
+        assertTrue(reset.isAlive(), "beforeReset must wait for the running worker");
 
         releaseS3.countDown();
-        reset.join(5_000);
+        assertTrue(reset.join(STUCK), "beforeReset returns once the worker has left");
         assertFalse(reset.isAlive(), "beforeReset returns once the worker has left");
-        create.join(300);
+        // Nothing but afterReset or the end of the admission wait releases the create: it is still
+        // parked on its first wait however close the timeline comes to that deadline.
+        time.advance(RESET_ADMISSION_WAIT.minus(ONE_NANO));
+        assertEquals(0, resetWait.unreportedParks());
         assertEquals(0, created.get(), "and keeps waiting until the reset finishes");
 
         threaded.afterReset();
-        create.join(5_000);
+        assertTrue(create.join(STUCK));
         assertEquals(1, created.get());
         // The slow worker was abandoned: no write after the reset started.
         assertEquals(ImportJob.STATUS_PROCESSING, threaded.getImportJob(REGION, slow.getJobId()).getJobStatus());
@@ -640,23 +653,54 @@ class SesImportJobServiceTest {
             release.await();
             return read(new S3Object(), "alice@example.com,BOUNCE\n");
         });
-        SesImportJobService threaded = new SesImportJobService(jobStore, suppressionService,
-                contactService, JacksonConfig.jsonMapperBuilder()
-                .findAndAddModules()
-                .build(), Clock.systemUTC(),
-                task -> new Thread(task).start(), readable, 200);
+        TestTime time = TestTime.create();
+        TimelineResetWait resetWait = new TimelineResetWait(time);
+        SesImportJobService threaded = newService(task -> new Thread(task).start(), resetWait);
         threaded.createSuppressionListImportJob(REGION, ACCOUNT, url("wedged.csv"), "CSV", "PUT");
         assertTrue(blocked.await(5, TimeUnit.SECONDS));
 
         // The worker never finishes, so the drain has to time out rather than block the reset.
-        long started = System.currentTimeMillis();
-        threaded.beforeReset();
-        long waited = System.currentTimeMillis() - started;
+        Thread reset = new Thread(threaded::beforeReset);
+        reset.start();
+        assertEquals(RESET_DRAIN_TIMEOUT, resetWait.awaitPark());
 
-        assertTrue(waited >= 200, "the drain should wait for its deadline, waited " + waited + "ms");
-        assertTrue(waited < 5_000, "beforeReset must return on the deadline, waited " + waited + "ms");
+        time.advance(RESET_DRAIN_TIMEOUT.minus(ONE_NANO));
+        assertEquals(0, resetWait.unreportedParks(), "the drain waits for its whole deadline");
+        assertTrue(reset.isAlive());
+
+        time.advance(ONE_NANO);
+        assertTrue(reset.join(STUCK), "beforeReset must return on the deadline");
+        assertEquals(0, resetWait.unreportedParks(), "and gives up there instead of waiting again");
         release.countDown();
         threaded.afterReset();
+    }
+
+    @Test
+    void aCreateStillWaitingWhenTheAdmissionWaitEndsIsRefusedAsThrottled() throws Exception {
+        TestTime time = TestTime.create();
+        TimelineResetWait resetWait = new TimelineResetWait(time);
+        SesImportJobService gated = newService(Runnable::run, resetWait);
+        stubObject("a.csv", "bob@example.com,BOUNCE\n");
+        gated.beforeReset();
+
+        FutureTask<ImportJob> create = new FutureTask<>(
+                () -> gated.createSuppressionListImportJob(REGION, ACCOUNT, url("a.csv"), "CSV", "PUT"));
+        Thread creator = new Thread(create);
+        creator.start();
+        assertEquals(RESET_ADMISSION_WAIT, resetWait.awaitPark());
+
+        time.advance(RESET_ADMISSION_WAIT.minus(ONE_NANO));
+        assertEquals(0, resetWait.unreportedParks());
+        assertFalse(create.isDone(), "one nanosecond short of the admission wait the create is still waiting");
+
+        time.advance(ONE_NANO);
+        ExecutionException refused = assertThrows(ExecutionException.class,
+                () -> create.get(STUCK.toSeconds(), TimeUnit.SECONDS));
+        AwsException cause = (AwsException) refused.getCause();
+        assertEquals("TooManyRequestsException", cause.getErrorCode());
+        assertEquals(429, cause.getHttpStatus());
+        assertTrue(gated.listImportJobs(REGION, null).isEmpty());
+        gated.afterReset();
     }
 
     @Test
@@ -668,14 +712,19 @@ class SesImportJobServiceTest {
             release.await();
             return read(new S3Object(), "alice@example.com,BOUNCE\n");
         });
-        SesImportJobService threaded = newService(task -> new Thread(task).start());
+        AtomicReference<Thread> worker = new AtomicReference<>();
+        SesImportJobService threaded = newService(task -> {
+            worker.set(new Thread(task));
+            worker.get().start();
+        });
         ImportJob job = threaded.createSuppressionListImportJob(REGION, ACCOUNT, url("slow.csv"), "CSV", "PUT");
         assertTrue(blocked.await(5, TimeUnit.SECONDS));
 
         ImportJob midRun = threaded.getImportJob(REGION, job.getJobId());
         assertEquals(ImportJob.STATUS_PROCESSING, midRun.getJobStatus());
         release.countDown();
-        ImportJob finished = awaitTerminal(threaded, job.getJobId());
+        assertTrue(worker.get().join(STUCK), "the worker returns once its read is released");
+        ImportJob finished = threaded.getImportJob(REGION, job.getJobId());
 
         assertEquals(ImportJob.STATUS_COMPLETED, finished.getJobStatus());
         assertNotNull(finished.getCompletedTimestamp());
@@ -685,17 +734,6 @@ class SesImportJobServiceTest {
         assertEquals(ImportJob.STATUS_PROCESSING, midRun.getJobStatus());
         assertEquals(0, midRun.getProcessedRecordsCount());
         assertNull(midRun.getCompletedTimestamp());
-    }
-
-    private static ImportJob awaitTerminal(SesImportJobService service, String jobId) throws InterruptedException {
-        for (int i = 0; i < 250; i++) {
-            ImportJob job = service.getImportJob(REGION, jobId);
-            if (job.isTerminal()) {
-                return job;
-            }
-            Thread.sleep(20);
-        }
-        throw new AssertionError("import job " + jobId + " never reached a terminal status");
     }
 
     @Test
@@ -715,9 +753,7 @@ class SesImportJobServiceTest {
             }
         };
         SesImportJobService service = new SesImportJobService(recording, suppressionService,
-                contactService, JacksonConfig.jsonMapperBuilder()
-                .findAndAddModules()
-                .build(), Clock.systemUTC(), Runnable::run, readable);
+                contactService, JacksonConfig.jsonMapper(), Clock.systemUTC(), Runnable::run, readable);
 
         ImportJob job = service.createSuppressionListImportJob(REGION, ACCOUNT, url("bulk.csv"), "CSV", "PUT");
 
@@ -763,9 +799,7 @@ class SesImportJobServiceTest {
                     throw new AwsException("NotFoundException", "List " + LIST + " not found.", 404);
                 });
         SesImportJobService racing = new SesImportJobService(jobStore, suppressionService,
-                deletingService, JacksonConfig.jsonMapperBuilder()
-                .findAndAddModules()
-                .build(), Clock.systemUTC(), Runnable::run, readable);
+                deletingService, JacksonConfig.jsonMapper(), Clock.systemUTC(), Runnable::run, readable);
 
         ImportJob job = racing.createContactListImportJob(REGION, ACCOUNT, url("contacts.csv"), "CSV", LIST, "PUT");
 
@@ -818,9 +852,7 @@ class SesImportJobServiceTest {
         persisted.putForAccount(ACCOUNT, SesImportJobService.key(REGION, "done"), done);
 
         SesImportJobService restarted = new SesImportJobService(persisted, suppressionService,
-                contactService, JacksonConfig.jsonMapperBuilder()
-                .findAndAddModules()
-                .build(), Clock.systemUTC(), Runnable::run, readable);
+                contactService, JacksonConfig.jsonMapper(), Clock.systemUTC(), Runnable::run, readable);
 
         ImportJob recovered = restarted.getImportJob(REGION, "stuck");
         assertEquals(ImportJob.STATUS_FAILED, recovered.getJobStatus());

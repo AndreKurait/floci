@@ -1,8 +1,14 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.EcsTaskHandle;
+import io.floci.aws.services.ecs.exec.EcsExecSessionRegistry;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
@@ -12,18 +18,33 @@ import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskStatus;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.core.type.TypeReference;
 
+import java.lang.reflect.Field;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -34,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -44,6 +66,7 @@ import static org.mockito.Mockito.when;
  * services are built without CDI, so no scheduled tick ever runs: every task the tests see was
  * started by a reconcile pass the wait itself asked for.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsServiceAwaitStableTest {
 
     private static final String REGION = "us-east-1";
@@ -54,6 +77,44 @@ class EcsServiceAwaitStableTest {
     @AfterEach
     void stopReconcilers() {
         created.forEach(EcsService::stopManagedContainers);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void reconcilePendingCleanup_visitsCollidingHandlesOncePerPass() throws Exception {
+        EcsContainerManager manager = dockerContainerManager(task -> { });
+        EcsService service = dockerModeService(manager);
+        String firstArn = "arn:aws:ecs:us-east-1:000000000000:task/cleanup/Aa";
+        String secondArn = "arn:aws:ecs:us-east-1:000000000000:task/cleanup/BB";
+        assertEquals(firstArn.hashCode(), secondArn.hashCode());
+        // Seed retained handles without live tasks, reproducing cleanup after task-state removal.
+        Field field = EcsService.class.getDeclaredField("taskHandles");
+        field.setAccessible(true);
+        Map<String, EcsTaskHandle> handles = (Map<String, EcsTaskHandle>) field.get(service);
+        EcsTaskHandle first = new EcsTaskHandle(firstArn, Map.of("app", "first"), Map.of());
+        EcsTaskHandle second = new EcsTaskHandle(secondArn, Map.of("app", "second"), Map.of());
+        handles.put(firstArn, first);
+        handles.put(secondArn, second);
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicBoolean removeContainers = new AtomicBoolean();
+        when(manager.stopTaskAndCollectExitCodes(any())).thenAnswer(invocation -> {
+            assertTrue(attempts.incrementAndGet() <= 2, "a pass must not retry a retained handle");
+            EcsTaskHandle handle = invocation.getArgument(0);
+            if (removeContainers.get()) {
+                handle.recordContainerRemoved("app");
+            }
+            return Map.of();
+        });
+
+        service.reconcile();
+
+        assertEquals(2, attempts.get());
+        assertEquals(Map.of(firstArn, first, secondArn, second), handles);
+        attempts.set(0);
+        removeContainers.set(true);
+        service.reconcile();
+        assertEquals(2, attempts.get());
+        assertTrue(handles.isEmpty(), "the next pass must retry and release both handles");
     }
 
     @Test
@@ -109,10 +170,74 @@ class EcsServiceAwaitStableTest {
     }
 
     @Test
+    void awaitServiceStable_rollingUpdateWhoseTasksStartSlowly_countsThemOnceTheyRun() {
+        AtomicInteger polls = new AtomicInteger();
+        EcsService.WaitTimer timer = new EcsService.WaitTimer() {
+            @Override
+            public long nanoTime() {
+                return System.nanoTime();
+            }
+
+            @Override
+            public void sleepMillis(long millis) throws InterruptedException {
+                polls.incrementAndGet();
+                Thread.sleep(millis);
+            }
+        };
+        // Each start outlasts the wait's own passes, if they went on beside it, and no tick follows them here.
+        EcsService service = dockerModeService(dockerContainerManager(task -> {
+            int before = polls.get();
+            await().atMost(Duration.ofSeconds(10)).until(() -> polls.get() > before + 5);
+        }), timer);
+        service.createCluster("slow-roll-cluster", REGION);
+        registerTaskDef(service, "slow-roll-fam", "app:1");
+        EcsServiceModel svc = service.createService("slow-roll-cluster", "slow-roll-svc", "slow-roll-fam", 1,
+                LaunchType.FARGATE, List.of(), null, REGION);
+        service.awaitServiceStable(svc, GENEROUS);
+        TaskDefinition rev2 = registerTaskDef(service, "slow-roll-fam", "app:2");
+
+        EcsServiceModel updated = service.updateService("slow-roll-cluster", "slow-roll-svc",
+                rev2.getTaskDefinitionArn(), 1, null, REGION);
+        service.awaitServiceStable(updated, GENEROUS);
+
+        assertEquals(List.of(rev2.getTaskDefinitionArn()),
+                runningTasks(service).stream().map(EcsTask::getTaskDefinitionArn).toList());
+        assertEquals(1, describe(service, "slow-roll-cluster", "slow-roll-svc").getRunningCount());
+    }
+
+    @Test
+    void awaitServiceStable_tasksOfTwoServices_startAtTheSameTime() {
+        CyclicBarrier bothStarting = new CyclicBarrier(2);
+        EcsService service = dockerModeService(dockerContainerManager(task -> {
+            try {
+                bothStarting.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException | BrokenBarrierException | TimeoutException e) {
+                throw new IllegalStateException("the other service's task did not start beside this one", e);
+            }
+        }));
+        service.createCluster("pair-cluster", REGION);
+        registerTaskDef(service, "pair-fam", "app:1");
+        EcsServiceModel first = service.createService("pair-cluster", "first-svc", "pair-fam", 1,
+                LaunchType.FARGATE, List.of(), null, REGION);
+        EcsServiceModel second = service.createService("pair-cluster", "second-svc", "pair-fam", 1,
+                LaunchType.FARGATE, List.of(), null, REGION);
+
+        service.awaitServiceStable(first, GENEROUS);
+        service.awaitServiceStable(second, GENEROUS);
+
+        assertEquals(2, runningTasks(service).size());
+    }
+
+    @Test
     void awaitServiceStable_reconcilesOnTheReconcilerThreadNotTheCallers() {
-        List<String> launchThreads = Collections.synchronizedList(new ArrayList<>());
-        EcsService service = dockerModeService(dockerContainerManager(
-                task -> launchThreads.add(Thread.currentThread().getName())));
+        List<String> passThreads = Collections.synchronizedList(new ArrayList<>());
+        EcsContainerManager containerManager = dockerContainerManager(task -> { });
+        // A pass attaches the network of a task before it hands the task to the launcher.
+        doAnswer(invocation -> {
+            passThreads.add(Thread.currentThread().getName());
+            return null;
+        }).when(containerManager).attachTaskNetwork(any(), any(), anyString());
+        EcsService service = dockerModeService(containerManager);
         service.createCluster("thread-cluster", REGION);
         registerTaskDef(service, "thread-fam", "app:1");
         EcsServiceModel svc = service.createService("thread-cluster", "thread-svc", "thread-fam", 1,
@@ -120,7 +245,7 @@ class EcsServiceAwaitStableTest {
 
         service.awaitServiceStable(svc, GENEROUS);
 
-        assertEquals(List.of("ecs-reconciler"), launchThreads,
+        assertEquals(List.of("ecs-reconciler"), passThreads,
                 "the pass runs on the single reconciler thread, so it never overlaps a scheduled tick");
     }
 
@@ -141,6 +266,41 @@ class EcsServiceAwaitStableTest {
 
         assertEquals("NotStabilized", error.getErrorCode());
         assertEquals("Service " + svc.getServiceArn() + " did not stabilize.", error.getMessage());
+    }
+
+    @Test
+    void awaitServiceStable_serviceThatNeverStabilizes_givesUpExactlyFiveMinutesAfterItStarted() {
+        TestTime time = TestTime.create();
+        AtomicInteger polls = new AtomicInteger();
+        // The wait runs on this thread, so each of its sleeps moves the timeline on.
+        EcsService.WaitTimer timer = new EcsService.WaitTimer() {
+            @Override
+            public long nanoTime() {
+                return time.nanoTime();
+            }
+
+            @Override
+            public void sleepMillis(long millis) throws InterruptedException {
+                polls.incrementAndGet();
+                time.sleepAdvancing(Duration.ofMillis(millis));
+            }
+        };
+        EcsContainerManager containerManager = dockerContainerManager(task -> { });
+        when(containerManager.getExitCodeIfStopped(anyString())).thenReturn(1);
+        EcsService service = dockerModeService(containerManager, timer);
+        service.createCluster("slow-cluster", REGION);
+        registerTaskDef(service, "slow-fam", "app:1");
+        EcsServiceModel svc = service.createService("slow-cluster", "slow-svc", "slow-fam", 1,
+                LaunchType.FARGATE, List.of(), null, REGION);
+        Instant started = time.now();
+
+        AwsException error = assertThrows(AwsException.class, () -> service.awaitServiceStable(svc));
+
+        assertEquals("NotStabilized", error.getErrorCode());
+        assertEquals("Service " + svc.getServiceArn() + " did not stabilize.", error.getMessage());
+        // It polls every 50 ms, still waits at 4 min 59.95 s, and fails at the poll that reaches 5 min.
+        assertEquals(Duration.ofMinutes(5), Duration.between(started, time.now()));
+        assertEquals(6000, polls.get());
     }
 
     @Test
@@ -315,7 +475,16 @@ class EcsServiceAwaitStableTest {
     }
 
     private EcsService dockerModeService(EcsContainerManager containerManager) {
-        return track(EcsServiceFixtures.builder().containerManager(containerManager).dockerMode().build());
+        return dockerModeService(containerManager, EcsService.WaitTimer.SYSTEM);
+    }
+
+    private EcsService dockerModeService(EcsContainerManager containerManager, EcsService.WaitTimer timer) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ecs().mock()).thenReturn(false);
+        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
+        return track(new EcsService(new RegionResolver(REGION, "000000000000"), containerManager,
+                config, mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory(), null,
+                new EcsExecSessionRegistry(), null, null, Clock.systemUTC(), timer));
     }
 
     private EcsService track(EcsService service) {
@@ -340,5 +509,21 @@ class EcsServiceAwaitStableTest {
         return EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION).stream()
                 .filter(t -> TaskStatus.RUNNING.name().equals(t.getLastStatus()))
                 .toList();
+    }
+
+    private static final class InMemoryStorageFactory extends StorageFactory {
+        private final Map<String, StorageBackend<String, ?>> stores = new HashMap<>();
+
+        private InMemoryStorageFactory() {
+            super(null, null);
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                                                        TypeReference<Map<String, V>> typeReference) {
+            return (AccountAwareStorageBackend<V>) stores.computeIfAbsent(fileName,
+                    ignored -> AccountAwareStorageBackend.inMemory("000000000000"));
+        }
     }
 }

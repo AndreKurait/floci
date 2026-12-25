@@ -103,6 +103,8 @@ The request is checked against the constraints `tools/aws/regen_bedrock_runtime_
 - An `OUTPUT` check against such a guardrail with a grounding source but without a block qualified `query`: `400 ValidationException`, `The provided request does not contain the query. Grounding source, query and content to guard are required for Guardrails contextual grounding policy evaluation.` This was recorded.
 - A content block, or an image source, that sets no member or more than one (both are unions in the model): `400 ValidationException`, `The input fails to satisfy the constraints specified by Amazon Bedrock.`
 
+A guardrail ARN of another account names none of the caller's guardrails, so it is answered like a guardrail that does not exist, before any guardrail is read. This case was not recorded against AWS. With IAM enforcement enabled, an `ApplyGuardrail` call needs `bedrock:ApplyGuardrail` on the guardrail it names.
+
 Denied topics, content filters, managed word lists, the PII types above that need context, contextual grounding and images are not evaluated: a guardrail configuring only those answers `NONE` (`actionReason` `No action.`), `outputScope` `FULL` lists each denied topic enabled for the `source` as not detected, even on text AWS would flag, and an image block is accepted but not checked. Each regex must finish within one second for the whole request, or the request fails with `500 InternalServerException`. PII entities, matched by Floci's own linear patterns, are not held to that budget.
 
 ## Configuration
@@ -138,7 +140,7 @@ With `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED=true`, a Converse or Con
 
 Recorded against AWS: a blocked input never reaches the model and is answered with `blockedInputMessaging` and zero usage; a blocked answer is `blockedOutputsMessaging` with the model's usage and its text in `trace.guardrail.modelOutput`; `stopReason` `guardrail_intervened` on both operations; `inputAssessment` in the trace; and the refusal of a missing or deleted guardrail. As the [Bedrock user guide](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-use-converse-api.html) describes: `guardContent` blocks narrowing the check, the system prompt checked only through its own `guardContent`, tool results not checked, and a masked answer reporting `guardrail_intervened`. Not recorded, so Floci's own choices:
 
-- A `guardrailConfig` without a string `guardrailIdentifier` or `guardrailVersion` is refused like a missing version; a misshapen identifier or version is refused as ApplyGuardrail refuses it.
+- A `guardrailConfig` without a string `guardrailIdentifier` or `guardrailVersion` is refused like a missing version; a misshapen identifier or version, or a guardrail ARN of another account, is refused as ApplyGuardrail refuses it.
 - A `guardContent` block without a string `text.text` is not a guarded block: the text of every message is checked.
 - The narrowing to `guardContent` applies to every policy; the user guide notes some policies, such as word filters, may still read other content.
 - A masked answer keeps its tool calls; a blocked answer drops them. A masked input keeps the model's `stopReason`.

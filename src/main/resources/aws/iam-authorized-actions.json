@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-24",
+    "retrieved": "2026-12-25",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -221,6 +221,7 @@
       "StartMetadataModelExportAsScript": "dms:StartMetadataModelExportAsScripts"
     },
     "dynamodb": {
+      "StartBulkPutItems": "dynamodb:BulkPutItems",
       "TransactGetItems": "dynamodb:GetItem"
     },
     "glue": {
@@ -2755,6 +2756,32 @@
         }
       ]
     },
+    "bcm-data-exports": {
+      "CreateExport": [
+        {
+          "action": "cur:PutReportDefinition",
+          "actingOn": [
+            "table/COST_AND_USAGE_DASHBOARD",
+            "table/COST_AND_USAGE_REPORT"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateExport": [
+        {
+          "action": "cur:PutReportDefinition",
+          "actingOn": [
+            "table/COST_AND_USAGE_DASHBOARD",
+            "table/COST_AND_USAGE_REPORT"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "bedrock": {
       "Converse": [
         {
@@ -3263,6 +3290,16 @@
           "callerPolicyWhenChained": false
         }
       ],
+      "StartBulkPutItems": [
+        {
+          "action": "dynamodb:StartBulkOperation",
+          "always": true,
+          "types": [
+            "bulk-operation"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
       "UpdateTable": [
         {
           "action": "dynamodb:CreateTableReplica",
@@ -3390,6 +3427,60 @@
         }
       ]
     },
+    "elasticloadbalancing": {
+      "CreateListener": [
+        {
+          "action": "cognito-idp:DescribeUserPoolClient",
+          "member": "DefaultActions.*.AuthenticateCognitoConfig.UserPoolArn",
+          "on": [
+            "DefaultActions.*.AuthenticateCognitoConfig.UserPoolArn"
+          ],
+          "types": [
+            "userpool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateRule": [
+        {
+          "action": "cognito-idp:DescribeUserPoolClient",
+          "member": "Actions.*.AuthenticateCognitoConfig.UserPoolArn",
+          "on": [
+            "Actions.*.AuthenticateCognitoConfig.UserPoolArn"
+          ],
+          "types": [
+            "userpool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ModifyListener": [
+        {
+          "action": "cognito-idp:DescribeUserPoolClient",
+          "member": "DefaultActions.*.AuthenticateCognitoConfig.UserPoolArn",
+          "on": [
+            "DefaultActions.*.AuthenticateCognitoConfig.UserPoolArn"
+          ],
+          "types": [
+            "userpool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ModifyRule": [
+        {
+          "action": "cognito-idp:DescribeUserPoolClient",
+          "member": "Actions.*.AuthenticateCognitoConfig.UserPoolArn",
+          "on": [
+            "Actions.*.AuthenticateCognitoConfig.UserPoolArn"
+          ],
+          "types": [
+            "userpool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "emr-serverless": {
       "GetDashboardForJobRun": [
         {
@@ -3447,12 +3538,15 @@
             "type": "key",
             "viaService": "kms:ViaService",
             "endpoint": "secretsmanager",
-            "held": "KmsKeyId",
+            "calledVia": "secretsmanager.amazonaws.com",
             "context": {
               "member": "EncryptionContext",
-              "key": "SecretARN",
-              "arn": "resource"
-            }
+              "pairs": {
+                "SecretARN": "arn",
+                "SecretVersionId": "givenOrNone"
+              }
+            },
+            "held": "KmsKeyId"
           },
           "callerPolicyWhenChained": false
         },
@@ -3470,12 +3564,15 @@
             "type": "key",
             "viaService": "kms:ViaService",
             "endpoint": "secretsmanager",
-            "held": "KmsKeyId",
+            "calledVia": "secretsmanager.amazonaws.com",
             "context": {
               "member": "EncryptionContext",
-              "key": "SecretARN",
-              "arn": "resource"
-            }
+              "pairs": {
+                "SecretARN": "arn",
+                "SecretVersionId": "givenOrNone"
+              }
+            },
+            "held": "KmsKeyId"
           },
           "callerPolicyWhenChained": false
         },
@@ -3493,12 +3590,15 @@
             "type": "key",
             "viaService": "kms:ViaService",
             "endpoint": "secretsmanager",
-            "held": "KmsKeyId",
+            "calledVia": "secretsmanager.amazonaws.com",
             "context": {
               "member": "EncryptionContext",
-              "key": "SecretARN",
-              "arn": "resource"
-            }
+              "pairs": {
+                "SecretARN": "arn",
+                "SecretVersionId": "givenOrNone"
+              }
+            },
+            "held": "KmsKeyId"
           },
           "callerPolicyWhenChained": false
         }
@@ -3635,12 +3735,15 @@
             "type": "key",
             "viaService": "kms:ViaService",
             "endpoint": "secretsmanager",
-            "held": "KmsKeyId",
+            "calledVia": "secretsmanager.amazonaws.com",
             "context": {
               "member": "EncryptionContext",
-              "key": "SecretARN",
-              "arn": "resource"
-            }
+              "pairs": {
+                "SecretARN": "arn",
+                "SecretVersionId": "givenOrNone"
+              }
+            },
+            "held": "KmsKeyId"
           },
           "callerPolicyWhenChained": false
         },
@@ -3658,12 +3761,15 @@
             "type": "key",
             "viaService": "kms:ViaService",
             "endpoint": "secretsmanager",
-            "held": "KmsKeyId",
+            "calledVia": "secretsmanager.amazonaws.com",
             "context": {
               "member": "EncryptionContext",
-              "key": "SecretARN",
-              "arn": "resource"
-            }
+              "pairs": {
+                "SecretARN": "arn",
+                "SecretVersionId": "givenOrNone"
+              }
+            },
+            "held": "KmsKeyId"
           },
           "callerPolicyWhenChained": false
         },
@@ -3681,12 +3787,15 @@
             "type": "key",
             "viaService": "kms:ViaService",
             "endpoint": "secretsmanager",
-            "held": "KmsKeyId",
+            "calledVia": "secretsmanager.amazonaws.com",
             "context": {
               "member": "EncryptionContext",
-              "key": "SecretARN",
-              "arn": "resource"
-            }
+              "pairs": {
+                "SecretARN": "arn",
+                "SecretVersionId": "givenOrNone"
+              }
+            },
+            "held": "KmsKeyId"
           },
           "callerPolicyWhenChained": false
         }
@@ -4230,6 +4339,18 @@
           "type": "Secret"
         }
       ]
+    },
+    "tag": {
+      "TagResources": [
+        {
+          "byResourceType": "tag"
+        }
+      ],
+      "UntagResources": [
+        {
+          "byResourceType": "untag"
+        }
+      ]
     }
   },
   "preconditions": {
@@ -4576,6 +4697,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4591,6 +4713,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "source": true,
           "context": {
             "member": "EncryptionContext",
@@ -4605,6 +4728,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4620,6 +4744,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4635,6 +4760,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4650,6 +4776,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4665,6 +4792,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4680,6 +4808,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4695,6 +4824,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4710,6 +4840,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4725,6 +4856,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "source": true,
           "context": {
             "member": "EncryptionContext",
@@ -4739,6 +4871,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4755,7 +4888,8 @@
           "action": "kms:DescribeKey",
           "type": "key",
           "viaService": "kms:ViaService",
-          "endpoint": "states"
+          "endpoint": "states",
+          "calledVia": "states.amazonaws.com"
         }
       ],
       "CreateStateMachine": [
@@ -4763,13 +4897,15 @@
           "action": "kms:DescribeKey",
           "type": "key",
           "viaService": "kms:ViaService",
-          "endpoint": "states"
+          "endpoint": "states",
+          "calledVia": "states.amazonaws.com"
         },
         {
           "action": "kms:GenerateDataKey",
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:states:stateMachineArn",
@@ -4783,6 +4919,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "unless": {
             "member": "includedData",
             "value": "METADATA_ONLY"
@@ -4800,6 +4937,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "unless": {
             "member": "includedData",
             "value": "METADATA_ONLY"
@@ -4817,6 +4955,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "unless": {
             "member": "includedData",
             "value": "METADATA_ONLY"
@@ -4834,6 +4973,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:states:activityArn",
@@ -4847,6 +4987,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:states:stateMachineArn",
@@ -4860,6 +5001,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "unless": {
             "member": "includedData",
             "value": "METADATA_ONLY"
@@ -4876,13 +5018,15 @@
           "action": "kms:DescribeKey",
           "type": "key",
           "viaService": "kms:ViaService",
-          "endpoint": "states"
+          "endpoint": "states",
+          "calledVia": "states.amazonaws.com"
         },
         {
           "action": "kms:GenerateDataKey",
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:states:stateMachineArn",
@@ -4961,27 +5105,1788 @@
         }
       ]
     },
+    "secretsmanager": {
+      "BatchGetSecretValue": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ],
+      "CreateSecret": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ],
+      "GetSecretValue": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ],
+      "PutSecretValue": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ],
+      "ReplicateSecretToRegions": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ],
+      "UpdateSecret": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ]
+    },
+    "logs": {
+      "AssociateKmsKey": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com"
+        }
+      ],
+      "CreateLogAnomalyDetector": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com"
+        }
+      ],
+      "CreateLogGroup": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com"
+        }
+      ],
+      "FilterLogEvents": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetLogEvents": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "PutLogEvents": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyPair",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyPairWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "StartQuery": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        }
+      ]
+    },
+    "dynamodb": {
+      "BatchExecuteStatement": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "BatchGetItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "BatchWriteItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "CreateTable": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+            "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          }
+        }
+      ],
+      "DeleteItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "ExecuteStatement": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "ExecuteTransaction": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "ExportTableToPointInTime": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "GetItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "ImportTable": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+            "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          }
+        }
+      ],
+      "PutItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "Query": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "RestoreTableFromBackup": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+            "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          }
+        }
+      ],
+      "RestoreTableToPointInTime": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+            "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          }
+        }
+      ],
+      "Scan": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "SearchVectors": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "StartBulkPutItems": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "TransactGetItems": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "TransactWriteItems": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "UpdateItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "UpdateTable": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+            "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          }
+        }
+      ]
+    },
+    "sqs": {
+      "ReceiveMessage": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sqs",
+          "calledVia": "sqs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sqs:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "SendMessage": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sqs",
+          "calledVia": "sqs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sqs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sqs",
+          "calledVia": "sqs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sqs:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "SendMessageBatch": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sqs",
+          "calledVia": "sqs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sqs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sqs",
+          "calledVia": "sqs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sqs:arn",
+            "arn": "resource"
+          }
+        }
+      ]
+    },
+    "sns": {
+      "Publish": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sns",
+          "calledVia": "sns.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sns:topicArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sns",
+          "calledVia": "sns.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sns:topicArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "PublishBatch": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sns",
+          "calledVia": "sns.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sns:topicArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sns",
+          "calledVia": "sns.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sns:topicArn",
+            "arn": "resource"
+          }
+        }
+      ]
+    },
+    "lambda": {
+      "CreateEventSourceMapping": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
+            }
+          }
+        }
+      ],
+      "CreateFunction": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "request": {
+            "GranteePrincipal": null,
+            "Operations": [
+              "Decrypt"
+            ]
+          }
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "DeleteEventSourceMapping": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
+            }
+          }
+        }
+      ],
+      "GetEventSourceMapping": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
+            }
+          }
+        }
+      ],
+      "GetFunction": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "GetFunctionConfiguration": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "ListFunctions": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "ListVersionsByFunction": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "PublishVersion": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "UpdateEventSourceMapping": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn",
+              "aws:lambda:EventSourceArn": "givenOrNone"
+            }
+          }
+        }
+      ],
+      "UpdateFunctionCode": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ],
+      "UpdateFunctionConfiguration": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "request": {
+            "GranteePrincipal": null,
+            "Operations": [
+              "Decrypt"
+            ]
+          }
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:FunctionArn": "arn"
+            }
+          }
+        }
+      ]
+    },
+    "kinesis": {
+      "GetRecords": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "calledVia": "kinesis.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:kinesis:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "PutRecord": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "calledVia": "kinesis.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:kinesis:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "PutRecords": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "calledVia": "kinesis.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:kinesis:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "SubscribeToShard": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "kinesis",
+          "calledVia": "kinesis.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:kinesis:arn",
+            "arn": "resource"
+          }
+        }
+      ]
+    },
+    "events": {
+      "DescribeRule": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "DisableRule": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "EnableRule": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "ListRuleNamesByTarget": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "ListRules": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "ListTargetsByRule": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "PutRule": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "PutTargets": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ]
+    },
     "aps": {
       "CreateWorkspace": [
         {
           "action": "kms:DescribeKey",
           "type": "key",
           "viaService": "kms:ViaService",
-          "endpoint": "aps"
+          "endpoint": "aps",
+          "calledVia": "aps.amazonaws.com"
         },
         {
           "action": "kms:CreateGrant",
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "aps",
+          "calledVia": "aps.amazonaws.com",
           "request": {
-            "RetiringPrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "aps.<Region>.amazonaws.com",
             "Operations": [
               "GenerateDataKey",
               "Decrypt",
               "DescribeKey"
             ],
-            "GranteePrincipal": "${ServicePrincipal}"
+            "GranteePrincipal": "aps.<Region>.amazonaws.com"
           }
         }
       ]
@@ -5000,9 +6905,9 @@
           "viaService": "kms:ViaService",
           "endpoint": "airflow",
           "request": {
-            "Name": "mwaa-grant-for-env-mgmt-role-${Name}",
-            "GranteePrincipal": "${ServicePrincipal}",
-            "RetiringPrincipal": "${ServicePrincipal}",
+            "Name": "mwaa-grant-for-env-mgmt-role-<Name>",
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com",
             "Operations": [
               "Encrypt",
               "Decrypt",
@@ -5024,9 +6929,9 @@
           "viaService": "kms:ViaService",
           "endpoint": "airflow",
           "request": {
-            "Name": "mwaa-grant-for-lambda-exec-${Name}",
-            "GranteePrincipal": "${ServicePrincipal}",
-            "RetiringPrincipal": "${ServicePrincipal}",
+            "Name": "mwaa-grant-for-lambda-exec-<Name>",
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com",
             "Operations": [
               "Encrypt",
               "Decrypt",
@@ -5047,9 +6952,9 @@
           "viaService": "kms:ViaService",
           "endpoint": "airflow",
           "request": {
-            "Name": "mwaa-grant-for-cfn-mgmt-${Name}",
-            "GranteePrincipal": "${ServicePrincipal}",
-            "RetiringPrincipal": "${ServicePrincipal}",
+            "Name": "mwaa-grant-for-cfn-mgmt-<Name>",
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com",
             "Operations": [
               "Encrypt",
               "Decrypt",
@@ -5069,9 +6974,9 @@
           "viaService": "kms:ViaService",
           "endpoint": "airflow",
           "request": {
-            "Name": "mwaa-fargate-access-for-${Name}",
-            "GranteePrincipal": "${ServicePrincipal}",
-            "RetiringPrincipal": "${ServicePrincipal}",
+            "Name": "mwaa-fargate-access-for-<Name>",
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com",
             "Operations": [
               "Encrypt",
               "Decrypt",
@@ -5085,6 +6990,248 @@
               "RetireGrant"
             ]
           }
+        }
+      ]
+    },
+    "glue": {
+      "CreateConnection": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "glue"
+        }
+      ],
+      "UpdateConnection": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "glue"
+        }
+      ]
+    },
+    "route53": {
+      "ActivateKeySigningKey": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "endpoint": "route53"
+        },
+        {
+          "action": "kms:Sign",
+          "type": "key",
+          "endpoint": "route53"
+        }
+      ],
+      "CreateKeySigningKey": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "endpoint": "route53"
+        },
+        {
+          "action": "kms:Sign",
+          "type": "key",
+          "endpoint": "route53"
+        }
+      ],
+      "EnableHostedZoneDNSSEC": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "endpoint": "route53"
+        },
+        {
+          "action": "kms:Sign",
+          "type": "key",
+          "endpoint": "route53"
+        }
+      ]
+    }
+  },
+  "forwardedKeys": {
+    "kms:CreateGrant": [
+      "kms:GrantIsForAWSResource"
+    ],
+    "kms:ListGrants": [
+      "kms:GrantIsForAWSResource"
+    ],
+    "kms:RevokeGrant": [
+      "kms:GrantIsForAWSResource"
+    ]
+  },
+  "volumeKeys": {
+    "ec2": {
+      "Encrypt": [
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:ebs:id": "given"
+            }
+          }
+        }
+      ],
+      "EncryptUnencryptedSnapshot": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": [
+              "GenerateDataKeyWithoutPlaintext",
+              "Decrypt"
+            ]
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:ebs:id": "given"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:ebs:id": "given"
+            }
+          }
+        }
+      ],
+      "DecryptSnapshot": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:ebs:id": "given"
+            }
+          }
+        }
+      ],
+      "Attach": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:ebs:id": "given"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "arn:<Partition>:sts::<Account>:assumed-role/aws:ec2-infrastructure/<InstanceId>",
+            "Operations": [
+              "Decrypt"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "jobRunKeys": {
+    "emr-serverless": {
+      "cloudWatchLoggingConfiguration": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        }
+      ],
+      "diskEncryptionConfiguration": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless",
+          "context": {
+            "member": "EncryptionContext",
+            "provided": true
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless",
+          "context": {
+            "member": "EncryptionContext",
+            "provided": true
+          }
+        }
+      ],
+      "managedPersistenceMonitoringConfiguration": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        }
+      ],
+      "s3MonitoringConfiguration": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
         }
       ]
     }
@@ -5206,9 +7353,30 @@
         "ses:SendRawEmail"
       ]
     },
+    "dnssec-route53": {
+      "kms": [
+        "kms:DescribeKey",
+        "kms:GetPublicKey",
+        "kms:Sign"
+      ]
+    },
     "iam": {
       "sns": [
         "sns:Publish"
+      ]
+    },
+    "logs": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:DescribeCustomKeyStores",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
       ]
     },
     "s3": {
@@ -6085,6 +8253,70 @@
     },
     "deadLetter": "sqs:SendMessage"
   },
+  "pipeRole": {
+    "sources": {
+      "dynamodb": {
+        "stream": [
+          "dynamodb:DescribeStream",
+          "dynamodb:GetRecords",
+          "dynamodb:GetShardIterator"
+        ]
+      },
+      "kafka": {
+        "cluster": [
+          "kafka:DescribeClusterV2"
+        ]
+      },
+      "kinesis": {
+        "consumer": [
+          "kinesis:SubscribeToShard"
+        ],
+        "stream": [
+          "kinesis:DescribeStream",
+          "kinesis:DescribeStreamSummary",
+          "kinesis:GetRecords",
+          "kinesis:GetShardIterator",
+          "kinesis:ListShards"
+        ]
+      },
+      "mq": {
+        "brokers": [
+          "mq:DescribeBroker"
+        ]
+      },
+      "sqs": {
+        "queue": [
+          "sqs:ReceiveMessage",
+          "sqs:DeleteMessage",
+          "sqs:GetQueueAttributes"
+        ]
+      }
+    },
+    "targets": {
+      "events": {
+        "default": "events:PutEvents"
+      },
+      "kinesis": {
+        "default": "kinesis:PutRecords"
+      },
+      "lambda": {
+        "FIRE_AND_FORGET": "lambda:Invoke",
+        "REQUEST_RESPONSE": "lambda:Invoke",
+        "default": "lambda:Invoke"
+      },
+      "sns": {
+        "default": "sns:PublishBatch"
+      },
+      "sqs": {
+        "default": "sqs:SendMessageBatch"
+      },
+      "states": {
+        "FIRE_AND_FORGET": "states:StartExecution",
+        "REQUEST_RESPONSE": "states:StartSyncExecution",
+        "default": "states:StartSyncExecution"
+      }
+    }
+  },
   "ruleTargets": {
     "principal": "events.amazonaws.com",
     "resourcePolicies": {
@@ -6677,11 +8909,31 @@
     "authorizerPolicy": "execute-api:Invoke"
   },
   "eventSourceMappingRoleActions": {
-    "sqs": [
-      "sqs:ReceiveMessage",
-      "sqs:DeleteMessage",
-      "sqs:GetQueueAttributes"
-    ]
+    "dynamodb": {
+      "stream": [
+        "dynamodb:DescribeStream",
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator"
+      ]
+    },
+    "kinesis": {
+      "consumer": [
+        "kinesis:SubscribeToShard"
+      ],
+      "stream": [
+        "kinesis:DescribeStream",
+        "kinesis:GetRecords",
+        "kinesis:GetShardIterator",
+        "kinesis:ListShards"
+      ]
+    },
+    "sqs": {
+      "queue": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes"
+      ]
+    }
   },
   "onFailureDestinationRoleActions": {
     "kafka-cluster": [
@@ -7059,5 +9311,166 @@
     "voice-chime": "chime",
     "voice-id": "voiceid",
     "workspaces-thin-client": "thinclient"
+  },
+  "unmappedOperations": {
+    "cassandra": {
+      "DeleteKeyspace": [
+        "cassandra:Drop",
+        "cassandra:DropMultiRegionResource"
+      ],
+      "DeleteTable": [
+        "cassandra:Drop",
+        "cassandra:DropMultiRegionResource"
+      ],
+      "DeleteType": [
+        "cassandra:Drop",
+        "cassandra:DropMultiRegionResource"
+      ],
+      "GetTableAutoScalingSettings": [
+        "application-autoscaling:DescribeScalableTargets",
+        "application-autoscaling:DescribeScalingPolicies",
+        "cassandra:Select",
+        "cassandra:SelectMultiRegionResource"
+      ],
+      "UpdateKeyspace": [
+        "application-autoscaling:DescribeScalableTargets",
+        "application-autoscaling:DescribeScalingPolicies",
+        "application-autoscaling:PutScalingPolicy",
+        "application-autoscaling:RegisterScalableTarget",
+        "cassandra:Alter",
+        "cassandra:AlterMultiRegionResource",
+        "cassandra:Create",
+        "cassandra:CreateMultiRegionResource",
+        "cassandra:Modify",
+        "cassandra:ModifyMultiRegionResource",
+        "cassandra:Select",
+        "cassandra:SelectMultiRegionResource",
+        "cassandra:TagMultiRegionResource",
+        "cassandra:TagResource"
+      ],
+      "UpdateTable": [
+        "cassandra:Alter",
+        "cassandra:AlterMultiRegionResource"
+      ]
+    },
+    "cloudtrail": {
+      "ListInsightsMetricData": [
+        "cloudtrail:ListInsightsData",
+        "cloudtrail:LookupEvents"
+      ]
+    },
+    "dms": {
+      "ModifyDataProvider": [
+        "dms:UpdateDataProvider",
+        "iam:PassRole"
+      ],
+      "ModifyInstanceProfile": [
+        "dms:UpdateInstanceProfile",
+        "iam:PassRole"
+      ],
+      "ModifyMigrationProject": [
+        "dms:UpdateMigrationProject",
+        "iam:PassRole"
+      ]
+    },
+    "dynamodb": {
+      "BatchExecuteStatement": [
+        "dynamodb:PartiQLDelete",
+        "dynamodb:PartiQLInsert",
+        "dynamodb:PartiQLSelect",
+        "dynamodb:PartiQLUpdate"
+      ],
+      "ExecuteStatement": [
+        "dynamodb:PartiQLDelete",
+        "dynamodb:PartiQLInsert",
+        "dynamodb:PartiQLSelect",
+        "dynamodb:PartiQLUpdate"
+      ],
+      "ExecuteTransaction": [
+        "dynamodb:PartiQLDelete",
+        "dynamodb:PartiQLInsert",
+        "dynamodb:PartiQLSelect",
+        "dynamodb:PartiQLUpdate"
+      ],
+      "TransactWriteItems": [
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem"
+      ]
+    },
+    "ecr": {
+      "ListImageReferrers": [
+        "ecr:BatchGetImage",
+        "ecr:BatchImportUpstreamImage",
+        "ecr:CreateRepository"
+      ]
+    },
+    "iam": {
+      "AcquireRole": [
+        "iam:AttachRolePolicy",
+        "iam:CreateRole",
+        "iam:GetRole",
+        "iam:GetRoleTemplateVersion",
+        "iam:PutRolePermissionsBoundary",
+        "iam:PutRolePolicy",
+        "iam:TagRole"
+      ]
+    },
+    "kms": {
+      "ReEncrypt": [
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ]
+    },
+    "lightsail": {
+      "UpdateSubdomainAssociation": [
+        "lightsail:AttachCertificateToDistribution",
+        "lightsail:DetachCertificateFromDistribution"
+      ]
+    },
+    "route53": {
+      "ListResourceRecordSetChanges": [
+        "route53:GetHostedZoneChangeBatch",
+        "route53:ListResourceRecordSets"
+      ]
+    },
+    "sagemaker": {
+      "MoveClusterNodes": [
+        "sagemaker:BatchAddClusterNodes",
+        "sagemaker:BatchDeleteClusterNodes",
+        "sagemaker:MoveClusterNodesFrom",
+        "sagemaker:MoveClusterNodesTo"
+      ]
+    },
+    "support": {
+      "CompleteAttachmentUpload": [
+        "support:AddAttachmentsToSet",
+        "support:UploadAttachment"
+      ],
+      "DescribeAttachmentUploadStatus": [
+        "support:AddAttachmentsToSet",
+        "support:UploadAttachment"
+      ],
+      "GetAttachmentDownloadLink": [
+        "support:DescribeAttachment",
+        "support:DownloadAttachment"
+      ],
+      "GetAttachmentUploadLinks": [
+        "support:AddAttachmentsToSet",
+        "support:UploadAttachment"
+      ]
+    },
+    "timestream": {
+      "Query": [
+        "timestream:DescribeTable",
+        "timestream:ListDatabases",
+        "timestream:ListMeasures",
+        "timestream:ListTables",
+        "timestream:Select",
+        "timestream:SelectValues",
+        "timestream:Unload"
+      ]
+    }
   }
 }

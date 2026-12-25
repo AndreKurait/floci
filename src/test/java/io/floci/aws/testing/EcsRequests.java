@@ -16,7 +16,7 @@ public final class EcsRequests {
 
     private EcsRequests() {}
 
-    public static ValidatableResponse ecs(String authorization, String action, Map<String, ?> body) {
+    public static ValidatableResponse ecs(String authorization, String action, Object body) {
         return given()
                 .header("X-Amz-Target", "AmazonEC2ContainerServiceV20141113." + action)
                 .header("Authorization", authorization)

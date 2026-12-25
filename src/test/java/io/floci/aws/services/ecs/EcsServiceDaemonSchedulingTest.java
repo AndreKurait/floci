@@ -93,6 +93,23 @@ class EcsServiceDaemonSchedulingTest {
         }
     }
 
+    /** A stack waits until the running tasks match the count, so the count must be right before the first task runs. */
+    @Test
+    void aNewDaemonServiceCountsTheActiveContainerInstances() {
+        EcsService service = EcsServiceFixtures.mockModeService();
+        service.createCluster("daemon-count", REGION);
+        service.registerContainerInstance("daemon-count", null, List.of(), REGION);
+        service.registerContainerInstance("daemon-count", null, List.of(), REGION);
+        String drained = service.registerContainerInstance("daemon-count", null, List.of(), REGION).getContainerInstanceArn();
+        service.updateContainerInstancesState("daemon-count", List.of(drained), "DRAINING", REGION);
+        registerTaskDef(service);
+
+        EcsServiceModel created = service.createService("daemon-count", "daemon-svc", "daemon-fam", 0, LaunchType.EC2,
+                List.of(), null, null, "DAEMON", null, null, REGION);
+
+        assertEquals(2, created.getDesiredCount());
+    }
+
     @Test
     void daemonServiceRunsExactlyOneTaskPerActiveContainerInstance() {
         EcsService service = EcsServiceFixtures.mockModeService();
