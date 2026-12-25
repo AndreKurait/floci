@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.testing.MutableClock;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -18,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -157,6 +159,48 @@ class CloudWatchJoinedDatapointsTest {
         shared.beforeReset();
         shared.joinSettledDatapoints();
         assertEquals(2, accounts.keysForAccount(ACCOUNT).size());
+    }
+
+    /** A store in memory copies all of its entries for a batch, so there cannot be one for each metric. */
+    @Test
+    void manyMetricsOfManyAccountsAreJoinedInOneBatch() {
+        AtomicInteger batches = new AtomicInteger();
+        InMemoryStorage<String, MetricDatum> counting = new InMemoryStorage<>() {
+            @Override
+            public synchronized void apply(StorageBatch<String, MetricDatum> batch) {
+                batches.incrementAndGet();
+                super.apply(batch);
+            }
+        };
+        CloudWatchMetricsService shared =
+                service(new AccountAwareStorageBackend<>(counting, null, "000000000000"));
+        for (int metric = 0; metric < 600; metric++) {
+            String account = "%012d".formatted(metric % 20);
+            for (int second = 0; second < 3; second++) {
+                shared.putMetricDataForAccount(account, "Shop", List.of(MetricDatum.of("Metric" + metric, "Count", 1,
+                        DIMENSIONS, clock.instant().getEpochSecond() + second)), REGION);
+            }
+        }
+        clock.advance(Duration.ofMinutes(6));
+
+        shared.joinSettledDatapoints();
+
+        assertEquals(1, batches.get());
+        assertEquals(600, counting.keys().size());
+    }
+
+    @Test
+    void datapointsFromBeforeAccountsAreNotCountedTwiceAfterARestart() {
+        for (int second = 0; second < 3; second++) {
+            put("Orders", "Count", clock.instant().getEpochSecond() + second, value(new Random(second)));
+        }
+        clock.advance(Duration.ofMinutes(6));
+        service(new AccountAwareStorageBackend<>(store, null, "000000000000")).joinSettledDatapoints();
+        assertEquals(1, store.keys().size());
+
+        CloudWatchMetricsService restarted = service(new AccountAwareStorageBackend<>(store, null, "000000000000"));
+        assertEquals(3, restarted.getMetricStatistics("Shop", "Orders", DIMENSIONS, clock.instant().minusSeconds(3_600),
+                clock.instant(), 7_200, List.of("SampleCount"), null, REGION).getFirst().sampleCount());
     }
 
     private CloudWatchMetricsService service(StorageBackend<String, MetricDatum> metrics) {

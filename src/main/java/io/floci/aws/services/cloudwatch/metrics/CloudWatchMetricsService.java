@@ -19,6 +19,7 @@ import io.floci.aws.core.storage.StorageOperations;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
+import io.floci.aws.services.cloudwatch.metrics.MetricKeyIndex.Hour;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmEvaluationCriteria;
@@ -34,6 +35,7 @@ import io.floci.aws.services.servicequotas.ServiceQuotasService;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -119,6 +121,8 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
 
     /** How old a datapoint is before it joins others in one entry, and how often that is done. */
     private static final int SETTLED_SECONDS = 300;
+    /** Entries that are joined in one batch. Most stores copy all of their entries for each batch. */
+    private static final int JOINED_AT_ONCE = 50_000;
 
     private final StorageBackend<String, MetricDatum> metricStore;
     private final MetricKeyIndex metricKeys = new MetricKeyIndex();
@@ -373,46 +377,63 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
      * own, which a repeated publication replaces.
      */
     void joinSettledDatapoints() {
-        if (metricKeys.isBuilt()) {
-            metricKeys.eachHourWithSeveral(clock.instant().getEpochSecond() - SETTLED_SECONDS, this::join);
+        if (!metricKeys.isBuilt()) {
+            return;
         }
-    }
-
-    private void join(String account, List<String> keys) {
-        joining.writeLock().lock();
         try {
-            Map<String, Map<String, MetricDatum>> byUnit = new HashMap<>();
-            for (String key : keys) {
-                // One that a ceiling, a purge or a reset has taken since the keys were listed stays gone.
-                if (metricKeys.contains(account, key)) {
-                    AccountAwareStorageBackend.readInAccount(metricStore, account, key).ifPresent(datum -> byUnit
-                            .computeIfAbsent(String.valueOf(datum.getUnit()), unit -> new LinkedHashMap<>())
-                            .put(key, datum));
-                }
-            }
-            for (Map<String, MetricDatum> datums : byUnit.values()) {
-                if (datums.size() > 1) {
-                    replace(account, datums.keySet(), MetricValues.joined(datums.values()));
-                }
-            }
+            metricKeys.eachHourWithSeveral(clock.instant().getEpochSecond() - SETTLED_SECONDS, JOINED_AT_ONCE,
+                    hours -> betweenJoins(() -> join(hours)));
         } catch (RuntimeException e) {
-            LOG.warnv(e, "{0} datapoints keep an entry each: {1}", keys.size(),
-                    MetricKeyIndex.seriesOf(keys.getFirst()));
-        } finally {
-            joining.writeLock().unlock();
+            LOG.warn("The datapoints that are left keep an entry each until they are joined the next time", e);
         }
     }
 
-    private void replace(String account, Set<String> keys, MetricDatum joined) {
-        String key = MetricKeyIndex.seriesOf(keys.iterator().next())
-                + MetricKeyIndex.timestampSegment(joined.getTimestamp()) + "::" + UUID.randomUUID();
-        if (metricStore instanceof AccountAwareStorageBackend<MetricDatum> aware) {
-            aware.applyAtomicallyForAccount(account, Map.of(key, joined), keys);
-        } else {
-            StorageOperations.applyAtomically(metricStore, Map.of(key, joined), keys);
+    private void join(List<Hour> hours) {
+        Map<String, Map<String, MetricDatum>> joined = new HashMap<>();
+        Map<String, Set<String>> replaced = new HashMap<>();
+        for (Hour hour : hours) {
+            String series = MetricKeyIndex.seriesOf(hour.keys().getFirst());
+            for (Map<String, MetricDatum> datums : datumsByUnit(hour).values()) {
+                if (datums.size() == 1) {
+                    continue;
+                }
+                try {
+                    MetricDatum entry = MetricValues.joined(datums.values());
+                    joined.computeIfAbsent(hour.account(), account -> new HashMap<>()).put(series
+                            + MetricKeyIndex.timestampSegment(entry.getTimestamp()) + "::" + UUID.randomUUID(), entry);
+                    replaced.computeIfAbsent(hour.account(), account -> new HashSet<>()).addAll(datums.keySet());
+                } catch (IllegalStateException e) {
+                    LOG.warnv(e, "{0} datapoints keep an entry each: {1}", datums.size(), series);
+                }
+            }
         }
-        metricKeys.add(account, key);
-        keys.forEach(old -> metricKeys.remove(account, old));
+        if (joined.isEmpty()) {
+            return;
+        }
+        if (metricStore instanceof AccountAwareStorageBackend<MetricDatum> aware) {
+            Map<String, StorageBatch<String, MetricDatum>> batches = new HashMap<>();
+            joined.forEach((account, entries) ->
+                    batches.put(account, StorageBatch.of(entries, replaced.get(account))));
+            aware.applyAtomicallyForAccounts(batches);
+        } else {
+            joined.forEach((account, entries) ->
+                    StorageOperations.applyAtomically(metricStore, entries, replaced.get(account)));
+        }
+        joined.forEach((account, entries) -> entries.keySet().forEach(key -> metricKeys.add(account, key)));
+        replaced.forEach((account, keys) -> keys.forEach(key -> metricKeys.remove(account, key)));
+    }
+
+    private Map<String, Map<String, MetricDatum>> datumsByUnit(Hour hour) {
+        Map<String, Map<String, MetricDatum>> byUnit = new HashMap<>();
+        for (String key : hour.keys()) {
+            // One that a ceiling, a purge or a reset has taken since the keys were listed stays gone.
+            if (metricKeys.contains(hour.account(), key)) {
+                AccountAwareStorageBackend.readInAccount(metricStore, hour.account(), key).ifPresent(datum -> byUnit
+                        .computeIfAbsent(String.valueOf(datum.getUnit()), unit -> new LinkedHashMap<>())
+                        .put(key, datum));
+            }
+        }
+        return byUnit;
     }
 
     /**

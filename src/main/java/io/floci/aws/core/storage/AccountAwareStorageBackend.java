@@ -948,6 +948,26 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
     }
 
     /**
+     * Applies the batch of each account, all of them in one commit. A key that is deleted goes together with its copy
+     * from before accounts ({@link #getLegacyForAccount}), which would be back after the next start.
+     */
+    public void applyAtomicallyForAccounts(Map<String, StorageBatch<String, V>> batches) {
+        Map<String, V> puts = new LinkedHashMap<>();
+        Set<String> deletes = new LinkedHashSet<>();
+        batches.forEach((account, batch) -> {
+            batch.puts().forEach((key, value) -> puts.put(account + "/" + key, value));
+            for (String key : batch.deletes()) {
+                deletes.add(account + "/" + key);
+                if (getLegacyForAccount(account, key).isPresent()) {
+                    deletes.add(key);
+                }
+            }
+        });
+        delegate().apply(StorageBatch.of(puts, deletes));
+        batches.keySet().forEach(this::scopeWritten);
+    }
+
+    /**
      * Deletes every entry the accounts own: those under an account's prefix and, for the default account, those
      * under an unprefixed key from before accounts. One commit, except in a partitioned store, which has no batch.
      */

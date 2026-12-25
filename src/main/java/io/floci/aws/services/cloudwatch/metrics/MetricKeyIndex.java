@@ -11,7 +11,7 @@ import java.util.NavigableSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListSet;
-import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * The metric store's keys per account, sorted, so a read of one metric's datapoints between two
@@ -86,30 +86,52 @@ final class MetricKeyIndex {
         }
     }
 
+    /** Keys of one series that are stamped within the same hour. */
+    record Hour(String account, List<String> keys) {}
+
     /**
-     * Hands over, with their account, the keys of a series that are stamped within the same hour and before
-     * {@code cutoffSeconds}, for each hour that has more than one.
+     * Hands over each hour of a series that has more than one key stamped before {@code cutoffSeconds}. The hours come
+     * in lists with {@code atOnce} keys or some more, and the rest in a last one.
      */
-    void eachHourWithSeveral(long cutoffSeconds, BiConsumer<String, List<String>> accountAndKeys) {
+    void eachHourWithSeveral(long cutoffSeconds, int atOnce, Consumer<List<Hour>> hours) {
         String cutoff = timestampSegment(cutoffSeconds);
-        endingsBySeriesByAccount.forEach((account, endingsBySeries) -> endingsBySeries.forEach((series, endings) -> {
-            List<String> hour = new ArrayList<>();
-            for (String ending : endings.headSet(cutoff)) {
-                if (!hour.isEmpty() && hourOf(hour.getFirst()) != hourOf(ending)) {
-                    handOver(account, series, hour, accountAndKeys);
-                    hour.clear();
+        List<Hour> next = new ArrayList<>();
+        int keys = 0;
+        for (Map.Entry<String, Map<String, NavigableSet<String>>> account : endingsBySeriesByAccount.entrySet()) {
+            for (Map.Entry<String, NavigableSet<String>> series : account.getValue().entrySet()) {
+                for (List<String> endings : hoursWithSeveral(series.getValue().headSet(cutoff))) {
+                    next.add(new Hour(account.getKey(),
+                            endings.stream().map(ending -> series.getKey() + ending).toList()));
+                    keys += endings.size();
+                    if (keys >= atOnce) {
+                        hours.accept(next);
+                        next = new ArrayList<>();
+                        keys = 0;
+                    }
                 }
-                hour.add(ending);
             }
-            handOver(account, series, hour, accountAndKeys);
-        }));
+        }
+        if (!next.isEmpty()) {
+            hours.accept(next);
+        }
     }
 
-    private static void handOver(String account, String series, List<String> endings,
-                                 BiConsumer<String, List<String>> accountAndKeys) {
-        if (endings.size() > 1) {
-            accountAndKeys.accept(account, endings.stream().map(ending -> series + ending).toList());
+    private static List<List<String>> hoursWithSeveral(Iterable<String> endings) {
+        List<List<String>> hours = new ArrayList<>();
+        List<String> hour = new ArrayList<>();
+        for (String ending : endings) {
+            if (!hour.isEmpty() && hourOf(hour.getFirst()) != hourOf(ending)) {
+                if (hour.size() > 1) {
+                    hours.add(List.copyOf(hour));
+                }
+                hour.clear();
+            }
+            hour.add(ending);
         }
+        if (hour.size() > 1) {
+            hours.add(hour);
+        }
+        return hours;
     }
 
     private static long hourOf(String ending) {
