@@ -3,6 +3,8 @@ package io.floci.aws.services.appsync;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequiredMembers;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.appsync.model.ApiAssociation;
 import io.floci.aws.services.appsync.model.ApiKey;
 import io.floci.aws.services.appsync.model.AppSyncType;
@@ -42,6 +44,8 @@ import java.util.Map;
 @Consumes(MediaType.APPLICATION_JSON)
 public class AppSyncController {
     private static final Logger LOG = Logger.getLogger(AppSyncController.class);
+    private static final RequiredMembers REQUIRED = new RequiredMembers("appsync", "BadRequestException",
+            SmithyValidationErrors.Violations.WITHOUT_VALUES, true);
 
     private final AppSyncService service;
     private final RegionResolver regionResolver;
@@ -502,6 +506,7 @@ public class AppSyncController {
     @Path("/v1/domainnames")
     public Response createDomainName(String body) throws IOException {
         Map<String, Object> request = JsonNodes.members(objectMapper, body);
+        REQUIRED.check("CreateDomainName", member -> request.get(member) != null);
         DomainName dn = service.createDomainName(request);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("domainNameConfig", objectMapper.valueToTree(dn));

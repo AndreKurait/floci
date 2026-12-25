@@ -124,6 +124,9 @@ As on AWS, `ApiKey.id` is the key value itself (`da2-` followed by 26 lowercase 
 | `GetApiAssociation` | Get the API associated with a domain name |
 | `DisassociateApi` | Disassociate a domain name from a GraphQL API |
 
+`CreateDomainName` without a `domainName` or a `certificateArn` is refused with `BadRequestException`, naming each one
+left out.
+
 ### Channel Namespaces
 
 | Operation | Description |

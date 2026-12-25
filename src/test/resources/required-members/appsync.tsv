@@ -1,0 +1,1 @@
+POST /v1/domainnames	{"domainName":"required-members.example.com"}	certificateArn	BadRequestException	1 validation error detected: Value at 'certificateArn' failed to satisfy constraint: Member must not be null
