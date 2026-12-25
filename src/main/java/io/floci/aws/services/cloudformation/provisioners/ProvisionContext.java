@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CloudFormationExecutionScope;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
@@ -15,6 +16,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -148,21 +150,66 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     }
 
     /**
-     * Whether the update is known to leave the property {@code name} as it was. CloudFormation changes only what the
-     * template changed, so what was changed outside the stack stays.
+     * Whether the update is known to leave the properties {@code names} as they were. CloudFormation changes only what
+     * the template changed, so what was changed outside the stack stays.
      */
-    boolean leaves(String resourceType, JsonNode props, String name) {
-        return leavesUnchanged() && !changes(resourceType, props).written().contains(name);
+    boolean leaves(String resourceType, JsonNode props, String... names) {
+        PropertyChanges known = changes(resourceType, props);
+        return leavesUnchanged(known) && Collections.disjoint(known.written(), List.of(names));
     }
 
-    /** Whether the update is known to change the property {@code name} alone, or nothing. */
-    boolean leavesAllBut(String resourceType, JsonNode props, String name) {
-        return leavesUnchanged() && Set.of(name).containsAll(changes(resourceType, props).written());
+    /** The {@code props} without those that the update leaves, for one that changes the resource where it is. */
+    JsonNode written(String resourceType, JsonNode props) {
+        return written(resourceType, props, props);
     }
 
-    /** False too for an update that finishes what a failed create, or a failed rollback, left half done. */
-    private boolean leavesUnchanged() {
-        return isUpdate() && priorProperties != null && (handlerWork == null || !handlerWork.writesAll());
+    /** As above, of the {@code values} that {@code props} were read as. */
+    JsonNode written(String resourceType, JsonNode props, JsonNode values) {
+        PropertyChanges known = changes(resourceType, props);
+        if (values == null || !values.isObject() || !leavesUnchanged(known)) {
+            return values;
+        }
+        ObjectNode written = JsonNodeFactory.instance.objectNode();
+        Set<String> names = known.written();
+        values.properties().stream().filter(property -> names.contains(property.getKey()))
+                .forEach(property -> written.set(property.getKey(), property.getValue()));
+        return written;
+    }
+
+    /** Whether the update is known to change the properties {@code names} alone, or nothing. */
+    boolean leavesAllBut(String resourceType, JsonNode props, String... names) {
+        PropertyChanges known = changes(resourceType, props);
+        return leavesUnchanged(known) && Set.of(names).containsAll(known.written());
+    }
+
+    /** Whether the update is known to leave the tags of {@code resource}, which it changes where it is. */
+    boolean leavesTags(StackResource resource) {
+        String holder = tagHolder(resource);
+        return holder != null && !changes.written().contains(holder);
+    }
+
+    /** Whether the update is known to change the tags of {@code resource} and nothing else. */
+    boolean changesTagsAlone(StackResource resource) {
+        String holder = tagHolder(resource);
+        return holder != null && changes.written().equals(Set.of(holder));
+    }
+
+    /** The property that holds the tags of {@code resource}, or null when the engine did not say what changes. */
+    private String tagHolder(StackResource resource) {
+        if (changes == null || !leavesUnchanged(changes) || !priorPhysicalId.equals(resource.getPhysicalId())) {
+            return null;
+        }
+        String pointer = CfnHandlerRequests.tagPointer(resource.getResourceType());
+        return pointer == null ? null : pointer.split("/")[1];
+    }
+
+    /**
+     * False too for an update that replaces the resource, whose replacement needs every setting, and for one that
+     * finishes what a failed create, or a failed rollback, left half done.
+     */
+    private boolean leavesUnchanged(PropertyChanges known) {
+        return isUpdate() && priorProperties != null && !known.requiresReplacement()
+                && (handlerWork == null || !handlerWork.writesAll());
     }
 
     /**
@@ -204,11 +251,11 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /**
      * Requires what importing {@code definition} needs by what it makes, and gives whether it is another one than the
-     * last ({@link CfnHandlerWork#requireImport}).
+     * last ({@link CfnHandlerWork#requireImport}), which it counts as where that is not known.
      */
     boolean requireImport(StackResource resource, List<Needed> requests, ObjectNode definition,
                           Map<String, String> held) {
-        return handlerWork != null && handlerWork.requireImport(resource, requests, definition, held, this);
+        return handlerWork == null || handlerWork.requireImport(resource, requests, definition, held, this);
     }
 
     /** Requires what changing the resource needs, for a create that then changes what it made. */

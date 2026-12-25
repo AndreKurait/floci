@@ -70,7 +70,8 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
 
     /**
      * Runs {@code change} and moves the stack's tags, after {@code record} wrote what
-     * {@link #restoreSettings} needs. A failure puts both back.
+     * {@link #restoreSettings} needs. A failure puts both back. As in {@link InPlaceCfnLifecycle#change}, an update
+     * that leaves the tags does not write them, and one that changes nothing else does not run {@code change}.
      */
     void updateInPlace(StackResource r, ProvisionContext ctx, String name, String arn, Map<String, String> current,
                        Map<String, String> tags, Consumer<ObjectNode> record, Runnable change) {
@@ -82,8 +83,12 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
         Ec2Tags.snapshotOwned(snapshot, owned, tags, current, r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () -> {
-            change.run();
-            retag(arn, owned, tags);
+            if (!ctx.changesTagsAlone(r)) {
+                change.run();
+            }
+            if (!ctx.leavesTags(r)) {
+                retag(arn, owned, tags);
+            }
         });
     }
 

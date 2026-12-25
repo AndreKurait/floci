@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -589,5 +590,29 @@ class ProvisionContextTest {
                 "no stored tags means nothing to untag");
         assertEquals(List.of("Keep", "Old", "Gone"), ProvisionContext.staleTagKeys(current, Map.of()),
                 "a template with no Tags leaves the resource untagged");
+    }
+
+    /** The replacement has nothing yet, so what the template leaves as it was is written to it too. */
+    @Test
+    void anUpdateThatReplacesTheResourceLeavesNothing() {
+        String type = "AWS::CloudWatch::Alarm";
+        String tags = ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"kept\"}]}";
+        JsonNode before = props("{\"AlarmName\": \"first\", \"Threshold\": 5" + tags);
+        JsonNode renamed = props("{\"AlarmName\": \"second\", \"Threshold\": 5" + tags);
+        JsonNode raised = props("{\"AlarmName\": \"first\", \"Threshold\": 6" + tags);
+        StackResource alarm = ProvisionContexts.resource(type, "Alarm");
+        alarm.setPhysicalId("first");
+
+        ProvisionContext replacing = ProvisionContexts.changing(type, "first", before, renamed);
+        assertFalse(replacing.leavesTags(alarm));
+        assertFalse(replacing.leaves(type, renamed, "Threshold"));
+        assertFalse(replacing.leavesAllBut(type, renamed, "AlarmName"));
+        assertEquals(renamed, replacing.written(type, renamed));
+
+        ProvisionContext inPlace = ProvisionContexts.changing(type, "first", before, raised);
+        assertTrue(inPlace.leavesTags(alarm));
+        assertTrue(inPlace.leaves(type, raised, "AlarmName"));
+        assertTrue(inPlace.leavesAllBut(type, raised, "Threshold"));
+        assertEquals(props("{\"Threshold\": 6}"), inPlace.written(type, raised));
     }
 }

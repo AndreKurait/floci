@@ -13,6 +13,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * What the types share whose updates change the resource where it is: an update keeps the settings and the tags it found,
@@ -24,6 +25,9 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
 
     static final String SNAPSHOT_ATTR = "__FlociDefinitionUpdateSnapshot";
     static final String TAG_KEYS_ATTR = "__FlociDefinitionTagKeys";
+
+    /** As {@link #left}, for what writes every property: a create and a rollback. */
+    static final Predicate<String> NOTHING_LEFT = property -> false;
 
     abstract Map<String, String> heldTags(String arn, String region);
 
@@ -66,6 +70,20 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
             release(MAPPER.readTree(recorded).path("held"));
         } catch (JacksonException ignored) {
             // a snapshot that cannot be read names nothing that was kept apart
+        }
+    }
+
+    /** Which properties the provision leaves as the resource has them, so that their actions are not run. */
+    static Predicate<String> left(StackResource r, JsonNode props, boolean creates, ProvisionContext ctx) {
+        return creates ? NOTHING_LEFT : property -> ctx.leaves(r.getResourceType(), props, property);
+    }
+
+    /** Gives {@code wanted} what {@code held} has for the member {@code name}, or none. */
+    static void keep(ObjectNode wanted, String name, JsonNode held) {
+        if (held.hasNonNull(name)) {
+            wanted.set(name, held.get(name));
+        } else {
+            wanted.remove(name);
         }
     }
 
@@ -129,7 +147,9 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
 
     /**
      * Runs {@code write}, which changes the resource where it is, and gives it {@code tags}. A failure puts back the
-     * definition and the tags it had. A null {@code arn} is for a type without tags.
+     * definition and the tags it had. A null {@code arn} is for a type without tags. An update that leaves the tags
+     * does not write them, and one that changes nothing else does not run {@code write}: the caller was asked for
+     * neither, so what was changed outside the stack stays.
      */
     void change(StackResource r, String arn, Map<String, String> tags, ProvisionContext ctx, Runnable write) {
         String region = ctx.region();
@@ -143,8 +163,10 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         }
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
-            write.run();
-            if (arn != null) {
+            if (arn == null || !ctx.changesTagsAlone(r)) {
+                write.run();
+            }
+            if (arn != null && !ctx.leavesTags(r)) {
                 retag(arn, region, owned, tags);
             }
         });

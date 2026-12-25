@@ -85,11 +85,16 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
                     ? List.of() : logs;
             List<String> droppedLogs = desiredLogs == null ? null : missing(cluster.getEnabledCloudwatchLogsExports(),
                     desiredLogs);
-            boolean setsRoles = !roles.isEmpty() || ctx.previouslyDeclared("AssociatedRoles");
+            // The roles have actions of their own, so an update of the settings leaves them, and the other way round.
+            boolean setsRoles = !ctx.leaves(DB_CLUSTER, values, "AssociatedRoles")
+                    && (!roles.isEmpty() || ctx.previouslyDeclared("AssociatedRoles"));
+            boolean modifies = !ctx.leavesAllBut(DB_CLUSTER, values, "AssociatedRoles", "Tags");
             List<String> heldRoles = List.copyOf(cluster.getAssociatedRoleArns());
             change(r, cluster.getDbClusterArn(), tags, ctx, () -> {
-                neptune.modifyDbCluster(id, text(values, "EngineVersion"), flag(values, "IamAuthEnabled"),
-                        clusterSettings(values, false, desiredLogs, droppedLogs));
+                if (modifies) {
+                    neptune.modifyDbCluster(id, text(values, "EngineVersion"), flag(values, "IamAuthEnabled"),
+                            clusterSettings(values, false, desiredLogs, droppedLogs));
+                }
                 if (setsRoles) {
                     missing(heldRoles, roles).forEach(role -> neptune.removeRoleFromDbCluster(id, role));
                     missing(roles, heldRoles).forEach(role -> neptune.addRoleToDbCluster(id, role));

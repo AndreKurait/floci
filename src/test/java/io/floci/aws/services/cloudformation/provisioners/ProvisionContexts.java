@@ -75,6 +75,13 @@ public final class ProvisionContexts {
                 MAPPER, null), "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> {}, priorProperties);
     }
 
+    /** As {@link #standalone}, for an update of which the stack says what it changes, as a stack's own does. */
+    static ProvisionContext changing(String type, String priorPhysicalId, JsonNode before, JsonNode after) {
+        return new ProvisionContext(CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "my-stack",
+                MAPPER, null), "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> {}, before,
+                PropertyChanges.between(type, true, before, after));
+    }
+
     /** A resource of {@code type} named {@code logicalId}, with no attributes yet, as a provisioner receives it. */
     public static StackResource resource(String type, String logicalId) {
         StackResource r = new StackResource();
