@@ -62,9 +62,12 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         r.getAttributes().remove(CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR);
-        if (ctx.isUpdate()) {
+        // Name, Value and GenerateDistinctId are createOnly: a change makes a new key, and the engine
+        // deletes the one it replaces once the stack update is done.
+        if (ctx.isUpdate() && !ctx.changes(TYPE, props).requiresReplacement()) {
             // An update re-invokes provision with the prior physical id. Creating unconditionally
             // would mint a second key on every update and orphan the first, which then outlives the
             // stack since delete only knows the id recorded last.
@@ -75,9 +78,6 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         create(r, props, ctx);
-        if (ctx.isUpdate()) {
-            CfnRollback.recordCreatedByUpdate(r, ctx, CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR);
-        }
     }
 
     private void create(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -115,24 +115,6 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void update(StackResource r, ApiKey existing, JsonNode props, ProvisionContext ctx) {
-        // A template that omits Name keeps whatever name the key was created with, generated or
-        // not; only an explicit, different Name is a rename.
-        String name = ctx.resolveOptional(props, "Name");
-        if (name != null && !name.isBlank()) {
-            rejectIfChanged("Name", existing.getName(), name);
-        }
-        String value = ctx.resolveOptional(props, "Value");
-        if (value != null && !value.isBlank()) {
-            rejectIfChanged("Value", existing.getValue(), value);
-        }
-        Boolean requestedDistinct = ctx.resolveOptionalBoolean(props, "GenerateDistinctId");
-        if (requestedDistinct != null) {
-            boolean existingDistinct = !Objects.equals(existing.getId(), existing.getValue());
-            if (requestedDistinct != existingDistinct) {
-                throw replacementNotSupported("GenerateDistinctId");
-            }
-        }
-
         // Enabled defaults to false when the template omits it, as in the AWS registry schema.
         Boolean enabled = ctx.resolveOptionalBoolean(props, "Enabled");
         List<Map<String, String>> patches = patchesTo(existing, ctx.resolveOptional(props, "CustomerId"),
@@ -274,17 +256,6 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("APIKeyId", key.getId());
     }
 
-    private static void rejectIfChanged(String property, String existing, String requested) {
-        if (!Objects.equals(blankToNull(existing), blankToNull(requested))) {
-            throw replacementNotSupported(property);
-        }
-    }
-
-    private static AwsException replacementNotSupported(String property) {
-        return new AwsException("ValidationError",
-                "Updating " + property + " requires resource replacement, which is not supported.", 400);
-    }
-
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
     }
@@ -310,25 +281,24 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Undoes the update from the snapshot on the resource, and is also the in-place undo
-     * {@code update} hands to {@link CfnRollback#guarded}. A key the update created is removed by
-     * {@link CfnRollback#undoCreatedByUpdate}. Otherwise the customer id, description, enabled flag,
+     * {@code update} hands to {@link CfnRollback#guarded}. A key the update created is deleted and the
+     * resource names the one from before. Otherwise the customer id, description, enabled flag,
      * stages and tags are put back, writing only the values where the live key differs from the snapshot,
      * so an update that failed before it changed anything writes nothing. With no snapshot on the
-     * resource the update changed nothing, since every mutating call is preceded by the snapshot or
-     * followed by the creation record, so there is nothing to undo.
+     * resource the update changed nothing, since every mutating call is preceded by the snapshot, so
+     * there is nothing to undo.
      * A key deleted since the update fails the rollback with NotFoundException, and the stack
      * reports the rollback as failed.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
         // The snapshot is spent only once the restore succeeded: a restore that throws leaves it in
         // place for the next attempt instead of reporting a rollback that never happened.
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR);
         if (snapshot == null) {
-            return true;
-        }
-        if (CfnRollback.undoCreatedByUpdate(resource, snapshot, CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR,
-                "APIKeyId", (createdId, region) -> delete(TYPE, createdId, region))) {
             return true;
         }
         String region = JsonNodes.asText(snapshot.path("region"));

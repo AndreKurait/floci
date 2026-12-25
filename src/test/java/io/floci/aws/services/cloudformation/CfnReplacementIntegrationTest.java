@@ -121,6 +121,10 @@ class CfnReplacementIntegrationTest {
             + " {'ApiKeyName': 'x-key', 'ApiKeyValue': 'value'}}";
     private static final String API_DESTINATION = "'ConnectionArn': {'Fn::GetAtt': ['Connection', 'Arn']},"
             + " 'HttpMethod': 'POST', 'InvocationEndpoint': 'https://example.com/orders'";
+    private static final String REST_API = json("'Api': {'Type': 'AWS::ApiGateway::RestApi', 'Properties':"
+            + " {'Name': 'repl-api'}}");
+    private static final String USAGE_PLAN_AND_KEYS = json("'Plan': {'Type': 'AWS::ApiGateway::UsagePlan'},"
+            + " 'KeyA': {'Type': 'AWS::ApiGateway::ApiKey'}, 'KeyB': {'Type': 'AWS::ApiGateway::ApiKey'}");
     private static final String SQS_TYPE = "AWS::SQS::Queue";
     private static final String S3_TYPE = "AWS::S3::Bucket";
     private static final String DDB_KEYS = "\"BillingMode\": \"PAY_PER_REQUEST\","
@@ -340,6 +344,18 @@ class CfnReplacementIntegrationTest {
                                 + " \"Endpoint\": \"arn:aws:sqs:us-east-1:000000000000:repl-sub\"",
                         "\"TopicArn\": {\"Ref\": \"TopicB\"}, \"Protocol\": \"sqs\","
                                 + " \"Endpoint\": \"arn:aws:sqs:us-east-1:000000000000:repl-sub\"",
+                        "True", false, null),
+                createOnlyRow("API key Name", "", "", "AWS::ApiGateway::ApiKey",
+                        json("'Name': 'repl-key-@V@'"), json("'Name': 'repl-key-@V@'"), "True", false, null),
+                createOnlyRow("API key Description", "", "", "AWS::ApiGateway::ApiKey",
+                        json("'Name': 'repl-key', 'Description': '@V@'"),
+                        json("'Name': 'repl-key', 'Description': '@V@'"), "False", false, null),
+                createOnlyRow("gateway response ResponseType", REST_API, "", "AWS::ApiGateway::GatewayResponse",
+                        json("'RestApiId': {'Ref': 'Api'}, 'ResponseType': 'UNAUTHORIZED'"),
+                        json("'RestApiId': {'Ref': 'Api'}, 'ResponseType': 'ACCESS_DENIED'"), "True", false, null),
+                createOnlyRow("usage plan key KeyId", USAGE_PLAN_AND_KEYS, "", "AWS::ApiGateway::UsagePlanKey",
+                        json("'UsagePlanId': {'Ref': 'Plan'}, 'KeyId': {'Ref': 'KeyA'}, 'KeyType': 'API_KEY'"),
+                        json("'UsagePlanId': {'Ref': 'Plan'}, 'KeyId': {'Ref': 'KeyB'}, 'KeyType': 'API_KEY'"),
                         "True", false, null),
                 createOnlyRow("EKS cluster Tags", "", "", "AWS::EKS::Cluster",
                         EKS_CLUSTER + "\"Tags\": [{\"Key\": \"team\", \"Value\": \"@V@\"}]",

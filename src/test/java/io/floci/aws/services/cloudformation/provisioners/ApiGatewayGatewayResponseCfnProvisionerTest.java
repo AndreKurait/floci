@@ -10,6 +10,8 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -197,15 +199,30 @@ class ApiGatewayGatewayResponseCfnProvisionerTest {
         assertEquals("api1-DEFAULT_4XX", r.getPhysicalId());
     }
 
-    @Test
-    void changingTheApiOrTheTypeIsRefusedAsReplacementWorthy() {
-        AwsException apiChanged = assertThrows(AwsException.class, () -> provisioner.provision(
-                resource("api1-DEFAULT_4XX"), props("api2", "DEFAULT_4XX", null), ctx("api1-DEFAULT_4XX")));
-        assertTrue(apiChanged.getMessage().contains("RestApiId"));
+    @ParameterizedTest
+    @CsvSource({"api2, DEFAULT_4XX", "api1, DEFAULT_5XX"})
+    void anotherApiOrTypeIsANewResponseAndTheOldOneGoesOnceTheUpdateIsDone(String apiId, String type) {
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, resource("api1-DEFAULT_4XX"),
+                props(apiId, type, "404"),
+                ProvisionContexts.standalone("api1-DEFAULT_4XX", props("api1", "DEFAULT_4XX", "404")));
 
-        AwsException typeChanged = assertThrows(AwsException.class, () -> provisioner.provision(
+        verify(apiGateway).putGatewayResponse(eq(REGION), eq(apiId), eq(type), anyMap());
+        assertEquals(apiId + "-" + type, r.getPhysicalId());
+        verify(apiGateway, never()).deleteGatewayResponse(any(), any(), any());
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(apiGateway).deleteGatewayResponse(REGION, "api1", "DEFAULT_4XX");
+    }
+
+    // Catches: an update to a type somebody else customised, which its rollback would then reset.
+    @Test
+    void anUpdateToACustomisedTypeIsRefusedBeforeAnythingIsWritten() {
+        doReturn(customised()).when(apiGateway).getGatewayResponse(REGION, "api1", "DEFAULT_5XX");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
                 resource("api1-DEFAULT_4XX"), props("api1", "DEFAULT_5XX", null), ctx("api1-DEFAULT_4XX")));
-        assertTrue(typeChanged.getMessage().contains("ResponseType"));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
         verify(apiGateway, never()).putGatewayResponse(any(), any(), any(), anyMap());
     }
 

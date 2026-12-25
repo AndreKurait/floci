@@ -11,22 +11,22 @@ AWS::AccessAnalyzer::Analyzer	engine
 AWS::AmazonMQ::Broker	engine
 AWS::AmazonMQ::Configuration	engine
 AWS::ApiGateway::Account	unchecked:not read yet
-AWS::ApiGateway::ApiKey	unchecked:not read yet
+AWS::ApiGateway::ApiKey	engine
 AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.
 AWS::ApiGateway::BasePathMapping	engine
 AWS::ApiGateway::Deployment	provisioner
 AWS::ApiGateway::DocumentationPart	engine
 AWS::ApiGateway::DocumentationVersion	engine
 AWS::ApiGateway::DomainName	engine
-AWS::ApiGateway::GatewayResponse	own:A changed RestApiId or ResponseType is refused, so no response is displaced.
+AWS::ApiGateway::GatewayResponse	engine
 AWS::ApiGateway::Method	provisioner
 AWS::ApiGateway::Model	provisioner
 AWS::ApiGateway::RequestValidator	provisioner
 AWS::ApiGateway::Resource	provisioner
 AWS::ApiGateway::RestApi	provisioner
 AWS::ApiGateway::Stage	own:Moving a stage to another REST API can keep its name. Cleanup also needs the prior REST API id.
-AWS::ApiGateway::UsagePlan	unchecked:not read yet
-AWS::ApiGateway::UsagePlanKey	unchecked:not read yet
+AWS::ApiGateway::UsagePlan	engine
+AWS::ApiGateway::UsagePlanKey	engine
 AWS::ApiGateway::VpcLink	engine
 AWS::ApiGatewayV2::Api	unchecked:not read yet
 AWS::ApiGatewayV2::ApiMapping	own:The mapping checks the new cleanup record before discarding displaced domain names.

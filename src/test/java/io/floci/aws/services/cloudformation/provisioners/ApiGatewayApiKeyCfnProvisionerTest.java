@@ -8,6 +8,8 @@ import io.floci.aws.services.apigateway.model.ApiKey;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -31,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
@@ -423,30 +426,35 @@ class ApiGatewayApiKeyCfnProvisionerTest {
         verify(apiGateway, never()).updateApiKey(any(), any(), anyList());
     }
 
-    @Test
-    void aRenameIsRefusedAsReplacementWorthy() {
-        ApiKey existing = key("abc123", "my-key", "abc123", true, null, Map.of());
-        when(apiGateway.findApiKey(REGION, "abc123")).thenReturn(Optional.of(existing));
+    @ParameterizedTest
+    @CsvSource({"Name, other-key", "Value, fedcba9876543210fedc", "GenerateDistinctId, false"})
+    void anotherNameValueOrDistinctIdMakesANewKeyAndTheOldOneGoesOnceTheUpdateIsDone(String property, String changed) {
+        when(apiGateway.createApiKey(eq(REGION), anyMap()))
+                .thenReturn(key("new1", "other-key", "new1", true, null, Map.of()));
+        ObjectNode before = mapper.createObjectNode().put("Name", "my-key").put("Value", "0123456789abcdef0123");
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
-                resource("abc123"), mapper.createObjectNode().put("Name", "renamed"), ctx("abc123")));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, resource("abc123"),
+                before.deepCopy().put(property, changed), ProvisionContexts.standalone("abc123", before));
 
-        assertEquals("ValidationError", e.getErrorCode());
-        assertTrue(e.getMessage().contains("Name"), e.getMessage());
-        verify(apiGateway, never()).createApiKey(any(), anyMap());
+        assertEquals("new1", r.getPhysicalId());
+        assertEquals("new1", r.getAttributes().get("APIKeyId"));
         verify(apiGateway, never()).updateApiKey(any(), any(), anyList());
+        verify(apiGateway, never()).deleteApiKey(any(), any());
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(apiGateway).deleteApiKey(REGION, "abc123");
     }
 
     @Test
-    void aChangedValueIsRefusedAsReplacementWorthy() {
-        ApiKey existing = key("abc123", "my-key", "0123456789abcdef0123", true, null, Map.of());
-        when(apiGateway.findApiKey(REGION, "abc123")).thenReturn(Optional.of(existing));
-        ObjectNode props = mapper.createObjectNode().put("Name", "my-key").put("Value", "fedcba9876543210fedc");
+    void aTemplateThatDropsTheNameMakesAKeyWithAGeneratedOne() {
+        when(apiGateway.createApiKey(eq(REGION), anyMap()))
+                .thenReturn(key("new1", "generated", "new1", true, null, Map.of()));
 
-        AwsException e = assertThrows(AwsException.class,
-                () -> provisioner.provision(resource("abc123"), props, ctx("abc123")));
+        ProvisionContexts.provisionUpdate(provisioner, resource("abc123"), mapper.createObjectNode(),
+                ProvisionContexts.standalone("abc123", mapper.createObjectNode().put("Name", "my-key")));
 
-        assertTrue(e.getMessage().contains("Value"), e.getMessage());
+        verify(apiGateway).createApiKey(eq(REGION),
+                argThat(request -> String.valueOf(request.get("name")).startsWith("my-stack-MyKey-")));
     }
 
     @Test
@@ -662,9 +670,11 @@ class ApiGatewayApiKeyCfnProvisionerTest {
         when(apiGateway.findApiKey(REGION, "gone")).thenReturn(Optional.empty());
         when(apiGateway.createApiKey(eq(REGION), anyMap()))
                 .thenReturn(key("new1", "my-key", "new1", true, null, Map.of()));
-        StackResource r = resource("gone");
-        r.getAttributes().put("APIKeyId", "gone");
-        provisioner.provision(r, mapper.createObjectNode().put("Name", "my-key"), ctx("gone"));
+        StackResource gone = resource("gone");
+        gone.getAttributes().put("APIKeyId", "gone");
+        ObjectNode props = mapper.createObjectNode().put("Name", "my-key");
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, gone, props,
+                ProvisionContexts.standalone("gone", props));
 
         assertTrue(provisioner.rollbackUpdate(r));
 

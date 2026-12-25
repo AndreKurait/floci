@@ -2,15 +2,14 @@
 
 
 AWS::ApiGateway::Account	update not yet on the engine's changes (#6606)
-AWS::ApiGateway::ApiKey	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::BasePathMapping	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ApiGateway::Deployment	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::DomainName	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ApiGateway::GatewayResponse	update not yet on the engine's changes (#6606)
+AWS::ApiGateway::GatewayResponse	compares the physical ID, which holds both create-only properties
 AWS::ApiGateway::Method	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::Resource	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::UsagePlan	update not yet on the engine's changes (#6606)
-AWS::ApiGateway::UsagePlanKey	update not yet on the engine's changes (#6606)
+AWS::ApiGateway::UsagePlanKey	compares the physical ID, which names both sides; another one is a new association
 AWS::ApiGatewayV2::Api	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::ApiMapping	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::VpcLink	update not yet on the engine's changes (#6606)
