@@ -55,6 +55,22 @@ public class RoleAssumptionAuthorizer {
      */
     public Optional<String> refusal(String callerRoleArn, String action, String roleArn, String region,
                                     Map<String, List<String>> requestKeys) {
+        return refusal(callerRoleArn, null, action, roleArn, region, requestKeys);
+    }
+
+    /**
+     * As {@link #refusal(String, String, String, String, Map)}, for a request of {@code session}, a session IAM issued
+     * and still holds: its own principal keys, such as {@code aws:TokenIssueTime}, and its session ARN to the trust
+     * policy, as the session's own request has them.
+     */
+    public Optional<String> sessionRefusal(CallerArns session, String action, String roleArn, String region,
+                                           Map<String, List<String>> requestKeys) {
+        return refusal(session.principalArn(), session, action, roleArn, region, requestKeys);
+    }
+
+    /** Decides the request of {@code session}, or of the session a service makes it as when that is null. */
+    private Optional<String> refusal(String callerRoleArn, CallerArns session, String action, String roleArn,
+                                     String region, Map<String, List<String>> requestKeys) {
         Optional<IamRole> callerRole = access.role(callerRoleArn);
         if (callerRole.isEmpty()) {
             LOG.infov("Role {0} names no existing role, so it cannot assume {1}", callerRoleArn, roleArn);
@@ -80,10 +96,11 @@ public class RoleAssumptionAuthorizer {
                 IamConditionContextResolver.resourceTagKeys(targetRoleArn, target.get().getTags())));
         IamConditionContextResolver.putServiceCallTransport(context);
 
-        // The service assumes the caller role on its resource's behalf, so the caller is the session of
-        // it every service's call as a role is checked as. Its keys are in the one request context,
-        // which the role's own policies, boundary and SCPs read as the trust policy does.
-        CallerArns trustCaller = access.serviceSession(callerRole.get());
+        // A service assumes the caller role on its resource's behalf, so the caller is the session of
+        // it every service's call as a role is checked as, unless a session of its own is given. Its
+        // keys are in the one request context, which the role's own policies, boundary and SCPs read
+        // as the trust policy does.
+        CallerArns trustCaller = session == null ? access.serviceSession(callerRole.get()) : session;
         trustCaller.putPrincipalKeys(context);
         TrustDecision trust = trustEvaluator.decideAssumeRole(target.get(), trustCaller, callerId.accountId(), context);
         ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(callerId.accountId(),

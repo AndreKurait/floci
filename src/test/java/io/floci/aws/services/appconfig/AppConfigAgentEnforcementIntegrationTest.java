@@ -17,6 +17,9 @@ import software.amazon.awssdk.services.appconfig.AppConfigClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -37,6 +40,9 @@ class AppConfigAgentEnforcementIntegrationTest {
 
     @Inject
     AppConfigAgent agent;
+
+    @Inject
+    Clock clock;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -168,6 +174,45 @@ class AppConfigAgentEnforcementIntegrationTest {
         assertReads(both, "settings", "{\"limit\":7}");
         assertRefused(both, "other");
         assertRefused(functionIn(function, may, Map.of("AWS_APPCONFIG_EXTENSION_MANIFEST", manifest)), "settings");
+    }
+
+    @Test
+    void aDenyOfOlderSessionsStopsAReadThroughARoleAsItStopsOneWithout() {
+        String function = accountOf(1);
+        String reader = readerTrusting(function, "", readsSettings());
+        Map<String, String> through = Map.of("AWS_APPCONFIG_EXTENSION_ROLE_ARN", reader);
+        Instant yesterday = clock.instant().minus(1, ChronoUnit.DAYS);
+        Instant tomorrow = clock.instant().plus(1, ChronoUnit.DAYS);
+
+        assertRefused(functionWith(denyingSessionsBefore(tomorrow, readsSettings())), "settings");
+        assertReads(functionWith(denyingSessionsBefore(yesterday, readsSettings())), "settings", "{\"limit\":7}");
+
+        String may = policy(reader, "sts:AssumeRole");
+        assertRefused(functionIn(function, denyingSessionsBefore(tomorrow, may), through), "settings");
+        assertReads(functionIn(function, denyingSessionsBefore(yesterday, may), through), "settings", "{\"limit\":7}");
+    }
+
+    /** The second role is assumed with credentials the first gave just now, not with the function's older ones. */
+    @Test
+    void onlyTheFirstRoleIsAssumedWithTheFunctionsOwnSession() {
+        String function = accountOf(1);
+        String between = accountOf(2);
+        String reader = readerTrusting(between, "", readsSettings());
+        AppConfigAgent.Scope both = functionIn(function, policy("*", "sts:AssumeRole"),
+                Map.of("AWS_APPCONFIG_EXTENSION_ROLE_ARN", "arn:aws:iam::" + between + ":role/first",
+                        "AWS_APPCONFIG_EXTENSION_MANIFEST", """
+                                {"%s:prod:settings":{"credentials":{"roleArn":"%s"}}}""".formatted(name, reader)));
+        EnforcementFixtures.createRole(cleanup, baseUri.getPort(), between, "/", "first", trust(function, ""),
+                denyingSessionsBefore(clock.instant(), policy(reader, "sts:AssumeRole")));
+
+        assertReads(both, "settings", "{\"limit\":7}");
+    }
+
+    /** {@code policy} with the statement IAM adds to a role to revoke its sessions issued before {@code time}. */
+    private static String denyingSessionsBefore(Instant time, String policy) {
+        return policy.replace("\"Statement\":[", """
+                "Statement":[{"Effect":"Deny","Action":"*","Resource":"*",
+                  "Condition":{"DateLessThan":{"aws:TokenIssueTime":"%s"}}},""".formatted(time));
     }
 
     /** An account of this test other than the one that holds the configurations. */

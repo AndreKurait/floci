@@ -219,21 +219,26 @@ public class AppConfigAgent {
     /**
      * Whether {@code function}, the session of the function's execution role, may assume the first of {@code roles},
      * each of them the next, and the last read {@code configuration}. Only the first request is signed with the
-     * function's own credentials, so it alone has the keys {@code functionKeys} those give.
+     * function's own credentials, so it alone has the principal keys of that session, as a read without a role has
+     * them, and the keys {@code functionKeys}.
      */
     private boolean mayReadAs(List<AssumedRole> roles, Optional<CallerArns> function, String configuration,
                               String region, Map<String, List<String>> functionKeys) {
-        String caller = function.map(CallerArns::principalArn).orElse(null);
-        Map<String, List<String>> carried = functionKeys;
+        if (function.isEmpty()) {
+            return false;
+        }
+        String caller = null;
         for (AssumedRole role : roles) {
-            Map<String, List<String>> keys = new HashMap<>(carried);
+            Map<String, List<String>> keys = new HashMap<>(caller == null ? functionKeys : Map.of());
             putGiven(keys, "sts:ExternalId", role.externalId());
             putGiven(keys, "sts:RoleSessionName", role.sessionName());
-            if (caller == null || assumptions.refusal(caller, ASSUME_ROLE, role.arn(), region, keys).isPresent()) {
+            Optional<String> refusal = caller == null
+                    ? assumptions.sessionRefusal(function.get(), ASSUME_ROLE, role.arn(), region, keys)
+                    : assumptions.refusal(caller, ASSUME_ROLE, role.arn(), region, keys);
+            if (refusal.isPresent()) {
                 return false;
             }
             caller = role.arn();
-            carried = Map.of();
         }
         String reader = caller;
         return Stream.of(START_SESSION, GET_LATEST).allMatch(action -> roleAccess.failClosedResourceRefusal(

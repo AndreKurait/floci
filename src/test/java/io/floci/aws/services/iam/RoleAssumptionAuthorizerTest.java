@@ -3,12 +3,14 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
+import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -48,6 +50,12 @@ class RoleAssumptionAuthorizerTest {
             {"Version":"2012-10-17","Statement":[
               {"Effect":"Deny","Action":"sts:AssumeRole","Resource":"*",
                "Condition":{"BoolIfExists":{"aws:SecureTransport":"false"}}}]}""";
+
+    private static final String DENY_OLDER_SESSIONS = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Deny","Action":"*","Resource":"*",
+               "Condition":{"DateLessThan":{"aws:TokenIssueTime":"2026-06-01T00:00:00Z"}}}]}""";
+    private static final String SESSION = "arn:aws:sts::" + ACCOUNT + ":assumed-role/scraper/reader";
 
     private IamService iamService;
     private IamRole target;
@@ -117,5 +125,28 @@ class RoleAssumptionAuthorizerTest {
         callerPolicies(ASSUME_ANYTHING, DENY_PLAIN_TRANSPORT);
 
         assertThat(refusal(plain).isPresent(), equalTo(true));
+    }
+
+    private Optional<String> sessionRefusal(String issuedAt) {
+        CallerArns session = new CallerArns(SESSION, CALLER, CallerArns.TYPE_ASSUMED_ROLE, "AROACALLER:reader", null)
+                .withTokenIssueTime(Instant.parse(issuedAt));
+        return authorizer.sessionRefusal(session, ACTION, TARGET, "us-east-1", Map.of());
+    }
+
+    @Test
+    void aSessionsAssumptionOfARoleIsDecidedOnWhenItWasIssued() {
+        callerPolicies(ASSUME_ANYTHING, DENY_OLDER_SESSIONS);
+
+        assertThat(sessionRefusal("2026-05-31T23:59:59Z").isPresent(), equalTo(true));
+        assertThat(sessionRefusal("2026-06-01T00:00:00Z"), equalTo(Optional.empty()));
+    }
+
+    @Test
+    void aTrustPolicyNamingASessionAdmitsThatSessionAlone() {
+        target.setAssumeRolePolicyDocument(TRUST_CALLER.replace(CALLER, SESSION));
+        callerPolicies(ASSUME_ANYTHING);
+
+        assertThat(sessionRefusal("2026-06-01T00:00:00Z"), equalTo(Optional.empty()));
+        assertThat(refusal(Map.of()).isPresent(), equalTo(true));
     }
 }
