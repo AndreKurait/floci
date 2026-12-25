@@ -40,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -84,7 +86,16 @@ class CloudFrontTestFunctionIamIntegrationTest {
     }
 
     @Test
+    void exactFunctionAllowRunsThatFunction() throws Exception {
+        try (Owned function = create(); SignedIamUsers.User user = user(
+                statement("Allow", "cloudfront:TestFunction", function.arn))) {
+            allowed(user, function);
+        }
+    }
+
+    @Test
     void exactFunctionAllowDoesNotAuthorizeAnotherFunction() throws Exception {
+        answerWithoutAContainer();
         try (Owned allowed = create(); Owned other = create(); SignedIamUsers.User user = user(
                 statement("Allow", "cloudfront:TestFunction", allowed.arn))) {
             allowed(user, allowed);
@@ -101,30 +112,37 @@ class CloudFrontTestFunctionIamIntegrationTest {
     }
 
     @Test
-    void currentResourceTagsGateBothStagesAndAreReadAgainOnTheNextRequest() throws Exception {
+    void currentResourceTagsGateBothStages() throws Exception {
         try (Owned function = create()) {
-            root.tagResource(r -> r.resource(function.arn).tags(Tags.builder()
-                    .items(Tag.builder().key("owner").value("allowed").build()).build()));
+            tagOwner(function, "allowed");
             root.publishFunction(r -> r.name(function.name).ifMatch(function.etag));
             String live = root.describeFunction(r -> r.name(function.name).stage("LIVE")).eTag();
-            try (SignedIamUsers.User user = user("{\"Effect\":\"Allow\",\"Action\":\"cloudfront:TestFunction\","
-                    + "\"Resource\":\"" + function.arn + "\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/owner\":\"allowed\"}}}")) {
+            try (SignedIamUsers.User user = userOfAllowedOwner(function)) {
                 allowed(user, function);
                 try (CloudFrontClient caller = client(AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))) {
                     assertNull(caller.testFunction(r -> r.name(function.name).stage("LIVE").ifMatch(live)
                             .eventObject(SdkBytes.fromUtf8String(EVENT))).testResult().functionErrorMessage());
                 }
-                root.tagResource(r -> r.resource(function.arn).tags(Tags.builder()
-                        .items(Tag.builder().key("owner").value("denied").build()).build()));
-                refused(user, function);
-                root.untagResource(r -> r.resource(function.arn).tagKeys(k -> k.items("owner")));
-                refused(user, function);
             }
         }
     }
 
     @Test
+    void currentResourceTagsAreReadAgainOnTheNextRequest() throws Exception {
+        answerWithoutAContainer();
+        try (Owned function = create(); SignedIamUsers.User user = userOfAllowedOwner(function)) {
+            tagOwner(function, "allowed");
+            allowed(user, function);
+            tagOwner(function, "denied");
+            refused(user, function);
+            root.untagResource(r -> r.resource(function.arn).tagKeys(k -> k.items("owner")));
+            refused(user, function);
+        }
+    }
+
+    @Test
     void aPermissionsBoundaryRemainsACeilingOnTheNewAction() throws Exception {
+        answerWithoutAContainer();
         try (Owned function = create(); SignedIamUsers.User user = user(statement("Allow", "cloudfront:*", "*"))) {
             String name = "cf-test-boundary-" + UUID.randomUUID().toString().substring(0, 8);
             Response created = SignedIamUsers.iam(endpoint, "CreatePolicy", Map.of("PolicyName", name,
@@ -147,6 +165,7 @@ class CloudFrontTestFunctionIamIntegrationTest {
 
     @Test
     void anIssuedStsSessionPolicyCanNarrowTheRolesFunctionPermission() throws Exception {
+        answerWithoutAContainer();
         try (Owned function = create()) {
             String role = "cf-test-session-" + UUID.randomUUID().toString().substring(0, 8);
             String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
@@ -251,6 +270,7 @@ class CloudFrontTestFunctionIamIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"encoded-name", "matrix-name"})
     void receivingServiceGuardFollowsTheMatchedControllerThroughPathVariants(String variant) throws Exception {
+        answerWithoutAContainer();
         try (Owned function = create()) {
             String name = variant.equals("encoded-name") ? "%69" + function.name.substring(1)
                     : function.name + ";owned=true";
@@ -277,6 +297,29 @@ class CloudFrontTestFunctionIamIntegrationTest {
                         + "\",\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"false\"}}}")) {
             refused(user, function);
         }
+    }
+
+    /**
+     * Has the runtime answer an admitted test as the function would, so that a test of who is refused does not depend
+     * on a container for the request that is not.
+     */
+    private void answerWithoutAContainer() {
+        doAnswer(invocation -> {
+            Supplier<CloudFrontFunctionSnapshot> capture = invocation.getArgument(0);
+            return new CloudFrontFunctionRuntime.Result(capture.get(),
+                    new CloudFrontFunctionRuntime.Evaluation("{\"request\":{\"uri\":\"/allowed\"}}", null, List.of()));
+        }).when(runtime).evaluate(any(), anyString());
+    }
+
+    private void tagOwner(Owned function, String owner) {
+        root.tagResource(r -> r.resource(function.arn).tags(Tags.builder()
+                .items(Tag.builder().key("owner").value(owner).build()).build()));
+    }
+
+    /** A user who may test the function while it is tagged {@code owner=allowed}. */
+    private SignedIamUsers.User userOfAllowedOwner(Owned function) throws Exception {
+        return user("{\"Effect\":\"Allow\",\"Action\":\"cloudfront:TestFunction\",\"Resource\":\"" + function.arn
+                + "\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/owner\":\"allowed\"}}}");
     }
 
     private void allowed(SignedIamUsers.User user, Owned function) {
