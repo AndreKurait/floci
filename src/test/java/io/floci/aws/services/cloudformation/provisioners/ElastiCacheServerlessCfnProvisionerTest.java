@@ -407,6 +407,27 @@ class ElastiCacheServerlessCfnProvisionerTest {
     }
 
     @Test
+    void settingsThatCannotBePutBackAreLeftToTheStack() throws Exception {
+        ServerlessCache existing = existingWithSettings();
+        when(serverless.getServerlessCache("sl")).thenReturn(existing);
+        when(serverless.modifyServerlessCache(any())).thenReturn(existing)
+                .thenThrow(new AwsException("InvalidServerlessCacheStateFault", "not available", 400))
+                .thenReturn(existing);
+        when(serverless.replaceTags(eq("sl"), any()))
+                .thenThrow(new AwsException("TagQuotaPerResourceExceeded", "too many", 400)).thenReturn(existing);
+        StackResource r = resource("AWS::ElastiCache::ServerlessCache", "Sl");
+
+        AwsException failure = assertThrows(AwsException.class, () -> serverlessProvisioner.provision(r, props("""
+                {"ServerlessCacheName":"sl","Engine":"valkey","Description":"new"}
+                """), ctx("sl")));
+
+        assertEquals("too many", failure.getMessage());
+        assertTrue(CfnHandlerWork.owesUndo(r));
+        assertTrue(serverlessProvisioner.rollbackUpdate(r));
+        verify(serverless, times(2)).modifyServerlessCache(argThat(request -> "old".equals(request.description())));
+    }
+
+    @Test
     void aCommittedInPlaceServerlessUpdateLeavesNoSnapshotForALaterRollback() throws Exception {
         ServerlessCache existing = existingWithSettings();
         when(serverless.getServerlessCache("sl")).thenReturn(existing);

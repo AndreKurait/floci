@@ -890,6 +890,19 @@ public final class CfnRollback {
         }
     }
 
+    /**
+     * Leaves to the rollback of the stack what a provisioner could not undo of its own failed update: that asks the
+     * provisioner's {@code rollbackUpdate}, which has to find on the resource what is to be put back, and where that
+     * fails too, the stack ends in UPDATE_ROLLBACK_FAILED with its reason, for ContinueUpdateRollback to try again.
+     */
+    static void leaveUndo(StackResource r, RuntimeException failure, RuntimeException undoFailure) {
+        if (undoFailure != failure) {
+            failure.addSuppressed(undoFailure);
+        }
+        LOG.warnv("The failed update of {0} is not undone: {1}", r.getLogicalId(), undoFailure.getMessage());
+        CfnHandlerWork.oweUndo(r);
+    }
+
     /** One that cannot be read, as it is gone, counts as changed. */
     private static boolean isUnchanged(BooleanSupplier unchanged) {
         try {

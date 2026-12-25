@@ -92,7 +92,7 @@ class CloudFormationHalfMadeUpdateTest {
     private static final String LATER = "CloudWatchLogsService.createLogGroup#1";
 
     private static Map<String, JsonNode> cases;
-    /** The {@link #cases} and more of the types that only their previous properties put back. */
+    /** The {@link #cases} and those of replayed-cases.json. */
     private static Map<String, JsonNode> continuedCases;
 
     /** What an update left, or a line of half-made-updates.tsv, which has a reason in the place of the text. */
@@ -174,7 +174,8 @@ class CloudFormationHalfMadeUpdateTest {
      * A rollback of which each call is refused leaves the resource as the update made it. Once ContinueUpdateRollback
      * succeeds, nothing of the update is left: neither of one that failed for a later resource, nor of one that failed
      * at its last call. What stays has its rows in {@code continued-rollbacks.tsv}. {@code replayed-cases.json} adds
-     * cases of types that only their previous properties put back, some of which the other tests have no case for.
+     * cases, most of them of types that only their previous properties put back, some of which the other tests have no
+     * case for.
      */
     @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
     @MethodSource("parts")

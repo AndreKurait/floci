@@ -3616,10 +3616,10 @@ such a resource stays as its own failed update left it.
 
 A resource an update had replaced is the original again, and the next update compares the template with what the stack
 gave that original: its security group rules, SSH keys, table policy and the like. A resource whose rollback fails
-is left `UPDATE_FAILED`, and the stack settles in `UPDATE_ROLLBACK_FAILED`. That includes a replaced
-Kinesis stream or Auto Scaling group whose original was deleted outside the stack: the replacement
-stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused with `ValidationError`
-(`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can not be updated.`). Two ways out remain:
+is left `UPDATE_FAILED` with the reason, and the stack settles in `UPDATE_ROLLBACK_FAILED`. That includes one whose
+own update failed and could not be undone, and a replaced Kinesis stream or Auto Scaling group whose original was
+deleted outside the stack: the replacement stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused
+with `ValidationError` (`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can not be updated.`). Two ways out remain:
 
 - `DeleteStack` deletes the stack and its resources, the `UPDATE_FAILED` ones included (see
   [Deletion Policies](#deletion-policies)).

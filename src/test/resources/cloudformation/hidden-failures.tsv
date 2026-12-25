@@ -1,0 +1,25 @@
+# Places in a provisioner that catch a failure and only log it, or only attach it to another one, each with why the
+# stack need not be told of it, or "gap:" where it should be. CfnHiddenFailureSourceTest compares them with the code.
+AppConfigDeploymentCfnProvisioner.delete	no undo: the deployment ended before, so nothing is left to stop
+BackupVaultCfnProvisioner.removeQuietly	gap: a vault this provision made stays, and no event says so
+CfnEntityIdentities.record	no undo: a deleted entity is then not recognized as replaced by another of its name
+CodeBuildCfnProvisioner.delete	gap: a delete that fails is taken as done
+CodePipelineCfnProvisioner.delete	gap: a delete that fails is taken as done
+CustomResourceCfnProvisioner.deleteWith	gap: a delete that fails is taken as done
+Ec2InstanceCfnProvisioner.rollbackUpdate	told: the failure it is attached to is thrown
+EcsCfnProvisioner.deleteService	no undo: a service named without its ARN is deleted by its name
+ElbV2CfnLoadBalancerAttributes.apply	told: the first failure is thrown once every attribute was tried
+ElbV2CfnProvisioner.restoreEach	told: the first failure is thrown once every step was tried
+ElbV2CfnProvisioner.restorePriorLoadBalancer	told: the first failure is thrown once every step was tried
+EventsV2CfnProvisioner.provisionSubscriber	told: retainsFailedUpdateState leaves the resource to the rollback, which tries again
+IamUserCfnProvisioner.provision	no undo: reads the ARN again, after the undo that is reported
+LambdaVersionAliasCfnProvisioner.deleteCreatedAlias	gap: an alias this provision made stays, and no event says so
+LambdaVersionAliasCfnProvisioner.giveSettingsBack	left on purpose: the version is not the stack's, and a failed rollback would have the stack's delete take it
+OrganizationsCfnProvisioner.recoverOwnership	no undo: a policy whose targets are not known is deleted once it is attached nowhere
+OrganizationsCfnProvisioner.restore	told: the first failure is thrown once every step was tried
+RdsCfnProvisioner.setParameters	gap: a parameter group this provision made stays, and no event says so
+Route53CfnProvisioner.provisionRecordSet	gap: a record this provision made stays, and no event says so
+SesCfnProvisioner.optionalWholeNumber	no undo: the value is refused right after
+SnsCfnProvisioner.undoTakeover	told: the first failure is thrown once every topic was tried
+SqsCfnProvisioner.undoTakeover	told: the first failure is thrown once every queue was tried
+WaitConditionHandleCfnProvisioner.provision	gap: the bucket this provision made stays, and no event says so

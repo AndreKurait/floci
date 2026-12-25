@@ -134,5 +134,12 @@
     "fixed": {"SecretId": {"Ref": "Own"}, "TargetType": "AWS::RDS::DBInstance"},
     "a": {"TargetId": {"Ref": "One"}},
     "b": {"TargetId": {"Ref": "Two"}}
+  },
+  "FunctionPermission": {
+    "type": "AWS::Lambda::Permission",
+    "extra": {"Own": {"Type": "AWS::Lambda::Function", "Properties": {"Runtime": "python3.13", "Handler": "index.handler", "Role": "@{RoleAArn}", "Code": {"ZipFile": "def handler(event, context): return 1"}}}},
+    "fixed": {"FunctionName": {"Ref": "Own"}, "Action": "lambda:InvokeFunction"},
+    "a": {"Principal": "s3.amazonaws.com", "SourceArn": "@{BucketAArn}"},
+    "b": {"Principal": "sns.amazonaws.com"}
   }
 }

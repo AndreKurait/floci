@@ -260,7 +260,7 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
                 try {
                     restoreStatement(ctx.region(), removed.functionName(), removed.statement());
                 } catch (RuntimeException restoreFailure) {
-                    failure.addSuppressed(restoreFailure);
+                    CfnRollback.leaveUndo(r, failure, restoreFailure);
                 }
             }
             throw failure;
@@ -482,8 +482,11 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
                     }
                 }
             }
-        } catch (AwsException ignored) {
-            // no policy on the function yet
+        } catch (AwsException e) {
+            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                // Without the statement a refused update could not put it back.
+                throw e;
+            }
         }
         return null;
     }

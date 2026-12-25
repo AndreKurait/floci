@@ -533,11 +533,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        boolean retagged = false;
         if (!ReplacementCleanup.hasReplacement(resource)) {
             // Before the records go back, so that a refused restore leaves what a retry needs.
-            restoreTagsOfInPlaceUpdate(resource);
+            retagged = restoreTagsOfInPlaceUpdate(resource);
         }
-        if (RdsCfnParameters.rollback(rdsService, resource)) {
+        // A parameter group has nothing else that an update changes in place.
+        if (RdsCfnParameters.rollback(rdsService, resource)
+                || retagged && resource.getResourceType().endsWith("ParameterGroup")) {
             DB_TAGS.restorePrior(resource);
             return true;
         }
@@ -695,15 +698,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         rdsService.replaceTags(arn, undo.restore(), undo.absent());
     }
 
-    /** Puts the tags back after a later step of the same update failed; a failed undo is added to {@code cause}. */
-    private void undoTagChange(String arn, TagUndo undo, RuntimeException cause) {
-        try {
-            restoreStoredTags(arn, undo);
-        } catch (RuntimeException undoFailure) {
-            cause.addSuppressed(undoFailure);
-        }
-    }
-
     /** Keeps what a rollback needs to undo the retag this update made, or drops what an earlier update kept. */
     private static void recordTagUndo(StackResource r, TagUndo undo) {
         if (undo == null) {
@@ -717,12 +711,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * Puts back the tags an update that kept the instance or cluster changed, each as the store held it before.
      * The saved undo is dropped only after the tags are back, so a refused restore fails the rollback and a
      * retried one tries again.
+     *
+     * @return whether the update had changed any
      */
-    private void restoreTagsOfInPlaceUpdate(StackResource resource) {
+    private boolean restoreTagsOfInPlaceUpdate(StackResource resource) {
         Map<String, String> attributes = resource.getAttributes();
         String saved = attributes.get(DB_TAGS_UNDO_ATTR);
         if (saved == null) {
-            return;
+            return false;
         }
         String arnAttribute = switch (resource.getResourceType()) {
             case "AWS::RDS::DBCluster" -> "DBClusterArn";
@@ -738,6 +734,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         restoreStoredTags(arn, TagUndo.fromJson(saved));
         attributes.remove(DB_TAGS_UNDO_ATTR);
+        return true;
     }
 
     /**
@@ -1033,14 +1030,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         try {
             updateParameters(r, props, ctx, name, region);
         } catch (RuntimeException failure) {
-            // The engine does not roll back the resource that failed, unless its undo is refused here.
+            // The engine does not roll back the resource that failed, unless some of its undo is left to it here.
+            recordTagUndo(r, undo);
             if (ctx.mayUndo(r)) {
-                undoStep(() -> RdsCfnParameters.rollback(rdsService, r), failure);
+                undoStep(r, () -> RdsCfnParameters.rollback(rdsService, r), failure);
                 if (undo != null) {
-                    undoTagChange(arn, undo, failure);
+                    undoStep(r, () -> {
+                        restoreStoredTags(arn, undo);
+                        recordTagUndo(r, null);
+                    }, failure);
                 }
-            } else {
-                recordTagUndo(r, undo);
             }
             throw failure;
         }
@@ -1066,16 +1065,20 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         try {
             RdsCfnParameters.group(rdsService, r.getResourceType(), name, region).modify(declared, null);
         } catch (RuntimeException failure) {
-            undoStep(delete, failure);
+            try {
+                delete.run();
+            } catch (RuntimeException undoFailure) {
+                failure.addSuppressed(undoFailure);
+            }
             throw failure;
         }
     }
 
-    private static void undoStep(Runnable undo, RuntimeException cause) {
+    private static void undoStep(StackResource r, Runnable undo, RuntimeException failure) {
         try {
             undo.run();
         } catch (RuntimeException undoFailure) {
-            cause.addSuppressed(undoFailure);
+            CfnRollback.leaveUndo(r, failure, undoFailure);
         }
     }
 
