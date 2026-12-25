@@ -1605,10 +1605,9 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     /**
-     * {@code shouldRespectGracePeriod} is parsed and accepted for wire fidelity (2011-01-01 model)
-     * but not yet enforced — floci does not currently track instance launch time against
-     * {@link AutoScalingGroup#getHealthCheckGracePeriod()}, so the health status change below always
-     * applies immediately regardless of the flag.
+     * Marks a member. An unhealthy one is replaced at the group's next reconciliation, which this requests. With
+     * {@code shouldRespectGracePeriod} a member cannot be marked as unhealthy within the group's health check grace
+     * period, which starts when the member comes into service.
      */
     public void setInstanceHealth(String region, String instanceId, String healthStatus,
                                    boolean shouldRespectGracePeriod) {
@@ -1624,8 +1623,49 @@ public class AutoScalingService implements PassedRoleLookup {
             asg.getInstances().stream()
                     .filter(instance -> instanceId.equals(instance.getInstanceId()))
                     .findFirst()
+                    .filter(instance -> "Healthy".equals(healthStatus) || !shouldRespectGracePeriod
+                            || !inGracePeriod(asg, instance))
                     .ifPresent(instance -> instance.setHealthStatus(healthStatus));
         });
+    }
+
+    private boolean inGracePeriod(AutoScalingGroup asg, AsgInstance instance) {
+        Instant since = instance.getInServiceSince();
+        return since != null && clock.instant().isBefore(since.plusSeconds(asg.getHealthCheckGracePeriod()));
+    }
+
+    /**
+     * Selects every member in service that is marked as unhealthy for termination, so that the group replaces it. As on
+     * AWS, only a suspended ReplaceUnhealthy or Terminate process keeps it, until the process is resumed. Protection
+     * from scale-in does not, and a suspended HealthCheck process only stops the checks that would mark a member.
+     */
+    void selectUnhealthyInstances(AutoScalingGroup asg) {
+        if (asg.getSuspendedProcesses().stream().anyMatch(Set.of("ReplaceUnhealthy", "Terminate")::contains)) {
+            return;
+        }
+        for (AsgInstance instance : List.copyOf(asg.getInstances())) {
+            if ("InService".equals(instance.getLifecycleState()) && "Unhealthy".equals(instance.getHealthStatus())) {
+                selectForTermination(asg, instance);
+                recordTermination(asg, instance, "At " + clock.instant().truncatedTo(ChronoUnit.SECONDS)
+                        + " an instance was taken out of service in response to a user health-check.");
+            }
+        }
+    }
+
+    private void selectForTermination(AutoScalingGroup asg, AsgInstance instance) {
+        InstanceRefresh refresh = activeInstanceRefresh(asg);
+        completeInstanceRefreshIfSettled(asg.getRegion(), asg.getAutoScalingGroupName(), asg);
+        releaseRefreshOwnership(refresh, List.of(instance.getInstanceId()));
+        completeStandbyActivity(instance, "Cancelled", "The instance was selected for termination.");
+        instance.setLifecycleState("Terminating");
+        instance.setScaleInTermination(true);
+    }
+
+    private ScalingActivity recordTermination(AutoScalingGroup asg, AsgInstance instance, String cause) {
+        ScalingActivity activity = recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
+                "Terminating EC2 instance: " + instance.getInstanceId(), cause, "InProgress");
+        instance.setTerminationActivityId(activity.getActivityId());
+        return activity;
     }
 
     /** Updates the current group atomically with deletion and reconciliation. */
@@ -1741,6 +1781,7 @@ public class AutoScalingService implements PassedRoleLookup {
                     AsgInstance inst = new AsgInstance();
                     inst.setInstanceId(id);
                     inst.setLifecycleState(registrationPending ? "Pending" : "InService");
+                    inst.setInServiceSince(registrationPending ? null : clock.instant());
                     inst.setPendingAttachment(registrationPending);
                     inst.setHealthStatus("Healthy");
                     inst.setAvailabilityZone(instance.getPlacement().getAvailabilityZone());
@@ -2038,12 +2079,7 @@ public class AutoScalingService implements PassedRoleLookup {
                 throw new AwsException("ScalingActivityInProgress",
                         "Instance '" + instanceId + "' is already being terminated.", 400);
             }
-            InstanceRefresh refresh = activeInstanceRefresh(asg);
-            completeInstanceRefreshIfSettled(region, asg.getAutoScalingGroupName(), asg);
-            releaseRefreshOwnership(refresh, List.of(instanceId));
-            completeStandbyActivity(instance, "Cancelled", "The instance was selected for termination.");
-            instance.setLifecycleState("Terminating");
-            instance.setScaleInTermination(true);
+            selectForTermination(asg, instance);
             int previousDesired = asg.getDesiredCapacity();
             if (decrementDesiredCapacity) {
                 int newDesired = Math.max(asg.getMinSize(), previousDesired - 1);
@@ -2053,10 +2089,7 @@ public class AutoScalingService implements PassedRoleLookup {
                     + " was taken out of service in response to a user request"
                     + (previousDesired != asg.getDesiredCapacity() ? ", shrinking the capacity from "
                     + previousDesired + " to " + asg.getDesiredCapacity() : "") + ".";
-            ScalingActivity activity = recordActivity(region, asg.getAutoScalingGroupName(),
-                    "Terminating EC2 instance: " + instanceId, cause, "InProgress");
-            instance.setTerminationActivityId(activity.getActivityId());
-            started.add(copyOf(activity));
+            started.add(copyOf(recordTermination(asg, instance, cause)));
         });
         return started.getFirst();
     }
