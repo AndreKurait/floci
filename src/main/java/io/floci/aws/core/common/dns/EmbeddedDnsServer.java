@@ -1267,12 +1267,25 @@ public class EmbeddedDnsServer {
     /**
      * Whether a public zone covers a declared public peer's name but holds no record for it. The peer is served outside
      * Floci, where nobody enters its record in the zone, so the zone does not deny the name. In a zone of that very
-     * name the name exists, for the SOA and NS records, and only the address is missing. Under an authoritative suffix
-     * the peer has no address outside the zones either, so there the zone's answer stands, with its SOA.
+     * name the name exists, for the SOA and NS records, and only the address is missing. A record of another type is
+     * the zone's word on the name, which then has no address. Under an authoritative suffix the peer has no address
+     * outside the zones either, so there the zone's answer stands, with its SOA.
      */
     private boolean lacksDeclaredPeer(String name, int type, DnsAnswer stored) {
-        boolean missing = stored.responseCode() == 3 || type == 1 && stored.responseCode() == 0 && stored.isEmpty();
-        return missing && isDeclaredPeer(name);
+        if (!isDeclaredPeer(name)) {
+            return false;
+        }
+        return stored.responseCode() == 3
+                || type == 1 && stored.responseCode() == 0 && stored.isEmpty() && !hasPublicRecord(name);
+    }
+
+    private boolean hasPublicRecord(String name) {
+        for (DnsRecordSource source : recordSources) {
+            if (source.hasPublicRecord(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

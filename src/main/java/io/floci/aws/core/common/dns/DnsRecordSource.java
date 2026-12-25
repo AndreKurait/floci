@@ -18,6 +18,14 @@ public interface DnsRecordSource {
         return Optional.empty();
     }
 
+    /**
+     * Whether a public zone of the source holds a record of {@code name}, of whatever type. The SOA and NS records that
+     * every zone has at its own name do not count.
+     */
+    default boolean hasPublicRecord(String name) {
+        return false;
+    }
+
     /** Supplies the receiving listener's address to local authoritative alias targets. */
     default Optional<DnsAnswer> resolveAuthoritative(String name, int type, String listenerAddress) {
         return resolveAuthoritative(name, type);

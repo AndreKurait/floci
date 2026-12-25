@@ -62,7 +62,7 @@ class DeclaredPeerCnameDnsTest {
         List<DnsRecordSource> records = new ArrayList<>();
         dns = new EmbeddedDnsServer(List.copyOf(TlsConfigSource.awsEndpointSuffixes()), records, List.of(),
                 List.of(address -> CLIENT.equals(address) ? Optional.of(VPC) : Optional.empty()), true,
-                List.of(PEER, NAME));
+                List.of(PEER, NAME, "peer.example"));
         records.add(new Route53DnsRecordSource(route53, config, lookup, dns));
         zone = route53.createHostedZone("peer.example", "peer.example", null, null).zone().getId();
         put(NAME, "CNAME", PEER);
@@ -92,6 +92,34 @@ class DeclaredPeerCnameDnsTest {
         for (String client : List.of(CLIENT, OUTSIDE)) {
             assertEquals(List.of("198.51.100.7"), addresses(NAME, client, 1), "the zone's own record of the peer");
         }
+    }
+
+    /** A record of another type is the zone's word on the name, but not one beneath it or those that every zone has. */
+    @Test
+    void aPeerWithARecordOfAnotherTypeHasTheZonesAnswer() {
+        put("beneath." + PEER, "A", "198.51.100.7");
+        assertEquals(List.of(ROUTED), addresses(PEER, CLIENT, 1));
+        assertEquals(List.of(ROUTED), addresses("peer.example", CLIENT, 1), "the zone's own name");
+
+        for (String name : List.of(PEER, "peer.example")) {
+            put(name, "AAAA", "2001:db8::7");
+            for (String client : List.of(CLIENT, OUTSIDE)) {
+                DnsAnswer ipv4 = answer(name, client, 1);
+                assertEquals(0, ipv4.responseCode());
+                assertEquals(List.of(), ipv4.records());
+                assertEquals("peer.example.", ipv4.authority().name());
+                assertEquals(List.of(new DnsRecord.Address(28, "2001:db8::7")), answer(name, client, 28).records());
+            }
+        }
+    }
+
+    @Test
+    void aPeerWithATextRecordHasNoAddress() {
+        put(PEER, "TXT", "\"owner\"");
+        assertEquals(List.of(), answer(PEER, CLIENT, 1).records());
+
+        put(PEER, "A", "198.51.100.7");
+        assertEquals(List.of("198.51.100.7"), addresses(PEER, CLIENT, 1));
     }
 
     private List<String> addresses(String name, String client, int type) {
