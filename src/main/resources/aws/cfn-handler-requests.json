@@ -4775,6 +4775,59 @@
         ]
       }
     },
+    "AWS::Batch::ConsumableResource": {
+      "identifier": [
+        "ConsumableResourceArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "batch:CreateConsumableResource",
+            "call": "batch:CreateConsumableResource",
+            "members": {
+              "consumableResourceName": "ConsumableResourceName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "batch:UpdateConsumableResource",
+            "call": "batch:UpdateConsumableResource",
+            "members": {
+              "consumableResource": "ConsumableResourceArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "batch:DeleteConsumableResource",
+            "call": "batch:DeleteConsumableResource",
+            "members": {
+              "consumableResource": "ConsumableResourceArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "batch:TagResource",
+            "call": "batch:TagResource",
+            "members": {
+              "resourceArn": "ConsumableResourceArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "batch:UntagResource",
+            "call": "batch:UntagResource",
+            "members": {
+              "resourceArn": "ConsumableResourceArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Batch::JobDefinition": {
       "identifier": [
         "JobDefinitionName"

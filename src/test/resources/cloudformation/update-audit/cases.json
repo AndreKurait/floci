@@ -1829,6 +1829,12 @@
     "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
     "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "BatchConsumableResource": {
+    "type": "AWS::Batch::ConsumableResource",
+    "fixed": {"ConsumableResourceName": "{S}", "ResourceType": "REPLENISHABLE"},
+    "a": {"TotalQuantity": 5, "Tags": {"kept": "1", "changed": "old", "dropped": "y"}},
+    "b": {"TotalQuantity": 8, "Tags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
   "BatchSchedulingPolicy": {
     "type": "AWS::Batch::SchedulingPolicy",
     "fixed": {"Name": "p-{S}"},

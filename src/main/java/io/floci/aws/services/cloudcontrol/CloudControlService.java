@@ -888,6 +888,7 @@ public class CloudControlService {
             case "AWS::AppIntegrations::EventIntegration", "AWS::RUM::AppMonitor" -> "Name";
             case "AWS::CUR::ReportDefinition" -> "ReportName";
             case "AWS::PaymentCryptography::Alias" -> "AliasName";
+            case "AWS::Batch::ConsumableResource" -> "ConsumableResourceArn";
             case "AWS::Batch::SchedulingPolicy", "AWS::ResourceExplorer2::Index", "AWS::Route53::DelegationSet",
                     "AWS::Route53::QueryLoggingConfig" -> "Arn";
             case "AWS::ResourceExplorer2::DefaultViewAssociation" -> "AssociatedAwsPrincipal";

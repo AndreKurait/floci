@@ -35,6 +35,7 @@
     "AWS::Backup::ReportPlan": "AWS::Backup::ReportPlan",
     "AWS::Backup::RestoreTestingPlan": "AWS::Backup::RestoreTestingPlan",
     "AWS::Backup::RestoreTestingSelection": "AWS::Backup::RestoreTestingSelection",
+    "AWS::Batch::ConsumableResource": "AWS::Batch::ConsumableResource",
     "AWS::Batch::SchedulingPolicy": "AWS::Batch::SchedulingPolicy",
     "AWS::BedrockAgentCore::ApiKeyCredentialProvider": "AWS::BedrockAgentCore::ApiKeyCredentialProvider",
     "AWS::BedrockAgentCore::BrowserCustom": "AWS::BedrockAgentCore::BrowserCustom",
@@ -3146,6 +3147,37 @@
     "AWS::Backup::RestoreTestingSelection/SensitiveStringMap": {
       "type": "map",
       "value": "String"
+    },
+    "AWS::Batch::ConsumableResource": {
+      "type": "structure",
+      "members": {
+        "ConsumableResourceName": "AWS::Batch::ConsumableResource.ConsumableResourceName",
+        "ConsumableResourceArn": "AWS::Batch::ConsumableResource/ResourceArn",
+        "TotalQuantity": "Integer",
+        "InUseQuantity": "Integer",
+        "AvailableQuantity": "Integer",
+        "ResourceType": "AWS::Batch::ConsumableResource/ResourceType",
+        "CreatedAt": "Integer",
+        "Tags": "AWS::Batch::ConsumableResource.Tags"
+      },
+      "required": [
+        "ResourceType",
+        "TotalQuantity"
+      ]
+    },
+    "AWS::Batch::ConsumableResource.ConsumableResourceName": {
+      "type": "string",
+      "pattern": ""
+    },
+    "AWS::Batch::ConsumableResource.Tags": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Batch::ConsumableResource/ResourceArn": {
+      "type": "string"
+    },
+    "AWS::Batch::ConsumableResource/ResourceType": {
+      "type": "string"
     },
     "AWS::Batch::SchedulingPolicy": {
       "type": "structure",

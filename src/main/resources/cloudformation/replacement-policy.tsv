@@ -76,6 +76,7 @@ AWS::Backup::ReportPlan	engine
 AWS::Backup::RestoreTestingPlan	engine
 AWS::Backup::RestoreTestingSelection	engine
 AWS::Batch::ComputeEnvironment	provisioner
+AWS::Batch::ConsumableResource	engine
 AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.
 AWS::Batch::JobQueue	provisioner
 AWS::Batch::SchedulingPolicy	engine

@@ -512,6 +512,8 @@ class BatchCfnProvisionerTest {
         ObjectNode range = nodes.putArray("NodeRangeProperties").addObject();
         range.put("TargetNodes", "0:1");
         range.putObject("Container").put("Image", "busybox").putArray("Command").add("echo");
+        range.putObject("ConsumableResourceProperties").putArray("ConsumableResourceList").addObject()
+                .put("ConsumableResource", "seats").put("Quantity", 2);
 
         provisioner.provision(resource("AWS::Batch::JobDefinition", "Definition"), props, ctx());
 
@@ -524,6 +526,8 @@ class BatchCfnProvisionerTest {
         assertEquals("0:1", sentRange.path("targetNodes").asString());
         assertEquals("busybox", sentRange.path("container").path("image").asString());
         assertEquals("echo", sentRange.path("container").path("command").get(0).asString());
+        assertEquals("{\"consumableResourceList\":[{\"consumableResource\":\"seats\",\"quantity\":2}]}",
+                sentRange.path("consumableResourceProperties").toString());
     }
 
     private StackResource updatedDefinitionResource(boolean skipDeregister, boolean declared) {

@@ -76,6 +76,7 @@ AWS::Backup::ReportPlan	BackupPlanCfnProvisioner
 AWS::Backup::RestoreTestingPlan	BackupRestoreTestingCfnProvisioner
 AWS::Backup::RestoreTestingSelection	BackupRestoreTestingCfnProvisioner
 AWS::Batch::ComputeEnvironment	BatchCfnProvisioner
+AWS::Batch::ConsumableResource	BatchConsumableResourceCfnProvisioner
 AWS::Batch::JobDefinition	BatchCfnProvisioner
 AWS::Batch::JobQueue	BatchCfnProvisioner
 AWS::Batch::SchedulingPolicy	BatchSchedulingPolicyCfnProvisioner

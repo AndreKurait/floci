@@ -640,6 +640,10 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
                 if (item.hasNonNull("Container")) {
                     range.set("container", containerProperties(item.get("Container")));
                 }
+                if (item.hasNonNull("ConsumableResourceProperties")) {
+                    range.set("consumableResourceProperties",
+                            BatchCfnKeys.camelCased(item.get("ConsumableResourceProperties")));
+                }
             }
         }
         return nodes;

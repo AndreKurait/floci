@@ -334,6 +334,10 @@
     "ComputeResources/ManagedInstancesProvider/InstanceLaunchTemplate/CapacityOptionType",
     "ComputeResources/ManagedInstancesProvider/InstanceLaunchTemplate/FipsEnabled"
   ],
+  "AWS::Batch::ConsumableResource": [
+    "ConsumableResourceName",
+    "ResourceType"
+  ],
   "AWS::Batch::JobDefinition": [
     "JobDefinitionName"
   ],

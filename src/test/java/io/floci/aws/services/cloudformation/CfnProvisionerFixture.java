@@ -77,6 +77,7 @@ import io.floci.aws.services.cloudformation.provisioners.BackupPlanCfnProvisione
 import io.floci.aws.services.cloudformation.provisioners.BackupRestoreTestingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BackupVaultCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BatchCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.BatchConsumableResourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BatchSchedulingPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCredentialProviderCfnProvisioner;
@@ -1173,6 +1174,7 @@ final class CfnProvisionerFixture {
             if (batchService != null) {
                 discovered.add(new BatchCfnProvisioner(batchService));
                 discovered.add(new BatchSchedulingPolicyCfnProvisioner(batchService));
+                discovered.add(new BatchConsumableResourceCfnProvisioner(batchService));
             }
             if (rdsService != null) {
                 discovered.add(new RdsCfnProvisioner(rdsService, mock(RdsFamilyIdentifiers.class), dynamicReferences,

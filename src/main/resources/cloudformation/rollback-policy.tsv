@@ -76,6 +76,7 @@ AWS::Backup::ReportPlan	own
 AWS::Backup::RestoreTestingPlan	own
 AWS::Backup::RestoreTestingSelection	own
 AWS::Batch::ComputeEnvironment	own
+AWS::Batch::ConsumableResource	own
 AWS::Batch::JobDefinition	own
 AWS::Batch::JobQueue	own
 AWS::Batch::SchedulingPolicy	own

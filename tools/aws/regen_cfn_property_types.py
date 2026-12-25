@@ -89,6 +89,7 @@ RESOURCE_TYPES = [
     'AWS::Backup::ReportPlan',
     'AWS::Backup::RestoreTestingPlan',
     'AWS::Backup::RestoreTestingSelection',
+    'AWS::Batch::ConsumableResource',
     'AWS::Batch::SchedulingPolicy',
     'AWS::BedrockAgentCore::ApiKeyCredentialProvider',
     'AWS::BedrockAgentCore::BrowserCustom',

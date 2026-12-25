@@ -228,6 +228,8 @@ Floci provisions these resource types:
 - `AWS::Batch::JobDefinition`
 - `AWS::Batch::SchedulingPolicy`, whose `Ref` is its ARN. A policy that the template no longer has stays, as its type
   "cannot be removed or changed"; deleting one that a job queue uses fails.
+- `AWS::Batch::ConsumableResource`, whose `Ref` is its ARN. An update sets the quantity only when the template changes
+  it, so one that changes the tags alone does not bring back what jobs have used up.
 
 IAM roles, VPC fields, Fargate declarations, log configuration, storage, and resource requirements are accepted as metadata. Docker mode applies `MEMORY` requirements as container memory limits; local scheduling does not simulate AWS capacity, VCPU allocation, or VPC networking.
 
