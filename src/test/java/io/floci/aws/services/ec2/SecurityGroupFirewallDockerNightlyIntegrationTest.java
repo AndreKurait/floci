@@ -15,6 +15,7 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.net.NamespaceLinks;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerStop;
 import io.floci.aws.testing.TestImages;
 import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
@@ -581,7 +582,7 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
             firewall.updateGroups(targetEni, Set.of("sg-target"), groups, Map.of());
             assertEquals(0, connect(workers.get(1), target.transportAddress()));
 
-            docker.stopContainerCmd(target.helperId()).withTimeout(0).exec();
+            DockerStop.stopAndAwaitListed(docker, target.helperId());
             firewall.refreshPolicies("000000000000", "us-east-1", groups, Map.of());
             assertFalse(docker.inspectContainerCmd(workers.getFirst()).exec().getState().getRunning());
         } finally {

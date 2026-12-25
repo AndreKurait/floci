@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.FlociDockerHttpClient;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elb.ElbClassicDnsRecordSource;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerStop;
 import io.floci.aws.testing.TestImages;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
@@ -428,7 +429,7 @@ class Ec2PublicPeerPacketIntegrationTest {
         String networkMode = docker.inspectContainerCmd(guest).exec().getHostConfig().getNetworkMode();
         assertTrue(networkMode.startsWith("container:"), "The guest must use its protected namespace");
         String namespace = networkMode.substring("container:".length());
-        docker.stopContainerCmd(namespace).withTimeout(0).exec();
+        DockerStop.stopAndAwaitListed(docker, namespace);
 
         assertDoesNotThrow(routing::reconcile);
 
