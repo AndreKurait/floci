@@ -130,6 +130,8 @@ Trail	ba	cloudtrail-trails.trail.SnsTopicARN	open: no AWS page says what droppin
 UsagePlan	ba	apigateway-usageplans.description	a dropped description is empty instead of absent
 Volume	both	ec2-volume-modifications	EC2 keeps the last modification of a volume
 Volume	both	ec2-volumes.requestParameters[]	what the volume was created with
+VpcOrigin	ab	ec2-security-group	CloudFront's own group stays in the VPC the first of its VPC origins made it in
+VpcOrigin	ab	iam-roles	the service-linked role the account's first VPC origin made stays
 VpcPeeringConnection	both	ec2-vpc-peering-connections.tags[]	what the connection was created with; its tags are in the tag store
 VpnConnection	both	ec2-vpn-connections.tunnels[].outsideIpAddress	each connection gets outside addresses of its own
 VpnConnection	ba	ec2-vpn-connections.tunnels[].logging	open: no AWS page says what dropping it does
