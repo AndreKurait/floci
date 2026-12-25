@@ -148,6 +148,28 @@ class CloudFormationEc2IpamIntegrationTest extends CloudFormationEnforcementFixt
                 + " \"ProvisionedCidrs\": [{\"Cidr\": \"10.1.0.0/16\"}]"), "ec2:ModifyIpamPool");
     }
 
+    @Test
+    void aRollbackGivesAndTakesCidrsOnlyByWhoMayDoItToThatPool() {
+        String one = simple("\"ProvisionedCidrs\": [{\"Cidr\": \"10.0.0.0/16\"}]");
+        String two = simple("\"ProvisionedCidrs\": [{\"Cidr\": \"10.0.0.0/16\"}, {\"Cidr\": \"10.1.0.0/16\"}]");
+        deploy("CreateStack", root, one, "CREATE_COMPLETE");
+        String pool = pool(null).getIpamPoolId();
+        String arn = "arn:aws:ec2::" + account + ":ipam-pool/" + pool;
+        Map<String, String> gives = caller(STACKS_ONLY, statement("Allow", "ec2:ProvisionIpamPoolCidr", arn));
+        Map<String, String> takes = caller(STACKS_ONLY, statement("Allow", "ec2:DeprovisionIpamPoolCidr", arn));
+
+        assertUndoRefused(gives, "Pool", two, "ec2:DeprovisionIpamPoolCidr");
+        assertEquals(List.of("10.0.0.0/16", "10.1.0.0/16"), cidrs(pool));
+        continueRollback(takes, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of("10.0.0.0/16"), cidrs(pool));
+
+        deploy("UpdateStack", root, two, "UPDATE_COMPLETE");
+        assertUndoRefused(takes, "Pool", one, "ec2:ProvisionIpamPoolCidr");
+        assertEquals(List.of("10.0.0.0/16"), cidrs(pool));
+        continueRollback(gives, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of("10.0.0.0/16", "10.1.0.0/16"), cidrs(pool));
+    }
+
     private void assertUpdateRefused(Map<String, String> caller, String template, String action) {
         deploy("UpdateStack", caller, template, "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),

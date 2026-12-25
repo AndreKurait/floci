@@ -134,8 +134,14 @@ public class Ec2IpamCfnProvisioner extends InPlaceCfnLifecycle {
             List<String> added = cidrs.stream().filter(cidr -> !before.contains(cidr)).toList();
             List<Tag> droppedTags = values.hasNonNull("AllocationResourceTags")
                     ? ipams.requirePool(region, r.getPhysicalId()).getAllocationResourceTags() : List.of();
-            dropped.forEach(cidr -> ctx.requireUpdateCall(r, DEPROVISION, poolAndCidr(r.getPhysicalId(), cidr)));
-            added.forEach(cidr -> ctx.requireUpdateCall(r, PROVISION, poolAndCidr(r.getPhysicalId(), cidr)));
+            dropped.forEach(cidr -> {
+                ctx.requireUpdateCall(r, DEPROVISION, poolAndCidr(r.getPhysicalId(), cidr));
+                ctx.undoneBy(r, PROVISION, poolAndCidr(r.getPhysicalId(), cidr));
+            });
+            added.forEach(cidr -> {
+                ctx.requireUpdateCall(r, PROVISION, poolAndCidr(r.getPhysicalId(), cidr));
+                ctx.undoneBy(r, DEPROVISION, poolAndCidr(r.getPhysicalId(), cidr));
+            });
             change(r, r.getPhysicalId(), tags, ctx, () -> {
                 rememberForUndo(r, CHANGED_CIDRS, MAPPER.valueToTree(List.of(dropped, added)));
                 ipams.modifyIpamPool(region, r.getPhysicalId(), description, autoImport, min, max, standard, false,
