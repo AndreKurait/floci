@@ -452,6 +452,15 @@ under `awslogs.data`. Kinesis and Firehose receive the gzip-compressed JSON byte
 For Kinesis destinations, `distribution` controls the partition key: `ByLogStream` uses the log stream
 name, while `Random` assigns a randomized UUID partition key.
 
+With IAM enforcement on, a filter to a Kinesis or Firehose stream needs a `roleArn`, of a role that trusts
+`logs.amazonaws.com` and allows `kinesis:PutRecord` or `firehose:PutRecord` on the stream, as the guide sets it up for
+[Kinesis](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html#DestinationKinesisExample)
+and [Firehose](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html#FirehoseExample). The
+trust may name the log group in `aws:SourceArn` (`arn:aws:logs:<region>:<account>:log-group:<name>:*`). Otherwise
+`PutSubscriptionFilter` answers `InvalidParameterException` and stores no filter. The role is asked again at each
+delivery, and events it may not put are logged and dropped, as are those of a filter that was stored without a role.
+`DescribeSubscriptionFilters` returns the role.
+
 Logical Logs destinations support recipient-owned Kinesis streams, including streams in another Region
 of the same partition. `PutDestination` requires an existing role and active stream, checks the Logs
 service trust and `kinesis:PutRecord` permission, and writes a gzip `CONTROL_MESSAGE` before saving the
@@ -468,8 +477,8 @@ the key's policy, after the role's `kinesis:PutRecord` check. A refusal answers 
 cannot use (disabled, or pending deletion) refuses with IAM enforcement off as well. The [Subscription
 filters](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html) role policy has no KMS
 statement, so this is inferred from the Kinesis developer guide, which says that a producer "must have the
-`kms:GenerateDataKey` permission" on the stream's key. A subscription filter that names a same-account Kinesis or
-Firehose target directly stores no role, so there is none to check.
+`kms:GenerateDataKey` permission" on the stream's key. The role of a subscription filter that names a Kinesis stream
+directly needs the same with IAM enforcement on.
 
 Cross-account subscriptions require a destination access-policy grant to the source account. Data
 delivery resolves the destination in its owning account and rechecks that policy, role trust and target

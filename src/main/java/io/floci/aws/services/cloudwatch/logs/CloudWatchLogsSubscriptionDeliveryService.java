@@ -169,14 +169,21 @@ public class CloudWatchLogsSubscriptionDeliveryService {
             admission.validate(destinationArn, event.logGroupName(), event.region(), account);
             deliverChunks(filter, event, account, matching, gzipped -> deliverToLambda(destinationArn, gzipped));
         } else if ("kinesis".equals(service)) {
+            requireStreamRole(filter, event, account);
             deliverChunks(filter, event, account, matching, gzipped ->
                     deliverToKinesis(arn, filter, gzipped, event.logStreamName(), account, targetRegion));
         } else if ("firehose".equals(service)) {
+            requireStreamRole(filter, event, account);
             deliverChunks(filter, event, account, matching, gzipped ->
                     deliverToFirehose(arn, gzipped, account, targetRegion));
         } else {
             LOG.warnv("Unsupported subscription filter destination service: {0}", service);
         }
+    }
+
+    private void requireStreamRole(SubscriptionFilter filter, LogEventsIngested event, String account) {
+        admission.requireStreamRole(filter.getDestinationArn(), filter.getRoleArn(), event.logGroupName(),
+                event.region(), account);
     }
 
     /**

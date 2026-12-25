@@ -39,6 +39,13 @@ public final class LogsAuthorizationFixtures {
                 .body(new LinkedHashMap<>(body)).when().post("/");
     }
 
+    /** Writes one event, which the group's subscription filters are given before the answer. */
+    public static void putEvent(int port, String account, String region, String logGroup, String logStream) {
+        call(port, account, region, "PutLogEvents", Map.of("logGroupName", logGroup, "logStreamName", logStream,
+                "logEvents", List.of(Map.of("timestamp", System.currentTimeMillis(), "message", "order accepted"))))
+                .then().statusCode(200);
+    }
+
     public static Map<String, Object> tagBody(String action, String resource) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("resourceArn", resource);

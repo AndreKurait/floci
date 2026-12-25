@@ -11,6 +11,7 @@ public class SubscriptionFilter {
     private String logGroupName;
     private String filterPattern;
     private String destinationArn;
+    private String roleArn;
     private String distribution;
     private Boolean applyOnTransformedLogs;
     private long creationTime;
@@ -22,6 +23,7 @@ public class SubscriptionFilter {
         logGroupName = source.logGroupName;
         filterPattern = source.filterPattern;
         destinationArn = source.destinationArn;
+        roleArn = source.roleArn;
         distribution = source.distribution;
         applyOnTransformedLogs = source.applyOnTransformedLogs;
         creationTime = source.creationTime;
@@ -38,6 +40,9 @@ public class SubscriptionFilter {
 
     public String getDestinationArn() { return destinationArn; }
     public void setDestinationArn(String destinationArn) { this.destinationArn = destinationArn; }
+
+    public String getRoleArn() { return roleArn; }
+    public void setRoleArn(String roleArn) { this.roleArn = roleArn; }
 
     public String getDistribution() { return distribution; }
     public void setDistribution(String distribution) { this.distribution = distribution; }

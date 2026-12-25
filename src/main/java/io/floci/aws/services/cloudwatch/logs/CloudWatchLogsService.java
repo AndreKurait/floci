@@ -1923,12 +1923,13 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
 
     public void putSubscriptionFilter(String logGroupName, String filterName, String filterPattern,
                                        String destinationArn, String distribution, String region) {
-        putSubscriptionFilter(logGroupName, filterName, filterPattern, destinationArn, distribution, null, region);
+        putSubscriptionFilter(logGroupName, filterName, filterPattern, destinationArn, null, distribution, null,
+                region);
     }
 
     public void putSubscriptionFilter(String logGroupName, String filterName, String filterPattern,
-                                       String destinationArn, String distribution, Boolean applyOnTransformedLogs,
-                                       String region) {
+                                       String destinationArn, String roleArn, String distribution,
+                                       Boolean applyOnTransformedLogs, String region) {
         synchronized (metricFilterStore) {
             requireLogGroup(region, logGroupName);
             String normalizedPattern = filterPattern != null ? filterPattern : "";
@@ -1940,6 +1941,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
             filter.setLogGroupName(logGroupName);
             filter.setFilterPattern(normalizedPattern);
             filter.setDestinationArn(destinationArn);
+            filter.setRoleArn(roleArn);
             filter.setDistribution(distribution != null ? distribution : "ByLogStream");
             filter.setApplyOnTransformedLogs(applyOnTransformedLogs);
             String filterKey = subscriptionFilterKey(region, logGroupName, filterName);

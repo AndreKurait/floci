@@ -984,6 +984,7 @@ public class CloudWatchLogsHandler {
         String filterName = JsonNodes.asText(request.path("filterName"));
         String filterPattern = JsonNodes.asText(request.path("filterPattern"));
         String destinationArn = JsonNodes.asText(request.path("destinationArn"));
+        String roleArn = JsonNodes.asText(request.path("roleArn"), null);
         String distribution = request.has("distribution") ? JsonNodes.asText(request.path("distribution"), null) : null;
         if (distribution != null && !"Random".equals(distribution) && !"ByLogStream".equals(distribution)) {
             throw new AwsException("InvalidParameterException",
@@ -997,9 +998,13 @@ public class CloudWatchLogsHandler {
         if (CloudWatchLogsCrossAccountService.isCrossAccountDestinationArn(destinationArn)
                 || AwsArnUtils.isArnFor(destinationArn, "lambda")) {
             admission.validate(destinationArn, logGroupName, region, logsService.regionResolver().getAccountId());
+        } else if (AwsArnUtils.isArnFor(destinationArn, "kinesis")
+                || AwsArnUtils.isArnFor(destinationArn, "firehose")) {
+            admission.requireStreamRole(destinationArn, roleArn, logGroupName, region,
+                    logsService.regionResolver().getAccountId());
         }
-        logsService.putSubscriptionFilter(logGroupName, filterName, filterPattern, destinationArn, distribution,
-                transformed == null ? null : transformed.booleanValue(), region);
+        logsService.putSubscriptionFilter(logGroupName, filterName, filterPattern, destinationArn, roleArn,
+                distribution, transformed == null ? null : transformed.booleanValue(), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -1020,6 +1025,9 @@ public class CloudWatchLogsHandler {
             node.put("logGroupName", f.getLogGroupName());
             node.put("filterPattern", f.getFilterPattern());
             node.put("destinationArn", f.getDestinationArn());
+            if (f.getRoleArn() != null) {
+                node.put("roleArn", f.getRoleArn());
+            }
             if (f.getApplyOnTransformedLogs() != null) {
                 node.put("applyOnTransformedLogs", f.getApplyOnTransformedLogs());
             }

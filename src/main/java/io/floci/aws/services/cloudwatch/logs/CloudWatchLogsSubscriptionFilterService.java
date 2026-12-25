@@ -193,6 +193,7 @@ public class CloudWatchLogsSubscriptionFilterService {
         copy.setLogGroupName(original.getLogGroupName());
         copy.setFilterPattern(original.getFilterPattern());
         copy.setDestinationArn(original.getDestinationArn());
+        copy.setRoleArn(original.getRoleArn());
         copy.setDistribution(original.getDistribution());
         copy.setCreationTime(original.getCreationTime());
         copy.setApplyOnTransformedLogs(original.getApplyOnTransformedLogs());
