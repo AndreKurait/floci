@@ -1899,6 +1899,14 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * Whether {@code key}, in any letter case, is a key read from a request that AWS's Service Reference types as
+     * holding one value ({@code String}), not a list of them ({@code ArrayOfString}).
+     */
+    public static boolean holdsOneValue(String key) {
+        return RequestConditionKeys.holdsOneValue(key);
+    }
+
+    /**
      * The generated condition keys of an SDK input whose entries AWS authorizes one by one
      * ({@link RequestConditionKeys#entryList}: PutEvents' {@code Entries}), one set for each entry in order: the input
      * with that entry alone in its list, read as {@link #requestConditionsOfBody} reads it, so the keys read from an

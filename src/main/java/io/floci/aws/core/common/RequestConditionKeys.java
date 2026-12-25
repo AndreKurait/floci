@@ -9,6 +9,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -674,6 +675,34 @@ final class RequestConditionKeys {
         }
 
         private ArnResources() {}
+    }
+
+    /**
+     * Whether the Service Reference gives {@code key}, in any letter case, a type of one value ({@code String}), not a
+     * list of them ({@code ArrayOfString}); false for a key the table has no type of, and for one named with a variable.
+     */
+    static boolean holdsOneValue(String key) {
+        return OneValueKeys.NAMES.contains(key.toLowerCase(Locale.ROOT));
+    }
+
+    /** The keys of {@code keyTypes} that hold one value, read once, in lowercase. */
+    private static final class OneValueKeys {
+
+        private static final Set<String> NAMES = new HashSet<>();
+
+        static {
+            TABLE.path("keyTypes").properties().forEach(key -> {
+                boolean list = false;
+                for (JsonNode type : key.getValue()) {
+                    list |= JsonNodes.asText(type).startsWith("ArrayOf");
+                }
+                if (!list && !key.getValue().isEmpty() && !key.getKey().contains("${")) {
+                    NAMES.add(key.getKey().toLowerCase(Locale.ROOT));
+                }
+            });
+        }
+
+        private OneValueKeys() {}
     }
 
     /** Whether the Service Reference gives {@code key} an ARN, or a list of them, as its value. */

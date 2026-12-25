@@ -5218,6 +5218,11 @@ trust policy and the value it sits in matches nothing.
   (`bedrock-agentcore:namespace`, `bedrock-agentcore:sourceNamespace`) and Marketplace `StartChangeSet`'s changes
   (`catalog:ChangeType`). `entryLists` in `request-condition-keys.json` names those lists, generated from the key
   types the Service Authorization Reference gives.
+- Where one check of a request still gives a key of one value several, as an ECS `StartTask` naming two container
+  instances does `ecs:container-instances` or an EventBridge `PutRule` whose pattern matches two services
+  `events:detail.service`, each value is compared alone: an `Allow` statement's condition must hold for every value, and
+  a `Deny` statement's applies where one value meets every comparison of the key. AWS's documentation doesn't say which
+  of the values it compares.
 - Condition key names match without regard to letter case, but a request can carry one key in
   two spellings with different values, as KMS keeps the encryption context pairs `Stage` and
   `stage` apart. The [IAM User Guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html)

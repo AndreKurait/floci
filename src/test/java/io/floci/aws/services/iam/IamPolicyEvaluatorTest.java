@@ -1987,6 +1987,55 @@ class IamPolicyEvaluatorTest {
                 Map.of(IamPolicyEvaluator.OPEN_KEYS, List.of("wafv2:ResourceTag/*", except))));
     }
 
+    /**
+     * A key AWS types as one value the request gives several, StartTask's container instances, is read as each of them:
+     * an Allow's condition has to hold for all, a Deny's for one, in whatever order the request names them.
+     */
+    @Test
+    void aKeyOfOneValueTheRequestGivesSeveralIsReadAsEach() {
+        String own = "arn:aws:ecs:us-east-1:000000000000:container-instance/shop/a";
+        String other = "arn:aws:ecs:us-east-1:000000000000:container-instance/bank/b";
+        String allowOwn = startTask("Allow", "ArnEquals", own);
+
+        assertEquals(Decision.ALLOW, startTaskOn(List.of(own), allowOwn));
+        assertEquals(Decision.DENY, startTaskOn(List.of(own, other), allowOwn));
+        assertEquals(Decision.DENY, startTaskOn(List.of(other, own), allowOwn));
+        assertEquals(Decision.ALLOW, startTaskOn(List.of(own, other),
+                startTask("Allow", "ArnLike", "arn:aws:ecs:*:*:container-instance/*")));
+
+        String denyOther = startTask("Deny", "ArnEquals", other);
+        assertEquals(Decision.ALLOW, startTaskOn(List.of(own), ALLOW_ALL, denyOther));
+        assertEquals(Decision.DENY, startTaskOn(List.of(own, other), ALLOW_ALL, denyOther));
+        assertEquals(Decision.DENY, startTaskOn(List.of(own, other), ALLOW_ALL,
+                startTask("Deny", "ArnNotEquals", own)));
+        assertEquals(Decision.ALLOW, startTaskOn(List.of(own, own), ALLOW_ALL,
+                startTask("Deny", "ArnNotEquals", own)));
+    }
+
+    /** A key AWS types as a list of values keeps the set operators' reading of the whole list. */
+    @Test
+    void aKeyOfSeveralValuesIsReadAsAWhole() {
+        String anySource = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\","
+                + "\"Resource\":\"*\",\"Condition\":{\"%s:StringEquals\":{\"events:source\":\"shop\"}}}]}";
+        Map<String, List<String>> context = Map.of("events:source", List.of("shop", "bank"));
+
+        assertEquals(Decision.ALLOW, evaluator.evaluate(CallerContext.of(List.of(anySource.formatted("ForAnyValue"))),
+                List.of(), "events:PutRule", "*", context));
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(anySource.formatted("ForAllValues"))),
+                List.of(), "events:PutRule", "*", context));
+    }
+
+    private static String startTask(String effect, String operator, String instance) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect
+                + "\",\"Action\":\"ecs:StartTask\",\"Resource\":\"*\",\"Condition\":{\"" + operator
+                + "\":{\"ecs:Container-Instances\":\"" + instance + "\"}}}]}";
+    }
+
+    private Decision startTaskOn(List<String> instances, String... policies) {
+        return evaluator.evaluate(CallerContext.of(List.of(policies)), List.of(), "ecs:StartTask",
+                "arn:aws:ecs:us-east-1:000000000000:task-definition/web:1", Map.of("ecs:container-instances", instances));
+    }
+
     private Decision decideOpen(String resource, String... policies) {
         return evaluator.evaluate(CallerContext.of(List.of(policies)), List.of(), "wafv2:DeleteWebACL", resource,
                 Map.of("aws:username", List.of("alice"), "wafv2:Known", List.of("alice"),

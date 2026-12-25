@@ -2300,7 +2300,8 @@ public class IamPolicyEvaluator {
      * never passes. {@code deny} says the statement is a Deny, which decides how a key the request spells more than
      * one way is read ({@link Spellings}): every comparison of a key, across all its blocks, reads the same spelling,
      * an Allow's holding for every spelling and a Deny's for at least one. It decides a comparison of an unknown key
-     * ({@link #UNKNOWN_KEYS}) and of an open one ({@link #OPEN_KEYS}) too.
+     * ({@link #UNKNOWN_KEYS}) and of an open one ({@link #OPEN_KEYS}) too. A key of one value the request gives several
+     * is read as each of them in the same way ({@link #readings}).
      */
     private boolean matchesConditions(Map<String, Map<String, List<String>>> conditions,
                                        Map<String, List<String>> ctx, boolean policyVariables, boolean deny) {
@@ -2326,12 +2327,24 @@ public class IamPolicyEvaluator {
                             : reads(comparison, key.getKey(), open) ? !deny
                             : keyHolds(comparison.parsed(), comparison.condValues(), ctxValues, ctx,
                                     comparison.substitute()));
-            List<List<String>> spellings = Spellings.of(ctx.get(key.getKey()));
-            if (deny ? spellings.stream().noneMatch(holds) : !spellings.stream().allMatch(holds)) {
+            List<List<String>> readings = readings(key.getKey(), ctx.get(key.getKey()));
+            if (deny ? readings.stream().noneMatch(holds) : !readings.stream().allMatch(holds)) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * The values {@code key} may be read as holding: each spelling's ({@link Spellings}), or each value alone where the
+     * request gives several of a key AWS types as holding one ({@link IamConditionContextResolver#holdsOneValue}), as a
+     * StartTask naming two container instances does {@code ecs:container-instances}. The IAM User Guide: "Single-valued
+     * condition context keys have at most one value in the request context". Read by its first value alone, such a key
+     * would let the others through whatever a policy says of them.
+     */
+    private static List<List<String>> readings(String key, List<String> values) {
+        return values != null && values.size() > 1 && IamConditionContextResolver.holdsOneValue(key)
+                ? values.stream().map(List::of).toList() : Spellings.of(values);
     }
 
     /**

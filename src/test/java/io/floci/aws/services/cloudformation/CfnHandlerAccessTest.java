@@ -898,7 +898,7 @@ class CfnHandlerAccessTest {
             AWS::EKS::IdentityProviderConfig | eks:AssociateIdentityProviderConfig | eks:issuerUrl | {"ClusterName": "c", "Oidc": {"IssuerUrl": "%s"}}
             AWS::AutoScaling::AutoScalingGroup | autoscaling:CreateAutoScalingGroup | autoscaling:TrafficSourceIdentifiers | {"AutoScalingGroupName": "g", "MinSize": "1", "MaxSize": "1", "TrafficSources": [{"Identifier": "other", "Type": "elb"}, {"Identifier": "%s", "Type": "elb"}]}
             AWS::AutoScaling::AutoScalingGroup | autoscaling:CreateAutoScalingGroup | autoscaling:VPCZoneIdentifiers | {"AutoScalingGroupName": "g", "MinSize": "1", "MaxSize": "1", "VPCZoneIdentifier": [["other", "subnet-z"], ["%s,subnet-y"]]}
-            AWS::Events::Rule | events:PutRule | events:detail.service | {"Name": "r", "EventPattern": {"detail": {"service": ["other", "%s"]}}}
+            AWS::Events::Rule | events:PutRule | events:detail.service | {"Name": "r", "EventPattern": {"detail": {"service": ["%s"]}}}
             AWS::Events::Rule | events:PutRule | events:source | {"Name": "r", "EventPattern": "{\\"source\\": [\\"%s\\"]}"}
             AWS::Events::Rule | events:PutTargets | events:TargetArn | {"Name": "r", "Targets": [{"Id": "a", "Arn": "arn:aws:sqs:us-east-1:000000000000:other"}, {"Id": "b", "Arn": "arn:aws:sqs:us-east-1:000000000000:%s"}]}
             AWS::Lambda::NetworkConnector | lambda:CreateNetworkConnector | lambda:SecurityGroupIds | {"Name": "n", "Configuration": {"VpcEgressConfiguration": {"SecurityGroupIds": ["%s"]}}}
