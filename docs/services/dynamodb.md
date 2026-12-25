@@ -120,9 +120,16 @@ With IAM enforcement enabled, the caller needs permissions on the key as the
 - A Step Functions task, an API Gateway integration and an AppSync data source are checked as their role.
 - A table encrypted with a key DynamoDB owns, the default, needs no KMS permission.
 
-AWS keeps a table key it decrypted for a caller for five minutes; Floci checks every request, so a permission that is
-taken away stops the next one. AWS documents no error for a refused or unusable key except `StartBulkPutItems`'
-`AccessDeniedException`, which Floci answers for the others too.
+AWS asks KMS for a table's key "once every 5 minutes per caller with active traffic"
+([how it works](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.howitworks.html)). With the
+[`aws` profile](../configuration/fidelity.md) Floci does the same: a caller who was allowed is checked again after
+`FLOCI_SERVICES_DYNAMODB_TABLE_KEY_REFRESH_SECONDS`, 300 there, so a permission that is taken away stops the caller only
+then. By default it is 0, which checks every request. A refusal is never kept, each access key has an answer of its own,
+a role that a service calls as is checked each time, and a key that is disabled or pending deletion stops every request
+at once.
+
+AWS documents no error for a refused or unusable key except `StartBulkPutItems`' `AccessDeniedException`, which Floci
+answers for the others too.
 
 Not checked: `GetRecords` on a table's stream, and the writes of an IoT rule, whose role is not checked for the table
 either; CloudFormation stacks, which are not checked for the tables they create; and whether the caller may use the key
@@ -606,6 +613,7 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS` | `0` | Milliseconds after an `UpdateTimeToLive` change before the table takes another. AWS waits one hour. Native backend only |
 | `FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS` | `300` | Seconds `LatestRestorableDateTime` of point-in-time recovery trails the current time. Set `0` to restore the latest writes with `UseLatestRestorableTime` |
 | `FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES` | `100000` | Item changes kept for each table with point-in-time recovery. The oldest go first, and `EarliestRestorableDateTime` moves along. `0` keeps all of the recovery period. See [Point-in-time recovery](#point-in-time-recovery) |
+| `FLOCI_SERVICES_DYNAMODB_TABLE_KEY_REFRESH_SECONDS` | `0`, `300` with [`FLOCI_FIDELITY=aws`](../configuration/fidelity.md) | Seconds until a caller who was allowed to use a table's KMS key is checked for it again. `0` checks every request. See [Tables encrypted with a KMS key](#kms-keys) |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT` | `1` | Open shards in each stream. See [Shards, iterators and retention](#shards-iterators-and-retention) |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS` | `0` | Seconds a stream shard stays open before a child shard takes its keys. `0` keeps shards open |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_ITERATOR_EXPIRY_ENABLED` | `false` | Expire stream shard iterators 15 minutes after they are returned, as AWS does |

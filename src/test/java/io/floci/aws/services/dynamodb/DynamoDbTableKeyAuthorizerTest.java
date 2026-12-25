@@ -26,6 +26,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -37,6 +39,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -50,18 +53,19 @@ class DynamoDbTableKeyAuthorizerTest {
     private static final Scope SCOPE = new Scope("111122223333", "us-west-2");
     private static final String TABLE_ARN = "arn:aws:dynamodb:us-west-2:111122223333:table/Books";
     private static final String KEY = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final RegionResolver REGIONS = new RegionResolver("us-west-2", "111122223333");
     private static final Caller CALLER = Caller.role("arn:aws:iam::111122223333:role/reader");
 
     private final ForwardedRequestAuthorizer forwarded = mock(ForwardedRequestAuthorizer.class);
     private final KmsService kms = mock(KmsService.class);
     private final DynamoDbTableAccess tables = mock(DynamoDbTableAccess.class);
     private final DynamoDbTableKeyAuthorizer authorizer = new DynamoDbTableKeyAuthorizer(forwarded, kms, tables,
-            new RegionResolver("us-west-2", "111122223333"));
+            REGIONS);
     private final List<Call> served = new ArrayList<>();
+    private final TableDefinition books = new TableDefinition();
 
     @BeforeEach
     void holdAnEncryptedTable() {
-        TableDefinition books = new TableDefinition();
         books.setTableName("Books");
         books.setTableArn(TABLE_ARN);
         books.setSseEnabled(true);
@@ -162,6 +166,97 @@ class DynamoDbTableKeyAuthorizerTest {
             assertSame(body, served.getLast().body(), action);
         }
         verify(forwarded, never()).decide(any(), any(), anyString(), anyString());
+    }
+
+    /** "The key is refreshed once every 5 minutes per caller with active traffic"; until then no policy is asked. */
+    @Test
+    void anAllowedCallerIsCheckedAgainOnlyAfterTheRefreshTime() throws Exception {
+        AtomicLong now = new AtomicLong(-1);
+        DynamoDbTableKeyAuthorizer refreshing = refreshing(now);
+        Caller session = signer("ASIAIOSFODNN7EXAMPLE", "1");
+        for (Caller caller : List.of(session, session, signer("ASIAIOSFODNN7EXAMPLE", "2"))) {
+            get(refreshing, caller);
+        }
+        verify(forwarded).decide(any(), any(), anyString(), anyString());
+
+        // Another session of the same role is a caller of its own.
+        get(refreshing, signer("ASIAI44QH8DHBEXAMPLE", "3"));
+        verify(forwarded, times(2)).decide(any(), any(), anyString(), anyString());
+
+        now.addAndGet(TimeUnit.SECONDS.toNanos(299));
+        when(forwarded.decide(any(), any(), anyString(), anyString())).thenReturn(new Decision.Refused("no"));
+        get(refreshing, session);
+        now.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        for (int i = 0; i < 2; i++) { // a refusal is not kept
+            assertEquals("AccessDeniedException",
+                    assertThrows(AwsException.class, () -> get(refreshing, session)).getErrorCode());
+        }
+        verify(forwarded, times(4)).decide(any(), any(), anyString(), anyString());
+    }
+
+    /** The table key is one table's, encrypted under one KMS key; a table made anew under the same name has another. */
+    @Test
+    void whatIsKeptForATableAndItsKeyIsForNoOther() throws Exception {
+        DynamoDbTableKeyAuthorizer refreshing = refreshing(new AtomicLong());
+        Caller session = signer("ASIAIOSFODNN7EXAMPLE", "1");
+        get(refreshing, session);
+        when(forwarded.decide(any(), any(), anyString(), anyString())).thenReturn(new Decision.Refused("no"));
+
+        books.setKmsMasterKeyArn(KEY.replace("1234abcd", "0987dcba"));
+        assertThrows(AwsException.class, () -> get(refreshing, session));
+        books.setKmsMasterKeyArn(KEY);
+        get(refreshing, session);
+        books.setTableId("made-anew-under-the-same-name");
+        assertThrows(AwsException.class, () -> get(refreshing, session));
+    }
+
+    /** A role's ARN can name another role later, so a service that calls as one is checked each time. */
+    @Test
+    void aServiceThatCallsAsARoleIsCheckedEachTime() throws Exception {
+        DynamoDbTableKeyAuthorizer refreshing = refreshing(new AtomicLong());
+        get(refreshing, CALLER);
+        get(refreshing, CALLER);
+        verify(forwarded, times(2)).decide(any(), any(), anyString(), anyString());
+    }
+
+    @Test
+    void aKeyThatCanNoLongerBeUsedStopsAnAllowedCallerAtOnce() throws Exception {
+        DynamoDbTableKeyAuthorizer refreshing = refreshing(new AtomicLong());
+        Caller session = signer("ASIAIOSFODNN7EXAMPLE", "1");
+        get(refreshing, session);
+        when(kms.dataKeyRefusal(KEY, "111122223333", "us-west-2")).thenReturn(Optional.of(
+                new KmsService.KeyRefusal("Disabled", new AwsException("DisabledException", "disabled", 400))));
+
+        assertEquals("disabled", assertThrows(AwsException.class, () -> get(refreshing, session)).getMessage());
+        verify(forwarded).decide(any(), any(), anyString(), anyString());
+    }
+
+    /** A caller chooses its access key, so what is kept must not grow with them. */
+    @Test
+    void aCallerBeyondTheMostKeptIsServedAndCheckedEachTime() throws Exception {
+        DynamoDbTableKeyAuthorizer refreshing = refreshing(new AtomicLong());
+        int callers = DynamoDbTableKeyAuthorizer.MOST_KEPT + 1;
+        for (int i = 0; i < callers; i++) {
+            get(refreshing, signer("ASIA" + i, "1"));
+        }
+        get(refreshing, signer("ASIA0", "2"));
+        verify(forwarded, times(callers)).decide(any(), any(), anyString(), anyString());
+        get(refreshing, signer("ASIA" + (callers - 1), "2"));
+        verify(forwarded, times(callers + 1)).decide(any(), any(), anyString(), anyString());
+    }
+
+    private DynamoDbTableKeyAuthorizer refreshing(AtomicLong now) {
+        return new DynamoDbTableKeyAuthorizer(forwarded, kms, tables, REGIONS, 300, now::get);
+    }
+
+    private void get(DynamoDbTableKeyAuthorizer keys, Caller caller) throws Exception {
+        keys.checking(this::serve, caller).execute(new Call(SCOPE, Api.DYNAMODB, "GetItem",
+                MAPPER.readTree("{\"TableName\":\"Books\"}")));
+    }
+
+    private static Caller signer(String accessKeyId, String signature) {
+        return Caller.signer("AWS4-HMAC-SHA256 Credential=" + accessKeyId
+                + "/20261225/us-west-2/dynamodb/aws4_request, SignedHeaders=host, Signature=" + signature);
     }
 
     /** DynamoDB Local says nothing of a table's encryption, so an item call is not made to ask it. */
