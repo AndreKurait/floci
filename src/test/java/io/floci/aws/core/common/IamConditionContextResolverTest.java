@@ -1250,6 +1250,7 @@ class IamConditionContextResolverTest {
         when(uriInfo.getPath()).thenReturn(URI.create(path).getPath());
         when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost:4566" + path));
         when(uriInfo.getBaseUri()).thenReturn(URI.create("http://localhost:4566/"));
+        when(uriInfo.getPathParameters()).thenReturn(new MultivaluedHashMap<>());
         when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(containerRequest.getProperty("floci.bufferedJsonBody"))
                 .thenReturn(body.isEmpty() ? null : mapper.readTree(body));
@@ -1863,6 +1864,9 @@ class IamConditionContextResolverTest {
     @Test
     void resolveReturnsNullForUnsupportedServiceOrAction() {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(containerRequest.getUriInfo()).thenReturn(uriInfo);
+        when(uriInfo.getPathParameters()).thenReturn(new MultivaluedHashMap<>());
 
         assertNull(resolver.resolve("lambda", "lambda:InvokeFunction", containerRequest));
         // s3:DeleteObject is unsupported on purpose: real AWS gives it no object-tag keys, so a
