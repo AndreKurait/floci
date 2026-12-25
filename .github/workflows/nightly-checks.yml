@@ -64,7 +64,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          echo 'matrix=[{"group":"docker-e2e","timeout":100,"classes":"io.floci.aws.services.apigateway.ApiGatewayApiKeyRequiredIntegrationTest io.floci.aws.services.apigateway.ApiGatewayApiKeyRevocationIntegrationTest io.floci.aws.services.apigateway.ApiGatewayAuthorizerContextIntegrationTest io.floci.aws.services.apigateway.ApiGatewayRequestAuthorizerIntegrationTest io.floci.aws.services.apigatewayv2.ApiGatewayV2BinaryPayloadIntegrationTest io.floci.aws.services.apigatewayv2.HttpApiJwtAuthorizerScopesTest io.floci.aws.services.apigatewayv2.HttpApiLambdaProxyEventMultiValueIntegrationTest io.floci.aws.services.apigatewayv2.HttpApiLambdaProxyResponseInferenceIntegrationTest io.floci.aws.services.apigatewayv2.HttpApiRequestAuthorizerTest io.floci.aws.services.apigatewayv2.WebSocketAwsHttpIntegrationTest io.floci.aws.services.apigatewayv2.WebSocketConnectionLifecycleTest io.floci.aws.services.apigatewayv2.WebSocketConnectionsApiTest io.floci.aws.services.apigatewayv2.WebSocketLambdaAuthorizerTest io.floci.aws.services.apigatewayv2.WebSocketMessageRoutingTest io.floci.aws.services.apigatewayv2.WebSocketProxyEventFormatTest io.floci.aws.services.apigatewayv2.WebSocketRequestSourceAddressIntegrationTest io.floci.aws.services.apigatewayv2.WebSocketRouteResponseTest io.floci.aws.services.apigatewayv2.WebSocketStageVariablesTest io.floci.aws.services.cloudformation.CloudFormationNamedResourceIdenticalUpdateIntegrationTest io.floci.aws.services.cloudformation.SamTransformIntegrationTest io.floci.aws.services.iam.IamRestRouteEnforcementIntegrationTest"}]' >> "$GITHUB_OUTPUT"
 
   checks:
     name: Nightly checks (${{ matrix.group }})
