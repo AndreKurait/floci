@@ -1,16 +1,22 @@
 package io.floci.aws.services.rdsdata;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
 import org.junit.jupiter.api.Test;
 import org.postgresql.core.Parser;
 
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 
+import static io.floci.aws.services.rdsdata.RdsDataSqlParameters.bind;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 class RdsDataSqlParametersTest {
 
@@ -174,5 +180,17 @@ class RdsDataSqlParametersTest {
 
         assertEquals("select E'it\\'s :value' as v where id = ?", parsed.sql());
         assertEquals(List.of("id"), parsed.parameterOrder());
+    }
+
+    /** A field of a value is one of a union, which a client may send with the others as nulls. */
+    @Test
+    void aNullFieldOfAValueIsOneLeftOut() throws SQLException {
+        PreparedStatement statement = mock(PreparedStatement.class);
+
+        bind(statement, List.of("name"), Map.of("name", JacksonConfig.jsonMapper().readTree("""
+                {"name": "name", "value": {"booleanValue": null, "longValue": null, "doubleValue": null,
+                 "blobValue": null, "arrayValue": null, "stringValue": "Ada"}}""")));
+
+        verify(statement).setString(1, "Ada");
     }
 }

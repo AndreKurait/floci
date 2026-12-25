@@ -748,10 +748,10 @@ public class CloudWatchLogsHandler {
         if (request.hasNonNull("logGroupName")) {
             count++;
         }
-        if (request.has("logGroupNames")) {
+        if (request.hasNonNull("logGroupNames")) {
             count++;
         }
-        if (request.has("logGroupIdentifiers")) {
+        if (request.hasNonNull("logGroupIdentifiers")) {
             count++;
         }
         return count;

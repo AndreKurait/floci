@@ -290,7 +290,7 @@ public class ApiGatewayV2JsonHandler {
             map.put("requestParameters",
                     objectMapper.convertValue(requestParameters, new TypeReference<Map<String, Object>>() {}));
         }
-        if (request.has("ResponseParameters")) {
+        if (request.hasNonNull("ResponseParameters")) {
             map.put("responseParameters", objectMapper.convertValue(request.get("ResponseParameters"), Object.class));
         }
         return map;

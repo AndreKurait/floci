@@ -141,7 +141,7 @@ public class VerifiedPermissionsService implements Resettable {
         JsonNode settings = requiredObject(request, "validationSettings");
         String mode = requiredText(settings, "mode");
         validateMode(mode);
-        String deletionProtection = request.has("deletionProtection")
+        String deletionProtection = request.hasNonNull("deletionProtection")
                 ? requiredText(request, "deletionProtection") : current.deletionProtection();
         validateDeletionProtection(deletionProtection);
         String description = request.hasNonNull("description") ? JsonNodes.asText(request.path("description")) : current.description();
@@ -1129,10 +1129,10 @@ public class VerifiedPermissionsService implements Resettable {
         if (filter.hasNonNull("policyTemplateId") && !JsonNodes.asText(filter.path("policyTemplateId")).equals(policy.policyTemplateId())) {
             return false;
         }
-        if (filter.has("principal") && !matchesReference(policy.principal(), filter.get("principal"))) {
+        if (filter.hasNonNull("principal") && !matchesReference(policy.principal(), filter.get("principal"))) {
             return false;
         }
-        return !filter.has("resource") || matchesReference(policy.resource(), filter.get("resource"));
+        return !filter.hasNonNull("resource") || matchesReference(policy.resource(), filter.get("resource"));
     }
 
     private static boolean matchesReference(EntityIdentifier entity, JsonNode reference) {

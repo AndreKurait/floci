@@ -55,7 +55,7 @@ class CloudWatchLogsMetricFilterHandler {
         requireArray(transformationNodes, "metricTransformations");
         transformationNodes.forEach(node -> transformations.add(transformation(node)));
         definition.setMetricTransformations(transformations);
-        if (request.has("applyOnTransformedLogs")) {
+        if (request.hasNonNull("applyOnTransformedLogs")) {
             JsonNode flag = request.get("applyOnTransformedLogs");
             if (!flag.isBoolean()) {
                 throw invalid("applyOnTransformedLogs must be a boolean.");
@@ -63,7 +63,7 @@ class CloudWatchLogsMetricFilterHandler {
             definition.setApplyOnTransformedLogs(flag.booleanValue(false));
         }
         definition.setFieldSelectionCriteria(text(request, "fieldSelectionCriteria"));
-        if (request.has("emitSystemFieldDimensions")) {
+        if (request.hasNonNull("emitSystemFieldDimensions")) {
             List<String> fields = new ArrayList<>();
             JsonNode fieldNodes = request.get("emitSystemFieldDimensions");
             requireArray(fieldNodes, "emitSystemFieldDimensions");
@@ -80,7 +80,7 @@ class CloudWatchLogsMetricFilterHandler {
         t.setMetricName(text(node, "metricName"));
         t.setMetricNamespace(text(node, "metricNamespace"));
         t.setMetricValue(text(node, "metricValue"));
-        if (node.has("defaultValue")) {
+        if (node.hasNonNull("defaultValue")) {
             JsonNode defaultValue = node.get("defaultValue");
             if (defaultValue.isString()) {
                 throw new AwsException("SerializationException", "STRING_VALUE cannot be converted to Double", 400);
@@ -94,7 +94,7 @@ class CloudWatchLogsMetricFilterHandler {
             }
             t.setDefaultValue(value);
         }
-        if (node.has("dimensions")) {
+        if (node.hasNonNull("dimensions")) {
             Map<String, String> dimensions = new LinkedHashMap<>();
             requireObject(node.get("dimensions"), "dimensions");
             node.get("dimensions").properties().iterator().forEachRemaining(entry ->

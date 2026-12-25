@@ -97,7 +97,7 @@ public class BedrockAgentCoreCredentialProviderService {
         }
         item.put("createdTime", now.getEpochSecond());
         item.put("lastUpdatedTime", now.getEpochSecond());
-        if (request.has("tags")) {
+        if (request.hasNonNull("tags")) {
             item.set("tags", request.get("tags").deepCopy());
         }
         storage.put(key, item);
@@ -228,7 +228,7 @@ public class BedrockAgentCoreCredentialProviderService {
         item.put("status", "READY");
         item.put("createdTime", now.getEpochSecond());
         item.put("lastUpdatedTime", now.getEpochSecond());
-        if (request.has("tags")) {
+        if (request.hasNonNull("tags")) {
             item.set("tags", request.get("tags").deepCopy());
         }
         storage.put(key, item);

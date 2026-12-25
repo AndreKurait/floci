@@ -718,7 +718,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
                 throw validation("TrustedTokenIssuerConfiguration must contain exactly one OidcJwtConfiguration.");
             }
             JsonNode update = configuration.get("OidcJwtConfiguration");
-            if (update.has("IssuerUrl")) {
+            if (update.hasNonNull("IssuerUrl")) {
                 throw validation("IssuerUrl cannot be updated.");
             }
             String claimAttributePath = oidc.claimAttributePath();

@@ -481,8 +481,8 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private static void rejectSuppressor(JsonNode request) {
-        if (request.has("ActionsSuppressor") || request.has("ActionsSuppressorWaitPeriod")
-                || request.has("ActionsSuppressorExtensionPeriod")) {
+        if (request.hasNonNull("ActionsSuppressor") || request.hasNonNull("ActionsSuppressorWaitPeriod")
+                || request.hasNonNull("ActionsSuppressorExtensionPeriod")) {
             throw new AwsException("ValidationError", "Composite action suppression is not supported", 400);
         }
     }

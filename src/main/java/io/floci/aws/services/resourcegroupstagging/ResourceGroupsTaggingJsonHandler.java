@@ -56,7 +56,7 @@ public class ResourceGroupsTaggingJsonHandler {
 
     private Response handleGetResources(JsonNode request, String region) {
         List<String> arnList = toStringList(request.path("ResourceARNList"));
-        if (request.has("ResourceARNList") && (arnList.isEmpty() || arnList.size() > 100)) {
+        if (request.hasNonNull("ResourceARNList") && (arnList.isEmpty() || arnList.size() > 100)) {
             throw new AwsException("InvalidParameterException",
                     "ResourceARNList must contain between 1 and 100 ARNs.", 400);
         }

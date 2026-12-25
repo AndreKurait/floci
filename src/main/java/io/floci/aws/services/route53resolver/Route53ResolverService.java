@@ -1533,7 +1533,7 @@ public class Route53ResolverService {
 
     void copyIfPresent(JsonNode source, ObjectNode target, String... fields) {
         for (String field : fields) {
-            if (source.has(field)) {
+            if (source.hasNonNull(field)) {
                 target.set(field, source.get(field).deepCopy());
             }
         }

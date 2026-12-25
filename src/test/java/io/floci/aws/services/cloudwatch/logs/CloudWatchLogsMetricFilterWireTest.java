@@ -2,12 +2,14 @@ package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -21,8 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -72,22 +77,22 @@ class CloudWatchLogsMetricFilterWireTest {
                 cases.add(Arguments.of("PutMetricFilter", request));
             }
         }
-        replace(cases, "PutMetricFilter", PUT, "applyOnTransformedLogs", "null", "\"true\"", "1", "[]", "{}");
+        replace(cases, "PutMetricFilter", PUT, "applyOnTransformedLogs", "\"true\"", "1", "[]", "{}");
         replace(cases, "PutMetricFilter", PUT, "metricTransformations",
                 "null", "{}", "\"text\"", "1", "true", "[null]", "[[]]", "[1]", "[\"text\"]");
         replace(cases, "PutMetricFilter", PUT, "emitSystemFieldDimensions",
-                "null", "{}", "\"@aws.region\"", "1", "true", "[null]", "[[]]", "[1]");
+                "{}", "\"@aws.region\"", "1", "true", "[null]", "[[]]", "[1]");
         replace(cases, "TestMetricFilter", TEST, "logEventMessages",
                 "null", "{}", "\"text\"", "1", "true", "[null]", "[{}]", "[1]", "[true]", "[[]]");
         replace(cases, "DescribeMetricFilters", "{}", "limit",
                 "\"1\"", "true", "[]", "{}", "1.5", "1.0", "2147483649", "4294967297", "0", "51");
-        for (String value : List.of("null", "[]", "\"text\"", "1", "true", "{\"Name\":null}", "{\"Name\":1}",
+        for (String value : List.of("[]", "\"text\"", "1", "true", "{\"Name\":null}", "{\"Name\":1}",
                 "{\"Name\":true}", "{\"Name\":[]}", "{\"Name\":{}}")) {
             ObjectNode request = (ObjectNode) MAPPER.readTree(PUT);
             ((ObjectNode) request.path("metricTransformations").get(0)).set("dimensions", MAPPER.readTree(value));
             cases.add(Arguments.of("PutMetricFilter", request));
         }
-        for (String value : List.of("null", "[]", "{}", "true", "1e309")) {
+        for (String value : List.of("[]", "{}", "true", "1e309")) {
             ObjectNode request = (ObjectNode) MAPPER.readTree(PUT);
             ((ObjectNode) request.path("metricTransformations").get(0)).set("defaultValue", MAPPER.readTree(value));
             cases.add(Arguments.of("PutMetricFilter", request));
@@ -152,6 +157,22 @@ class CloudWatchLogsMetricFilterWireTest {
             assertEquals(400, error.getHttpStatus());
         }
         verifyNoInteractions(service);
+    }
+
+    /** AWS's protocols have a server drop a null member, so the filter is the one that a request without it puts. */
+    @Test
+    void aNullSettingIsOneLeftOut() {
+        ObjectNode request = (ObjectNode) MAPPER.readTree(PUT);
+        request.putNull("applyOnTransformedLogs").putNull("emitSystemFieldDimensions");
+        ((ObjectNode) request.path("metricTransformations").get(0)).putNull("defaultValue").putNull("dimensions");
+
+        handler.handle("PutMetricFilter", MAPPER.readTree(PUT), "eu-west-1");
+        handler.handle("PutMetricFilter", request, "eu-west-1");
+
+        ArgumentCaptor<MetricFilter> filters = ArgumentCaptor.forClass(MetricFilter.class);
+        verify(service, times(2)).putMetricFilter(filters.capture(), eq("eu-west-1"));
+        assertEquals(MAPPER.<JsonNode>valueToTree(filters.getAllValues().getFirst()),
+                MAPPER.<JsonNode>valueToTree(filters.getAllValues().getLast()));
     }
 
     @Test

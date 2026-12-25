@@ -482,7 +482,7 @@ public class NetworkFirewallService {
         stored.put("FirewallArn", JsonNodes.asText(existing.path("FirewallArn")));
         stored.put("FirewallName", JsonNodes.asText(existing.path("FirewallName")));
         stored.set("LoggingConfiguration", request.path("LoggingConfiguration").deepCopy());
-        if (request.has("EnableMonitoringDashboard")) {
+        if (request.hasNonNull("EnableMonitoringDashboard")) {
             stored.set("EnableMonitoringDashboard", request.get("EnableMonitoringDashboard").deepCopy());
         }
         loggingConfigurations.put(JsonNodes.asText(existing.path("FirewallArn")), stored);

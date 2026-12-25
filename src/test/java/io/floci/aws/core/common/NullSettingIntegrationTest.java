@@ -11,9 +11,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -34,6 +38,7 @@ class NullSettingIntegrationTest {
     private static final String ACCOUNT = "739182645501";
     /** The one account whose instance of Identity Center is there from the start. */
     private static final String IDENTITY_CENTER_ACCOUNT = "000000000000";
+    private static final ObjectMapper MAPPER = JsonMapper.shared();
 
     /**
      * A request: {@code X-Amz-Target} or method and path, its body, and where its answer has the identifiers that the
@@ -182,6 +187,102 @@ class NullSettingIntegrationTest {
         }
     }
 
+    /** A request with a list, a structure or a number as null, and what to read of its answer or of what it made. */
+    enum Request {
+        METRIC_FILTER("logs", List.of(new Call("Logs_20140328.CreateLogGroup", "{'logGroupName':'%1$s'}")),
+                new Call("Logs_20140328.PutMetricFilter", "{'logGroupName':'%1$s','filterName':'f','filterPattern':'',"
+                        + "'applyOnTransformedLogs':null,'emitSystemFieldDimensions':null,'metricTransformations':[{"
+                        + "'metricName':'m','metricNamespace':'n','metricValue':'1','defaultValue':null,"
+                        + "'dimensions':null}]}"),
+                new Call("Logs_20140328.DescribeMetricFilters", "{'logGroupName':'%1$s'}"),
+                "metricFilters.metricTransformations", new Call("Logs_20140328.DeleteLogGroup",
+                        "{'logGroupName':'%1$s'}")),
+        LOG_QUERY("logs", List.of(new Call("Logs_20140328.CreateLogGroup", "{'logGroupName':'%1$s'}")),
+                new Call("Logs_20140328.StartQuery", "{'logGroupName':'%1$s','logGroupNames':null,"
+                        + "'logGroupIdentifiers':null,'startTime':1,'endTime':2,'queryString':'fields @message'}"),
+                null, "queryId.size()", new Call("Logs_20140328.DeleteLogGroup", "{'logGroupName':'%1$s'}")),
+        EXPORT_TASKS("logs", List.of(), new Call("Logs_20140328.DescribeExportTasks", "{'limit':null}"), null,
+                "exportTasks", null),
+        INSIGHT_RULE_REPORT("monitoring", List.of(new Call("GraniteServiceVersion20100801.PutInsightRule",
+                "{'RuleName':'%1$s','RuleDefinition':'{\\'Schema\\':{\\'Name\\':\\'CloudWatchLogRule\\',"
+                        + "\\'Version\\':1},\\'LogGroupNames\\':[\\'g\\'],\\'LogFormat\\':\\'JSON\\',"
+                        + "\\'Contribution\\':{\\'Keys\\':[\\'$.ip\\'],\\'Filters\\':[]},"
+                        + "\\'AggregateOn\\':\\'Count\\'}'}")),
+                new Call("GraniteServiceVersion20100801.GetInsightRuleReport", "{'RuleName':'%1$s','StartTime':'"
+                        + Instant.now().minusSeconds(3600) + "','EndTime':'" + Instant.now()
+                        + "','Period':60,'Metrics':null}"), null, "AggregateValue",
+                new Call("GraniteServiceVersion20100801.DeleteInsightRules", "{'RuleNames':['%1$s']}")),
+        COMPOSITE_ALARM("monitoring", List.of(), new Call("GraniteServiceVersion20100801.PutCompositeAlarm",
+                "{'AlarmName':'%1$s','AlarmRule':'TRUE','ActionsSuppressor':null,'ActionsSuppressorWaitPeriod':null,"
+                        + "'ActionsSuppressorExtensionPeriod':null}"),
+                new Call("GraniteServiceVersion20100801.DescribeAlarms", "{'AlarmNames':['%1$s'],"
+                        + "'AlarmTypes':['CompositeAlarm']}"), "CompositeAlarms.AlarmName",
+                new Call("GraniteServiceVersion20100801.DeleteAlarms", "{'AlarmNames':['%1$s']}")),
+        TAGGED_RESOURCES("tagging", List.of(), new Call("ResourceGroupsTaggingAPI_20170126.GetResources",
+                "{'ResourceARNList':null}"), null, "ResourceTagMappingList", null),
+        SECRET_VALUES("secretsmanager", List.of(new Call("secretsmanager.CreateSecret",
+                "{'Name':'%1$s','SecretString':'value'}")),
+                new Call("secretsmanager.BatchGetSecretValue",
+                        "{'SecretIdList':null,'Filters':[{'Key':'name','Values':['%1$s']}]}"), null,
+                "SecretValues.Name", new Call("secretsmanager.DeleteSecret",
+                        "{'SecretId':'%1$s','ForceDeleteWithoutRecovery':true}")),
+        REPLICATION("ecr", List.of(), new Call("AmazonEC2ContainerRegistry_V20150921.PutReplicationConfiguration",
+                "{'replicationConfiguration':{'rules':[{'repositoryFilters':null,"
+                        + "'destinations':[{'region':'eu-west-1','registryId':'ACCOUNT'}]}]}}"), null,
+                "replicationConfiguration", new Call("AmazonEC2ContainerRegistry_V20150921.PutReplicationConfiguration",
+                        "{'replicationConfiguration':{'rules':[]}}")),
+        BUILD("codebuild", List.of(new Call("CodeBuild_20161006.CreateProject", "{'name':'%1$s',"
+                        + "'source':{'type':'NO_SOURCE','buildspec':'version: 0.2'},'artifacts':{'type':'NO_ARTIFACTS'},"
+                        + "'serviceRole':'arn:aws:iam::ACCOUNT:role/build','environment':{'type':'LINUX_CONTAINER',"
+                        + "'image':'aws/codebuild/standard:7.0','computeType':'BUILD_GENERAL1_SMALL',"
+                        + "'environmentVariables':[{'name':'STAGE','value':'test','type':'PLAINTEXT'}]}}")),
+                new Call("CodeBuild_20161006.StartBuild", "{'projectName':'%1$s','environmentVariablesOverride':null}"),
+                null, "build.environment", new Call("CodeBuild_20161006.DeleteProject", "{'name':'%1$s'}")),
+        DELIVERY_STREAM("firehose", List.of(), new Call("Firehose_20150804.CreateDeliveryStream",
+                "{'DeliveryStreamName':'%1$s','Tags':null,'S3DestinationConfiguration':null,"
+                        + "'ExtendedS3DestinationConfiguration':{'RoleARN':'arn:aws:iam::ACCOUNT:role/firehose',"
+                        + "'BucketARN':'arn:aws:s3:::records','Prefix':'in/'}}"),
+                new Call("Firehose_20150804.DescribeDeliveryStream", "{'DeliveryStreamName':'%1$s'}"),
+                "DeliveryStreamDescription.Destinations.ExtendedS3DestinationDescription.Prefix",
+                new Call("Firehose_20150804.DeleteDeliveryStream", "{'DeliveryStreamName':'%1$s'}")),
+        POLICY_STORE("verifiedpermissions", List.of(new Call("VerifiedPermissions.CreatePolicyStore",
+                "{'validationSettings':{'mode':'OFF'}}", "policyStoreId")),
+                new Call("VerifiedPermissions.UpdatePolicyStore", "{'policyStoreId':'%2$s',"
+                        + "'validationSettings':{'mode':'OFF'},'deletionProtection':null}"),
+                new Call("VerifiedPermissions.GetPolicyStore", "{'policyStoreId':'%2$s'}"), "deletionProtection",
+                new Call("VerifiedPermissions.DeletePolicyStore", "{'policyStoreId':'%2$s'}")),
+        RESOLVER_RULE("route53resolver", List.of(), new Call("Route53Resolver.CreateResolverRule",
+                "{'CreatorRequestId':'%1$s','RuleType':'SYSTEM','DomainName':'internal.example.',"
+                        + "'DelegationRecord':null}", "ResolverRule.Id"),
+                new Call("Route53Resolver.GetResolverRule", "{'ResolverRuleId':'%2$s'}"), "ResolverRule.size()",
+                new Call("Route53Resolver.DeleteResolverRule", "{'ResolverRuleId':'%2$s'}")),
+        ENTITLEMENTS("aws-marketplace", List.of(), new Call("AWSMPEntitlementService.GetEntitlements",
+                "{'ProductCode':'product','MaxResults':null}"), null, "Entitlements", null),
+        RESOURCE_GROUP("resource-groups", List.of(new Call("POST /groups", "{'Name':'%1$s','ResourceQuery':{"
+                        + "'Type':'TAG_FILTERS_1_0','Query':'{\\'ResourceTypeFilters\\':[\\'AWS::AllSupported\\'],"
+                        + "\\'TagFilters\\':[{\\'Key\\':\\'none\\',\\'Values\\':[\\'%1$s\\']}]}'}}")),
+                new Call("POST /list-group-resources", "{'Group':null,'GroupName':'%1$s','MaxResults':null}"), null,
+                "Resources", new Call("POST /delete-group", "{'Group':'%1$s'}"));
+
+        private final String service;
+        private final List<Call> create;
+        private final Call request;
+        private final Call show;
+        private final String shown;
+        private final Call delete;
+
+        Request(String service, List<Call> create, Call request, Call show, String shown, Call delete) {
+            this.service = service;
+            this.create = create;
+            this.request = request;
+            this.show = show;
+            this.shown = shown;
+            this.delete = delete;
+        }
+    }
+
+    private static final Set<String> JSON_1_0 = Set.of("states", "monitoring", "verifiedpermissions");
+
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
@@ -194,19 +295,36 @@ class NullSettingIntegrationTest {
     @EnumSource
     void aNullSettingOfAnUpdateLeavesItAsItIs(Update update) {
         List<String> named = new ArrayList<>(List.of(EnforcementFixtures.uniqueName("kept")));
-        for (Call call : update.create) {
-            ValidatableResponse created = send(update.service, call, named)
-                    .statusCode(anyOf(is(200), is(201)));
-            for (String identifier : call.identifiers()) {
-                named.add(created.extract().path(identifier));
-            }
-        }
+        update.create.forEach(call -> create(update.service, call, named));
         cleanup.register(() -> send(update.service, update.delete, named));
         List<Object> before = shown(update, named);
 
         send(update.service, update.update, named).statusCode(200);
 
         assertEquals(before, shown(update, named));
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aRequestWithANullIsAnsweredAsOneWithoutTheMember(Request request) {
+        Call without = new Call(request.request.operation(), JsonNodes.dropNulls(MAPPER.readTree(
+                request.request.body().replace('\'', '"'))).toString(), request.request.identifiers());
+
+        assertEquals(answer(request, without), answer(request, request.request));
+    }
+
+    /** What {@code request} shows for {@code call}, with NAME for the name of its own it has each time. */
+    private String answer(Request request, Call call) {
+        List<String> named = new ArrayList<>(List.of(EnforcementFixtures.uniqueName("none")));
+        request.create.forEach(made -> create(request.service, made, named));
+        ValidatableResponse answer = create(request.service, call, named);
+        if (request.delete != null) {
+            cleanup.register(() -> send(request.service, request.delete, named));
+        }
+        if (request.show != null) {
+            answer = send(request.service, request.show, named).statusCode(200);
+        }
+        return String.valueOf(answer.extract().<Object>path(request.shown)).replace(named.getFirst(), "NAME");
     }
 
     /** UpdateUserPoolClient gives a setting that it is not given its default, so a null gives it that too. */
@@ -229,6 +347,16 @@ class NullSettingIntegrationTest {
                 + ",'AllowedOAuthFlows':null,'AllowedOAuthScopes':null,'CallbackURLs':null,'ExplicitAuthFlows':null,"
                 + "'LogoutURLs':null,'ReadAttributes':null,'SupportedIdentityProviders':null,'WriteAttributes':null}"),
                 named).statusCode(200).body("UserPoolClient.findAll { it.key != 'LastModifiedDate' }", equalTo(defaults));
+    }
+
+    /** The answer to {@code call}, whose identifiers are added to {@code named}. */
+    private static ValidatableResponse create(String service, Call call, List<String> named) {
+        ValidatableResponse created = send(service, call, named)
+                .statusCode(anyOf(is(200), is(201)));
+        for (String identifier : call.identifiers()) {
+            named.add(created.extract().path(identifier));
+        }
+        return created;
     }
 
     private static List<Object> shown(Update update, List<String> named) {
@@ -254,7 +382,7 @@ class NullSettingIntegrationTest {
             return request.contentType("application/json").when().request(operation[0], operation[1]).then();
         }
         return request.header("X-Amz-Target", operation[0])
-                .contentType("states".equals(service) ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1")
+                .contentType(JSON_1_0.contains(service) ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1")
                 .when().post("/").then();
     }
 }

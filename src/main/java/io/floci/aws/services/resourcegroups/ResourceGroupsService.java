@@ -523,7 +523,7 @@ public class ResourceGroupsService implements Resettable {
     private Map<String, Object> page(String owner, String generation, List<String> filter, List<Member> members,
                                      JsonNode request) {
         int maximum = 50;
-        if (request.has("MaxResults")) {
+        if (request.hasNonNull("MaxResults")) {
             JsonNode value = request.get("MaxResults");
             if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value) || JsonNodes.intValue(value) < 1
                     || JsonNodes.intValue(value) > 50) {
@@ -570,10 +570,10 @@ public class ResourceGroupsService implements Resettable {
     }
 
     private ResourceGroup selected(String region, String account, JsonNode request) {
-        if (request.has("Group") && request.has("GroupName")) {
+        if (request.hasNonNull("Group") && request.hasNonNull("GroupName")) {
             throw bad("Specify Group or GroupName, not both.");
         }
-        String selected = text(request, request.has("Group") ? "Group" : "GroupName", true);
+        String selected = text(request, request.hasNonNull("Group") ? "Group" : "GroupName", true);
         String name = selected;
         if (AwsArnUtils.looksLikeArn(selected)) {
             if (!AwsArnUtils.isArn(selected)) {

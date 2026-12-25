@@ -150,7 +150,7 @@ public class CloudWatchInsightRulesHandler {
                 InsightRuleReport report = service.report(text(request, "RuleName"), timestamp(request, "StartTime"),
                         timestamp(request, "EndTime"), integer(request, "Period"),
                         integer(request, "MaxContributorCount"), text(request, "OrderBy"),
-                        request.has("Metrics") ? strings(request, "Metrics") : null, region);
+                        request.hasNonNull("Metrics") ? strings(request, "Metrics") : null, region);
                 report.labels().forEach(result.putArray("KeyLabels")::add);
                 result.put("AggregationStatistic", "SampleCount").put("AggregateValue", report.aggregate())
                         .put("ApproximateUniqueCount", report.unique());

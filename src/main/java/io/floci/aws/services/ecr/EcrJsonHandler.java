@@ -873,7 +873,7 @@ public class EcrJsonHandler {
                     ? new RegistrySettings.DeleteReplication(JsonNodes.asBoolean(rule.path("deleteReplication").path("enabled"), false))
                     : null;
             rules.add(new RegistrySettings.ReplicationRule(destinations,
-                    rule.has("repositoryFilters") ? parseRepositoryFilters(rule.path("repositoryFilters")) : null,
+                    rule.hasNonNull("repositoryFilters") ? parseRepositoryFilters(rule.path("repositoryFilters")) : null,
                     deletion));
         }
         ObjectNode response = objectMapper.createObjectNode();
@@ -893,7 +893,7 @@ public class EcrJsonHandler {
         List<RegistrySettings.ScanningRule> rules = new ArrayList<>();
         for (JsonNode rule : request.path("rules")) {
             rules.add(new RegistrySettings.ScanningRule(JsonNodes.asText(rule.path("scanFrequency"), null),
-                    rule.has("repositoryFilters") ? parseRepositoryFilters(rule.path("repositoryFilters")) : null));
+                    rule.hasNonNull("repositoryFilters") ? parseRepositoryFilters(rule.path("repositoryFilters")) : null));
         }
         RegistrySettings saved = service.putRegistryScanningConfiguration(
                 JsonNodes.asText(request.path("scanType"), null), rules, region);

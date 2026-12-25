@@ -3358,10 +3358,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             throw invalid("Scaling rule " + name + " needs an Action.SimpleScalingPolicyConfiguration with a"
                     + " ScalingAdjustment.");
         }
-        if (action.has("CoolDown") && !(action.path("CoolDown").isInt() && action.path("CoolDown").intValue() >= 0)) {
+        if (action.hasNonNull("CoolDown") && !(action.path("CoolDown").isInt() && action.path("CoolDown").intValue() >= 0)) {
             throw invalid("Scaling rule " + name + " has a CoolDown that is not a whole number of seconds from 0.");
         }
-        if (action.has("AdjustmentType")
+        if (action.hasNonNull("AdjustmentType")
                 && !EmrAutomaticScaling.isAdjustmentType(JsonNodes.asText(action.path("AdjustmentType"), ""))) {
             throw invalid("Scaling rule " + name + " has an AdjustmentType that is not CHANGE_IN_CAPACITY,"
                     + " PERCENT_CHANGE_IN_CAPACITY or EXACT_CAPACITY.");
@@ -3374,16 +3374,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     + " ComparisonOperator, a MetricName, a Period and a Threshold.");
         }
         if (alarm.path("Period").intValue() < 1
-                || alarm.has("EvaluationPeriods") && !(alarm.path("EvaluationPeriods").isInt()
+                || alarm.hasNonNull("EvaluationPeriods") && !(alarm.path("EvaluationPeriods").isInt()
                         && alarm.path("EvaluationPeriods").intValue() >= 1)) {
             throw invalid("Scaling rule " + name + " has a Period or EvaluationPeriods that is not a whole number"
                     + " from 1.");
         }
-        if (alarm.has("Statistic") && !EmrAutomaticScaling.isStatistic(JsonNodes.asText(alarm.path("Statistic"), ""))) {
+        if (alarm.hasNonNull("Statistic") && !EmrAutomaticScaling.isStatistic(JsonNodes.asText(alarm.path("Statistic"), ""))) {
             throw invalid("Scaling rule " + name + " has a Statistic that is not SAMPLE_COUNT, AVERAGE, SUM, MINIMUM"
                     + " or MAXIMUM.");
         }
-        if (alarm.has("Unit") && !EmrAutomaticScaling.UNITS.contains(JsonNodes.asText(alarm.path("Unit"), ""))) {
+        if (alarm.hasNonNull("Unit") && !EmrAutomaticScaling.UNITS.contains(JsonNodes.asText(alarm.path("Unit"), ""))) {
             throw invalid("Scaling rule " + name + " has a Unit that is not one of the CloudWatch units.");
         }
     }

@@ -24,6 +24,8 @@ class Inspector2IntegrationTest {
 
         given().contentType("application/json").header("Authorization", auth(management)).body("{}")
                 .post("/delegatedadminaccounts/list").then().statusCode(200);
+        given().contentType("application/json").header("Authorization", auth(management)).body("{\"maxResults\":null}")
+                .post("/delegatedadminaccounts/list").then().statusCode(200);
         given().contentType("application/json").header("Authorization", auth(management))
                 .body("{\"delegatedAdminAccountId\":\"" + administrator + "\"}")
                 .post("/delegatedadminaccounts/enable").then().statusCode(200)

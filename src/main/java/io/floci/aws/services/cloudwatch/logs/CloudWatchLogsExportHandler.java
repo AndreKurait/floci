@@ -62,7 +62,7 @@ public class CloudWatchLogsExportHandler {
                 String id = text(request, "taskId", false, 1, 512);
                 String status = text(request, "statusCode", false, 1, 64);
                 String token = text(request, "nextToken", false, 1, 1024);
-                Long limit = request.has("limit") ? number(request, "limit") : null;
+                Long limit = request.hasNonNull("limit") ? number(request, "limit") : null;
                 if (limit != null && (limit < 1 || limit > 50)) {
                     throw invalid("The limit must be between 1 and 50.");
                 }

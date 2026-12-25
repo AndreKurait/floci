@@ -55,7 +55,7 @@ public class MarketplaceEntitlementService implements Resettable {
         validateFilter(filter);
 
         int maxResults = 25;
-        if (request != null && request.has("MaxResults")) {
+        if (request != null && request.hasNonNull("MaxResults")) {
             if (!request.get("MaxResults").isIntegralNumber()
                     || !JsonNodes.canConvertToInt(request.get("MaxResults"))) {
                 throw invalid("MaxResults must be an integer between 1 and 25.");

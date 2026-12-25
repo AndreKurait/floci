@@ -101,6 +101,19 @@ class BudgetsServiceTest {
     }
 
     @Test
+    void anUpdateOfAnActionLeavesWhatItGivesAsNull() {
+        service.createBudget(createBudget("actions"));
+        BudgetActionRecord record = service.createBudgetAction(actionRequest("actions", "APPLY_IAM_POLICY"));
+        JsonNode before = record.getAction().deepCopy();
+
+        service.updateBudgetAction(mapper.createObjectNode().put("AccountId", ACCOUNT).put("BudgetName", "actions")
+                .put("ActionId", record.getActionId()).putNull("NotificationType").putNull("ApprovalModel")
+                .putNull("ActionThreshold").putNull("Definition").putNull("ExecutionRoleArn").putNull("Subscribers"));
+
+        assertEquals(before, record.getAction());
+    }
+
+    @Test
     void actionExecutionUsesAwsStatusAndHistoryEnums() {
         service.createBudget(createBudget("execute"));
         BudgetActionRecord record = service.createBudgetAction(actionRequest("execute", "APPLY_IAM_POLICY"));

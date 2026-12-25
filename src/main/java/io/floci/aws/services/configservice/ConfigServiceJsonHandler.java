@@ -353,7 +353,7 @@ public class ConfigServiceJsonHandler {
                 req.get("OrganizationManagedRuleMetadata"),
                 req.get("OrganizationCustomRuleMetadata"),
                 req.get("OrganizationCustomPolicyRuleMetadata"),
-                req.has("ExcludedAccounts") ? extractStringList(req, "ExcludedAccounts") : null,
+                req.hasNonNull("ExcludedAccounts") ? extractStringList(req, "ExcludedAccounts") : null,
                 extractCreationTags(req, "InvalidParameterValueException"));
         ObjectNode resp = mapper.createObjectNode();
         resp.put("OrganizationConfigRuleArn", rule.organizationConfigRuleArn());

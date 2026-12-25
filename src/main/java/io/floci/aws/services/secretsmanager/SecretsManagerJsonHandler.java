@@ -142,13 +142,13 @@ public class SecretsManagerJsonHandler {
     private Response handleBatchGetSecretValue(JsonNode request, String region, Caller caller) {
         List<IamAuthorizedActions.PerEntry> perEntry = IamAuthorizedActions.perEntry(
                 "secretsmanager:BatchGetSecretValue");
-        if (!request.has("SecretIdList") && !request.has("Filters")) {
+        if (!request.hasNonNull("SecretIdList") && !request.hasNonNull("Filters")) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("InvalidParameterException", "You must specify either SecretIdList or Filters."))
                     .build();
         }
 
-        if (request.has("SecretIdList") && request.has("Filters")) {
+        if (request.hasNonNull("SecretIdList") && request.hasNonNull("Filters")) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("InvalidParameterException", "You cannot specify both SecretIdList and Filters."))
                     .build();
@@ -158,7 +158,7 @@ public class SecretsManagerJsonHandler {
         List<SecretsManagerService.BatchGetSecretValueError> errors = List.of();
         String nextToken = null;
 
-        if (request.has("SecretIdList")) {
+        if (request.hasNonNull("SecretIdList")) {
             List<String> secretIdList = new ArrayList<>();
             request.path("SecretIdList").forEach(id -> secretIdList.add(JsonNodes.asText(id)));
             if (secretIdList.size() > MAX_BATCH_SECRET_IDS) {

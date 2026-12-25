@@ -49,11 +49,11 @@ public class FirehoseJsonHandler {
             case "CreateDeliveryStream" -> {
                 String name = getDeliveryStreamName(request);
                 S3Destination s3 = null;
-                if (request.has("S3DestinationConfiguration")) {
+                if (request.hasNonNull("S3DestinationConfiguration")) {
                     s3 = mapper.treeToValue(request.get("S3DestinationConfiguration"), S3Destination.class);
                     FirehoseDestinations.dropExtendedOnlyMembers(s3);
                     S3DestinationValidator.validateWireShape(s3, "s3DestinationConfiguration");
-                } else if (request.has("ExtendedS3DestinationConfiguration")) {
+                } else if (request.hasNonNull("ExtendedS3DestinationConfiguration")) {
                     s3 = FirehoseDestinations.extendedS3Configuration(mapper,
                             request.get("ExtendedS3DestinationConfiguration"));
                 }
@@ -76,7 +76,7 @@ public class FirehoseJsonHandler {
                             request.get("HttpEndpointDestinationConfiguration"));
                 }
                 List<DeliveryStreamDescription.Tag> tags = new ArrayList<>();
-                if (request.has("Tags")) {
+                if (request.hasNonNull("Tags")) {
                     requireListSize(request.get("Tags"), "Tags", 1, 50);
                     for (JsonNode tNode : request.get("Tags")) {
                         tags.add(mapper.treeToValue(tNode, DeliveryStreamDescription.Tag.class));
@@ -88,7 +88,7 @@ public class FirehoseJsonHandler {
                     throw new AwsException("InvalidArgumentException",
                             "DeliveryStreamType must be one of " + DELIVERY_STREAM_TYPES + ".", 400);
                 }
-                KinesisStreamSource source = request.has("KinesisStreamSourceConfiguration")
+                KinesisStreamSource source = request.hasNonNull("KinesisStreamSourceConfiguration")
                         ? mapper.treeToValue(request.get("KinesisStreamSourceConfiguration"), KinesisStreamSource.class)
                         : null;
                 if (source != null) {
@@ -106,9 +106,9 @@ public class FirehoseJsonHandler {
                 String currentVersionId = request.hasNonNull("CurrentDeliveryStreamVersionId") ? JsonNodes.asText(request.get("CurrentDeliveryStreamVersionId")) : "";
                 String destinationId = request.hasNonNull("DestinationId") ? JsonNodes.asText(request.get("DestinationId")) : "";
                 S3Destination update = null;
-                if (request.has("ExtendedS3DestinationUpdate")) {
+                if (request.hasNonNull("ExtendedS3DestinationUpdate")) {
                     update = FirehoseDestinations.extendedS3Update(mapper, request.get("ExtendedS3DestinationUpdate"));
-                } else if (request.has("S3DestinationUpdate")) {
+                } else if (request.hasNonNull("S3DestinationUpdate")) {
                     update = mapper.treeToValue(request.get("S3DestinationUpdate"), S3Destination.class);
                     FirehoseDestinations.dropExtendedOnlyMembers(update);
                     S3DestinationValidator.validateWireShape(update, "s3DestinationUpdate");

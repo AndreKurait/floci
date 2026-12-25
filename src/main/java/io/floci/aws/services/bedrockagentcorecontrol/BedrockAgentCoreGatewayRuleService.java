@@ -119,7 +119,7 @@ public class BedrockAgentCoreGatewayRuleService {
 
     public ObjectNode update(String gatewayId, String ruleId, ObjectNode request, String region) {
         ObjectNode rule = get(gatewayId, ruleId, region);
-        if (request.has("actions")) {
+        if (request.hasNonNull("actions")) {
             JsonNode actions = request.get("actions");
             if (actions == null || !actions.isArray() || actions.isEmpty() || actions.size() > 2) {
                 throw new AwsException("ValidationException", "actions must contain between 1 and 2 items", 400);
@@ -127,7 +127,7 @@ public class BedrockAgentCoreGatewayRuleService {
             validateActions(actions);
             rule.set("actions", actions.deepCopy());
         }
-        if (request.has("conditions")) {
+        if (request.hasNonNull("conditions")) {
             JsonNode conditions = request.get("conditions");
             if (conditions == null || !conditions.isArray() || conditions.size() > MAX_CONDITIONS) {
                 throw tooManyConditions();
@@ -142,8 +142,8 @@ public class BedrockAgentCoreGatewayRuleService {
             }
             rule.put("description", description);
         }
-        if (request.has("priority")) {
-            if (!request.hasNonNull("priority") || !JsonNodes.canConvertToInt(request.get("priority"))) {
+        if (request.hasNonNull("priority")) {
+            if (!JsonNodes.canConvertToInt(request.get("priority"))) {
                 throw new AwsException("ValidationException", "priority must be an integer", 400);
             }
             int priority = JsonNodes.asInt(request.get("priority"), 0);

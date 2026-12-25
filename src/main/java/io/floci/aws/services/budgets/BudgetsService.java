@@ -446,7 +446,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         ObjectNode oldAction = (ObjectNode) record.getAction().deepCopy();
         ObjectNode updated = oldAction.deepCopy();
         for (String field : List.of("ActionThreshold", "ApprovalModel", "Definition", "ExecutionRoleArn", "NotificationType", "Subscribers")) {
-            if (request.has(field)) {
+            if (request.hasNonNull(field)) {
                 updated.set(field, request.get(field).deepCopy());
             }
         }
@@ -637,11 +637,11 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         if (unit == null || !TIME_UNITS.contains(unit)) {
             throw invalid("TimeUnit is invalid.");
         }
-        if (budget.has("BudgetLimit") && budget.has("PlannedBudgetLimits")) {
+        if (budget.hasNonNull("BudgetLimit") && budget.hasNonNull("PlannedBudgetLimits")) {
             throw invalid("Only one of BudgetLimit or PlannedBudgetLimits may be specified.");
         }
-        boolean newFilters = budget.has("FilterExpression") || budget.has("Metrics");
-        boolean legacyFilters = budget.has("CostFilters") || budget.has("CostTypes");
+        boolean newFilters = budget.hasNonNull("FilterExpression") || budget.hasNonNull("Metrics");
+        boolean legacyFilters = budget.hasNonNull("CostFilters") || budget.hasNonNull("CostTypes");
         if (newFilters && legacyFilters) {
             throw invalid("FilterExpression/Metrics and CostFilters/CostTypes cannot be combined.");
         }
@@ -694,12 +694,12 @@ public class BudgetsService implements Resettable, StoredResourceArns {
     }
 
     private void validateActionRequest(JsonNode request, boolean create, String effectiveActionType) {
-        if (create || request.has("NotificationType")) {
+        if (create || request.hasNonNull("NotificationType")) {
             if (!NOTIFICATION_TYPES.contains(text(request, "NotificationType"))) {
                 throw invalid("NotificationType is invalid.");
             }
         }
-        if (create || request.has("ActionType")) {
+        if (create || request.hasNonNull("ActionType")) {
             if (!ACTION_TYPES.contains(text(request, "ActionType"))) {
                 throw invalid("ActionType is invalid.");
             }
@@ -707,12 +707,12 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         if (effectiveActionType == null || !ACTION_TYPES.contains(effectiveActionType)) {
             throw invalid("ActionType is invalid.");
         }
-        if (create || request.has("ApprovalModel")) {
+        if (create || request.hasNonNull("ApprovalModel")) {
             if (!APPROVAL_MODELS.contains(text(request, "ApprovalModel"))) {
                 throw invalid("ApprovalModel is invalid.");
             }
         }
-        if (create || request.has("ActionThreshold")) {
+        if (create || request.hasNonNull("ActionThreshold")) {
             JsonNode threshold = request.get("ActionThreshold");
             double value = threshold == null ? Double.NaN : JsonNodes.asDouble(threshold.path("ActionThresholdValue"), Double.NaN);
             if (threshold == null || !threshold.isObject()
@@ -722,17 +722,17 @@ public class BudgetsService implements Resettable, StoredResourceArns {
                 throw invalid("ActionThreshold is invalid.");
             }
         }
-        if (create || request.has("Definition")) {
+        if (create || request.hasNonNull("Definition")) {
             validateActionDefinition(request.get("Definition"), effectiveActionType);
         }
-        if (create || request.has("ExecutionRoleArn")) {
+        if (create || request.hasNonNull("ExecutionRoleArn")) {
             String arn = text(request, "ExecutionRoleArn");
             String account = requireAccount(request);
             if (arn == null || !arn.matches("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::" + account + ":" + IamResourceType.ROLE.prefix() + ".+$")) {
                 throw invalid("ExecutionRoleArn is invalid or belongs to another account.");
             }
         }
-        if (create || request.has("Subscribers")) {
+        if (create || request.hasNonNull("Subscribers")) {
             parseSubscribers(request.get("Subscribers"));
         }
     }
@@ -741,9 +741,9 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         if (definition == null || !definition.isObject()) {
             throw invalid("Definition is required.");
         }
-        int variants = (definition.has("IamActionDefinition") ? 1 : 0)
-                + (definition.has("ScpActionDefinition") ? 1 : 0)
-                + (definition.has("SsmActionDefinition") ? 1 : 0);
+        int variants = (definition.hasNonNull("IamActionDefinition") ? 1 : 0)
+                + (definition.hasNonNull("ScpActionDefinition") ? 1 : 0)
+                + (definition.hasNonNull("SsmActionDefinition") ? 1 : 0);
         if (variants != 1) {
             throw invalid("Definition must contain exactly one action definition.");
         }
