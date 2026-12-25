@@ -1485,8 +1485,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /**
      * Routes the namespaces that have no routes, which is what a namespace that comes waits for. What it changes for
-     * the others, such as a public address they have no way to yet, {@link #routeOthers} brings them. Called with the
-     * monitor held.
+     * the others, such as a public address they have no way to yet, {@link #routeOthers} brings them; only their way
+     * back to a gateway that comes is there at once. Called with the monitor held.
      */
     void routeArrivals() {
         unlessStopping(() -> runPass(true));
@@ -1553,8 +1553,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     /**
-     * Called with the monitor held. With {@code arrivalsOnly} it writes the namespaces and gateways that have no routes
-     * and leaves the changed ones to {@link #routeOthers}.
+     * Called with the monitor held. With {@code arrivalsOnly} it writes the namespaces and gateways that have no
+     * routes, and what answers a gateway that comes, and leaves the other changed ones to {@link #routeOthers}.
      */
     private void runPass(boolean arrivalsOnly) {
         if (!enabled() || draining) {
@@ -1665,18 +1665,61 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             });
         }
         configureAwsApi(reads);
+        List<NatRuntime> unanswered = activeNats().stream().filter(nat -> !nat.answered).toList();
         boolean complete = configureNats(arrivalsOnly, reads);
         List<EndpointPolicy> policies = new ArrayList<>();
-        Map<String, List<EndpointPolicy>> byHelper = new LinkedHashMap<>();
+        List<EndpointPolicy> answering = new ArrayList<>();
         for (EndpointPolicy policy : planned(activeEndpoints(), reads)) {
-            if (arrivalsOnly && policy.endpoint().applied != null) {
-                complete = false;
-            } else {
+            if (!arrivalsOnly || policy.endpoint().applied == null) {
                 policies.add(policy);
-                byHelper.computeIfAbsent(policy.endpoint().helper, ignored -> new ArrayList<>()).add(policy);
+            } else if (!unanswered.isEmpty() && hasPublicAddress(policy.endpoint())) {
+                answering.add(policy);
+            } else {
+                complete = false;
             }
         }
+        write(policies, overtaken, unfinished);
+        if (!answerGateways(answering, overtaken)) {
+            return false;
+        }
+        unanswered.forEach(nat -> nat.answered = true);
+        return complete;
+    }
+
+    private boolean hasPublicAddress(Endpoint endpoint) {
+        return endpoint.publicAddress != null || publicAddresses.containsKey(key(endpoint.identity));
+    }
+
+    /**
+     * Gives the namespaces with a public address their way back to a gateway that comes. The workload that it comes for
+     * waits for that, as an available gateway on AWS gets every answer. What fails here does not fail the workload.
+     *
+     * @return whether all have it now, which else {@link #routeOthers} brings about
+     */
+    private boolean answerGateways(List<EndpointPolicy> answering, BooleanSupplier overtaken) {
+        Set<String> unfinished = ConcurrentHashMap.newKeySet();
+        try {
+            write(answering, overtaken, unfinished);
+            return true;
+        } catch (RuntimeException failure) {
+            LOG.debugv(failure, "A later pass gives the public addresses their way back to a new NAT gateway");
+            Map<String, RuntimeException> open = new LinkedHashMap<>();
+            for (String helper : unfinished) {
+                if (namespaceUnavailable(helper)) {
+                    unavailableNamespaces.add(helper);
+                } else {
+                    quarantine(helper, false, open);
+                }
+            }
+            reportOpen(open);
+            return false;
+        }
+    }
+
+    private void write(List<EndpointPolicy> policies, BooleanSupplier overtaken, Set<String> unfinished) {
+        Map<String, List<EndpointPolicy>> byHelper = new LinkedHashMap<>();
         for (EndpointPolicy policy : policies) {
+            byHelper.computeIfAbsent(policy.endpoint().helper, ignored -> new ArrayList<>()).add(policy);
             policy.endpoint().applied = null;
         }
         // Keep topology and identities fixed while independent helpers perform Docker I/O.
@@ -1703,7 +1746,6 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         for (EndpointPolicy policy : policies) {
             policy.endpoint().applied = policy.script();
         }
-        return complete;
     }
 
     /**
@@ -2855,6 +2897,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         String privateDevice;
         String publicDevice;
         String applied;
+        /** Whether every namespace with a public address has had its way back to the gateway. */
+        boolean answered;
         /** Set with the monitor held or by the gateway's own start, which reads it without. */
         volatile boolean retiring;
 
