@@ -160,8 +160,9 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
                 // CreateSecurityGroup tags the group it makes, so its rules are asked for with its tags on it.
                 Ec2Tags.reconcileOwned(ec2Service, region, groupId, ownedTags, desiredTags);
             }
-            requireRuleCalls(r, ctx, groupId, ingress, egress,
-                    !implicitEgress.isEmpty() || initialEgressDescription != null);
+            requireRuleCalls(r, ctx, groupId, "Ingress", ingress, false, reused);
+            requireRuleCalls(r, ctx, groupId, "Egress", egress,
+                    !implicitEgress.isEmpty() || initialEgressDescription != null, reused);
             if (reused && ctx.isUpdate()) {
                 snapshotInPlace(r, region, groupId, sg.getMaxRules(), ingress, egress, ownedTags, desiredTags);
             }
@@ -284,21 +285,30 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Requires each request on the group's rules that the plans take. {@code replacesDefault} says that a new group's
-     * default egress rule goes for the declared ones, which takes a revoke and an authorize.
+     * Requires each request on the group's rules of one {@code direction} that the plan takes, and has the rollback of
+     * a {@code reused} group require the one that undoes it; a new group's rollback deletes it. {@code replacesDefault}
+     * says that a new group's default egress rule goes for the declared ones, which takes a revoke and an authorize.
      */
-    private static void requireRuleCalls(StackResource r, ProvisionContext ctx, String groupId, RulePlan ingress,
-                                         RulePlan egress, boolean replacesDefault) {
-        Map<String, Boolean> calls = new LinkedHashMap<>();
-        calls.put("ec2:RevokeSecurityGroupIngress", !ingress.revoke().isEmpty());
-        calls.put("ec2:AuthorizeSecurityGroupIngress", !ingress.authorize().isEmpty());
-        calls.put("ec2:UpdateSecurityGroupRuleDescriptionsIngress", !ingress.describe().isEmpty());
-        calls.put("ec2:RevokeSecurityGroupEgress", replacesDefault || !egress.revoke().isEmpty());
-        calls.put("ec2:AuthorizeSecurityGroupEgress", replacesDefault || !egress.authorize().isEmpty());
-        calls.put("ec2:UpdateSecurityGroupRuleDescriptionsEgress", !egress.describe().isEmpty());
-        calls.forEach((operation, made) -> {
-            if (made) {
-                ctx.requireCall(r, operation, MAPPER.createObjectNode().put("GroupId", groupId));
+    private static void requireRuleCalls(StackResource r, ProvisionContext ctx, String groupId, String direction,
+                                         RulePlan plan, boolean replacesDefault, boolean reused) {
+        String authorize = "ec2:AuthorizeSecurityGroup" + direction;
+        String revoke = "ec2:RevokeSecurityGroup" + direction;
+        String describe = "ec2:UpdateSecurityGroupRuleDescriptions" + direction;
+        Map<String, String> undoneBy = new LinkedHashMap<>();
+        if (replacesDefault || !plan.revoke().isEmpty()) {
+            undoneBy.put(revoke, authorize);
+        }
+        if (replacesDefault || !plan.authorize().isEmpty()) {
+            undoneBy.put(authorize, revoke);
+        }
+        if (!plan.describe().isEmpty()) {
+            undoneBy.put(describe, describe);
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("GroupId", groupId);
+        undoneBy.forEach((operation, undo) -> {
+            ctx.requireUpdateCall(r, operation, request);
+            if (reused) {
+                ctx.undoneBy(r, undo, request);
             }
         });
     }

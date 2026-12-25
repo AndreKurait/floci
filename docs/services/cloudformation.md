@@ -770,9 +770,10 @@ are all it may need, more than one request takes, so Floci asks for less:
   [`CreateSecurityGroup`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSecurityGroup.html) takes
   none. Egress rules other than the one every new group has need `ec2:AuthorizeSecurityGroupEgress`, and
   `ec2:RevokeSecurityGroupEgress` for that one. An update needs the action of each request it takes: to authorize, to
-  revoke and to change a description. So does one that changes the subnets of a transit gateway attachment, what a VPC
-  endpoint is joined to, or an endpoint service, who pays for it or who may connect to it. An
-  `AWS::EC2::VPCGatewayAttachment` needs the action of the kind of gateway it names.
+  revoke and to change a description. Its rollback needs those of the requests that undo it: to authorize a rule again
+  that the update revoked, and to revoke one that it authorized. An update also needs the action of its request where
+  it changes the subnets of a transit gateway attachment, what a VPC endpoint is joined to, or an endpoint service, who
+  pays for it or who may connect to it. An `AWS::EC2::VPCGatewayAttachment` needs the action of the kind of gateway it names.
 - An update of the security groups, the source/destination check or the user data of an `AWS::EC2::Instance` needs
   [`ec2:ModifyInstanceAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceAttribute.html),
   and one of the first two of an `AWS::EC2::NetworkInterface`

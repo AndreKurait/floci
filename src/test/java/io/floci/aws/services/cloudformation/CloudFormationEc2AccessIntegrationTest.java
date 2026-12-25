@@ -47,7 +47,8 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
     private static final String AUTHORIZE = "ec2:AuthorizeSecurityGroupIngress";
     private static final String REVOKE = "ec2:RevokeSecurityGroupIngress";
     private static final String CREATE_GROUP = allow("ec2:CreateSecurityGroup", "ec2:CreateTags");
-    private static final String OPEN = "[{\"IpProtocol\":\"tcp\",\"FromPort\":443,\"ToPort\":443,\"CidrIp\":\"%s\"}]";
+    private static final String RULE = "{\"IpProtocol\":\"tcp\",\"FromPort\":443,\"ToPort\":443,\"CidrIp\":\"";
+    private static final String OPEN = "[" + RULE + "%s\"}]";
 
     private Ec2Client ec2;
 
@@ -91,6 +92,37 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         assertDeleteRefused(delete, tagged("Allow", delete, "aws:ResourceTag/cost", "1"));
         assertDeleteRefused(delete, allow(delete), statement("Deny", delete, arn("security-group/" + id)));
         deleteStack(caller(STACKS_ONLY, allow(delete)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Ingress", "Egress"})
+    void aRollbackOpensAndClosesAGroupOnlyAsItsCallerMay(String direction) {
+        boolean egress = "Egress".equals(direction);
+        String authorize = "ec2:AuthorizeSecurityGroup" + direction;
+        String revoke = "ec2:RevokeSecurityGroup" + direction;
+        String one = group("SecurityGroup" + direction, "10.0.0.0/8");
+        String two = group("SecurityGroup" + direction, "10.0.0.0/8\"}," + RULE + "172.16.0.0/12");
+        deploy("CreateStack", root, two, "CREATE_COMPLETE");
+        String id = ec2.describeSecurityGroups(request -> request.filters(filter("tag:team", "red")))
+                .securityGroups().getFirst().groupId();
+
+        // An update that is refused itself changed nothing, so its rollback needs nothing.
+        for (String allowed : List.of(revoke, authorize)) {
+            deploy("UpdateStack", caller(STACKS_ONLY, allow(allowed)),
+                    group("SecurityGroup" + direction, "192.168.0.0/16"), "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(Set.of("10.0.0.0/8", "172.16.0.0/12"), sources(id, egress));
+        }
+
+        assertUndoRefused(caller(STACKS_ONLY, allow(revoke)), one, authorize);
+        assertEquals(Set.of("10.0.0.0/8"), sources(id, egress));
+        continueRollback(caller(STACKS_ONLY, allow(authorize)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of("10.0.0.0/8", "172.16.0.0/12"), sources(id, egress));
+
+        deploy("UpdateStack", root, one, "UPDATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, allow(authorize)), two, revoke);
+        assertEquals(Set.of("10.0.0.0/8", "172.16.0.0/12"), sources(id, egress));
+        continueRollback(caller(STACKS_ONLY, allow(revoke)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of("10.0.0.0/8"), sources(id, egress));
     }
 
     /** A rule lets traffic in or out of a group that another stack may have made: it is asked for on that group. */
