@@ -192,6 +192,25 @@ class S3ChunkSignatureIntegrationTest {
         assertStored(path);
     }
 
+    @Test
+    void aPresignedQueryThatDeclaresTheSignedChunksHasThemChecked() throws Exception {
+        String path = "/" + BUCKET + "/presigned-query";
+        String query = SIGNER.withContentSha256(SIGNED)
+                .presignedQuery("PUT", uri(path + "?X-Amz-Content-Sha256=" + SIGNED), 300);
+        S3ChunkedBody altered = S3ChunkedBody.ofPresignedQuery(query, "test", FIRST, SECOND);
+        Change.DATA.apply(altered.chunks());
+        assertMismatch(putWithoutHeaders(path + "?" + query, altered.bytes()));
+        assertAbsent(path);
+
+        putWithoutHeaders(path + "?" + query, S3ChunkedBody.ofPresignedQuery(query, "test", FIRST, SECOND).bytes())
+                .statusCode(200);
+        assertStored(path);
+    }
+
+    private static ValidatableResponse putWithoutHeaders(String path, byte[] body) {
+        return given().urlEncodingEnabled(false).body(body).when().put(path).then();
+    }
+
     private static URI uri(String path) {
         return URI.create("http://localhost:" + RestAssured.port + path);
     }

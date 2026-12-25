@@ -309,14 +309,9 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
             // signed) as a double slash that JAX-RS would otherwise collapse.
             String path = S3HeaderSignatureFilter.signedPath(currentVertxRequest, requestUri);
             String canonicalQueryString = buildCanonicalQueryString(queryParams);
-            String payloadHash = requestContext.getHeaderString("x-amz-content-sha256");
-            if (payloadHash == null) {
-                payloadHash = queryParams.getFirst("X-Amz-Content-Sha256");
-            }
-            if (payloadHash == null) {
-                payloadHash = "UNSIGNED-PAYLOAD";
-            }
-            String finalPayloadHash = payloadHash;
+            String declaredHash = S3Controller.declaredPayloadHash(
+                    requestContext.getHeaderString("x-amz-content-sha256"), queryParams);
+            String payloadHash = declaredHash == null ? "UNSIGNED-PAYLOAD" : declaredHash;
             // Derived once: only the host in the canonical request changes from one candidate to the next.
             byte[] signingKey = asymmetric ? null
                     : SigV4RequestValidator.deriveSigningKey(secretKey, date, region, service);
@@ -326,7 +321,7 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
                 String canonicalRequest = S3PresignedCanonicalRequest.build(
                         requestContext.getMethod(), path, canonicalQueryString, signedHeaders,
                         header -> "host".equals(header) ? host : requestContext.getHeaderString(header),
-                        finalPayloadHash);
+                        payloadHash);
                 if (asymmetric) {
                     return sigV4aVerifier.test(S3PresignedCanonicalRequest.stringToSign(
                             SigV4aSignature.ALGORITHM, amzDate, credentialScope, canonicalRequest));
@@ -349,7 +344,7 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
                 }
             }
             if (verified) {
-                ChunkSignatures.expect(requestContext, ChunkSignatures.following(finalPayloadHash, signature,
+                ChunkSignatures.expect(requestContext, ChunkSignatures.following(payloadHash, signature,
                         credParts[0], secretKey, amzDate, asymmetric ? null : region));
             }
             return verified;

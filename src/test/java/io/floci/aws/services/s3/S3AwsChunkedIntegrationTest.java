@@ -1,10 +1,13 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.services.s3.model.S3Checksum;
+import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
@@ -60,6 +63,23 @@ class S3AwsChunkedIntegrationTest {
         } finally {
             s3Service.clearScratchWriteLimit(bucket, key);
         }
+    }
+
+    @Test
+    void aStreamingPayloadDeclaredInAPresignedQueryIsDecoded() throws Exception {
+        String bucket = createBucket("chunked-query");
+        URI uri = URI.create("http://localhost:" + RestAssured.port + "/" + bucket + "/object.txt");
+        String query = S3RequestSigner.signedAs("test", "test").withContentSha256(STREAMING_UNSIGNED)
+                .presignedQuery("PUT", URI.create(uri + "?X-Amz-Content-Sha256=" + STREAMING_UNSIGNED), 300);
+
+        given()
+            .urlEncodingEnabled(false)
+            .body("5\r\nhello\r\n0\r\n\r\n")
+        .when()
+            .put("/" + bucket + "/object.txt?" + query)
+        .then()
+            .statusCode(200);
+        given().when().get("/" + bucket + "/object.txt").then().statusCode(200).body(equalTo("hello"));
     }
 
     @Test

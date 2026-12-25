@@ -633,7 +633,7 @@ public class S3Controller {
             rejectUnservedSubresource("PUT", uriInfo);
 
             // Detect a PutObject request that reached this handler before virtual-host rewriting.
-            if (isMisplacedObjectPut(httpHeaders, body, bucket)) {
+            if (isMisplacedObjectPut(httpHeaders, uriInfo, body, bucket)) {
                 String actualBucket = resolveActualBucket(httpHeaders, uriInfo);
                 if (actualBucket != null && !actualBucket.equalsIgnoreCase(bucket)) {
                     LOG.infov("Rerouting misplaced virtual-hosted PutObject to bucket {0}, key {1}", actualBucket, bucket);
@@ -1099,6 +1099,7 @@ public class S3Controller {
         try {
             S3QueryParams params = new S3QueryParams(uriInfo);
             key = extractObjectKey(uriInfo, bucket, key);
+            contentSha256 = declaredPayloadHash(contentSha256, params.decoded());
             S3Service.RequestAuthorization authorization = requestAuthorization(httpHeaders, uriInfo);
 
             // The sub-resource actions are checked as IAM checks them: as their version counterpart
@@ -3136,6 +3137,14 @@ public class S3Controller {
         return contentEncoding != null && contentEncoding.toLowerCase(Locale.ROOT).contains("aws-chunked");
     }
 
+    /**
+     * The payload hash a request declares, in its {@code x-amz-content-sha256} header or, where a presigned URL carries
+     * it there, in its query. The signature of a presigned URL is checked over the same one.
+     */
+    static String declaredPayloadHash(String header, MultivaluedMap<String, String> query) {
+        return resolveHeaderOrQueryParam(header, query, "x-amz-content-sha256");
+    }
+
     /** Whether x-amz-content-sha256 declares a streaming payload, which is always aws-chunked. */
     static boolean declaresStreamingPayload(String contentSha256) {
         return "STREAMING-AWS4-HMAC-SHA256-PAYLOAD".equals(contentSha256)
@@ -3426,10 +3435,10 @@ public class S3Controller {
             // Strip aws-chunked framing when present, like the PutObject path this handler
             // mirrors: a streaming-signed request otherwise persists its framing bytes as
             // the annotation payload.
+            MultivaluedMap<String, String> queryParams = ResteasyRequests.queryParameters(uriInfo);
             byte[] payload = decodeAwsChunked(body != null ? body : new byte[0],
                     httpHeaders.getHeaderString("Content-Encoding"),
-                    httpHeaders.getHeaderString("x-amz-content-sha256"));
-            MultivaluedMap<String, String> queryParams = ResteasyRequests.queryParameters(uriInfo);
+                    declaredPayloadHash(httpHeaders.getHeaderString("x-amz-content-sha256"), queryParams));
             String annotationName = queryParams.getFirst("annotationName");
             String versionId = queryParams.getFirst("versionId");
             String algorithmHeader = getChecksumAlgorithm(httpHeaders);
@@ -6431,11 +6440,13 @@ public class S3Controller {
         return S3VirtualHostFilter.extractBucket(host, "localhost", Set.of("localhost"));
     }
 
-    private static boolean isMisplacedObjectPut(HttpHeaders httpHeaders, byte[] body, String bucket) {
+    private static boolean isMisplacedObjectPut(HttpHeaders httpHeaders, UriInfo uriInfo, byte[] body,
+                                                String bucket) {
         if (bucket != null && bucket.length() > 63) {
             return true;
         }
-        String contentSha256 = httpHeaders.getHeaderString("x-amz-content-sha256");
+        String contentSha256 = declaredPayloadHash(httpHeaders.getHeaderString("x-amz-content-sha256"),
+                ResteasyRequests.queryParameters(uriInfo));
         if (contentSha256 != null && contentSha256.startsWith("STREAMING-")) {
             return true;
         }
