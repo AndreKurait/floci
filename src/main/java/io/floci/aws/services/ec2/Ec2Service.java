@@ -12064,6 +12064,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Moves the launch of an instance back by {@code by}, for {@link Ec2InstanceAgeController}, and returns the new
+     * time. Nothing else of it changes. Empty for an instance that the caller's account does not have, or not any more.
+     */
+    Optional<Instant> ageInstance(String region, String instanceId, Duration by) {
+        return instances.get(key(region, instanceId))
+                .filter(instance -> !List.of("shutting-down", "terminated").contains(instance.getState().getName()))
+                .map(instance -> {
+                    instance.setLaunchTime(instance.getLaunchTime().minus(by));
+                    storeInstance(region, instance);
+                    return instance.getLaunchTime();
+                });
+    }
+
+    /**
      * Stores an instance a change was made to. EC2's copy of a cluster node is stored only while its cluster still
      * serves the node, under the lock {@link #endClusterNodeInstance} holds, so a change that read the node before its
      * cluster ended it cannot store the copy again afterwards.
