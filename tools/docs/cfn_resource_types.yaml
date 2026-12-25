@@ -703,7 +703,7 @@ notes:
   AWS::Glue::Trigger: 'another `Type` or `WorkflowName` replaces it; an update leaves a setting that the template drops, and `StartOnCreation` counts for a create alone'
   AWS::Glue::Workflow: 'an update leaves a setting that the template drops, as `UpdateWorkflow` does'
   AWS::Glue::Partition: '`Ref` returns `CatalogId|DatabaseName|TableName|["value"]`'
-  AWS::Glue::Table: 'an update replaces the table and keeps the former version, as `UpdateTable` does'
+  AWS::Glue::Table: 'an update replaces the table and keeps the former version, as `UpdateTable` does; `OpenTableFormatInput` makes an [Iceberg table](glue.md#iceberg-tables)'
   AWS::Glue::TableOptimizer: 'for an Iceberg table; `Ref` returns `TableName|DatabaseName|Type|CatalogId`, and an update replaces the whole configuration'
   AWS::Glue::DataCatalogEncryptionSettings: 'replaces the catalog''s settings and puts the defaults back when it leaves the stack'
   AWS::Glue::Database: '`Ref` returns the name in lower case; another `DatabaseName` replaces it, and another `Name` in `DatabaseInput` fails, as Glue renames no database; deleting it deletes its tables'

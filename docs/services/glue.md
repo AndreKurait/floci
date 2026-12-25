@@ -83,6 +83,18 @@ encryption key actions are an `InvalidInputException`, and nothing is written.
 Under IAM enforcement the caller also needs `s3:PutObject` on the metadata file a create or an update writes, and
 `s3:GetObject` on the current one for an update, as on the Iceberg REST endpoint.
 
+In a CloudFormation stack, `AWS::Glue::Table` takes the same `OpenTableFormatInput`, whose `IcebergTableInput` is the
+API's `CreateIcebergTableInput`, and whoever deploys the stack needs the S3 permissions. An update that changes it
+commits the new schema, partition spec, sort order, location, properties and version to the table at once; a partition
+spec, a sort order or a property the template drops goes. Any other update keeps the table's metadata file, unless
+`TableInput.Parameters` names a `metadata_location` itself. These are Floci's choices where no AWS page says more than
+that an update needs no interruption:
+
+- Changing the columns of a `TableInput` changes them in the Data Catalog only. Change the table's own schema with
+  [Athena](athena.md#iceberg-tables), as the AWS guide says.
+- A table that exists cannot be turned into an Iceberg table: the update fails. Give it another name.
+- Deleting the table leaves its files in S3, as `DeleteTable` does.
+
 #### Partitions
 
 | Action | Description |
