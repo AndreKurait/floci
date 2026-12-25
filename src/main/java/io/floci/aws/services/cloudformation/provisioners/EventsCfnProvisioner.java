@@ -262,6 +262,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         if (!exists) {
             ctx.requireCreate(r, props);
         }
+        // Read before putRule, which changes the stored rule in place.
+        JsonNode settingsBefore = exists && ctx.isUpdate()
+                ? MAPPER.valueToTree(eventBridgeService.describeRule(ruleName, busName, ctx.region())) : null;
         // CloudFormation makes no call for what the update leaves: the rule's role is not checked again, and what
         // was changed outside the stack stays.
         boolean kept = exists && !replaced;
@@ -291,7 +294,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             if (ctx.isUpdate()) {
-                snapshotTargetsBeforeUpdate(r, ruleName, busName, ctx.region(), priorIdentity);
+                snapshotBeforeUpdate(r, ruleName, busName, ctx.region(), priorIdentity, settingsBefore);
             }
             if (!leavesTargets) {
                 if (!targets.isEmpty()) {
@@ -415,21 +418,22 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Records the targets the rule carries before this update reconciles them, so they can be put
-     * back when the stack update fails: by {@link #restoreTargetsAfterFailedUpdate} when this
+     * Records the settings the rule had and the targets it carries before this update reconciles them,
+     * so they can be put back when the stack update fails: by {@link #restoreTargetsAfterFailedUpdate} when this
      * rule's own reconciliation is what failed, and by {@link #rollbackUpdate} when a later
      * resource is. Only taken on an update, because a create has nothing to restore to.
      *
      * <p>The rule name, its bus and the region travel with the targets because the rollback hook is
      * handed the stack resource alone, and those three are how targets are addressed.
      */
-    private void snapshotTargetsBeforeUpdate(StackResource r, String ruleName, String busName, String region,
-                                             ObjectNode priorIdentity) {
+    private void snapshotBeforeUpdate(StackResource r, String ruleName, String busName, String region,
+                                      ObjectNode priorIdentity, JsonNode settingsBefore) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("ruleName", ruleName);
         snapshot.put("busName", busName);
         snapshot.put("region", region);
         snapshot.set("identity", priorIdentity);
+        snapshot.set("settings", settingsBefore);
         snapshot.set("targets", MAPPER.valueToTree(
                 eventBridgeService.listTargetsByRule(ruleName, busName, region)));
         r.getAttributes().put(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR, snapshot.toString());
@@ -509,7 +513,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts the rule's targets back to what the snapshot holds and spends it. Exact rather than
+     * Puts the rule's settings and targets back to what the snapshot holds and spends it. Exact rather than
      * additive: a target the failed update added is removed, and every snapshotted target is put
      * again, so one the update modified goes back to the configuration it was found with.
      *
@@ -567,6 +571,10 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 .toList();
         if (!added.isEmpty()) {
             eventBridgeService.removeTargets(ruleName, busName, added, region);
+        }
+        if (snapshot.hasNonNull("settings")) {
+            eventBridgeService.restoreRule(ruleName, busName,
+                    MAPPER.convertValue(snapshot.get("settings"), Rule.class), region);
         }
         if (!restored.isEmpty()) {
             eventBridgeService.restoreAcceptedTargets(ruleName, busName, restored, region);

@@ -940,6 +940,31 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
     }
 
+    /**
+     * Puts back the pattern, schedule, state, description and role a rule had, which it was accepted with, so its
+     * role is not checked again.
+     */
+    public void restoreRule(String name, String busName, Rule before, String region) {
+        String effectiveBus = busNameHere(busName, region);
+        Rule rule;
+        synchronized (ruleLock(region, effectiveBus, name)) {
+            String key = ruleKey(region, effectiveBus, name);
+            rule = ruleOfBus(key, effectiveBus)
+                    .orElseThrow(() -> EventBridgeErrors.ruleNotFound(name, effectiveBus));
+            requireNotManaged(rule);
+            rule.setEventPattern(before.getEventPattern());
+            rule.setScheduleExpression(before.getScheduleExpression());
+            rule.setState(before.getState());
+            rule.setDescription(before.getDescription());
+            rule.setRoleArn(before.getRoleArn());
+            ruleStore.put(key, rule);
+        }
+        if (ruleScheduler != null) {
+            ruleScheduler.stopScheduler(rule.getArn());
+            startSchedulerIfNeeded(rule);
+        }
+    }
+
     // ──────────────────────────── Targets ────────────────────────────
 
     public int putTargets(String ruleName, String busName, List<Target> newTargets, String region) {
