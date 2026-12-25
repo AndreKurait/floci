@@ -53,6 +53,7 @@ Database	ba	rds-instances.multiAz	AWS keeps it when an update drops it
 Database	ba	rds-instances.parameterGroupName	AWS keeps it when an update drops it
 Database	ba	rds-instances.preferredBackupWindow	AWS keeps it when an update drops it
 Database	ba	rds-instances.promotionTier	AWS keeps it when an update drops it
+Database	ba	rds-instances.publiclyAccessible	AWS keeps it when an update drops it
 Cluster	ba	ecs-clusters.configuration	open: no AWS page says what dropping it does
 Cluster	ba	ecs-clusters.configuration.executeCommandConfiguration.logging	open: no AWS page says what dropping it does
 DatabaseClusterSnapshot	both	rds-cluster-snapshots.port	a mocked cluster listens on a port of its own
