@@ -345,6 +345,9 @@ class CfnReplacementIntegrationTest {
                         "\"TopicArn\": {\"Ref\": \"TopicB\"}, \"Protocol\": \"sqs\","
                                 + " \"Endpoint\": \"arn:aws:sqs:us-east-1:000000000000:repl-sub\"",
                         "True", false, null),
+                createOnlyRow("backup vault BackupVaultName", "", "", "AWS::Backup::BackupVault",
+                        json("'BackupVaultName': 'repl-vault-@V@'"), json("'BackupVaultName': 'repl-vault-@V@'"),
+                        "True", false, null),
                 createOnlyRow("API key Name", "", "", "AWS::ApiGateway::ApiKey",
                         json("'Name': 'repl-key-@V@'"), json("'Name': 'repl-key-@V@'"), "True", false, null),
                 createOnlyRow("API key Description", "", "", "AWS::ApiGateway::ApiKey",

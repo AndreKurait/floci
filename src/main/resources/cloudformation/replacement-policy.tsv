@@ -69,7 +69,7 @@ AWS::AutoScaling::WarmPool	engine
 AWS::BCMDataExports::Export	engine
 AWS::Backup::BackupPlan	engine
 AWS::Backup::BackupSelection	engine
-AWS::Backup::BackupVault	unchecked:not read yet
+AWS::Backup::BackupVault	engine
 AWS::Backup::Framework	engine
 AWS::Backup::LogicallyAirGappedBackupVault	engine
 AWS::Backup::ReportPlan	engine
