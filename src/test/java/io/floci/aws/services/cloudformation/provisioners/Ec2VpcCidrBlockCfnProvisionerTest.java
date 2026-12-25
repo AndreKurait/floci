@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
@@ -42,7 +43,8 @@ class Ec2VpcCidrBlockCfnProvisionerTest {
     private static final String IPV6_ASSOCIATION = "vpc-cidr-assoc-0aaaaaaaaaaaaaaaa";
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
-    private final Ec2VpcCidrBlockCfnProvisioner provisioner = new Ec2VpcCidrBlockCfnProvisioner(ec2);
+    private final Ec2VpcCidrBlockCfnProvisioner provisioner = new Ec2VpcCidrBlockCfnProvisioner(ec2,
+            mock(Ec2IpamService.class));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static StackResource resource() {
@@ -114,10 +116,10 @@ class Ec2VpcCidrBlockCfnProvisionerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"Ipv4IpamPoolId", "Ipv4NetmaskLength", "Ipv6IpamPoolId", "Ipv6NetmaskLength",
-            "Ipv6CidrBlock", "Ipv6CidrBlockNetworkBorderGroup", "Ipv6Pool"})
-    void aPoolOrExplicitIpv6PropertyIsRefusedBeforeAnythingIsAssociated(String property) {
-        ObjectNode props = ipv4("10.1.0.0/16").put(property, "value");
+    @ValueSource(strings = {"Ipv4NetmaskLength", "Ipv6IpamPoolId", "Ipv6NetmaskLength", "Ipv6CidrBlock",
+            "Ipv6CidrBlockNetworkBorderGroup", "Ipv6Pool"})
+    void aPropertyThatDoesNotGoWithTheBlockIsRefusedBeforeAnythingIsAssociated(String property) {
+        ObjectNode props = ipv4("10.1.0.0/16").put(property, "24");
 
         AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, create()));
 

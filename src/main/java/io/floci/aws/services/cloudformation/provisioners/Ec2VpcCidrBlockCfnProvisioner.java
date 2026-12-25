@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
@@ -13,11 +14,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
- * Provisions {@code AWS::EC2::VPCCidrBlock}, which adds a secondary IPv4 block ({@code CidrBlock}) or an
- * Amazon-provided IPv6 block ({@code AmazonProvidedIpv6CidrBlock}) to a VPC. Every property is create-only.
- * {@code Ref} is the association id. Pools of an IP address manager are not supported and are refused.
+ * Provisions {@code AWS::EC2::VPCCidrBlock}, which adds a secondary IPv4 block ({@code CidrBlock}), an
+ * Amazon-provided IPv6 block ({@code AmazonProvidedIpv6CidrBlock}) or a block of either family out of an IPAM pool
+ * to a VPC. Every property is create-only. {@code Ref} is the association id.
  *
  * <p>{@code Fn::GetAtt Ipv6CidrBlocks} and {@code CidrBlockAssociations} of the VPC resource name the blocks the
  * VPC holds when they are read, so the association refreshes what the VPC resource publishes: the subnets a
@@ -28,9 +30,11 @@ public class Ec2VpcCidrBlockCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::EC2::VPCCidrBlock";
 
     private final Ec2Service ec2;
+    private final Ec2IpamService ipams;
 
-    public Ec2VpcCidrBlockCfnProvisioner(Ec2Service ec2) {
+    public Ec2VpcCidrBlockCfnProvisioner(Ec2Service ec2, Ec2IpamService ipams) {
         this.ec2 = ec2;
+        this.ipams = ipams;
     }
 
     @Override
@@ -44,17 +48,24 @@ public class Ec2VpcCidrBlockCfnProvisioner implements CfnResourceProvisioner {
         if (vpcId == null || vpcId.isBlank()) {
             throw new AwsException("ValidationError", TYPE + " requires VpcId", 400);
         }
-        for (String unsupported : List.of("Ipv4IpamPoolId", "Ipv4NetmaskLength", "Ipv6IpamPoolId",
-                "Ipv6NetmaskLength", "Ipv6CidrBlock", "Ipv6CidrBlockNetworkBorderGroup", "Ipv6Pool")) {
+        for (String unsupported : List.of("Ipv6CidrBlockNetworkBorderGroup", "Ipv6Pool")) {
             if (props.hasNonNull(unsupported)) {
                 throw new AwsException("ValidationError", TYPE + " " + unsupported + " is not supported by Floci", 400);
             }
         }
-        String cidr = ctx.resolveOptionalWritten(props, "CidrBlock");
+        Ec2IpamService.WantedBlock ipv4 = new Ec2IpamService.WantedBlock(
+                ctx.resolveOptionalWritten(props, "CidrBlock"), ctx.resolveOptionalWritten(props, "Ipv4IpamPoolId"),
+                ctx.resolveOptionalInt(props, "Ipv4NetmaskLength"));
+        Ec2IpamService.WantedBlock ipv6 = new Ec2IpamService.WantedBlock(
+                ctx.resolveOptionalWritten(props, "Ipv6CidrBlock"), ctx.resolveOptionalWritten(props, "Ipv6IpamPoolId"),
+                ctx.resolveOptionalInt(props, "Ipv6NetmaskLength"));
+        requirePoolFor("Ipv4NetmaskLength", ipv4.netmaskLength(), "Ipv4IpamPoolId", ipv4);
+        requirePoolFor("Ipv6NetmaskLength", ipv6.netmaskLength(), "Ipv6IpamPoolId", ipv6);
+        requirePoolFor("Ipv6CidrBlock", ipv6.cidr(), "Ipv6IpamPoolId", ipv6);
         boolean amazonIpv6 = Boolean.parseBoolean(ctx.resolveOptionalWritten(props, "AmazonProvidedIpv6CidrBlock"));
-        if ((cidr == null) == !amazonIpv6) {
-            throw new AwsException("ValidationError",
-                    TYPE + " needs exactly one of CidrBlock and AmazonProvidedIpv6CidrBlock", 400);
+        if (Stream.of(ipv4.cidr() != null || ipv4.ofPool(), ipv6.ofPool(), amazonIpv6).filter(asked -> asked).count() != 1) {
+            throw new AwsException("ValidationError", TYPE + " needs exactly one of an IPv4 block (CidrBlock, "
+                    + "Ipv4IpamPoolId), Ipv6IpamPoolId and AmazonProvidedIpv6CidrBlock", 400);
         }
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String prior = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
@@ -64,7 +75,9 @@ public class Ec2VpcCidrBlockCfnProvisioner implements CfnResourceProvisioner {
                 && holds(ctx.region(), vpcId, prior) ? prior : null;
         if (id == null) {
             id = amazonIpv6 ? ec2.associateAmazonProvidedIpv6CidrBlock(ctx.region(), vpcId).getAssociationId()
-                    : ec2.associateVpcCidrBlock(ctx.region(), vpcId, cidr).getAssociationId();
+                    : ipv6.ofPool() ? ipams.associateVpcIpv6CidrBlock(ctx.region(), vpcId, ipv6).getAssociationId()
+                    : ipv4.ofPool() ? ipams.associateVpcCidrBlock(ctx.region(), vpcId, ipv4).getAssociationId()
+                    : ec2.associateVpcCidrBlock(ctx.region(), vpcId, ipv4.cidr()).getAssociationId();
         }
         r.setPhysicalId(id);
         // Fn::GetAtt Id is the association's id, which is also the Ref (the schema's read-only Id, part of its primary
@@ -75,9 +88,24 @@ public class Ec2VpcCidrBlockCfnProvisioner implements CfnResourceProvisioner {
         if (amazonIpv6) {
             r.getAttributes().put("IpSource", "amazon");
             r.getAttributes().put("Ipv6AddressAttribute", "public");
+        } else if (ipv6.ofPool()) {
+            VpcIpv6CidrBlockAssociation held = ipv6Block(ctx.region(), vpcId, id);
+            r.getAttributes().put("IpSource", held.getIpSource());
+            r.getAttributes().put("Ipv6AddressAttribute", held.getIpv6AddressAttribute());
         }
         publishToVpc(props, vpcId, ctx);
         ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    private static void requirePoolFor(String property, Object value, String pool, Ec2IpamService.WantedBlock wanted) {
+        if (value != null && !wanted.ofPool()) {
+            throw new AwsException("ValidationError", TYPE + " " + property + " is only supported with " + pool, 400);
+        }
+    }
+
+    private VpcIpv6CidrBlockAssociation ipv6Block(String region, String vpcId, String associationId) {
+        return ec2.requireVpc(region, vpcId).getIpv6CidrBlockAssociationSet().stream()
+                .filter(held -> held.getAssociationId().equals(associationId)).findFirst().orElseThrow();
     }
 
     private boolean holds(String region, String vpcId, String associationId) {

@@ -77,7 +77,6 @@ AWS::EC2::SubnetRouteTableAssociation	update not yet on the engine's changes (#6
 AWS::EC2::TransitGatewayRoute	compares the route table and destination that are its identifier, and the target the route has
 AWS::EC2::TransitGatewayRouteTableAssociation	compares the two IDs that are its identifier
 AWS::EC2::TransitGatewayRouteTablePropagation	compares the two IDs that are its identifier
-AWS::EC2::VPC	update not yet on the engine's changes (#6606)
 AWS::EC2::VPCDHCPOptionsAssociation	reconciles the VPC association directly and snapshots the prior options for rollback
 AWS::EC2::VPCEndpointServicePermissions	replaces the allowed-principal set; a changed ServiceId revokes the prior service permissions
 AWS::EC2::VPCGatewayAttachment	update not yet on the engine's changes (#6606)

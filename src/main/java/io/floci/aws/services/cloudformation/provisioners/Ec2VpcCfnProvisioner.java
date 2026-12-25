@@ -1,11 +1,14 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkAcl;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
@@ -20,13 +23,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for {@code AWS::EC2::VPC}.
  *
  * <p>Property and attribute contract follows
  * https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-ec2-vpc.html:
- * {@code CidrBlock} is create-only and a change replaces the VPC; {@code InstanceTenancy} is
+ * {@code CidrBlock}, {@code Ipv4IpamPoolId} and {@code Ipv4NetmaskLength} are create-only and a change
+ * replaces the VPC, one that has its block from a pool as well; {@code InstanceTenancy} is
  * applied in place only for the {@code dedicated} to {@code default} direction AWS allows, any
  * other change replaces; {@code EnableDnsSupport}, {@code EnableDnsHostnames} and {@code Tags} are
  * applied in place on every provision. {@code Ref} is the VPC id; {@code Fn::GetAtt} exposes
@@ -50,6 +55,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final String TYPE = "AWS::EC2::VPC";
     private static final String DEFAULT_TENANCY = "default";
     private static final String DEDICATED_TENANCY = "dedicated";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -61,23 +67,31 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
     static final String IN_PLACE_PRIOR_ATTR = "__FlociEc2VpcPrior";
     /** The tag keys the last deployment wrote, as {@link Ec2Tags#recordKeys} records them. */
     static final String TAG_KEYS_ATTR = "__FlociEc2VpcTagKeys";
+    private static final Ec2IpamService.WantedBlock NO_IPV6_BLOCK = new Ec2IpamService.WantedBlock(null, null, null);
 
     private final Ec2Service ec2Service;
+    private final Ec2IpamService ipams;
 
     @Inject
-    public Ec2VpcCfnProvisioner(Ec2Service ec2Service) {
+    public Ec2VpcCfnProvisioner(Ec2Service ec2Service, Ec2IpamService ipams) {
         this.ec2Service = ec2Service;
+        this.ipams = ipams;
     }
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::EC2::VPC");
+        return Set.of(TYPE);
     }
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         String region = ctx.region();
         String cidr = ctx.resolveOptional(props, "CidrBlock");
+        Ec2IpamService.WantedBlock ofPool = new Ec2IpamService.WantedBlock(cidr,
+                ctx.resolveOptionalWritten(props, "Ipv4IpamPoolId"), ctx.resolveOptionalInt(props, "Ipv4NetmaskLength"));
+        if (!ofPool.ofPool() && (cidr == null || cidr.isBlank())) {
+            throw new AwsException("ValidationError", TYPE + " requires CidrBlock or Ipv4IpamPoolId", 400);
+        }
         String tenancy = ctx.resolveOptional(props, "InstanceTenancy");
         String desiredTenancy = tenancy == null || tenancy.isBlank() ? DEFAULT_TENANCY : tenancy;
         // AWS defaults for a non-default VPC: DnsSupport on, DnsHostnames off. A template that
@@ -87,7 +101,8 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         boolean dnsSupport = Boolean.parseBoolean(ctx.resolveOrDefault(props, "EnableDnsSupport", "true"));
         boolean dnsHostnames = Boolean.parseBoolean(ctx.resolveOrDefault(props, "EnableDnsHostnames", "false"));
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
-        Vpc reconciled = existingVpcToReconcile(ctx.isUpdate() ? ctx.priorPhysicalId() : null, cidr, desiredTenancy, region);
+        Vpc reconciled = anotherPool(ofPool, props, ctx) ? null
+                : existingVpcToReconcile(ctx.isUpdate() ? ctx.priorPhysicalId() : null, cidr, desiredTenancy, region);
         boolean reused = reconciled != null;
         // Only the keys the last deployment wrote are the stack's to remove; a new VPC has no tags.
         String priorTagKeys = r.getAttributes().get(TAG_KEYS_ATTR);
@@ -95,7 +110,9 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         if (!reused) {
             ctx.requireCreate(r, props);
         }
-        Vpc vpc = reused ? reconciled : ec2Service.createVpc(region, cidr, false, false, desiredTenancy);
+        Vpc vpc = reused ? reconciled : ofPool.ofPool() ? ipams.createVpc(region, ofPool, NO_IPV6_BLOCK, false,
+                desiredTenancy, desiredTags.entrySet().stream().map(tag -> new Tag(tag.getKey(), tag.getValue())).toList())
+                : ec2Service.createVpc(region, cidr, false, false, desiredTenancy);
         String vpcId = vpc.getVpcId();
         r.setPhysicalId(vpcId);
         r.getAttributes().put("VpcId", vpcId);
@@ -147,6 +164,15 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
                 .map(NetworkAcl::getNetworkAclId)
                 .findFirst()
                 .ifPresent(aclId -> r.getAttributes().put("DefaultNetworkAcl", aclId));
+    }
+
+    /** Whether the update gives the VPC its block in another way, which is another VPC even if the block is the same. */
+    private static boolean anotherPool(Ec2IpamService.WantedBlock ofPool, JsonNode props, ProvisionContext ctx) {
+        PropertyChanges changes = ctx.changes(TYPE, props);
+        return Stream.of("Ipv4IpamPoolId", "Ipv4NetmaskLength", "CidrBlock")
+                .filter(property -> ofPool.ofPool() || !property.equals("CidrBlock"))
+                .map(changes::kindOf)
+                .anyMatch(kind -> kind != null && kind != PropertyChanges.Kind.UNCHANGED);
     }
 
     /** Requires the requests that give a new VPC what CreateVpc has no member for, each one attribute. */

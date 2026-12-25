@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -50,7 +51,7 @@ class Ec2VpcCfnProvisionerTest {
     @BeforeEach
     void setUp() {
         ec2 = mock(Ec2Service.class);
-        provisioner = new Ec2VpcCfnProvisioner(ec2);
+        provisioner = new Ec2VpcCfnProvisioner(ec2, mock(Ec2IpamService.class));
         engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);

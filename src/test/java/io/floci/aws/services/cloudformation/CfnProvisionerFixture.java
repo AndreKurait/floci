@@ -1219,7 +1219,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2KeyPairCfnProvisioner(ec2Service, ssmService));
             }
             if (ec2Service != null) {
-                discovered.add(new Ec2VpcCfnProvisioner(ec2Service));
+                discovered.add(new Ec2VpcCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));
                 discovered.add(new Ec2SnapshotCfnProvisioner(ec2Service, mock(Ec2BlockPublicAccessService.class)));
                 discovered.add(new Ec2CapacityReservationCfnProvisioner(ec2Service));
                 discovered.add(new Ec2HostCfnProvisioner(ec2Service));
@@ -1247,7 +1247,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2LaunchTemplateCfnProvisioner(ec2Service));
                 discovered.add(new Ec2NetworkCfnProvisioner(ec2Service));
                 discovered.add(new Ec2NetworkInterfaceCfnProvisioner(ec2Service));
-                discovered.add(new Ec2VpcCidrBlockCfnProvisioner(ec2Service));
+                discovered.add(new Ec2VpcCidrBlockCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));
                 discovered.add(new Ec2SubnetCidrBlockCfnProvisioner(ec2Service));
                 discovered.add(new Ec2SecurityGroupVpcAssociationCfnProvisioner(ec2Service));
                 discovered.add(new Ec2FleetCfnProvisioner(mock(Ec2FleetService.class), ec2Service,
