@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -23,6 +24,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -131,6 +134,25 @@ class CodeBuildCfnProvisionerTest {
 
         assertEquals("arn:aws:codebuild:us-east-1:000000000000:project/from-handler",
                 r.getAttributes().get("Arn"));
+    }
+
+    /** The one an update changed is gone when its rollback comes, or another has its name. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anUpdateIsRolledBackOnTheProjectItChangedOnly(boolean another) {
+        StackResource r = resource();
+        stored.provision(r, properties("installer", "one"), ctx());
+        stored.provision(r, properties("installer", "two"), update("installer", properties("installer", "one")));
+        service.deleteProject("us-east-1", "installer");
+        Project made = another ? madeOutside("installer") : null;
+
+        assertThrows(AwsException.class, () -> stored.rollbackUpdate(r));
+
+        assertEquals(another ? List.of("installer") : List.of(), service.listProjects("us-east-1"));
+        if (another) {
+            assertSame(made, project("installer"));
+            assertEquals("three", made.getDescription());
+        }
     }
 
     /** The rollback deletes the project a replacement made, and not one made since under its name. */

@@ -65,6 +65,11 @@ an `AWS::CodeBuild::Project`: the new project is made first, and the former one 
 update fails when a project has that name, and leaves that one as it is. A rollback deletes only the project the update
 made.
 
+The rollback of a stack update gives the project back as the update found it, with its tags. A project that was deleted
+in the meantime is not made again, and one that was made under its name since is left as it is: the stack then ends in
+`UPDATE_ROLLBACK_FAILED`. Floci has no webhooks and no public builds, so it stores nothing of the `Triggers` and the
+`Visibility`. With IAM enforcement on, it checks that the stack may set them.
+
 ### Images
 
 | Operation | Notes |

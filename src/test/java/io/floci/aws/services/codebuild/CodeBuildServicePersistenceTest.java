@@ -1,6 +1,7 @@
 package io.floci.aws.services.codebuild;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.model.Build;
@@ -80,9 +81,18 @@ class CodeBuildServicePersistenceTest {
                 new ProjectEnvironment(), "arn:aws:iam::" + ACCOUNT + ":role/cb",
                 null, null, null, null, null, null, null);
         first.deleteProject(REGION, "p2");
+        Project former = first.createProject(REGION, ACCOUNT, "p3", "former",
+                source("GITHUB"), null, null, artifacts("NO_ARTIFACTS"), null,
+                new ProjectEnvironment(), "arn:aws:iam::" + ACCOUNT + ":role/cb",
+                null, null, null, null, null, null, null);
+        Project restored = JacksonConfig.jsonMapper().convertValue(former, Project.class);
+        first.updateProject(REGION, "p3", "updated", null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null);
+        first.restoreProject(REGION, restored);
 
         CodeBuildService reloaded = serviceWithStorage(storage);
         assertEquals("updated", reloaded.batchGetProjects(REGION, List.of("p1")).getFirst().getDescription());
+        assertEquals("former", reloaded.batchGetProjects(REGION, List.of("p3")).getFirst().getDescription());
         assertTrue(reloaded.batchGetProjects(REGION, List.of("p2")).isEmpty(),
                 "deleted project must not reappear after restart");
         assertNull(reloaded.batchGetProjects(REGION, List.of("p2")).stream().findFirst().orElse(null));

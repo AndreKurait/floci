@@ -280,6 +280,23 @@ public class CodeBuildService {
         return project;
     }
 
+    /** Puts back {@code former}, a project before an update, unless another was made under its name since. */
+    public void restoreProject(String region, Project former) {
+        String name = former.getName();
+        projectsFor(region).compute(name, (ignored, now) -> {
+            if (now == null) {
+                throw new AwsException("ResourceNotFoundException", "Project not found: " + name, 400);
+            }
+            if (!Objects.equals(now.getCreated(), former.getCreated())) {
+                throw new AwsException("InvalidInputException", "Project " + name
+                        + " was deleted and made again since, so it is left as it is", 400);
+            }
+            former.setLastModified(EpochSeconds.fromInstant(Instant.now()));
+            return former;
+        });
+        persistRegion(projects, region);
+    }
+
     public void deleteProject(String region, String name) {
         Map<String, Project> store = projectsFor(region);
         if (store.remove(name) == null) {

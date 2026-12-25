@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -25,6 +26,30 @@ class CloudFormationCodeBuildProjectIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    /** Also what the update gave the project for the first time, which UpdateProject cannot take away again. */
+    @Test
+    void aFailedUpdateGivesTheProjectBackAsItWas() {
+        String name = stack.name();
+        String tags = """
+                ,"TimeoutInMinutes": 30, "Tags": [{"Key": "stage", "Value": "one"}, {"Key": "old", "Value": "1"}]""";
+        String changed = """
+                ,"TimeoutInMinutes": 45, "Tags": [{"Key": "stage", "Value": "two"}], "SourceVersion": "main",
+                 "ConcurrentBuildLimit": 2, "EncryptionKey": "alias/build",
+                 "LogsConfig": {"CloudWatchLogs": {"Status": "DISABLED"}}""";
+        stack.create(template(name, "one", tags, ""));
+        Map<String, Object> before = project(name);
+
+        stack.update(template(name, "two", changed, CfnStackWaits.failingResourceAfter("Project")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        Map<String, Object> after = project(name);
+        after.put("lastModified", before.get("lastModified"));
+        assertEquals(before, after);
+
+        stack.update(template(name, "two", changed, ""), "UPDATE_COMPLETE");
+        assertEquals("two", project(name).get("description"));
+        assertEquals(List.of(Map.of("key", "stage", "value", "two")), project(name).get("tags"));
     }
 
     @Test
@@ -65,7 +90,7 @@ class CloudFormationCodeBuildProjectIntegrationTest {
     }
 
     private static Map<String, Object> project(String name) {
-        return named(name).getMap("projects[0]");
+        return new HashMap<>(named(name).getMap("projects[0]"));
     }
 
     private static List<String> missing(String name) {
@@ -83,12 +108,16 @@ class CloudFormationCodeBuildProjectIntegrationTest {
     }
 
     private static String template(String name, String description, String more) {
+        return template(name, description, "", more);
+    }
+
+    private static String template(String name, String description, String settings, String more) {
         return """
                 {"Resources": {"Project": {"Type": "AWS::CodeBuild::Project", "Properties": {
                    "Name": "%s", "Description": "%s", "ServiceRole": "arn:aws:iam::000000000000:role/build",
                    "Artifacts": {"Type": "NO_ARTIFACTS"},
                    "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"},
                    "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL",
-                     "Image": "busybox"}}}%s}}""".formatted(name, description, more);
+                     "Image": "busybox"}%s}}%s}}""".formatted(name, description, settings, more);
     }
 }

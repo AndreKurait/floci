@@ -32,7 +32,7 @@ import java.util.function.UnaryOperator;
  * {@code BuildSpec} is {@code buildspec} (all lowercase) on the wire.</p>
  */
 @ApplicationScoped
-public class CodeBuildCfnProvisioner implements CfnResourceProvisioner {
+public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final Logger LOG = Logger.getLogger(CodeBuildCfnProvisioner.class);
     private static final String PROJECT = "AWS::CodeBuild::Project";
@@ -63,16 +63,16 @@ public class CodeBuildCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        ReplacementCleanup.endRollbackRetry(r);
+        boolean stub = begin(r, ctx);
         ObjectNode request = (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
-        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
         ProvisionContext.NamedChange change = ctx.changes(PROJECT, props, JsonNodes.asText(request.path("name"), null),
                 r.getLogicalId(), NAME_MAX, false, UnaryOperator.identity(), stub);
         String name = change.name();
         request.put("name", name);
 
         if (ctx.isUpdate() && !stub && !change.replaces()) {
-            identify(r, name, handle("UpdateProject", request, ctx.region(), ctx.accountId()), ctx);
+            change(r, null, Map.of(), ctx, () -> identify(r, name, handle("UpdateProject", request, ctx.region(),
+                    ctx.accountId()), ctx));
         } else {
             identify(r, name, handle("CreateProject", request, ctx.region(), ctx.accountId()), ctx);
             project(name, ctx.region()).ifPresent(project -> r.getAttributes().put(MADE_ATTR, identity(project)));
@@ -96,19 +96,47 @@ public class CodeBuildCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    Object held(String resourceType, String name, String region) {
+        return project(name, region).orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                "Project not found: " + name, 400));
+    }
+
+    @Override
+    void restore(String resourceType, String name, JsonNode held, String region) {
+        codeBuild.restoreProject(region, MAPPER.convertValue(held, Project.class));
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return ReplacementCleanup.rollback(resource,
-                (resourceType, name, region) -> deleteOwned(resource, resourceType, name, region));
+        return undoUpdate(resource);
     }
 
     /** Leaves a project alone that somebody made under the name of the one the stack had made, which is gone. */
-    private void deleteOwned(StackResource owner, String resourceType, String name, String region) {
+    @Override
+    void deleteOwned(StackResource owner, String resourceType, String name, String region) {
         String made = owner.getAttributes().get(MADE_ATTR);
         boolean another = made != null && made.endsWith(" " + name)
                 && project(name, region).map(CodeBuildCfnProvisioner::identity).filter(made::equals).isEmpty();
         if (!another) {
             delete(resourceType, name, region);
         }
+    }
+
+    // The tags of a project are part of it: UpdateProject changes them, and the rollback puts them back with it.
+
+    @Override
+    Map<String, String> heldTags(String arn, String region) {
+        throw new UnsupportedOperationException("A project is changed with its tags");
+    }
+
+    @Override
+    void tag(String arn, Map<String, String> tags, String region) {
+        throw new UnsupportedOperationException("A project is changed with its tags");
+    }
+
+    @Override
+    void untag(String arn, List<String> keys, String region) {
+        throw new UnsupportedOperationException("A project is changed with its tags");
     }
 
     @Override
