@@ -211,8 +211,12 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         publish(r, live);
         CfnRollback.guarded(r, ctx, false, () -> { },
                 () -> restore(r, CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR)), () -> {
-                    mwaaService.updateEnvironment(name, request);
-                    reconcileTags(ctx.region(), arn, texts(managed), tags);
+                    if (!ctx.changesTagsAlone(r)) {
+                        mwaaService.updateEnvironment(name, request);
+                    }
+                    if (!ctx.leavesTags(r)) {
+                        reconcileTags(ctx.region(), arn, texts(managed), tags);
+                    }
                     recordManagedTags(r, tags.keySet());
                     publish(r, awaitUpdated(name));
                 });

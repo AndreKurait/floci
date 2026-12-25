@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -312,6 +313,27 @@ class MwaaCfnProvisionerTest {
         verify(mwaa).tagResource(REGION, ARN, Map.of("team", "ml"));
         assertEquals("[\"team\"]", r.getAttributes().get(MwaaCfnProvisioner.MANAGED_TAGS_ATTR));
         verify(mwaa, never()).createEnvironment(any(), any(), any());
+    }
+
+    @Test
+    void anUpdateOfTheTagsLeavesTheSettingsAndOneOfASettingTheTags() {
+        when(mwaa.getEnvironment("etl")).thenReturn(environment(EnvironmentStatus.AVAILABLE));
+        ObjectNode retagged = template();
+        retagged.putObject("Tags").put("team", "ml").put("cost", 7);
+
+        provisioner.provision(provisioned(), retagged,
+                ProvisionContexts.changing(TYPE, "etl", template(), retagged));
+
+        verify(mwaa, never()).updateEnvironment(any(), any());
+        verify(mwaa).tagResource(REGION, ARN, Map.of("team", "ml", "cost", "7"));
+
+        clearInvocations(mwaa);
+        ObjectNode sized = template().put("MaxWorkers", 8);
+        provisioner.provision(provisioned(), sized, ProvisionContexts.changing(TYPE, "etl", template(), sized));
+
+        assertEquals(8, updateSent().getMaxWorkers());
+        verify(mwaa, never()).tagResource(any(), any(), any());
+        verify(mwaa, never()).untagResource(any(), any(), any());
     }
 
     @Test
