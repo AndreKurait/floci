@@ -71,12 +71,16 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         String delete = "ec2:DeleteSecurityGroup";
         assertCreateRefused(caller(STACKS_ONLY), open, "ec2:CreateSecurityGroup", "");
         deleteStack(root);
-        assertCreateRefused(caller(STACKS_ONLY, CREATE_GROUP, allow(delete)), open, AUTHORIZE, "");
+        // Refused before the group is made, so nothing is left to delete.
+        assertCreateRefused(caller(STACKS_ONLY, CREATE_GROUP), open, AUTHORIZE, "security-group/*");
         deleteStack(root);
-        assertCreateRefusedAndKept(caller(STACKS_ONLY, CREATE_GROUP), open, AUTHORIZE, delete);
-        deleteStack(root);
+        String closed = group("SecurityGroupEgress", "10.0.0.0/8");
+        String revokeDefault = "ec2:RevokeSecurityGroupEgress";
         assertCreateRefused(caller(STACKS_ONLY, CREATE_GROUP, allow("ec2:AuthorizeSecurityGroupEgress", delete)),
-                group("SecurityGroupEgress", "10.0.0.0/8"), "ec2:RevokeSecurityGroupEgress", "security-group/sg-");
+                closed, revokeDefault, "security-group/sg-");
+        deleteStack(root);
+        assertCreateRefusedAndKept(caller(STACKS_ONLY, CREATE_GROUP, allow("ec2:AuthorizeSecurityGroupEgress")),
+                closed, revokeDefault, delete);
         deleteStack(root);
 
         deploy("CreateStack", caller(STACKS_ONLY, CREATE_GROUP, tagged("Allow", AUTHORIZE, "aws:ResourceTag/team",
