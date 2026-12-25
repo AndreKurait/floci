@@ -67,5 +67,4 @@ TableProtected	ab	dynamodb-tables.onDemandMaxReadRequestUnits	written out as the
 TableProtected	ab	dynamodb-tables.onDemandMaxWriteRequestUnits	written out as the default a resource has that never named it
 TableProtected	ab	dynamodb-tables.tableClass	written out as the default a resource has that never named it
 TopicPolicy	both	sns-topics.Attributes.Policy	the topic's default policy, written out
-User	ba	not deployed	a password that was taken away is not kept, so it cannot come back
 VerifiedPermissionsPolicyStore	ab	verifiedpermissions-policy-stores.description	taken away by an empty one, as an update does
