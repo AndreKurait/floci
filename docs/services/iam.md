@@ -4483,8 +4483,15 @@ null" hold as on AWS. EC2's `RunInstances` is checked on the instance with the i
 the volume with the volume's, as the EC2 User Guide's policies require each of its own ("The tag must
 be applied to both instances and volumes"), a type it is not checked on otherwise taking the ARN the
 Service Reference gives it; a resource it makes of a type no set names, such as the instances of a fleet
-whose request tags only the fleet, is checked with none of them, as it is made with none; its other
-resources, such as the image and the subnet, are checked with each set. It is checked once for each
+whose request tags only the fleet, is checked with none of them, as it is made with none. The Service
+Reference lists those keys for the action itself, which then takes them on every resource, or for some of
+the resource types it is checked on: `ec2:CreateSubnet` takes them on the subnet and not on the VPC it is
+made in, and `RunInstances` not on the image, the subnet or the security group. The table names the types
+of such an operation (`requestTagTypes`), and a resource of a type that takes no key is checked without
+it, so a statement requiring a tag doesn't allow the VPC. AWS's example policies allow such resources in a
+statement of their own, as the VPC User Guide's does for `ec2:CreateSecurityGroup`. Where Floci checks no
+resource of a type that takes them, as for Comprehend's `CreateEndpoint`, whose endpoint it doesn't check,
+the ones it checks keep them. A resource whose type takes them is checked with each set. It is checked once for each
 reading of the tags and refused if any is denied: the sets its handler reads, those under any other
 spelling (below), and none where its handler reads none, so a deny on a tag holds whichever reading a
 handler applies, and a create that requires a tag gets it only where its handler applies it. A request

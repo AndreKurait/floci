@@ -1686,7 +1686,16 @@ def test_the_vendored_file_is_well_formed():
                                                         "value": "Value", "resourceType": "ResourceType",
                                                         "queryNumbering": {"flattened": True},
                                                         "modelPath": "TagSpecifications[item].Tags[item]"}],
+                                              "requestTagTypes": operations["ec2:RunInstances"]["requestTagTypes"],
                                               "sharedKeys": {"ec2:CreateTags": ["ec2:Region"]}}
+    # A launch takes the request's tags on what it makes, not on what it uses, and a subnet's create not on its VPC.
+    both = ["aws:RequestTag/", "aws:TagKeys"]
+    assert {kind for kind, keys in operations["ec2:RunInstances"]["requestTagTypes"].items() if keys} == {
+        "instance", "network-interface", "secondary-interface", "spot-instances-request", "volume"}
+    assert operations["ec2:CreateSubnet"]["requestTagTypes"] == {"ipam-pool": [], "subnet": both, "vpc": []}
+    assert operations["ram:CreateResourceShare"]["requestTagTypes"] == {
+        "customer-managed-permission": ["aws:TagKeys"], "permission": ["aws:TagKeys"], "resource-share": both}
+    assert "requestTagTypes" not in operations["route53:ChangeTagsForResource"]
     # sts:TagSession takes the transitive tag keys an AssumeRole names, as the reference gives both actions the key.
     assert operations["sts:AssumeRole"]["sharedKeys"] == {
         "sts:TagSession": ["sts:RequestContextProviders", "sts:TransitiveTagKeys"]}
@@ -1920,6 +1929,63 @@ def test_a_tagging_action_takes_the_keys_of_the_request_the_reference_gives_both
     # names; a key one action takes alone is not shared.
     assert found["svc:AssumeThing"]["sharedKeys"] == {"svc:TagThing": ["svc:Transitive"]}
     assert "sharedKeys" not in found["svc:PutPlain"]
+
+
+def test_the_reference_says_which_resource_types_of_a_create_take_the_request_s_tags():
+    both = ["aws:RequestTag/${TagKey}", "aws:TagKeys"]
+    document = reference("svc", {name: ["svc:TagResource"] for name in (
+        "CreatePart", "CreateShare", "CreateThing", "TagThing", "PutBoth")})
+    actions = {action["Name"]: action for action in document["Actions"]}
+    document["Resources"] = [{"Name": "part", "ConditionKeys": both}, {"Name": "whole"}]
+    # The type's own keys stand where the action's row gives none.
+    actions["CreatePart"]["Resources"] = [{"Name": "part"}, {"Name": "whole"}]
+    actions["CreateShare"].update(ActionConditionKeys=["aws:TagKeys"], Resources=[
+        {"Name": "part", "ConditionKeys": ["aws:RequestTag/${TagKey}"]}, {"Name": "whole"}])
+    # A key of the action itself is taken on every resource, and an action that only tags tags what it names.
+    actions["CreateThing"].update(ActionConditionKeys=both, Resources=[{"Name": "part"}, {"Name": "whole"}])
+    actions["TagThing"].update(Annotations={"Properties": {"IsTaggingOnly": True}},
+                               Resources=[{"Name": "part"}, {"Name": "whole"}])
+    # Another action the operation is authorized by, taking none of the tags, says nothing of the one that does.
+    document["Operations"][-1]["AuthorizedActions"] += [{"Service": "svc", "Name": "CreateThing"},
+                                                       {"Service": "svc", "Name": "Attach"}]
+    document["Actions"] = [action for name, action in actions.items() if name != "PutBoth"] + [
+        {"Name": "Attach", "Resources": [{"Name": "other", "ConditionKeys": []}]}]
+    found = r.tag_on_create_operations([document])
+    assert {operation: entry["requestTagTypes"] for operation, entry in found.items()
+            if "requestTagTypes" in entry} == {
+        "svc:CreatePart": {"part": ["aws:RequestTag/", "aws:TagKeys"], "whole": []},
+        "svc:CreateShare": {"part": ["aws:RequestTag/", "aws:TagKeys"], "whole": ["aws:TagKeys"]}}
+    assert found["svc:PutBoth"]["requestTags"] is True
+
+
+def with_types(document: dict, types: object) -> dict:
+    document["operations"]["svc:E"]["requestTagTypes"] = types
+    return document
+
+
+def test_a_document_s_types_taking_the_request_s_tags_differ(corrections):
+    both = ["aws:RequestTag/", "aws:TagKeys"]
+    assert r.validate(with_types(good_document(), {"part": both, "whole": []})) == []
+    for types in ({"part": both, "whole": both}, {"part": both}, {}, {"whole": [], "part": both}, ["part"],
+                  {"part": ["aws:TagKeys", "aws:RequestTag/"], "whole": []},
+                  {"part": ["aws:RequestTag"], "whole": []}):
+        assert any("takes the request's tags on" in p for p in r.validate(with_types(good_document(), types)))
+    untaken = with_types(good_document(), {"part": both, "whole": []})
+    untaken["operations"]["svc:C"]["requestTagTypes"] = {"part": both, "whole": []}
+    assert any(p.startswith("svc:C takes the request's tags on") for p in r.validate(untaken))
+
+
+def test_verify_fails_where_the_reference_gives_other_types_the_request_s_tags(corrections):
+    document = with_types(good_document(), {"part": ["aws:TagKeys"], "whole": []})
+    upstream = {operation: {"tagging": r.all_tagging(entry), "createAction": entry.get("createAction", False),
+                            "requestTags": entry.get("requestTags", False), "clients": ["svc"],
+                            **({"requestTagTypes": entry["requestTagTypes"]} if "requestTagTypes" in entry else {})}
+                for operation, entry in document["operations"].items()}
+    assert r.verify_against(document, upstream) == ([], [])
+    upstream["svc:E"] = {**upstream["svc:E"], "requestTagTypes": {}}
+    untrue, _added = r.verify_against(document, upstream)
+    assert untrue == ["AWS's own action for svc:E takes the request's tags on every resource type alike, not on "
+                      "{'part': ['aws:TagKeys'], 'whole': []}"]
 
 
 def test_an_entry_carries_the_shared_keys_and_check_reads_them_back(corrections):

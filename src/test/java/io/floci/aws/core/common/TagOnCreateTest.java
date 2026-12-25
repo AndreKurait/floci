@@ -19,11 +19,13 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -762,7 +764,8 @@ class TagOnCreateTest {
 
     /**
      * The operation's own action is checked with each tag specification's tags on the resources of its type, or on
-     * the ARN the table gives the type where none of them is of it, and on every other resource with each set.
+     * the ARN the table gives the type where none of them is of it, on every other resource whose type takes them with
+     * each set, and on the others, such as the image, with none.
      */
     @Test
     void theOwnActionIsCheckedWithEachResourceTypesTagsOnTheResourcesOfThatType() {
@@ -779,7 +782,7 @@ class TagOnCreateTest {
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(instance), List.of(instanceTags)),
                         new TagOnCreate.OwnCheck(List.of("arn:aws:ec2:us-east-1:123456789012:volume/*"),
                                 List.of(volumeTags)),
-                        new TagOnCreate.OwnCheck(List.of(image), List.of(instanceTags, volumeTags))),
+                        new TagOnCreate.OwnCheck(List.of(image), List.of())),
                 TagOnCreate.ownChecks(tagging, "ec2:RunInstances", "aws", "us-east-1", "123456789012",
                         List.of(image, instance), List.of(instance), List.of()));
         // The volume and the network interface a launch makes have no tags where it gives them none.
@@ -791,7 +794,8 @@ class TagOnCreateTest {
         String existing = "arn:aws:ec2:us-east-1:123456789012:network-interface/eni-1";
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(instance), List.of(instanceTags)),
                         new TagOnCreate.OwnCheck(List.of(made, volume), List.of()),
-                        new TagOnCreate.OwnCheck(List.of(image, existing), List.of(instanceTags))),
+                        new TagOnCreate.OwnCheck(List.of(image), List.of()),
+                        new TagOnCreate.OwnCheck(List.of(existing), List.of(instanceTags))),
                 TagOnCreate.ownChecks(instanceOnly, "ec2:RunInstances", "aws", "us-east-1", "123456789012",
                         List.of(image, instance, existing, made, volume), List.of(instance), List.of()));
         // A request whose tags name no resource type is checked with each set on every resource.
@@ -897,9 +901,88 @@ class TagOnCreateTest {
         String subnet = "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-1";
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(fleet), List.of(fleetTags)),
                         new TagOnCreate.OwnCheck(List.of(instance), List.of()),
-                        new TagOnCreate.OwnCheck(List.of(subnet), List.of(fleetTags))),
+                        new TagOnCreate.OwnCheck(List.of(subnet), List.of())),
                 TagOnCreate.ownChecks(tagging, "ec2:CreateFleet", "aws", "us-east-1", "123456789012",
                         List.of(fleet, subnet, instance), List.of(fleet, instance), List.of()));
+    }
+
+    /**
+     * Where the Service Reference lists the keys for a request's tags on some of a create's resource types alone, a
+     * resource of another is checked without them, wherever it is: the VPC a subnet is made in, the replication group
+     * a cache cluster joins. RAM's CreateResourceShare takes the tags' keys on every type and the tags on the share.
+     */
+    @Test
+    void aResourceWhoseTypeTakesNoRequestTagsIsCheckedWithout() {
+        Map<String, List<String>> tags = Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"));
+        String subnet = "arn:aws:ec2:us-east-1:123456789012:subnet/*";
+        String vpc = "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-1";
+        Tagging ofSubnet = TagOnCreate.of("ec2:CreateSubnet", form("Action=CreateSubnet&VpcId=vpc-1"
+                + "&TagSpecification.1.ResourceType=subnet&TagSpecification.1.Tag.1.Key=team"
+                + "&TagSpecification.1.Tag.1.Value=blue")).orElseThrow();
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(subnet), List.of(tags)),
+                        new TagOnCreate.OwnCheck(List.of(vpc), List.of())),
+                TagOnCreate.ownChecks(ofSubnet, "ec2:CreateSubnet", "aws", "us-east-1", "123456789012",
+                        List.of(vpc, subnet), List.of(subnet), List.of()));
+
+        String cluster = "arn:aws-cn:elasticache:cn-north-1:123456789012:cluster:c";
+        String group = "arn:aws-cn:elasticache:cn-north-1:210987654321:replicationgroup:g";
+        Tagging ofCluster = TagOnCreate.of("elasticache:CreateCacheCluster", form("Action=CreateCacheCluster"
+                + "&CacheClusterId=c&ReplicationGroupId=g&Tags.Tag.1.Key=team&Tags.Tag.1.Value=blue")).orElseThrow();
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(cluster), List.of(tags)),
+                        new TagOnCreate.OwnCheck(List.of(group), List.of())),
+                TagOnCreate.ownChecks(ofCluster, "elasticache:CreateCacheCluster", "aws-cn", "cn-north-1",
+                        "123456789012", List.of(cluster, group), List.of(cluster), List.of()));
+
+        String share = "arn:aws:ram:us-east-1:123456789012:resource-share/*";
+        String permission = "arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet";
+        Tagging ofShare = TagOnCreate.of("ram:CreateResourceShare",
+                json("{\"name\":\"s\",\"tags\":[{\"key\":\"team\",\"value\":\"blue\"}]}")).orElseThrow();
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(share), List.of(tags)),
+                        new TagOnCreate.OwnCheck(List.of(permission), List.of(Map.of("aws:TagKeys", List.of("team"))))),
+                TagOnCreate.ownChecks(ofShare, "ram:CreateResourceShare", "aws", "us-east-1", "123456789012",
+                        List.of(share, permission), List.of(share), List.of()));
+        // A resource of no type the action is checked on may take them or not, so it is checked both ways.
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("*"), List.of(tags, Map.of()))),
+                TagOnCreate.ownChecks(ofCluster, "elasticache:CreateCacheCluster", "aws", "us-east-1", "123456789012",
+                        List.of("*"), List.of(), List.of()));
+    }
+
+    /**
+     * Comprehend's CreateEndpoint takes the request's tags on the endpoint alone, which the request table doesn't give:
+     * what it is checked on keeps them, so that a condition on a tag is not left without a resource to hold on.
+     */
+    @Test
+    void theTagsStayWhereNoCheckedResourceIsOfATypeThatTakesThem() {
+        String model = "arn:aws:comprehend:us-east-1:123456789012:document-classifier/c";
+        Tagging tagging = TagOnCreate.of("comprehend:CreateEndpoint", json("{\"EndpointName\":\"e\",\"ModelArn\":\""
+                + model + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")).orElseThrow();
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(model), List.of(Map.of("aws:RequestTag/team",
+                        List.of("blue"), "aws:TagKeys", List.of("team"))))),
+                TagOnCreate.ownChecks(tagging, "comprehend:CreateEndpoint", "aws", "us-east-1", "123456789012",
+                        List.of(model), List.of(), List.of()));
+    }
+
+    /**
+     * Every operation that takes its request's tags on some resource types alone is checked on one of them: the request
+     * table gives one, or its tags name their type, whose ARN they are then checked on.
+     */
+    @Test
+    void aCreateThatTakesTagsOnSomeTypesIsCheckedOnOneOfThem() {
+        Set<String> without = new TreeSet<>();
+        TagOnCreateMembers.table().entries().forEach((operation, entry) -> {
+            Set<String> taking = new HashSet<>(entry.requestTagTypes().keySet());
+            taking.removeIf(type -> entry.requestTagTypes().get(type).isEmpty());
+            Set<String> placed = TagOnCreateMembers.table().resourceArns()
+                    .getOrDefault(operation.substring(0, operation.indexOf(':')), Map.of()).keySet();
+            boolean typed = entry.members().stream().anyMatch(member -> member.resourceType() != null)
+                    && placed.containsAll(taking);
+            boolean given = RequestResourceMembers.table().operations().getOrDefault(operation, List.of()).stream()
+                    .anyMatch(resource -> resource.types().size() == 1 && taking.containsAll(resource.types()));
+            if (!taking.isEmpty() && !typed && !given) {
+                without.add(operation);
+            }
+        });
+        assertEquals(Set.of("comprehend:CreateEndpoint"), without);
     }
 
     /** A Logs create or tag call carries the tags it asks to attach, and an untag call the keys it asks to remove. */

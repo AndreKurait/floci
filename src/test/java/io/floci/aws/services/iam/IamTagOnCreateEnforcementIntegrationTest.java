@@ -462,6 +462,37 @@ class IamTagOnCreateEnforcementIntegrationTest {
         terminateLater(runInstances(user, "instance", "blue", "volume", "red"));
     }
 
+    /**
+     * The Service Reference gives CreateSecurityGroup the keys for a request's tags on the group alone, and the VPC
+     * User Guide's policy requiring a tag asks for it there and allows the VPC in a statement of its own. So a
+     * condition on the tag is met by the group, never by the VPC it is made in.
+     */
+    @Test
+    void theVpcOfASecurityGroupTakesNoneOfTheTagsOfItsCreate() {
+        User user = user("tag-group");
+        String vpc = admin("ec2").formParam("Action", "CreateVpc").formParam("CidrBlock", "10.21.0.0/16").post("/")
+                .then().statusCode(200).extract().path("CreateVpcResponse.vpc.vpcId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteVpc").formParam("VpcId", vpc).post("/"));
+        String tagged = "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/Stack\":\"test\"},"
+                + "\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":\"Stack\"}}";
+        String create = "{\"Effect\":\"Allow\",\"Action\":\"ec2:CreateSecurityGroup\",\"Resource\":\"%s\",%s}";
+        String tagging = createTagsFor("CreateSecurityGroup");
+
+        user.policy(create.formatted("*", tagged) + "," + tagging);
+        createSecurityGroup(user, vpc, "test").then().statusCode(403)
+                .body(containsString("not authorized to perform: ec2:CreateSecurityGroup on resource: "
+                        + "arn:aws:ec2:us-east-1:" + ACCOUNT + ":vpc/" + vpc));
+
+        String guide = create.formatted("arn:aws:ec2:*:*:security-group/*", tagged) + "," + tagging + ","
+                + on("Allow", "ec2:CreateSecurityGroup", "arn:aws:ec2:*:*:vpc/*");
+        user.policy(guide);
+        refused(createSecurityGroup(user, vpc, "prod").then(), "ec2:CreateSecurityGroup");
+        deleteSecurityGroupLater(createSecurityGroup(user, vpc, "test"));
+
+        user.policy(guide + "," + create.formatted("arn:aws:ec2:*:*:vpc/*", tagged).replace("Allow", "Deny"));
+        deleteSecurityGroupLater(createSecurityGroup(user, vpc, "test"));
+    }
+
     /** The create's own action is checked with each resource's tags apart too. */
     @Test
     void theCreatesOwnActionIsCheckedWithEachResourcesTagsApart() {
@@ -1296,6 +1327,21 @@ class IamTagOnCreateEnforcementIntegrationTest {
         return tagSpecifications(user.query("ec2", "RunInstances").formParam("ImageId", IMAGE)
                 .formParam("InstanceType", "t3.micro").formParam("MinCount", "1").formParam("MaxCount", "1"),
                 typesAndTeams).post("/");
+    }
+
+    /** A security group of {@code vpc} with the tag {@code Stack}. */
+    private static Response createSecurityGroup(User user, String vpc, String stack) {
+        return user.query("ec2", "CreateSecurityGroup").formParam("GroupName", "tagged-" + suffix())
+                .formParam("GroupDescription", "tagged").formParam("VpcId", vpc)
+                .formParam("TagSpecification.1.ResourceType", "security-group")
+                .formParam("TagSpecification.1.Tag.1.Key", "Stack").formParam("TagSpecification.1.Tag.1.Value", stack)
+                .post("/");
+    }
+
+    private void deleteSecurityGroupLater(Response created) {
+        String group = created.then().statusCode(200).extract().path("CreateSecurityGroupResponse.groupId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteSecurityGroup").formParam("GroupId", group)
+                .post("/"));
     }
 
     private static Response createVpc(User user, String... typesAndTeams) {

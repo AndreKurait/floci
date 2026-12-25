@@ -1212,11 +1212,70 @@ final class TagOnCreate {
      * ({@link RequestResources#madeBeside}), of a type no set names is checked with none of them, as it is made with
      * none: a fleet's instances, where the request tags only the fleet, or a launch's volumes, where it tags only the
      * instance. Every other resource is checked with each set, as are all of them for a request whose tags name no
-     * resource type.
+     * resource type. Of those, a resource whose type doesn't take the request's tags is checked without them
+     * ({@link #taken}), the VPC a subnet is made in or a launch's image, beside one whose type does.
      */
     static List<OwnCheck> ownChecks(Tagging tagging, String operation, String partition, String region,
                                     String accountId, List<String> resources, List<String> created,
                                     List<Set<String>> entries) {
+        List<OwnCheck> checks = placedChecks(tagging, operation, partition, region, accountId, resources, created,
+                entries);
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        return entry == null || entry.requestTagTypes().isEmpty() ? checks
+                : taken(operation.substring(0, operation.indexOf(':')), entry.requestTagTypes(), checks);
+    }
+
+    /**
+     * {@code checks} with, on each resource, only the keys for the request's tags its type takes: the Service Reference
+     * lists {@code aws:RequestTag} and {@code aws:TagKeys} for some types of these operations alone
+     * ({@link TagOnCreateMembers.Entry#requestTagTypes}), as the IAM User Guide says a key may be supported "with an
+     * action and a specific resource". A resource of none of the types, such as {@code *}, may be one that takes them
+     * or one that doesn't, so it is checked both ways. Where no resource checked with tags is of a type that takes
+     * them, the one that does isn't among those the request table gives (the endpoint Comprehend's CreateEndpoint
+     * makes), so every resource keeps them: a policy's condition on them holds somewhere.
+     */
+    private static List<OwnCheck> taken(String namespace, Map<String, Set<String>> types, List<OwnCheck> checks) {
+        Predicate<String> takesNone = resource -> {
+            String type = IamConditionContextResolver.resourceType(namespace, resource);
+            return type != null && types.containsKey(type) && types.get(type).isEmpty();
+        };
+        if (checks.stream().filter(check -> !check.requestTags().isEmpty())
+                .allMatch(check -> check.resources().stream().allMatch(takesNone))) {
+            return checks;
+        }
+        List<OwnCheck> taken = new ArrayList<>();
+        for (OwnCheck check : checks) {
+            Map<List<Map<String, List<String>>>, List<String>> resources = new LinkedHashMap<>();
+            for (String resource : check.resources()) {
+                String type = IamConditionContextResolver.resourceType(namespace, resource);
+                resources.computeIfAbsent(taken(type == null ? null : types.get(type), check.requestTags()),
+                        ignored -> new ArrayList<>()).add(resource);
+            }
+            resources.forEach((tags, checked) -> taken.add(new OwnCheck(List.copyOf(checked), tags)));
+        }
+        return taken;
+    }
+
+    /** {@code requestTags} with {@code keys} alone of the keys for a request's tags, both ways where those are null. */
+    private static List<Map<String, List<String>>> taken(Set<String> keys,
+                                                         List<Map<String, List<String>>> requestTags) {
+        Set<Map<String, List<String>>> contexts = new LinkedHashSet<>(keys == null ? requestTags : List.of());
+        requestTags.forEach(tags -> contexts.add(onlyTaken(tags, keys == null ? Set.of() : keys)));
+        return contexts.stream().allMatch(Map::isEmpty) ? List.of() : List.copyOf(contexts);
+    }
+
+    /** {@code tags} without the keys for a request's tags that {@code keys} doesn't have. */
+    private static Map<String, List<String>> onlyTaken(Map<String, List<String>> tags, Set<String> keys) {
+        TagOnCreateMembers.RequestTagNames names = TagOnCreateMembers.RequestTagNames.AWS;
+        Map<String, List<String>> taken = new HashMap<>(tags);
+        taken.keySet().removeIf(key -> key.startsWith(names.tag()) && !keys.contains(names.tag())
+                || key.equals(names.keys()) && !keys.contains(names.keys()));
+        return taken;
+    }
+
+    private static List<OwnCheck> placedChecks(Tagging tagging, String operation, String partition, String region,
+                                               String accountId, List<String> resources, List<String> created,
+                                               List<Set<String>> entries) {
         if (!tagging.madeTagKeys().isEmpty()) {
             return madeChecks(tagging, resources, created, entries);
         }

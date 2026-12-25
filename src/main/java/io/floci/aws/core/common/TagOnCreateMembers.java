@@ -147,13 +147,16 @@ final class TagOnCreateMembers {
      * are the keys of a resource's own tags, as prefixes, that act on the tags in the request for a resource it makes
      * ({@code aws:ResourceTag/} for a Marketplace change set and an entity it makes), none for most. {@code taggedOn}
      * is where AWS checks the tagging action while what the operation makes has no ID yet, null where that is what it
-     * makes.
+     * makes. {@code requestTagTypes} gives each resource type the operation's own action is checked on the keys for a
+     * request's tags it takes there, of {@link RequestTagNames#AWS}, where they differ: both on the subnet
+     * {@code ec2:CreateSubnet} makes, none on the VPC it is made in. Empty where it takes the same on every resource.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
                  List<String> ownTagKeys, RequestTagNames requestTagNames, boolean anyResource,
                  boolean anyTagging, boolean onOperation, List<Member> members,
                  List<KeyList> tagKeys, List<Through> through, Map<String, List<String>> sharedKeys,
-                 CheckedAs checkedAs, List<String> madeTagKeys, TaggedOn taggedOn) {
+                 CheckedAs checkedAs, List<String> madeTagKeys, TaggedOn taggedOn,
+                 Map<String, Set<String>> requestTagTypes) {
     }
 
     /**
@@ -276,6 +279,30 @@ final class TagOnCreateMembers {
         return List.copyOf(found);
     }
 
+    /**
+     * The keys for a request's tags an entry's own action takes on each of its resource types
+     * ({@code requestTagTypes}). Rejected for an action taking no tags of the request, and where every type takes the
+     * same.
+     */
+    private static Map<String, Set<String>> requestTagTypes(String operation, JsonNode types, boolean requestTags) {
+        if (types.isMissingNode()) {
+            return Map.of();
+        }
+        Set<String> names = Set.of(RequestTagNames.AWS.tag(), RequestTagNames.AWS.keys());
+        Map<String, Set<String>> found = new LinkedHashMap<>();
+        types.properties().forEach(type -> {
+            Set<String> keys = Set.copyOf(type.getValue().valueStream().map(JsonNodes::asText).toList());
+            if (type.getValue().isArray() && names.containsAll(keys)) {
+                found.put(type.getKey(), keys);
+            }
+        });
+        if (!requestTags || found.size() != types.size() || Set.copyOf(found.values()).size() < 2) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + operation + " take the request's tags on " + types
+                    + ", not on some of its resource types, each with the keys it takes");
+        }
+        return Map.copyOf(found);
+    }
+
     static Table parse(InputStream in) throws IOException {
         JsonNode document = MAPPER.readTree(in);
         JsonNode operations = document.path("operations");
@@ -316,7 +343,8 @@ final class TagOnCreateMembers {
                         sharedKeys(operation.getKey(), entry.path("sharedKeys")),
                         checkedAs(operation.getKey(), entry, requestTags),
                         requestTagKeys(operation.getKey(), entry.path("madeTagKeys"), requestTags),
-                        taggedOn(operation.getKey(), entry)));
+                        taggedOn(operation.getKey(), entry),
+                        requestTagTypes(operation.getKey(), entry.path("requestTagTypes"), requestTags)));
             } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
@@ -325,7 +353,7 @@ final class TagOnCreateMembers {
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
                         List.of(), keyLists(operation.getKey(), entry, true), List.of(),
                         sharedKeys(operation.getKey(), entry.path("sharedKeys")),
-                        checkedAs(operation.getKey(), entry, true), List.of(), null));
+                        checkedAs(operation.getKey(), entry, true), List.of(), null, Map.of()));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }

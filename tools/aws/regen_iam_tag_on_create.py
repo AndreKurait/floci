@@ -108,6 +108,13 @@ checks the tagging action. Its own action is the one of the operation's name, in
 (MemoryDB's `CreateACL` is `memorydb:CreateAcl`), or else the other actions of its namespace that
 the reference lists for it (Budgets' `CreateBudget` is `budgets:ModifyBudget`).
 
+The reference lists those keys for the action itself, which then takes them on every resource, or for some of the
+resource types it acts on: `ec2:CreateSubnet` takes them on the subnet, not on the VPC it is made in. The IAM User Guide
+says a key might be supported "with an action and a specific resource", and to "pay close attention to whether the key is
+in the same row as a specific resource type". Where the types differ, the operation's `requestTagTypes` gives each type
+the keys it takes, `aws:RequestTag/` and `aws:TagKeys`, and Floci checks a resource with those of its type alone, unless
+it checks none of a type that takes them. An action that only tags is left out, as its tags go to the resource it names.
+
 A tagging action takes some keys of the request its operation's own action takes as well: the reference gives
 `sts:TagSession` an AssumeRole's `sts:TransitiveTagKeys`. For each tagging action the reference gives keys of the
 operation's own action, besides the request's tags, its `CreateAction` key and the families of keys
@@ -154,7 +161,8 @@ byte-identical. The two gates split along the sources:
   Its namespaces, the reasons it gives for those it does not read, and its other namespaces must be
   the generator's, so a namespace taken out of `NAMESPACES` without the file regenerated fails.
 - `--verify` is online and stdlib-only. Every operation the file carries must still list the same
-  tagging actions, with the same `createAction`, `requestTags` and `sharedKeys`, for the same SDK clients, and
+  tagging actions, with the same `createAction`, `requestTags`, `requestTagTypes` and `sharedKeys`, for the same SDK
+  clients, and
   every resource type in `resourceArns` must still have its ARN, every vendored source
   (`TAG_ACTION_SOURCES`, `REQUEST_TAG_KEY_SOURCES`, `REQUEST_TAG_ACTION_SOURCES`, `TAG_MEMBER_DESCRIPTIONS`,
   `QUERY_NAMES`) must still say what its
@@ -249,6 +257,8 @@ VALUE_NAMES = {"value", "tagvalue"}
 CREATE_ACTION = "CreateAction"
 # The condition keys that give an action the tags a request carries.
 REQUEST_TAG_KEYS = {"aws:RequestTag/${TagKey}", "aws:TagKeys"}
+# Those keys as the file gives them, each tag's by its start.
+REQUEST_TAG_NAMES = {"aws:RequestTag/${TagKey}": "aws:RequestTag/", "aws:TagKeys": "aws:TagKeys"}
 # A condition key naming a family of keys rather than one a request names: a variable after its prefix, as the reference
 # spells one (`aws:ResourceTag/${TagKey}`, `s3:ExistingObjectTag/<key>`, `secretsmanager:ResourceTag/tag-key`).
 KEY_FAMILY_RE = re.compile(r"/(?:<\w+>|\$\{\w+}|tag-key)$")
@@ -484,6 +494,24 @@ def _takes_request_tags(namespace: str, name: str, authorized: list[dict], actio
                for action in _own_actions(namespace, name, authorized, actions, lowered))
 
 
+def _request_tag_types(namespace: str, name: str, authorized: list[dict], actions: dict[str, dict],
+                       lowered: dict[str, dict], resource_keys: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Which of `REQUEST_TAG_NAMES` the operation's own action (`_own_actions`) takes on each resource type it acts on:
+    the ones the reference lists for the action on every type, and the ones it lists for a type on that type. Empty
+    where it takes the same on each, and for an action that only tags, whose tags go to the resource it names. Of
+    several actions the reference lists for the operation, those taking no such key say nothing of the one that does."""
+    types: dict[str, set[str]] = {}
+    for action in _own_actions(namespace, name, authorized, actions, lowered):
+        if _tagging_only(action) or not REQUEST_TAG_KEYS & _condition_keys(namespace, action, resource_keys):
+            continue
+        for resource in action.get("Resources") or []:
+            keys = _condition_keys(namespace, {**action, "Resources": [resource]}, resource_keys)
+            types.setdefault(resource["Name"], set()).update(REQUEST_TAG_KEYS & keys)
+    if len({frozenset(keys) for keys in types.values()}) < 2:
+        return {}
+    return {kind: sorted(REQUEST_TAG_NAMES[key] for key in keys) for kind, keys in sorted(types.items())}
+
+
 def _request_tag_names(namespace: str, name: str, authorized: list[dict], tagging: list[str],
                        actions: dict[str, dict], lowered: dict[str, dict],
                        resource_keys: dict[str, list[str]]) -> dict[str, str] | None:
@@ -537,16 +565,19 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
                        if isinstance(sdk, dict) and sdk.get("Package") == "Boto3" and isinstance(sdk.get("Name"), str)}
             key = f"{namespace}:{name}"
             entry = found.setdefault(key, {"tagging": set(), "createAction": False, "requestTags": False,
-                                           "clients": set(), "names": None})
+                                           "clients": set(), "names": None, "types": {}})
             entry["tagging"] |= set(tagging)
             entry["createAction"] = entry["createAction"] or create_action
             entry["requestTags"] = entry["requestTags"] or request_tags
             entry["clients"] |= clients
             entry["names"] = entry["names"] or _request_tag_names(namespace, name, authorized, tagging, actions,
                                                                   lowered, resource_keys)
+            entry["types"] = entry["types"] or _request_tag_types(namespace, name, authorized, actions, lowered,
+                                                                  resource_keys)
     return {key: {"tagging": sorted(value["tagging"]), "createAction": value["createAction"],
                   "requestTags": value["requestTags"], "clients": sorted(value["clients"]),
-                  **({"requestTagNames": value["names"]} if value["names"] else {})}
+                  **({"requestTagNames": value["names"]} if value["names"] else {}),
+                  **({"requestTagTypes": value["types"]} if value["types"] else {})}
             for key, value in sorted(found.items())}
 
 
@@ -591,6 +622,7 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given
             if not tagging and not request_tags:
                 continue
             names = _request_tag_names(namespace, name, [], tagging, actions, lowered, resource_keys)
+            types = _request_tag_types(namespace, name, [], actions, lowered, resource_keys)
             found[operation] = {
                 "tagging": tagging,
                 "createAction": any(f"{namespace_of(tag)}:{CREATE_ACTION}"
@@ -598,6 +630,7 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given
                 "requestTags": request_tags,
                 "clients": [client],
                 **({"requestTagNames": names} if names else {}),
+                **({"requestTagTypes": types} if types else {}),
             }
     return dict(sorted(found.items()))
 
@@ -1163,6 +1196,8 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
             # In the order the API reference names them, so a refusal names the action it names first.
             head["tagging"] = either
             head["anyTagging"] = True
+    if upstream.get("requestTagTypes"):
+        head["requestTagTypes"] = {kind: list(keys) for kind, keys in upstream["requestTagTypes"].items()}
     through = tagged_through(operation, models, listed) if listed is not None else []
     if tag_keys and checked_as(operation):
         head["checkedAs"] = checked_as(operation)
@@ -1744,6 +1779,17 @@ def _through_holds(operation: str, entry: dict, kinds: list[str], clients: list[
             and all(holds(item) for item in through))
 
 
+def _request_tag_types_hold(entry: dict) -> bool:
+    """Whether an entry reading tags its own action takes gives resource types, sorted, each the sorted keys of
+    `REQUEST_TAG_NAMES` it takes, not the same for all."""
+    types = entry["requestTagTypes"]
+    return (entry.get("requestTags") is True and "tags" in entry and isinstance(types, dict)
+            and list(types) == sorted(types) and all(
+                isinstance(keys, list) and keys == sorted(set(keys) & set(REQUEST_TAG_NAMES.values()))
+                for kind, keys in types.items())
+            and len({tuple(keys) for keys in types.values()}) > 1)
+
+
 def _shared_keys_hold(entry: dict) -> bool:
     """Whether the entry's `sharedKeys` gives tagging actions it checks each a sorted list of keys of the request."""
     shared = entry["sharedKeys"]
@@ -1838,7 +1884,7 @@ def validate(document: dict) -> list[str]:
             continue
         if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "madeTagKeys", "requestTagNames",
                           "anyResource", "anyTagging", "onOperation", "taggedOn", "taggedThrough", "sharedKeys",
-                          "checkedAs", *kinds}
+                          "checkedAs", "requestTagTypes", *kinds}
                 or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True
                 or entry.get("anyResource", True) is not True or entry.get("anyTagging", True) is not True):
             problems.append(f"{operation} carries an unknown field")
@@ -1856,6 +1902,9 @@ def validate(document: dict) -> list[str]:
             elif entry.get("requestTags") is not True:
                 problems.append(f"{operation} reads the request's tags under {names!r}, while its own action takes "
                                 f"no request tags")
+        if "requestTagTypes" in entry and not _request_tag_types_hold(entry):
+            problems.append(f"{operation} takes the request's tags on {entry['requestTagTypes']!r}, not on some of its "
+                            f"resource types, each with the keys it takes, beside tags it reads")
         if entry.get("requestTagKeys", []) != vendored_request_tag_keys(operation) or (
                 "requestTagKeys" in entry and not entry.get("requestTags")):
             problems.append(f"{operation} reads the request's tags as {entry.get('requestTagKeys', [])}, not the keys "
@@ -2032,6 +2081,7 @@ def derive(document: dict, data: Path) -> list[str]:
         upstream = {"tagging": all_tagging(entry), "createAction": entry.get("createAction", False),
                     "requestTags": entry.get("requestTags", False),
                     **({"requestTagNames": entry["requestTagNames"]} if "requestTagNames" in entry else {}),
+                    **({"requestTagTypes": entry["requestTagTypes"]} if "requestTagTypes" in entry else {}),
                     **({"sharedKeys": entry["sharedKeys"]} if "sharedKeys" in entry else {})}
         # The actions the file says the operation needs as its tagging operation does, which the reference listed for
         # both, stand for what it lists, which --check does not read.
@@ -2109,6 +2159,10 @@ def verify_against(vendored: dict, upstream: dict[str, dict], arns: dict[str, di
             untrue.append(f"AWS's actions for {operation} take the request's tags under "
                           f"{actual.get('requestTagNames') or 'aws:RequestTag and aws:TagKeys'}, not "
                           f"{entry.get('requestTagNames') or 'aws:RequestTag and aws:TagKeys'}")
+        elif "tags" in entry and actual.get("requestTagTypes", {}) != entry.get("requestTagTypes", {}):
+            untrue.append(f"AWS's own action for {operation} takes the request's tags on "
+                          f"{actual.get('requestTagTypes') or 'every resource type alike'}, not on "
+                          f"{entry.get('requestTagTypes') or 'every resource type alike'}")
         elif actual.get("sharedKeys", {}) != entry.get("sharedKeys", {}):
             untrue.append(f"AWS gives the tagging actions of {operation} the keys of its request "
                           f"{actual.get('sharedKeys') or 'none'}, not {entry.get('sharedKeys') or 'none'}")
