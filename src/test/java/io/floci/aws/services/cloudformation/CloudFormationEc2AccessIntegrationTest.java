@@ -183,6 +183,30 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
     }
 
+    /** The first inline egress rule takes the place of the default one, which a rollback of the update leaves away. */
+    @Test
+    void theFirstInlineEgressRuleIsDeclaredOnlyByWhoMayRevokeTheDefault() {
+        String authorize = "ec2:AuthorizeSecurityGroupEgress";
+        String revoke = "ec2:RevokeSecurityGroupEgress";
+        String group = "\"GroupName\":\"first-" + suffix + "\",\"GroupDescription\":\"first\"";
+        String declared = resource("AWS::EC2::SecurityGroup", group + ",\"SecurityGroupEgress\":[{"
+                + "\"IpProtocol\":\"tcp\",\"FromPort\":443,\"ToPort\":443,\"CidrIp\":\"10.4.0.0/16\"}]");
+        deploy("CreateStack", root, resource("AWS::EC2::SecurityGroup", group), "CREATE_COMPLETE");
+        String id = ec2.describeSecurityGroups(request -> request.filters(filter("group-name", "first-" + suffix)))
+                .securityGroups().getFirst().groupId();
+
+        assertUpdateRefused(declared, revoke, allow(authorize));
+        assertEquals(Set.of("0.0.0.0/0"), egressSources(id));
+
+        assertUpdateRefused(declared, authorize, allow(revoke));
+        assertEquals(Set.of("0.0.0.0/0"), egressSources(id));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(authorize), allow(revoke)), failingAfter("Resource", declared),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of(), egressSources(id));
+        deleteStack(root);
+    }
+
     /** Of two sources that are groups, neither has a CIDR the rules could be told apart by. */
     @Test
     void aRuleTakesAnotherSourceGroupOnlyWhereTheOldRuleMayBeRevoked() {
@@ -1051,6 +1075,12 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
                 filter("group-id", group))).securityGroupRules();
         return rules.stream().filter(rule -> rule.isEgress() == egress && Integer.valueOf(443).equals(rule.toPort()))
                 .map(SecurityGroupRule::cidrIpv4).collect(Collectors.toSet());
+    }
+
+    /** Of every port, so with the default rule. */
+    private Set<String> egressSources(String group) {
+        return ec2.describeSecurityGroupRules(request -> request.filters(filter("group-id", group))).securityGroupRules()
+                .stream().filter(SecurityGroupRule::isEgress).map(SecurityGroupRule::cidrIpv4).collect(Collectors.toSet());
     }
 
     private static Filter filter(String name, String value) {

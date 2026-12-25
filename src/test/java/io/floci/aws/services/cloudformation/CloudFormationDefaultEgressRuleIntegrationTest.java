@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * The template CDK writes for a {@code SecurityGroup} with {@code disableInlineRules}: with
  * {@code allowAllOutbound}, its default, one {@code AWS::EC2::SecurityGroupEgress} is the rule EC2
- * gives every new group. A separate rule that differs from that default replaces it.
+ * gives every new group. A rule that differs from that default, separate or inline, replaces it.
  */
 @QuarkusTest
 class CloudFormationDefaultEgressRuleIntegrationTest {
@@ -119,11 +119,69 @@ class CloudFormationDefaultEgressRuleIntegrationTest {
 
     @Test
     void aDefaultRuleTheGroupDeclaresInlineStandsBesideASeparateRule() {
-        Stack created = stack.create(template(", \"SecurityGroupEgress\": [{" + UNDESCRIBED_ALL_IPV4 + "}]",
+        Stack created = stack.create(template(inlineEgress(UNDESCRIBED_ALL_IPV4),
                 egress("Https", HTTPS), ""));
 
-        assertEquals(Set.of("0.0.0.0/0", "10.0.0.0/16"), rules(created).stream()
-                .map(SecurityGroupRule::cidrIpv4).collect(Collectors.toSet()));
+        assertEquals(Set.of("0.0.0.0/0", "10.0.0.0/16"), cidrs(created));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void inlineEgressRulesReplaceTheDefaultRules(boolean ipv6Vpc) {
+        String vpc = ipv6Vpc ? inIpv6Vpc() : "";
+        Stack created = stack.create(template(vpc + inlineEgress(HTTPS, DNS), "", ""));
+
+        assertEquals(Set.of("10.0.0.0/16", "10.0.0.2/32"), cidrs(created));
+    }
+
+    @Test
+    void anEmptyInlineEgressListKeepsTheDefaultRules() {
+        Stack created = stack.create(template(inIpv6Vpc() + inlineEgress(), "", ""));
+
+        assertEquals(Set.of("0.0.0.0/0", "::/0"), cidrs(created));
+    }
+
+    @Test
+    void anInlineAndASeparateEgressRuleReplaceTheDefaultRule() {
+        Stack created = stack.create(template(inlineEgress(HTTPS), egress("Dns", DNS), ""));
+
+        assertEquals(Set.of("10.0.0.0/16", "10.0.0.2/32"), cidrs(created));
+    }
+
+    @Test
+    void inlineEgressRulesAddedChangedAndRemovedByUpdatesNeverBringTheDefaultBack() {
+        String vpc = inIpv6Vpc();
+        stack.create(template(vpc, "", ""));
+
+        assertEquals(Set.of("10.0.0.0/16"),
+                cidrs(stack.update(template(vpc + inlineEgress(HTTPS), "", ""), "UPDATE_COMPLETE")));
+        assertEquals(Set.of("10.0.0.2/32"),
+                cidrs(stack.update(template(vpc + inlineEgress(DNS), "", ""), "UPDATE_COMPLETE")));
+        assertEquals(Set.of(), cidrs(stack.update(template(vpc, "", ""), "UPDATE_COMPLETE")));
+    }
+
+    @Test
+    void rollingBackTheUpdateThatAddedTheFirstInlineEgressRuleLeavesNone() {
+        stack.create(template("", "", ""));
+
+        Stack rolledBack = stack.update(template(inlineEgress(HTTPS),
+                CfnStackWaits.failingResourceAfter("Group"), ""), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(Set.of(), cidrs(rolledBack));
+    }
+
+    /** The stack declares the default itself in another resource, so the first inline rule leaves it to that one. */
+    @Test
+    void theFirstInlineEgressRuleLeavesADefaultThatASeparateResourceDeclares() {
+        String separate = egress("AllTraffic", UNDESCRIBED_ALL_IPV4);
+        SecurityGroupRule declared = onlyEgressRule(stack.create(template("", separate, "")));
+
+        Stack added = stack.update(template(inlineEgress(HTTPS), separate, ""), "UPDATE_COMPLETE");
+        assertEquals(Set.of("0.0.0.0/0", "10.0.0.0/16"), cidrs(added));
+        assertEquals(declared, byId(rules(added)).get(declared.securityGroupRuleId()));
+
+        assertEquals(Set.of("10.0.0.0/16"),
+                cidrs(stack.update(template(inlineEgress(HTTPS), "", ""), "UPDATE_COMPLETE")));
     }
 
     /** A list with no rule left in it declares none, so the update that gives it one is the first to declare any. */

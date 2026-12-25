@@ -431,20 +431,33 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 .toList();
     }
 
+    /** The rules EC2 gave the group by itself, IPv4 and IPv6, as {@link #isUndeclaredDefault} knows them. */
+    static List<SecurityGroupRule> defaultEgressRules(Ec2Service ec2Service, String groupId, StackResource resource,
+                                                      Predicate<SecurityGroupRule> declaredInline,
+                                                      ProvisionContext ctx) {
+        return ec2Service.describeSecurityGroupRules(ctx.region(), List.of(groupId), List.of()).stream()
+                .filter(rule -> isUndeclaredDefault(rule, resource, declaredInline, ctx)).toList();
+    }
+
+    private boolean isGroupsDefault(SecurityGroupRule rule, StackResource resource, ProvisionContext ctx) {
+        return !stackByRuleId.containsKey(rule.getSecurityGroupRuleId())
+                && isUndeclaredDefault(rule, resource, candidate -> isDeclaredInline(candidate, ctx), ctx);
+    }
+
     /**
      * Whether the rule is one EC2 gives each new group, all traffic to every address without a description, and no
      * resource of the stack declares it yet, on its own or in the group. A rule that this update replaced is none
      * either: a rollback puts it back.
      */
-    private boolean isGroupsDefault(SecurityGroupRule rule, StackResource resource, ProvisionContext ctx) {
+    private static boolean isUndeclaredDefault(SecurityGroupRule rule, StackResource resource,
+                                               Predicate<SecurityGroupRule> declaredInline, ProvisionContext ctx) {
         String ruleId = rule.getSecurityGroupRuleId();
         return isAllTrafficEgress(rule) && rule.getDescription() == null
-                && !stackByRuleId.containsKey(ruleId)
                 && !isNamedByAnother(ruleId, resource, ctx)
                 && !ReplacementCleanup.owesDelete(resource.getAttributes(), ruleId)
                 && CfnWrittenPolicy.peersOf(ctx, resource).stream()
                         .noneMatch(attributes -> ReplacementCleanup.owesDelete(attributes, ruleId))
-                && !isDeclaredInline(rule, ctx);
+                && !declaredInline.test(rule);
     }
 
     private static boolean isAllTrafficEgress(SecurityGroupRule rule) {
