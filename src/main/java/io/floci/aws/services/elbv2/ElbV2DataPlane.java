@@ -167,6 +167,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     static final int MAX_RESPONSE_HEADER_SIZE = 32 * 1024;
     private static final String IDLE_TIMEOUT_ATTRIBUTE = "idle_timeout.timeout_seconds";
     static final String TCP_IDLE_TIMEOUT_ATTRIBUTE = "tcp.idle_timeout.seconds";
+    static final String HTTP2_ATTRIBUTE = "routing.http2.enabled";
     private static final long DEFAULT_IDLE_TIMEOUT_SECONDS = 60;
     private static final int MAX_LAMBDA_BODY_BYTES = 1024 * 1024;
     static final int TCP_IDLE_TIMEOUT_SECONDS = 350;
@@ -937,6 +938,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
     }
 
+
     private boolean currentDedicatedSocket(String listenerArn, Object owner) {
         DedicatedSocket current = dedicatedSockets.get(listenerArn);
         return current != null && current.owner == owner;
@@ -1381,6 +1383,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         if (secure) {
             state.tlsKeyManager = new ReloadingKeyManager(new SniKeyManager(vertx, tlsKeyCertOptions(port)));
             options.setSsl(true).setKeyCertOptions(KeyCertOptions.wrap(state.tlsKeyManager));
+            options.setUseAlpn(offersHttp2(listenersByHostAndPort.getOrDefault(port, Map.of()).values().stream()));
             ElbV2ClientCertificates.configure(options, () -> mutualTls().wanted(
                     servedBindings(port).map(ListenerBinding::mutual).filter(Objects::nonNull).toList()));
         }
@@ -1474,6 +1477,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             keyManager = new ReloadingKeyManager(new SniKeyManager(vertx,
                     tlsKeyCertOptions(binding.port(), List.of(binding))));
             options.setSsl(true).setKeyCertOptions(KeyCertOptions.wrap(keyManager));
+            options.setUseAlpn(offersHttp2(Stream.of(arn)));
             askForClientCertificates(options, arn);
         }
         refuseCleartextHttp2(options, binding.secure());
@@ -3129,6 +3133,15 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             return;
         }
         proxyRequest(req, host, targetPort, secure, hostHeader, forwarded, cookies, backend, accessLog);
+    }
+
+    /**
+     * Whether a TLS server offers HTTP/2 through ALPN. It does not when a listener it serves belongs to a load balancer
+     * with routing.http2.enabled set to false; a load balancer without the attribute has the default, true.
+     */
+    private boolean offersHttp2(Stream<String> listenerArns) {
+        return listenerArns.allMatch(arn ->
+                !"false".equalsIgnoreCase(loadBalancerAttribute(arn, AwsArnUtils.parse(arn).region(), HTTP2_ATTRIBUTE)));
     }
 
     private String loadBalancerAttribute(String listenerArn, String region, String key) {

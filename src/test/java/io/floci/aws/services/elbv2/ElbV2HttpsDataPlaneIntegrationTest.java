@@ -30,8 +30,10 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
@@ -1631,6 +1633,36 @@ class ElbV2HttpsDataPlaneIntegrationTest {
         deleteLoadBalancer(secondLbArn);
         deleteLoadBalancer(httpLbArn);
         deleteTargetGroup(firstTargetGroupArn);
+    }
+
+    @Test
+    @Order(11)
+    void anHttpsListenerOffersHttp2ByDefault() throws Exception {
+        LoadBalancerRef loadBalancer = createLoadBalancer("https-http2");
+        Certificate certificate = requestCertificate(loadBalancer.dnsName());
+        String listenerArn = createFixedResponseListener(
+                loadBalancer.arn(), "HTTPS", HTTPS_PORT, certificate.getArn(), "http2");
+        try {
+            ElbV2TlsReadiness.await(() -> assertEquals("h2", negotiatedProtocol(loadBalancer.dnsName(), certificate)));
+        } finally {
+            deleteListener(listenerArn);
+            awaitListenerPortClosed();
+            deleteLoadBalancer(loadBalancer.arn());
+        }
+    }
+
+    /** The application protocol the listener picks in ALPN, which is "h2" only when it offers HTTP/2. */
+    private static String negotiatedProtocol(String host, Certificate certificate) throws Exception {
+        try (SSLSocket socket = (SSLSocket) trustedContext(certificate).getSocketFactory()
+                .createSocket("127.0.0.1", HTTPS_PORT)) {
+            socket.setSoTimeout(2000);
+            SSLParameters parameters = socket.getSSLParameters();
+            parameters.setServerNames(List.of(new SNIHostName(host)));
+            parameters.setApplicationProtocols(new String[] {"h2", "http/1.1"});
+            socket.setSSLParameters(parameters);
+            socket.startHandshake();
+            return socket.getApplicationProtocol();
+        }
     }
 
     @Test
