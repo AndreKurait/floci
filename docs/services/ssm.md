@@ -101,6 +101,8 @@ Public AMI parameters have no stored labels and are excluded from label queries.
 `MaxResults` and `NextToken` paginate the matching versions in name/version order; queries
 without a label filter continue to return the latest version of each parameter.
 
+`PutParameter` without a `Name` or a `Value` is refused with `ValidationException`, naming each one left out.
+
 ### Patch baseline configuration
 
 With IAM enforcement enabled, `SendCommand` checks its document ARN and every

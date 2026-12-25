@@ -359,6 +359,17 @@ public class SsmJsonHandler {
     }
 
     private Response handlePutParameter(JsonNode request, String region) {
+        List<String> violations = new ArrayList<>();
+        if (!request.hasNonNull("Name")) {
+            violations.add(SmithyValidationErrors.notNull("name"));
+        }
+        // The value is sensitive, so AWS names the member alone.
+        if (!request.hasNonNull("Value")) {
+            violations.add(SmithyValidationErrors.notNullWithoutValue("value"));
+        }
+        if (!violations.isEmpty()) {
+            throw SsmService.validationErrors(violations);
+        }
         String name = JsonNodes.asText(request.path("Name"));
         String value = JsonNodes.asText(request.path("Value"));
         // Null when the request has no Type, so an overwrite keeps the stored one.

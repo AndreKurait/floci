@@ -1,0 +1,2 @@
+1.1 AmazonSSM.PutParameter	{"Value":"v","Type":"String"}	Name	ValidationException	1 validation error detected: Value null at 'name' failed to satisfy constraint: Member must not be null
+1.1 AmazonSSM.PutParameter	{"Name":"required-members","Type":"String"}	Value	ValidationException	1 validation error detected: Value at 'value' failed to satisfy constraint: Member must not be null
