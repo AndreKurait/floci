@@ -2348,6 +2348,18 @@ class IamUserCfnProvisionerTest {
         assertEquals(originalAttributes, previous.getAttributes());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rollbackPutsBackWhetherTheUserHadToChangeItsPassword(boolean before) {
+        String loginProfile = "\"LoginProfile\": {\"Password\": \"Sup3r$ecret!\", \"PasswordResetRequired\": %s}";
+        StackResource r = updated(loginProfile.formatted(before), loginProfile.formatted(!before));
+        assertEquals(!before, realIam.getLoginProfile("app-user").isPasswordResetRequired());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(before, realIam.getLoginProfile("app-user").isPasswordResetRequired());
+    }
+
     @Test
     void committedUpdateLeavesNothingToRollBack() {
         StackResource r = updated("", managed(createPolicy("added")));

@@ -455,13 +455,15 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             return new LoginProfileChange(true, false, false, null);
         }
         String password = setting.password().equals(current.getPassword()) ? null : setting.password();
-        Boolean resetRequired = setting.passwordResetRequired() == current.isPasswordResetRequired()
+        // Read before the update, which changes this very profile.
+        boolean resetWasRequired = current.isPasswordResetRequired();
+        Boolean resetRequired = setting.passwordResetRequired() == resetWasRequired
                 ? null : setting.passwordResetRequired();
         if (password != null || resetRequired != null) {
             iam.updateLoginProfile(userName, password, resetRequired);
         }
         return new LoginProfileChange(false, false, password != null,
-                resetRequired == null ? null : current.isPasswordResetRequired());
+                resetRequired == null ? null : resetWasRequired);
     }
 
     /** The user's console password profile, or null when it has none. */
