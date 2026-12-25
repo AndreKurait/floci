@@ -12,6 +12,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiConsumer;
 
 /**
@@ -29,6 +30,7 @@ final class ElbV2CfnListenerSettings {
     private static final String SNAPSHOT = CfnRollback.LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR;
     private static final String[] LISTENER = {"port", "protocol", "sslPolicy", "defaultCertificate", "certificateList",
             "alpnPolicy", "defaultActions", "mutualAuthentication"};
+    private static final String[] RULE = {"priority", "conditions", "actions", "transforms"};
     private static final String[] MODIFY_RULE = {"conditions", "actions", "transforms"};
     private final ElbV2Service service;
 
@@ -43,14 +45,33 @@ final class ElbV2CfnListenerSettings {
 
     /** Keeps the settings {@code rule} has now, before an update changes it. */
     void record(StackResource resource, Rule rule) {
-        resource.getAttributes().put(SNAPSHOT, settings(rule, "priority", "conditions", "actions", "transforms"));
+        resource.getAttributes().put(SNAPSHOT, settings(rule, RULE));
+    }
+
+    boolean isListenerAsBefore(StackResource resource) {
+        return snapshot(resource, Listener.class).map(prior -> settings(prior, LISTENER)
+                .equals(settings(listener(resource), LISTENER))).orElse(true);
+    }
+
+    boolean isRuleAsBefore(StackResource resource) {
+        return snapshot(resource, Rule.class).map(prior -> settings(prior, RULE)
+                .equals(settings(rule(resource), RULE))).orElse(true);
+    }
+
+    private Listener listener(StackResource resource) {
+        String arn = resource.getPhysicalId();
+        return service.describeListeners(AwsArnUtils.parse(arn).region(), null, List.of(arn)).getFirst();
+    }
+
+    private Rule rule(StackResource resource) {
+        String arn = resource.getPhysicalId();
+        return service.describeRules(AwsArnUtils.parse(arn).region(), null, List.of(arn)).getFirst();
     }
 
     void restoreListener(StackResource resource) {
         restore(resource, Listener.class, (region, prior) -> {
             String arn = resource.getPhysicalId();
-            Listener current = service.describeListeners(region, null, List.of(arn)).getFirst();
-            if (!settings(prior, LISTENER).equals(settings(current, LISTENER))) {
+            if (!settings(prior, LISTENER).equals(settings(listener(resource), LISTENER))) {
                 service.restoreListenerSettings(region, arn, prior);
             }
         });
@@ -59,7 +80,7 @@ final class ElbV2CfnListenerSettings {
     void restoreRule(StackResource resource) {
         restore(resource, Rule.class, (region, prior) -> {
             String arn = resource.getPhysicalId();
-            Rule current = service.describeRules(region, null, List.of(arn)).getFirst();
+            Rule current = rule(resource);
             // Another rule may hold the priority by now, which must not keep the actions from going back.
             ElbV2CfnProvisioner.restoreEach(() -> {
                 if (!prior.getPriority().equals(current.getPriority())) {
@@ -74,11 +95,15 @@ final class ElbV2CfnListenerSettings {
     }
 
     private static <T> void restore(StackResource resource, Class<T> type, BiConsumer<String, T> restore) {
-        JsonNode saved = CfnRollback.updateSnapshot(resource, SNAPSHOT);
-        if (saved != null) {
-            restore.accept(AwsArnUtils.parse(resource.getPhysicalId()).region(), MAPPER.convertValue(saved, type));
+        snapshot(resource, type).ifPresent(prior -> {
+            restore.accept(AwsArnUtils.parse(resource.getPhysicalId()).region(), prior);
             resource.getAttributes().remove(SNAPSHOT);
-        }
+        });
+    }
+
+    private static <T> Optional<T> snapshot(StackResource resource, Class<T> type) {
+        return Optional.ofNullable(CfnRollback.updateSnapshot(resource, SNAPSHOT))
+                .map(saved -> MAPPER.convertValue(saved, type));
     }
 
     private static String settings(Object stored, String... names) {

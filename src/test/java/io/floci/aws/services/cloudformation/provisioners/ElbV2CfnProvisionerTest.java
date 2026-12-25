@@ -866,6 +866,25 @@ class ElbV2CfnProvisionerTest {
         assertEquals("[\"old\"]", r.getAttributes().get(TAG_KEYS));
     }
 
+    @Test
+    void anUpdateRefusedAtItsFirstStepAsksForNoUndo() {
+        AwsException refused = new AwsException("ValidationError", "refused", 400);
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.modifyListener(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenThrow(refused);
+        assertUndoIsNotAskedFor("Listener", LISTENER_ARN, "LoadBalancerArn", LB_ARN);
+
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        when(elb.modifyRule(any(), any(), any(), any(), any())).thenThrow(refused);
+        assertUndoIsNotAskedFor("ListenerRule", RULE_ARN, "ListenerArn", LISTENER_ARN);
+    }
+
+    private void assertUndoIsNotAskedFor(String type, String arn, String property, String value) {
+        ObjectNode props = mapper.createObjectNode().put(property, value);
+        props.putArray("Tags").addObject().put("Key", "new").put("Value", "2");
+        ProvisionContexts.assertUndoIsNotAskedFor(provisioner,
+                resource("AWS::ElasticLoadBalancingV2::" + type, "One"), props, ctx(arn));
+    }
+
     // Catches: a rule given a new priority whose actions were then refused kept the new priority, so a
     // rule that answered first no longer did after the failed update, and nothing moved it back.
     @Test

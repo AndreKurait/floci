@@ -566,8 +566,9 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 - The same holds when one resource's own update fails half way. Where the caller may not undo it, nothing of it is put
   back and the stack ends in `UPDATE_ROLLBACK_FAILED`, as AWS describes for
   [insufficient permissions](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html#troubleshooting-errors-update-rollback-failed):
-  allow the action and call `ContinueUpdateRollback`. An update that is refused before it writes anything needs nothing
-  for its undo, and neither does one that Floci can tell changed nothing: AWS does not say what it asks there.
+  allow the action and call `ContinueUpdateRollback`. An update that Floci can tell changed nothing needs nothing for its
+  undo. Where a setting may have been written before the update failed, the action is needed. AWS does not say what it
+  asks in either case.
 - A request made with the caller's own permissions carries `aws:ViaAWSService` and `aws:CalledVia`
   (`cloudformation.amazonaws.com`); one made as the service role does not. For Cloud Control no AWS page says what
   `aws:CalledVia` names, so there an Allow that depends on it does not hold and a Deny does.

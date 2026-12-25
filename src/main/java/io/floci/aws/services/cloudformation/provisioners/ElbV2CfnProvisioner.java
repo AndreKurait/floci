@@ -377,6 +377,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 () -> restorePriorRegistrations(resource), () -> restorePriorHealth(resource));
     }
 
+    /** Whether a failed update recorded nothing it changed, but for the settings it takes before it starts. */
+    private static boolean leftNoSnapshot(StackResource resource) {
+        return UPDATE_SNAPSHOTS.stream().noneMatch(name -> resource.getAttributes().containsKey(name)
+                && !CfnRollback.LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR.equals(name));
+    }
+
     private void restorePriorListener(StackResource resource) {
         restoreEach(() -> listenerSettings.restoreListener(resource), () -> listenerAttributes.restore(resource),
                 () -> restorePriorTags(resource));
@@ -1044,7 +1050,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     defaultActions, alpnPolicy, mutualAuthentication(props, ctx));
             listenerAttributes.apply(r, attributes, droppedAttributes, ctx, false);
             reconcileTags(r, tags, ctx);
-        });
+        }, () -> listenerSettings.isListenerAsBefore(r) && leftNoSnapshot(r));
     }
 
     /**
@@ -1109,7 +1115,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             }
             elbV2Service.modifyRule(ctx.region(), prior.getRuleArn(), conditions, actions, transforms);
             reconcileTags(r, tags, ctx);
-        });
+        }, () -> listenerSettings.isRuleAsBefore(r) && leftNoSnapshot(r));
     }
 
     private static void nameRule(StackResource r, Rule rule) {

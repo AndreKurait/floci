@@ -836,7 +836,7 @@ class Ec2NetworkCfnProvisionerTest {
                 .put("Ipv6CidrBlock", IPV6_BLOCK);
         ObjectNode after = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24");
 
-        assertThrows(AwsException.class, () -> provisioner.provision(r, after, ctx(SUBNET_ID, before)));
+        ProvisionContexts.assertUndoIsNotAskedFor(provisioner, r, after, ctx(SUBNET_ID, before));
 
         verify(ec2, never()).restoreSubnetCidrBlock(any(), any(), any(), any());
         verify(ec2, never()).modifySubnetAttribute(any(), any(), any(), any());

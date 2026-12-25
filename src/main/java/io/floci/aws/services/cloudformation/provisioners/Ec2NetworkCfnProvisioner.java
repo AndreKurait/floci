@@ -735,7 +735,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                         aaaaRecord == null ? null : aaaaRecord.toString(),
                         String.valueOf(subnet.isEnableResourceNameDnsAAAARecordOnLaunch()));
             }
-        });
+        }, () -> !r.getAttributes().containsKey(IN_PLACE_PRIOR_ATTR));
     }
 
     /** What a pool gives depends on what it has free, so only the properties say whether another block is asked for. */
