@@ -53,6 +53,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -2180,6 +2182,27 @@ class Ec2VolumeBlockDeviceManagerTest {
         verify(dockerClient, never()).execCreateCmd(anyString());
         ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, List.of(0L, 137L), "", "killed");
         manager.createVolume("vol-0a", 1);
+        assertThrows(IllegalStateException.class, () -> manager.ioCounters());
+    }
+
+    /** A volume without counters counts as idle, which one whose helper only gives no answer is not. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void countersThatDockerDoesNotAnswerForAreNotThoseOfIdleVolumes(boolean dockerAnswersPings) {
+        AtomicLong clock = new AtomicLong();
+        manager = new Ec2VolumeBlockDeviceManager(dockerClient, containerBuilder, lifecycleManager, containerDetector,
+                config, clock::get);
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.createVolume("vol-0a", 1);
+        assertEquals(Map.of(), manager.ioCounters());
+
+        clock.addAndGet(TimeUnit.MINUTES.toNanos(1));
+        if (dockerAnswersPings) {
+            when(dockerClient.inspectContainerCmd(anyString()).exec()).thenThrow(new IllegalStateException("timeout"));
+        } else {
+            when(dockerClient.pingCmd().exec()).thenThrow(new IllegalStateException("unavailable"));
+        }
+
         assertThrows(IllegalStateException.class, () -> manager.ioCounters());
     }
 
