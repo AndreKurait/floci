@@ -12,8 +12,12 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -63,6 +67,50 @@ class ContainerLauncherCopyRetryTest {
 
         assertEquals(2, calls.get(),
                 "each attempt rebuilds the pipe and streamer thread, so the dir copy may retry");
+    }
+
+    @Test
+    void aLayerIsSentAgainWhenItsConnectionDropsWhileItIsRead(@TempDir Path dir) {
+        byte[] content = new byte[1024 * 1024];
+        CountDownLatch dropped = new CountDownLatch(1);
+        AtomicReference<Thread> writer = new AtomicReference<>();
+        List<Integer> sent = new ArrayList<>();
+        DockerClient docker = mock(DockerClient.class);
+        CopyArchiveToContainerCmd cmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        InputStream[] tar = {null};
+        when(cmd.withTarInputStream(any())).thenAnswer(invocation -> {
+            tar[0] = invocation.getArgument(0);
+            return cmd;
+        });
+        when(cmd.exec()).thenAnswer(invocation -> {
+            if (dropped.getCount() == 0) {
+                sent.add(tar[0].readAllBytes().length);
+                return null;
+            }
+            tar[0].readNBytes(8192);
+            tar[0].close();
+            dropped.countDown();
+            writer.get().join();
+            throw brokenPipe();
+        });
+        when(docker.copyArchiveToContainerCmd(any())).thenReturn(cmd);
+
+        ContainerLauncher.copyDirToContainer(docker, "container-1", dir, "/opt", "fn", (sourceDir, out) -> {
+            writer.set(Thread.currentThread());
+            try (OutputStream layer = out) {
+                layer.write(content, 0, 500_000);
+                try {
+                    dropped.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                for (int at = 500_000; at < content.length; at += 4096) {
+                    layer.write(content, at, Math.min(4096, content.length - at));
+                }
+            }
+        }, false, MAX_ATTEMPTS, 0L);
+
+        assertEquals(List.of(content.length), sent, "a layer cut short must not pass for a copied one");
     }
 
     @Test

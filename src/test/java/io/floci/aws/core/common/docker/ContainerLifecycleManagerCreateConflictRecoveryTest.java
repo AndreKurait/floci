@@ -11,6 +11,7 @@ import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerRetry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;

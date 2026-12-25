@@ -1,9 +1,9 @@
 package io.floci.aws.services.elb;
 
-import io.floci.aws.core.common.docker.ContainerExec;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.RetryingTarCopier;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;

@@ -15,7 +15,6 @@ import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -23,7 +22,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
@@ -34,7 +33,9 @@ import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionRevision;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -798,7 +799,7 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown, AccountPu
         }
         try {
             zipExtractor.extractTo(zip, dir, config.services().lambda().zipMaxEntries(), LambdaWebCode.MAX_BYTES);
-            RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, TASK_DIR,
+            StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, TASK_DIR,
                     "web-" + fn.functionName, out -> tar(dir, out));
         } catch (IOException e) {
             throw new UncheckedIOException("Could not unpack the code of " + fn.functionName + " revision "

@@ -1,7 +1,8 @@
 package io.floci.aws.services.rds.container;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.TimedExec;
+import io.floci.core.docker.ContainerExec;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -90,11 +91,11 @@ final class PostgresIamReadiness {
         ExecProbe probe = new ExecProbe((timeout, created) -> {
             ByteArrayOutputStream stdout = new ByteArrayOutputStream();
             ByteArrayOutputStream stderr = new ByteArrayOutputStream();
-            ContainerExec.Result result = ContainerExec.run(docker, docker, containerId, command, environment,
+            ContainerExec.Result result = TimedExec.run(docker, containerId, command, environment,
                     timeout, stdout, stderr, created);
             return new ContainerExec.Result(result.exitCode(), stdout.toString(StandardCharsets.UTF_8),
                     stderr.toString(StandardCharsets.UTF_8) + result.stderr(), result.timedOut());
-        }, execId -> ContainerExec.isRunning(docker, execId), System::nanoTime, sleeper);
+        }, execId -> TimedExec.isRunning(docker, execId), System::nanoTime, sleeper);
         await(containerName, probe, System::nanoTime, sleeper);
     }
 

@@ -1,7 +1,7 @@
 package io.floci.aws.services.ec2.net;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.core.docker.ContainerExec;
 import org.jboss.logging.Logger;
 
 import java.util.concurrent.atomic.AtomicBoolean;

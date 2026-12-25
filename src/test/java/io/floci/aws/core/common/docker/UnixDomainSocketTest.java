@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.docker;
 
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.DockerRetry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -10,12 +11,12 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
 import java.net.SocketTimeoutException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
-import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
@@ -146,8 +147,25 @@ class UnixDomainSocketTest {
             reader.join(5_000);
 
             assertFalse(reader.isAlive(), "the interrupted read should end");
-            assertInstanceOf(ClosedByInterruptException.class, failure.get());
+            assertInstanceOf(InterruptedIOException.class, failure.get());
+            assertFalse(DockerRetry.isTransientIo(failure.get()), "a cancelled call must not be repeated");
+            assertFalse(DockerRetry.isDaemonFailure(failure.get()), "nor count against the daemon");
             assertTrue(socket.isClosed());
+        }
+    }
+
+    @Test
+    void connectingOnAnInterruptedThreadIsNoDaemonFailure() {
+        Thread.currentThread().interrupt();
+        try {
+            IOException failure = assertThrows(InterruptedIOException.class,
+                    () -> UnixDomainSocket.connect(socketPath.toString()));
+
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertFalse(DockerRetry.isTransientIo(failure));
+            assertFalse(DockerRetry.isDaemonFailure(failure));
+        } finally {
+            Thread.interrupted();
         }
     }
 

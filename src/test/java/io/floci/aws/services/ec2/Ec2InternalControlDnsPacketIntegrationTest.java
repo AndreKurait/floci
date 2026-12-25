@@ -2,10 +2,10 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.testing.TestImages;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;

@@ -25,7 +25,7 @@ import io.floci.aws.core.common.docker.DockerDaemon;
 import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.DockerFlags;
 import io.floci.aws.core.common.docker.DockerPlatforms;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.appconfig.AppConfigAgent;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
@@ -51,6 +51,7 @@ import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1692,16 +1693,16 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 tarWriter, true, COPY_MAX_ATTEMPTS, COPY_RETRY_BACKOFF_MS);
     }
 
-    private static void copyDirToContainer(DockerClient dockerClient, String containerId,
-                                           Path sourceDir, String remotePath, String functionName,
-                                           DirectoryTarWriter tarWriter, boolean failOnTarFailure,
-                                           int maxAttempts, long backoffMillis) {
+    static void copyDirToContainer(DockerClient dockerClient, String containerId,
+                                   Path sourceDir, String remotePath, String functionName,
+                                   DirectoryTarWriter tarWriter, boolean failOnTarFailure,
+                                   int maxAttempts, long backoffMillis) {
         // No per-copy gating here: the heavy /var/task populate for large code already holds a
         // populateSemaphore permit; small-code direct copies and layer copies are light enough
         // to run unthrottled.
         AtomicReference<IOException> tarFailure = new AtomicReference<>();
         try {
-            RetryingTarCopier.copyStreamed(dockerClient, containerId, remotePath,
+            StreamedCopies.copyStreamed(dockerClient, containerId, remotePath,
                     "dir-" + functionName, out -> {
                         tarFailure.set(null);
                         try {

@@ -7,7 +7,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.FlociOwnership;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.core.docker.RetryingTarCopier;
 import io.netty.util.NetUtil;
 import org.jboss.logging.Logger;
 

@@ -20,8 +20,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.codebuild.BuildspecParser.ParsedArtifacts;
@@ -42,6 +42,7 @@ import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -841,7 +842,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             throw new IllegalStateException("Could not inspect CodeBuild source directory " + sourceDir, e);
         }
 
-        RetryingTarCopier.copyStreamed(dockerClient, containerId, remotePath,
+        StreamedCopies.copyStreamed(dockerClient, containerId, remotePath,
                 "codebuild-source", out -> createTarFromDir(sourceDir, out),
                 RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, backoffMillis);
     }

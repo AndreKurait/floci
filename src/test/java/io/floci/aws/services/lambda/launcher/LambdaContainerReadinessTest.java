@@ -1,6 +1,6 @@
 package io.floci.aws.services.lambda.launcher;
 
-import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.core.docker.ContainerExec;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
