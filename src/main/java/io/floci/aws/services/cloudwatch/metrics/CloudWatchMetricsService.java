@@ -674,7 +674,11 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
             List<Instant> timestamps,
             List<Double> values,
             String statusCode
-    ) {}
+    ) {
+        private MetricDataResult reversed() {
+            return new MetricDataResult(id, label, timestamps.reversed(), values.reversed(), statusCode);
+        }
+    }
 
     public List<Datapoint> getMetricStatistics(String namespace, String metricName,
                                                 List<Dimension> dimensions,
@@ -843,13 +847,20 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         });
     }
 
+    /** Each result has its newest point first, unless {@code scanBy} is {@code TimestampAscending}. */
     public List<MetricDataResult> getMetricData(
             List<MetricDataQuery> queries,
             Instant startTime,
             Instant endTime,
+            String scanBy,
             String region) {
-
-        return metricMathData(metricMath(queries), startTime, endTime, region);
+        if (scanBy != null && !SCAN_BY.contains(scanBy)) {
+            throw SmithyValidationErrors.validationError(
+                    List.of(SmithyValidationErrors.notInEnum(scanBy, "scanBy", SCAN_BY)));
+        }
+        List<MetricDataResult> oldestFirst = metricMathData(metricMath(queries), startTime, endTime, region);
+        return "TimestampAscending".equals(scanBy) ? oldestFirst
+                : oldestFirst.stream().map(MetricDataResult::reversed).toList();
     }
 
     private MetricMath metricMath(List<MetricDataQuery> queries) {
