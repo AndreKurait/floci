@@ -15,11 +15,13 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class ElbV2ForwardedHeadersTest {
 
+    private static final ElbV2TargetRequest AS_RECEIVED = new ElbV2TargetRequest(null, null);
     private static final SocketAddress CLIENT_V4 = SocketAddress.inetSocketAddress(8080, "12.34.56.78");
     private static final SocketAddress CLIENT_V6 =
             SocketAddress.inetSocketAddress(8080, "2001:db8:85a3:8d3:1319:8a2e:370:7348");
@@ -124,7 +126,7 @@ class ElbV2ForwardedHeadersTest {
         ElbV2ForwardedHeaders forwarded = new ElbV2ForwardedHeaders(CLIENT_V4, true, 443, "append", false);
 
         Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
-                .buildAlbEvent(request, forwarded, null, Buffer.buffer());
+                .buildAlbEvent(request, forwarded, AS_RECEIVED, Buffer.buffer());
 
         Map<String, String> headers = (Map<String, String>) event.get("headers");
         assertEquals("127.0.0.4, 12.34.56.78", headers.get("x-forwarded-for"));
@@ -145,7 +147,7 @@ class ElbV2ForwardedHeadersTest {
                 .add("Cookie", "name2=value2"));
 
         Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
-                .buildAlbEvent(request, mode("append"), null, Buffer.buffer());
+                .buildAlbEvent(request, mode("append"), AS_RECEIVED, Buffer.buffer());
 
         assertEquals("name2=value2", ((Map<String, String>) event.get("headers")).get("cookie"));
     }
@@ -160,11 +162,32 @@ class ElbV2ForwardedHeadersTest {
                 .add("Host", "client.example.test").add("Host", "second.example.test"));
 
         Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
-                .buildAlbEvent(request, mode("append"), "client.example.test:8080", Buffer.buffer());
+                .buildAlbEvent(request, mode("append"), new ElbV2TargetRequest("client.example.test:8080", null),
+                        Buffer.buffer());
 
         assertEquals("client.example.test:8080", ((Map<String, String>) event.get("headers")).get("host"));
         assertEquals(List.of("client.example.test:8080"),
                 ((Map<String, List<String>>) event.get("multiValueHeaders")).get("host"));
+    }
+
+    @Test
+    void aRewrittenUrlReachesTheLambdaEventAsItsPathAndQueryString() {
+        HttpServerRequest request = mock(HttpServerRequest.class);
+        when(request.method()).thenReturn(HttpMethod.GET);
+        when(request.path()).thenReturn("/dp/B09G3HRMW");
+        when(request.query()).thenReturn("ref=1");
+        when(request.headers()).thenReturn(MultiMap.caseInsensitiveMultiMap());
+        ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses());
+
+        Map<String, Object> event = dataPlane.buildAlbEvent(request, mode("append"),
+                new ElbV2TargetRequest(null, "/product.php?id=B09G3HRMW"), Buffer.buffer());
+        Map<String, Object> withoutQuery = dataPlane.buildAlbEvent(request, mode("append"),
+                new ElbV2TargetRequest(null, "/product"), Buffer.buffer());
+
+        assertEquals("/product.php", event.get("path"));
+        assertEquals(Map.of("id", "B09G3HRMW"), event.get("queryStringParameters"));
+        assertEquals("/product", withoutQuery.get("path"));
+        assertNull(withoutQuery.get("queryStringParameters"));
     }
 
     @Test
@@ -177,7 +200,7 @@ class ElbV2ForwardedHeadersTest {
                 .add("Host", "client.example.test").add("Host", "second.example.test:8443"));
 
         Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
-                .buildAlbEvent(request, mode("append"), null, Buffer.buffer());
+                .buildAlbEvent(request, mode("append"), AS_RECEIVED, Buffer.buffer());
 
         assertEquals(List.of("client.example.test", "second.example.test:8443"),
                 ((Map<String, List<String>>) event.get("multiValueHeaders")).get("host"));

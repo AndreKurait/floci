@@ -34,6 +34,7 @@ import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
+import io.floci.aws.services.elbv2.model.RuleTransform;
 import io.floci.aws.services.elbv2.model.SubnetAddresses;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
@@ -2527,11 +2528,17 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public Rule createRule(String region, String listenerArn, List<RuleCondition> conditions,
                             int priority, List<Action> actions, Map<String, String> initialTags) {
+        return createRule(region, listenerArn, conditions, priority, actions, List.of(), initialTags);
+    }
+
+    public Rule createRule(String region, String listenerArn, List<RuleCondition> conditions, int priority,
+                           List<Action> actions, List<RuleTransform> transforms, Map<String, String> initialTags) {
         requireListener(region, listenerArn);
         if (priority < 1 || priority > 50000) {
             throw new AwsException("ValidationError", "Priority must be between 1 and 50000.", 400);
         }
         requireConditions(conditions);
+        ElbV2RuleTransforms.require(transforms);
         requireForwardTargetGroups(region, actions);
 
         Map<String, Rule> regionRules = rules.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
@@ -2561,6 +2568,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         rule.setPriority(priorityStr);
         rule.setConditions(conditions != null ? new ArrayList<>(conditions) : new ArrayList<>());
         rule.setActions(actions != null ? new ArrayList<>(actions) : new ArrayList<>());
+        rule.setTransforms(new ArrayList<>(transforms));
         rule.setDefault(false);
 
         synchronized (lb) {
@@ -2621,8 +2629,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     public Rule modifyRule(String region, String ruleArn, List<RuleCondition> conditions, List<Action> actions) {
+        return modifyRule(region, ruleArn, conditions, actions, null);
+    }
+
+    /** Changes a rule: null leaves its conditions, actions or transforms, and an empty list removes its transforms. */
+    public Rule modifyRule(String region, String ruleArn, List<RuleCondition> conditions, List<Action> actions,
+                           List<RuleTransform> transforms) {
         Rule rule = requireRule(region, ruleArn);
         requireConditions(conditions);
+        ElbV2RuleTransforms.require(transforms);
+        if (rule.isDefault() && transforms != null && !transforms.isEmpty()) {
+            throw new AwsException("OperationNotPermitted",
+                    "The default rule for a listener cannot have transforms.", 400);
+        }
         requireForwardTargetGroups(region, actions);
         String listenerArn = rule.getListenerArn();
         Listener listener = listeners.getOrDefault(region, Map.of()).get(listenerArn);
@@ -2632,6 +2651,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             }
             if (conditions != null) {
                 rule.setConditions(new ArrayList<>(conditions));
+            }
+            if (transforms != null) {
+                rule.setTransforms(new ArrayList<>(transforms));
             }
             if (actions != null) {
                 rule.setActions(new ArrayList<>(actions));

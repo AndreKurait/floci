@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.elbv2.ElbV2AuthenticateActions;
 import io.floci.aws.services.elbv2.ElbV2HealthChecker;
+import io.floci.aws.services.elbv2.ElbV2RuleTransforms;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.ElbV2Service.ListenerCertificate;
 import io.floci.aws.services.elbv2.PathPatternRegexValues;
@@ -21,6 +22,7 @@ import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
+import io.floci.aws.services.elbv2.model.RuleTransform;
 import io.floci.aws.services.elbv2.model.SubnetAddresses;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
@@ -1086,12 +1088,14 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         Rule prior = ctx.isUpdate() ? priorRule(ctx) : null;
         boolean modifies = prior != null && (listenerArn == null || listenerArn.equals(prior.getListenerArn()));
         List<Action> actions = parseActions(props != null ? props.get("Actions") : null, ctx, !modifies);
+        List<RuleTransform> transforms = parseTransforms(props != null ? props.get("Transforms") : null, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         if (!modifies) {
             ctx.requireCreate(r, props);
             requireSignIn("elasticloadbalancing:CreateRule", "Actions", props, ctx);
-            nameRule(r, elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, tags));
+            nameRule(r, elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions,
+                    transforms == null ? List.of() : transforms, tags));
             reconcileTags(r, tags, ctx);
             return;
         }
@@ -1103,7 +1107,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             if (!String.valueOf(priority).equals(prior.getPriority())) {
                 elbV2Service.setRulePriorities(ctx.region(), Map.of(prior.getRuleArn(), priority));
             }
-            elbV2Service.modifyRule(ctx.region(), prior.getRuleArn(), conditions, actions);
+            elbV2Service.modifyRule(ctx.region(), prior.getRuleArn(), conditions, actions, transforms);
             reconcileTags(r, tags, ctx);
         });
     }
@@ -1585,6 +1589,35 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         }
         PathPatternRegexValues.validateConditions(result);
         return result;
+    }
+
+    /**
+     * The transforms the template declares, or null when it declares none, with which an update leaves the rule's:
+     * AWS's page of the property does not say that removing it from a template removes them. An empty list does.
+     */
+    private static List<RuleTransform> parseTransforms(JsonNode node, ProvisionContext ctx) {
+        JsonNode resolved = node == null ? null : ctx.engine().resolveNode(node);
+        if (resolved == null || !resolved.isArray()) {
+            return null;
+        }
+        List<RuleTransform> result = new ArrayList<>();
+        for (JsonNode item : resolved) {
+            result.add(ElbV2RuleTransforms.of(textOrNull(item, "Type"),
+                    parseRewrites(item.get("HostHeaderRewriteConfig")),
+                    parseRewrites(item.get("UrlRewriteConfig"))));
+        }
+        return result;
+    }
+
+    private static List<RuleTransform.Rewrite> parseRewrites(JsonNode config) {
+        if (config == null || config.isNull()) {
+            return null;
+        }
+        List<RuleTransform.Rewrite> rewrites = new ArrayList<>();
+        for (JsonNode rewrite : config.path("Rewrites")) {
+            rewrites.add(new RuleTransform.Rewrite(textOrNull(rewrite, "Regex"), textOrNull(rewrite, "Replace")));
+        }
+        return rewrites;
     }
 
     /** An absent value takes the default; anything present has to be an integer. */

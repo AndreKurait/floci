@@ -16,6 +16,7 @@ import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
+import io.floci.aws.services.elbv2.model.RuleTransform;
 import io.floci.aws.services.elbv2.model.SubnetAddresses;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
@@ -641,7 +642,9 @@ public class ElbV2QueryHandler {
         List<Action> actions = parseActions(p, "Actions");
         Map<String, String> tags = parseTags(p);
 
-        Rule rule = service.createRule(region, listenerArn, conditions, priority, actions, tags);
+        List<RuleTransform> transforms = parseTransforms(p);
+
+        Rule rule = service.createRule(region, listenerArn, conditions, priority, actions, transforms, tags);
 
         String xml = new XmlBuilder()
                 .start("CreateRuleResponse", AwsNamespaces.ELB_V2)
@@ -687,13 +690,19 @@ public class ElbV2QueryHandler {
         String ruleArn = p.getFirst("RuleArn");
         List<RuleCondition> conditions = parseConditions(p);
         List<Action> actions = parseActions(p, "Actions", false);
+        List<RuleTransform> transforms = parseTransforms(p);
+        boolean reset = Boolean.parseBoolean(p.getFirst("ResetTransforms"));
+        if (reset && !transforms.isEmpty()) {
+            throw new AwsException("ValidationError",
+                    "You cannot specify both 'ResetTransforms' and 'Transforms'", 400);
+        }
         ElbV2AuthenticateActions.keepExistingClientSecrets(actions,
                 service.describeRules(region, null, List.of(ruleArn)).stream()
                         .findFirst().map(Rule::getActions).orElse(null));
 
         Rule rule = service.modifyRule(region, ruleArn,
                 conditions.isEmpty() ? null : conditions,
-                actions.isEmpty() ? null : actions);
+                actions.isEmpty() ? null : actions, transforms.isEmpty() && !reset ? null : transforms);
 
         String xml = new XmlBuilder()
                 .start("ModifyRuleResponse", AwsNamespaces.ELB_V2)
@@ -1085,7 +1094,24 @@ public class ElbV2QueryHandler {
         }
         xml.end("Actions");
         xml.elem("IsDefault", String.valueOf(r.isDefault()));
+        appendTransforms(xml, r.getTransforms());
         return xml.build();
+    }
+
+    private static void appendTransforms(XmlBuilder xml, List<RuleTransform> transforms) {
+        if (transforms.isEmpty()) {
+            return;
+        }
+        xml.start("Transforms");
+        for (RuleTransform transform : transforms) {
+            String config = RuleTransform.URL.equals(transform.type()) ? "UrlRewriteConfig" : "HostHeaderRewriteConfig";
+            xml.start("member").elem("Type", transform.type()).start(config).start("Rewrites");
+            for (RuleTransform.Rewrite rewrite : transform.rewrites()) {
+                xml.start("member").elem("Regex", rewrite.regex()).elem("Replace", rewrite.replace()).end("member");
+            }
+            xml.end("Rewrites").end(config).end("member");
+        }
+        xml.end("Transforms");
     }
 
     private String actionXml(Action a, boolean gatewayListener) {
@@ -1481,6 +1507,30 @@ public class ElbV2QueryHandler {
         }
         PathPatternRegexValues.validateConditions(result);
         return result;
+    }
+
+    private static List<RuleTransform> parseTransforms(MultivaluedMap<String, String> p) {
+        AwsQueryLists.requireField(p, "Transforms", "Type");
+        List<RuleTransform> result = new ArrayList<>();
+        for (IndexedMember transform : AwsQueryLists.members(p, "Transforms", null)) {
+            result.add(ElbV2RuleTransforms.of(p.getFirst(transform.prefix() + ".Type"),
+                    parseRewrites(p, transform.prefix() + ".HostHeaderRewriteConfig"),
+                    parseRewrites(p, transform.prefix() + ".UrlRewriteConfig")));
+        }
+        return result;
+    }
+
+    /** The rewrites of the transform configuration {@code config}, or null when the request does not have it. */
+    private static List<RuleTransform.Rewrite> parseRewrites(MultivaluedMap<String, String> p, String config) {
+        if (p.keySet().stream().noneMatch(key -> key.startsWith(config))) {
+            return null;
+        }
+        List<RuleTransform.Rewrite> rewrites = new ArrayList<>();
+        for (IndexedMember rewrite : AwsQueryLists.members(p, config + ".Rewrites", null)) {
+            rewrites.add(new RuleTransform.Rewrite(p.getFirst(rewrite.prefix() + ".Regex"),
+                    p.getFirst(rewrite.prefix() + ".Replace")));
+        }
+        return rewrites;
     }
 
     /**

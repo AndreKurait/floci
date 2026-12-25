@@ -250,7 +250,7 @@ class ElbV2AccessLogsTest {
         return new ElbV2AccessLogRecord("http", time, "app/my-loadbalancer/50dc6c495c0c9188", "192.0.2.1:2817",
                 "10.0.0.1:80", 0.001, 0.002, 0.0, 200, 200, 34, 366, "GET http://example.com:80" + path + " HTTP/1.1",
                 "curl/7.46.0", null, null, null, "Root=1-58337262-36d228ad5d99923122bbe354", null, null, "0", time,
-                "forward", null, null, "TID_1234abcd5678ef90", nodeAddress);
+                "forward", null, null, "TID_1234abcd5678ef90", null, null, null, nodeAddress);
     }
 
     private static List<String> refusals(Runnable action) {

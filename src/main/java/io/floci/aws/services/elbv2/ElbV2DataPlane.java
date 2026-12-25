@@ -2681,11 +2681,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                     // Run once the user is known to be signed in, which may be after this scope has ended.
                     signIn(req, listener, compiled, accessLog, () -> RequestScopes.runAs(
                             AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
-                            () -> executeAction(req, client, compiled.action, listener.region(), listener.arn(),
-                                    accessLog)));
+                            () -> executeAction(req, client, compiled, listener.region(), listener.arn(), accessLog)));
                     return;
                 }
-                executeAction(req, client, compiled.action, listener.region(), listener.arn(), accessLog);
+                executeAction(req, client, compiled, listener.region(), listener.arn(), accessLog);
                 return;
             }
         }
@@ -3058,8 +3057,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         req.response().setStatusCode(401).putHeader("Content-Type", "text/plain").end("Unauthorized");
     }
 
-    private void executeAction(HttpServerRequest req, SocketAddress client, Action action, String region,
+    private void executeAction(HttpServerRequest req, SocketAddress client, CompiledRule compiled, String region,
                                String listenerArn, ElbV2AccessLogEntry accessLog) {
+        Action action = compiled.action;
         if (action == null) {
             req.response().setStatusCode(502).end("No action");
             return;
@@ -3070,15 +3070,17 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             ElbV2TraceHeader.update(req.headers());
         }
         switch (action.getType() != null ? action.getType() : "") {
-            case "forward" -> executeForward(req, client, action, region, listenerArn, accessLog);
+            case "forward" -> executeForward(req, client, action, compiled.transforms, region, listenerArn,
+                    accessLog);
             case "redirect" -> executeRedirect(req, action);
             case "fixed-response" -> executeFixedResponse(req, action);
             default -> req.response().setStatusCode(502).end("Unsupported action type");
         }
     }
 
-    private void executeForward(HttpServerRequest req, SocketAddress client, Action action, String region,
-                                String listenerArn, ElbV2AccessLogEntry accessLog) {
+    private void executeForward(HttpServerRequest req, SocketAddress client, Action action,
+                                ElbV2RuleTransforms transforms, String region, String listenerArn,
+                                ElbV2AccessLogEntry accessLog) {
         ElbV2TraceHeader.update(req.headers());
         String tgArn = resolveTgArn(action);
         if (tgArn == null) {
@@ -3104,6 +3106,16 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         String hostHeader = preserveHost
                 ? (req.headers().contains("Host") ? null : authority)
                 : ElbV2HostHeader.normalize(req.uri(), authority, listenerPort);
+        ElbV2RuleTransforms.Outcome transformed = transforms.apply(hostHeader != null ? hostHeader : authority,
+                ElbV2RuleTransforms.pathAndQuery(req));
+        accessLog.transformed(transformed);
+        if (transformed.failed()) {
+            // "If there is a pattern match but the transform fails, we return an HTTP 500 error."
+            req.response().setStatusCode(500).end("Transform failed");
+            return;
+        }
+        ElbV2TargetRequest sent = new ElbV2TargetRequest(
+                transformed.host() != null ? transformed.host() : hostHeader, transformed.uri());
 
         if ("lambda".equals(tg.getTargetType())) {
             if (isWebSocketUpgrade(req)) {
@@ -3116,7 +3128,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 return;
             }
             String functionArn = targets.get(0).getId();
-            invokeLambdaTarget(req, functionArn, tgArn, region, forwarded, hostHeader, accessLog);
+            invokeLambdaTarget(req, functionArn, tgArn, region, forwarded, sent, accessLog);
             return;
         }
 
@@ -3153,11 +3165,11 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             return;
         }
         if (isWebSocketUpgrade(req)) {
-            proxyUpgrade(req, host, targetPort, secure, hostHeader, forwarded,
+            proxyUpgrade(req, host, targetPort, secure, sent, forwarded,
                     idleTimeoutMillis(listenerArn, region), cookies, backend, accessLog);
             return;
         }
-        proxyRequest(req, host, targetPort, secure, hostHeader, forwarded, cookies, backend, accessLog);
+        proxyRequest(req, host, targetPort, secure, sent, forwarded, cookies, backend, accessLog);
     }
 
     /**
@@ -3236,9 +3248,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     private void invokeLambdaTarget(HttpServerRequest req, String functionArn, String tgArn, String region,
-                                    ElbV2ForwardedHeaders forwarded, String hostHeader, ElbV2AccessLogEntry accessLog) {
+                                    ElbV2ForwardedHeaders forwarded, ElbV2TargetRequest sent,
+                                    ElbV2AccessLogEntry accessLog) {
         if (req.isEnded()) {
-            invokeLambdaWithBody(req, functionArn, tgArn, region, forwarded, hostHeader, Buffer.buffer(), accessLog);
+            invokeLambdaWithBody(req, functionArn, tgArn, region, forwarded, sent, Buffer.buffer(), accessLog);
             return;
         }
         ByteArrayOutputStream body = new ByteArrayOutputStream();
@@ -3264,15 +3277,15 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             if (rejected.get()) {
                 return;
             }
-            invokeLambdaWithBody(req, functionArn, tgArn, region, forwarded, hostHeader,
+            invokeLambdaWithBody(req, functionArn, tgArn, region, forwarded, sent,
                     Buffer.buffer(body.toByteArray()), accessLog);
         });
     }
 
     private void invokeLambdaWithBody(HttpServerRequest req, String functionArn, String tgArn, String region,
-                                      ElbV2ForwardedHeaders forwarded, String hostHeader, Buffer body,
+                                      ElbV2ForwardedHeaders forwarded, ElbV2TargetRequest sent, Buffer body,
                                       ElbV2AccessLogEntry accessLog) {
-        Map<String, Object> event = buildAlbEvent(req, forwarded, hostHeader, body);
+        Map<String, Object> event = buildAlbEvent(req, forwarded, sent, body);
         accessLog.dispatched(false);
         // Lambda invocation is synchronous and may take seconds while a cold container
         // boots and polls the Runtime API. The Runtime API itself runs on Vert.x event
@@ -3393,15 +3406,16 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     Map<String, Object> buildAlbEvent(HttpServerRequest req, ElbV2ForwardedHeaders forwarded,
-                                    String hostHeader, Buffer body) {
+                                    ElbV2TargetRequest sent, Buffer body) {
         Map<String, Object> event = new HashMap<>();
         event.put("requestContext", Map.of("elb", Map.of("targetGroupArn", "")));
         event.put("httpMethod", req.method().name());
-        event.put("path", req.path() != null ? req.path() : "/");
+        String path = sent.path(req);
+        event.put("path", path != null ? path : "/");
 
         Map<String, String> queryParams = new HashMap<>();
         Map<String, List<String>> multiValueQueryParams = new HashMap<>();
-        String query = req.query();
+        String query = sent.query(req);
         if (query != null && !query.isEmpty()) {
             for (String pair : query.split("&")) {
                 int eq = pair.indexOf('=');
@@ -3418,8 +3432,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         Map<String, List<String>> multiValueHeaders = new HashMap<>();
         MultiMap eventHeaders = MultiMap.caseInsensitiveMultiMap().addAll(req.headers());
         forwarded.applyTo(req.headers(), eventHeaders);
-        if (hostHeader != null) {
-            eventHeaders.set("Host", hostHeader);
+        if (sent.hostHeader() != null) {
+            eventHeaders.set("Host", sent.hostHeader());
         }
         eventHeaders.forEach(entry -> {
             String key = entry.getKey().toLowerCase();
@@ -3467,13 +3481,13 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         return tuples.get(tuples.size() - 1).getTargetGroupArn();
     }
 
-    private void proxyRequest(HttpServerRequest req, String host, int port, boolean secure, String hostHeader,
+    private void proxyRequest(HttpServerRequest req, String host, int port, boolean secure, ElbV2TargetRequest sent,
                               ElbV2ForwardedHeaders forwarded, List<String> cookies, BackendProxy backend, ElbV2AccessLogEntry accessLog) {
         req.pause();
         if (ElbV2TargetResolver.isIpLiteral(host)) {
             try {
                 proxyRequestTo(req, ElbV2TargetResolver.resolveCheckedAddress(host), host, port,
-                        secure, hostHeader, forwarded, cookies, backend, accessLog);
+                        secure, sent, forwarded, cookies, backend, accessLog);
             } catch (IOException e) {
                 rejectTarget(req, host, e);
             }
@@ -3481,7 +3495,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
         vertx.<String>executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
                 .onSuccess(address -> proxyRequestTo(req, address, host, port,
-                        secure, hostHeader, forwarded, cookies, backend, accessLog))
+                        secure, sent, forwarded, cookies, backend, accessLog))
                 .onFailure(err -> rejectTarget(req, host, err));
     }
 
@@ -3492,14 +3506,14 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     private void proxyRequestTo(HttpServerRequest req, String address, String host, int port, boolean secure,
-                                String hostHeader, ElbV2ForwardedHeaders forwarded, List<String> cookies,
+                                ElbV2TargetRequest sent, ElbV2ForwardedHeaders forwarded, List<String> cookies,
                                 BackendProxy backend, ElbV2AccessLogEntry accessLog) {
         RequestOptions opts = new RequestOptions()
                 .setProxyOptions(backend.vertxProxy())
                 .setSsl(secure)
                 .setHost(address)
                 .setPort(port)
-                .setURI(req.uri())
+                .setURI(sent.uri(req))
                 .setMethod(req.method());
         proxyClient.request(opts)
                 .onSuccess(clientReq -> {
@@ -3509,8 +3523,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                         }
                     });
                     forwarded.applyTo(req.headers(), clientReq.headers());
-                    if (hostHeader != null) {
-                        clientReq.putHeader("Host", hostHeader);
+                    if (sent.hostHeader() != null) {
+                        clientReq.putHeader("Host", sent.hostHeader());
                     }
                     if (!config.services().elbv2().backendKeepAlive()) {
                         clientReq.putHeader("Connection", "close");
@@ -3628,21 +3642,21 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         return WebSocketUpgrades.isHandshake(req);
     }
 
-    private void proxyUpgrade(HttpServerRequest req, String host, int port, boolean secure, String hostHeader,
+    private void proxyUpgrade(HttpServerRequest req, String host, int port, boolean secure, ElbV2TargetRequest sent,
                               ElbV2ForwardedHeaders forwarded, long idleTimeoutMillis, List<String> cookies,
                               BackendProxy backend, ElbV2AccessLogEntry accessLog) {
         req.pause();
         if (ElbV2TargetResolver.isIpLiteral(host)) {
             try {
                 proxyUpgradeTo(req, ElbV2TargetResolver.resolveCheckedAddress(host), host, port,
-                        secure, hostHeader, forwarded, idleTimeoutMillis, cookies, backend, accessLog);
+                        secure, sent, forwarded, idleTimeoutMillis, cookies, backend, accessLog);
             } catch (IOException e) {
                 rejectTarget(req, host, e);
             }
             return;
         }
         vertx.<String>executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
-                .onSuccess(address -> proxyUpgradeTo(req, address, host, port, secure, hostHeader,
+                .onSuccess(address -> proxyUpgradeTo(req, address, host, port, secure, sent,
                         forwarded, idleTimeoutMillis, cookies, backend, accessLog))
                 .onFailure(err -> rejectTarget(req, host, err));
     }
@@ -3653,14 +3667,14 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
      * the target refused the upgrade and is relayed as an ordinary response.
      */
     private void proxyUpgradeTo(HttpServerRequest req, String address, String host, int port, boolean secure,
-                                 String hostHeader, ElbV2ForwardedHeaders forwarded,
+                                 ElbV2TargetRequest sent, ElbV2ForwardedHeaders forwarded,
                                  long idleTimeoutMillis, List<String> cookies, BackendProxy backend, ElbV2AccessLogEntry accessLog) {
         RequestOptions opts = new RequestOptions()
                 .setProxyOptions(backend.vertxProxy())
                 .setSsl(secure)
                 .setHost(address)
                 .setPort(port)
-                .setURI(req.uri())
+                .setURI(sent.uri(req))
                 .setMethod(req.method());
         proxyClient.request(opts)
                 .onSuccess(clientReq -> {
@@ -3672,8 +3686,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                     forwarded.applyTo(req.headers(), clientReq.headers());
                     clientReq.putHeader("Connection", "Upgrade");
                     clientReq.putHeader("Upgrade", req.getHeader("Upgrade"));
-                    if (hostHeader != null) {
-                        clientReq.putHeader("Host", hostHeader);
+                    if (sent.hostHeader() != null) {
+                        clientReq.putHeader("Host", sent.hostHeader());
                     }
                     accessLog.dispatched(true);
                     clientReq.connect()
@@ -3955,6 +3969,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         final Action action;
         final Action authentication;
         final Action unsupported;
+        final ElbV2RuleTransforms transforms;
         final List<String> hostHeaderPatterns;
         private final Map<RuleCondition, List<Compiled>> pathRegexes =
                 Collections.synchronizedMap(new IdentityHashMap<>());
@@ -3964,6 +3979,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             this.action = getRoutingAction(rule);
             this.authentication = getAuthenticationAction(rule);
             this.unsupported = getUnsupportedAction(rule);
+            this.transforms = ElbV2RuleTransforms.compile(rule.getTransforms());
             this.hostHeaderPatterns = hostHeaderPatterns(rule);
         }
 

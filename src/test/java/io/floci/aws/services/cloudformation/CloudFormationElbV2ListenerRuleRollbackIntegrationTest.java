@@ -21,7 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * What a failed update of an {@code AWS::ElasticLoadBalancingV2::ListenerRule} leaves behind, read
  * back through the AWS SDK's DescribeRules and DescribeTags: a rule that took its new priority,
  * conditions, actions and tags goes back to the ones it had when a later resource fails the update,
- * and a rule whose own new actions are refused keeps the priority it had.
+ * and a rule whose own new actions are refused keeps the priority it had. The rule's transforms follow the template
+ * too.
  */
 @QuarkusTest
 class CloudFormationElbV2ListenerRuleRollbackIntegrationTest {
@@ -66,6 +67,51 @@ class CloudFormationElbV2ListenerRuleRollbackIntegrationTest {
                 "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals("10", rule(ruleArn).priority());
+    }
+
+    // Catches: a rule of a stack took no transforms, and an update that failed left it the ones it had taken.
+    @Test
+    void theTransformsOfARuleFollowTheTemplateAndGoBackWithAFailedUpdate() {
+        String plain = template(10, "/a", "10.0.0.0/8", "Tg1", "a", false);
+        String failing = template(10, "/a", "10.0.0.0/8", "Tg1", "a", true);
+        String url = transform("url-rewrite", "UrlRewriteConfig", "^/api/(.+)$", "/$1");
+        String host = transform("host-header-rewrite", "HostHeaderRewriteConfig", "^(.+)[.]example[.]com$",
+                "$1.example.org");
+        Stack created = stack.create(withTransforms(plain, url));
+        String ruleArn = output(created, "RuleArn");
+        assertEquals(List.of("url-rewrite ^/api/(.+)$ /$1"), transforms(ruleArn));
+
+        stack.update(withTransforms(failing, host), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of("url-rewrite ^/api/(.+)$ /$1"), transforms(ruleArn));
+
+        stack.update(withTransforms(plain, host + ", " + url), "UPDATE_COMPLETE");
+        assertEquals(List.of("host-header-rewrite ^(.+)[.]example[.]com$ $1.example.org",
+                "url-rewrite ^/api/(.+)$ /$1"), transforms(ruleArn));
+
+        // AWS documents no effect of removing the property, so the rule keeps them; an empty list takes them off.
+        stack.update(template(11, "/a", "10.0.0.0/8", "Tg1", "a", false), "UPDATE_COMPLETE");
+        assertEquals(2, transforms(ruleArn).size());
+        stack.update(withTransforms(plain, ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(), transforms(ruleArn));
+    }
+
+    private static String transform(String type, String config, String regex, String replace) {
+        return """
+                {"Type": "%s", "%s": {"Rewrites": [{"Regex": "%s", "Replace": "%s"}]}}"""
+                .formatted(type, config, regex, replace);
+    }
+
+    private static String withTransforms(String template, String transforms) {
+        return template.replace("\"Tags\": [", "\"Transforms\": [" + transforms + "], \"Tags\": [");
+    }
+
+    /** Each rewrite of the rule's transforms, as its type, expression and replacement. */
+    private List<String> transforms(String ruleArn) {
+        return rule(ruleArn).transforms().stream().flatMap(transform ->
+                (transform.hostHeaderRewriteConfig() != null ? transform.hostHeaderRewriteConfig().rewrites()
+                        : transform.urlRewriteConfig().rewrites()).stream()
+                        .map(rewrite -> transform.typeAsString() + " " + rewrite.regex() + " " + rewrite.replace()))
+                .toList();
     }
 
     private ElasticLoadBalancingV2Client elb() {

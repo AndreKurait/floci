@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -15,6 +16,8 @@ public class Rule {
     private String priority;
     private List<RuleCondition> conditions = new ArrayList<>();
     private List<Action> actions = new ArrayList<>();
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<RuleTransform> transforms = new ArrayList<>();
     private boolean isDefault;
 
     public Rule() {}
@@ -33,6 +36,9 @@ public class Rule {
 
     public List<Action> getActions() { return actions; }
     public void setActions(List<Action> actions) { this.actions = actions; }
+
+    public List<RuleTransform> getTransforms() { return transforms; }
+    public void setTransforms(List<RuleTransform> transforms) { this.transforms = transforms; }
 
     public boolean isDefault() { return isDefault; }
     public void setDefault(boolean aDefault) { isDefault = aDefault; }

@@ -480,7 +480,7 @@ class ElbV2CfnProvisionerTest {
 
         verify(elb, never()).createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(),
                 anyList(), any(), any(), any());
-        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), anyList(), any());
     }
 
     @Test
@@ -519,7 +519,7 @@ class ElbV2CfnProvisionerTest {
 
     @Test
     void ruleParsesConditionsAndExposesRuleArnAndIsDefault() {
-        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(10), anyList(), eq(Map.of())))
+        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(10), anyList(), anyList(), eq(Map.of())))
                 .thenReturn(rule(LISTENER_ARN));
         ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "10");
         ArrayNode conditions = props.putArray("Conditions");
@@ -538,7 +538,8 @@ class ElbV2CfnProvisionerTest {
         assertEquals("false", r.getAttributes().get("IsDefault"));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<RuleCondition>> conds = ArgumentCaptor.forClass(List.class);
-        verify(elb).createRule(eq(REGION), eq(LISTENER_ARN), conds.capture(), eq(10), anyList(), eq(Map.of()));
+        verify(elb).createRule(eq(REGION), eq(LISTENER_ARN), conds.capture(), eq(10), anyList(), anyList(),
+                eq(Map.of()));
         assertEquals(List.of("/api/*"), conds.getValue().get(0).getPathPatternValues());
         assertEquals("X-Env", conds.getValue().get(1).getHttpHeaderName());
         assertEquals("v", conds.getValue().get(2).getQueryStringValues().get(0).getKey());
@@ -558,8 +559,8 @@ class ElbV2CfnProvisionerTest {
             assertEquals("ValidationError", error.getErrorCode());
             assertEquals(400, error.getHttpStatus());
         }
-        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
-        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList(), any());
     }
 
     @ParameterizedTest
@@ -576,8 +577,8 @@ class ElbV2CfnProvisionerTest {
             assertEquals(400, error.getHttpStatus());
             assertEquals("One or more provided condition regex values are not valid", error.getMessage());
         }
-        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
-        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList(), any());
     }
 
     @ParameterizedTest
@@ -599,8 +600,8 @@ class ElbV2CfnProvisionerTest {
                     + " for config of type 'PathPatternConfig'",
                     error.getMessage());
         }
-        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
-        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList(), any());
     }
 
     @ParameterizedTest
@@ -646,16 +647,16 @@ class ElbV2CfnProvisionerTest {
             assertEquals(400, error.getHttpStatus());
             assertEquals(expectedMessages.get(i), error.getMessage());
         }
-        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
-        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList(), any());
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void ruleParsesPathPatternRegexValues(boolean update) {
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenReturn(rule(LISTENER_ARN));
-        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(75), anyList(), eq(Map.of())))
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenReturn(rule(LISTENER_ARN));
+        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(75), anyList(), anyList(), eq(Map.of())))
                 .thenReturn(rule(LISTENER_ARN));
         ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "75");
         props.putArray("Conditions").addObject().put("Field", "path-pattern").putObject("PathPatternConfig")
@@ -670,9 +671,10 @@ class ElbV2CfnProvisionerTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<RuleCondition>> conds = ArgumentCaptor.forClass(List.class);
         if (update) {
-            verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), conds.capture(), anyList());
+            verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), conds.capture(), anyList(), any());
         } else {
-            verify(elb).createRule(eq(REGION), eq(LISTENER_ARN), conds.capture(), eq(75), anyList(), eq(Map.of()));
+            verify(elb).createRule(eq(REGION), eq(LISTENER_ARN), conds.capture(), eq(75), anyList(), anyList(),
+                    eq(Map.of()));
         }
         assertEquals(List.of("^/api/(items|orders)(/.*)?$", "/a", "/b"),
                 conds.getValue().get(0).getPathPatternRegexValues());
@@ -682,17 +684,17 @@ class ElbV2CfnProvisionerTest {
     @Test
     void anUnchangedRuleIsModifiedInPlaceAndAMovedRuleIsReplaced() {
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenReturn(rule(LISTENER_ARN));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenReturn(rule(LISTENER_ARN));
         StackResource same = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
         same = update(same, RULE_ARN, mapper.createObjectNode().put("ListenerArn", LISTENER_ARN));
-        verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList());
+        verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any());
 
         String otherListener = LISTENER_ARN.replace("/web/", "/other/");
-        when(elb.createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), eq(Map.of())))
+        when(elb.createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), anyList(), eq(Map.of())))
                 .thenReturn(rule(otherListener));
         StackResource moved = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
         moved = update(moved, RULE_ARN, mapper.createObjectNode().put("ListenerArn", otherListener));
-        verify(elb).createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), eq(Map.of()));
+        verify(elb).createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), anyList(), eq(Map.of()));
         assertFalse(provisioner.hasReplacementUpdate(same), "an in-place update owes no cleanup");
         assertEquals(RULE_ARN, provisioner.updateCleanupPhysicalId(moved));
         assertEquals(new UpdateCleanupResult(true, true, RULE_ARN, 0, null), provisioner.completeUpdate(moved));
@@ -775,7 +777,8 @@ class ElbV2CfnProvisionerTest {
 
     @Test
     void aRuleIsCreatedWithItsTags() {
-        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(10), anyList(), eq(Map.of("env", "test"))))
+        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(10), anyList(), anyList(),
+                eq(Map.of("env", "test"))))
                 .thenReturn(rule(LISTENER_ARN));
         ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "10");
         props.putArray("Tags").addObject().put("Key", "env").put("Value", "test");
@@ -791,7 +794,7 @@ class ElbV2CfnProvisionerTest {
     @Test
     void anUpdatedRuleGetsTheTagsTheStackOwnsReconciled() {
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenReturn(rule(LISTENER_ARN));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenReturn(rule(LISTENER_ARN));
         when(elb.describeTags(List.of(RULE_ARN)))
                 .thenReturn(Map.of(RULE_ARN, Map.of("old", "1", "changed", "1", "outside", "x")));
         StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
@@ -812,7 +815,8 @@ class ElbV2CfnProvisionerTest {
     void aRuleMovedToAnotherListenerIsCreatedWithItsTagsAndTagsNothingElse() {
         String otherListener = LISTENER_ARN.replace("/web/", "/other/");
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
-        when(elb.createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), eq(Map.of("env", "test"))))
+        when(elb.createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), anyList(),
+                eq(Map.of("env", "test"))))
                 .thenReturn(rule(otherListener));
         ObjectNode props = mapper.createObjectNode().put("ListenerArn", otherListener);
         props.putArray("Tags").addObject().put("Key", "env").put("Value", "test");
@@ -847,7 +851,7 @@ class ElbV2CfnProvisionerTest {
     @Test
     void aFailedUpdateGivesARuleItsPriorTagsBack() {
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenReturn(rule(LISTENER_ARN));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenReturn(rule(LISTENER_ARN));
         when(elb.describeTags(List.of(RULE_ARN))).thenReturn(Map.of(RULE_ARN, Map.of("old", "1")));
         StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
         r.getAttributes().put(TAG_KEYS, "[\"old\"]");
@@ -871,7 +875,7 @@ class ElbV2CfnProvisionerTest {
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
         keepPriority(current);
         AwsException refused = new AwsException("TargetGroupNotFound", "no such target group", 400);
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenThrow(refused);
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenThrow(refused);
         ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "20");
         props.putArray("Actions").addObject().put("Type", "forward").put("TargetGroupArn", TG_ARN);
 
@@ -881,7 +885,7 @@ class ElbV2CfnProvisionerTest {
         assertSame(refused, thrown);
         InOrder order = inOrder(elb);
         order.verify(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 20));
-        order.verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList());
+        order.verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any());
         order.verify(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 10));
     }
 
@@ -899,7 +903,7 @@ class ElbV2CfnProvisionerTest {
     void aRuleWhoseNewTagsAreRefusedGetsItsActionsBack() {
         Rule current = rule(LISTENER_ARN);
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenAnswer(modify -> {
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenAnswer(modify -> {
             current.setActions(modify.getArgument(3));
             return current;
         });
@@ -913,7 +917,7 @@ class ElbV2CfnProvisionerTest {
         assertSame(refused, assertThrows(AwsException.class, () -> provisioner.provision(
                 resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props, ctx(RULE_ARN))));
 
-        verify(elb, times(2)).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList());
+        verify(elb, times(2)).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any());
         assertEquals(List.of(), current.getActions());
     }
 
@@ -923,7 +927,7 @@ class ElbV2CfnProvisionerTest {
         Rule current = rule(LISTENER_ARN);
         current.setPriority("10");
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenAnswer(modify -> {
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenAnswer(modify -> {
             current.setActions(modify.getArgument(3));
             return current;
         });
@@ -949,7 +953,7 @@ class ElbV2CfnProvisionerTest {
         Rule current = rule(LISTENER_ARN);
         current.setPriority("10");
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList()))
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any()))
                 .thenThrow(new AwsException("TargetGroupNotFound", "no such target group", 400));
         ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "10");
 
@@ -965,7 +969,7 @@ class ElbV2CfnProvisionerTest {
         current.setPriority("10");
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
         AwsException refused = new AwsException("TargetGroupNotFound", "no such target group", 400);
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenThrow(refused);
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenThrow(refused);
         keepPriority(current);
         AwsException taken = new AwsException("PriorityInUse", "taken meanwhile", 400);
         doThrow(taken).when(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 10));

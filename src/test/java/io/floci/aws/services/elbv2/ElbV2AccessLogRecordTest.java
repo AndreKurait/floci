@@ -20,7 +20,7 @@ class ElbV2AccessLogRecordTest {
                 "GET http://www.example.com:80/ HTTP/1.1", "curl/7.46.0", null, null,
                 "arn:aws:elasticloadbalancing:us-east-2:123456789012:targetgroup/my-targets/73e2d6bc24d8a067",
                 "Root=1-58337262-36d228ad5d99923122bbe354", null, null, "0", CREATED, "forward", null, null,
-                "TID_1234abcd5678ef90", "10.0.1.15");
+                "TID_1234abcd5678ef90", null, null, null, "10.0.1.15");
 
         assertEquals("http 2018-07-02T22:23:00.186641Z app/my-loadbalancer/50dc6c495c0c9188 192.168.131.39:2817 "
                 + "10.0.0.1:80 0.000 0.001 0.000 200 200 34 366 \"GET http://www.example.com:80/ HTTP/1.1\" "
@@ -38,7 +38,7 @@ class ElbV2AccessLogRecordTest {
                 null, "ECDHE-RSA-AES128-GCM-SHA256", "TLSv1.2", null, "Root=1-58337262-36d228ad5d99923122bbe354",
                 "www.example.com",
                 "arn:aws:acm:us-east-2:123456789012:certificate/12345678-1234-1234-1234-123456789012", "1", CREATED,
-                "fixed-response", null, null, "TID_1234abcd5678ef90", "10.0.1.15");
+                "fixed-response", null, null, "TID_1234abcd5678ef90", null, null, null, "10.0.1.15");
 
         String[] fields = record.line().split(" ");
         assertEquals("-", fields[4]);
@@ -53,7 +53,7 @@ class ElbV2AccessLogRecordTest {
     void aQuotedFieldEscapesQuotesAndBreaksNoLine() {
         ElbV2AccessLogRecord record = new ElbV2AccessLogRecord("http", TIME, "app/lb/1", "192.0.2.1:1", null,
                 0, 0, 0, 400, null, 0, 0, "GET http://h:80/ HTTP/1.1", "say \"hi\"\r\nback\\slash", null, null,
-                null, null, null, null, "-", CREATED, "", null, null, "TID_0", "10.0.1.15");
+                null, null, null, null, "-", CREATED, "", null, null, "TID_0", null, null, null, "10.0.1.15");
 
         assertEquals(1, record.line().lines().count());
         assertTrue(record.line().contains(" \"say \\\"hi\\\"  back\\\\slash\" "), record.line());

@@ -9,8 +9,8 @@ import java.util.Locale;
  * One Application Load Balancer access log entry: the 36 fields the "Access log entries" table of the Application
  * Load Balancers guide lists, in its order, delimited by spaces. A value that is absent is {@code -}, quoted or not as
  * its field is; a time is ISO 8601 with microseconds; a processing time is in seconds with millisecond precision, or
- * {@code -1}. The fields Floci never has a value for, the desync classification, the rewrite transforms and the HTTP/2
- * stream reset codes, are always {@code -}.
+ * {@code -1}. The fields Floci never has a value for, the desync classification and the HTTP/2 stream reset codes, are
+ * always {@code -}.
  *
  * @param type                  http, https, h2, grpcs, ws or wss
  * @param time                  when the response to the client was sent, or a WebSocket connection closed
@@ -39,6 +39,9 @@ import java.util.Locale;
  * @param redirectUrl           the redirect's Location, or null
  * @param errorReason           the reason code of a failed Lambda invocation, or null
  * @param connTraceId           the client connection's ID, {@code TID_} and hex digits
+ * @param transformedHost       the Host header a transform of the rule made, or null when none changed it
+ * @param transformedUri        the URI a transform of the rule made, or null when none changed it
+ * @param transformStatus       how the transforms of the rule ended, or null when none was applied
  * @param ipAddress             the address of the load balancer node that handled the request
  */
 record ElbV2AccessLogRecord(String type, Instant time, String elb, String client, String target,
@@ -47,7 +50,8 @@ record ElbV2AccessLogRecord(String type, Instant time, String elb, String client
                             String requestLine, String userAgent, String sslCipher, String sslProtocol,
                             String targetGroupArn, String traceId, String domainName, String chosenCertArn,
                             String matchedRulePriority, Instant requestCreationTime, String actionsExecuted,
-                            String redirectUrl, String errorReason, String connTraceId, String ipAddress) {
+                            String redirectUrl, String errorReason, String connTraceId, String transformedHost,
+                            String transformedUri, String transformStatus, String ipAddress) {
 
     /** A processing time for a step that never happened. */
     static final double NOT_MEASURED = -1;
@@ -90,9 +94,9 @@ record ElbV2AccessLogRecord(String type, Instant time, String elb, String client
                 quoted(null),
                 quoted(null),
                 field(connTraceId),
-                quoted(null),
-                quoted(null),
-                quoted(null),
+                quoted(transformedHost),
+                quoted(transformedUri),
+                quoted(transformStatus),
                 field(ipAddress),
                 field(null),
                 field(null));

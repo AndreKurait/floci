@@ -34,7 +34,8 @@ final class ElbV2HostHeader {
         return separator >= 0 ? authority : authority + ":" + listenerPort;
     }
 
-    private static int portSeparator(String authority) {
+    /** Where the {@code :} before the port of {@code authority} is, or -1 when it has no port. */
+    static int portSeparator(String authority) {
         if (authority.startsWith("[")) {
             int end = authority.indexOf(']');
             return end >= 0 && end + 1 < authority.length() && authority.charAt(end + 1) == ':' ? end + 1 : -1;

@@ -87,14 +87,19 @@ public final class PathPatternRegexValues {
                     "Each path-pattern regex value must be between 1 and 128 characters.", 400);
         }
         try {
-            if (hasUnicodeClass(regex)) {
-                throw new PatternSyntaxException("Unicode character classes are unsupported", regex);
-            }
-            return new Compiled(Pattern.compile(regex));
+            return new Compiled(pattern(regex));
         } catch (PatternSyntaxException e) {
             throw new AwsException("ValidationError",
                     "One or more provided condition regex values are not valid", 400);
         }
+    }
+
+    /** Compiles a regular expression of a listener rule, which cannot have a Unicode character class. */
+    static Pattern pattern(String regex) {
+        if (hasUnicodeClass(regex)) {
+            throw new PatternSyntaxException("Unicode character classes are unsupported", regex);
+        }
+        return Pattern.compile(regex);
     }
 
     private static boolean hasUnicodeClass(String regex) {

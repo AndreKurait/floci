@@ -247,9 +247,9 @@ no blank lines, and its comments start with `#` and hold no `-`.
 
 | Action | Description |
 |--------|-------------|
-| CreateRule | Creates a non-default listener rule with conditions, actions, and priority. |
+| CreateRule | Creates a non-default listener rule with conditions, actions, transforms, and priority. |
 | DescribeRules | Lists or returns listener rules. |
-| ModifyRule | Updates a listener rule's conditions and actions. |
+| ModifyRule | Updates a listener rule's conditions, actions, and transforms. |
 | DeleteRule | Deletes a non-default listener rule. |
 | SetRulePriorities | Atomically updates rule priorities after validating uniqueness. |
 
@@ -405,6 +405,18 @@ no blank lines, and its comments start with `#` and hold no `-`.
 - For a target group with `ProtocolVersion: GRPC`, ELBv2 stores and returns `Matcher.GrpcCode`, which defaults to `12`. This is management API support. The current health checker and request forwarder still speak HTTP/1.1.
 - Each `CreateListener` automatically creates an immutable default rule (`priority=default`, `isDefault=true`). This rule cannot be deleted; use `ModifyListener` to change its action.
 - `PathPatternConfig.RegexValues` supports regex conditions in `CreateRule`, `ModifyRule`, `DescribeRules`, and CloudFormation `ListenerRule`. Each expression is 1 to 128 characters; a condition accepts either glob `Values` or `RegexValues`. Rules containing path regexes allow at most three match evaluations per condition and five across the rule. Expressions match the whole request path, excluding its query string, and multiple expressions are ORed. Matching uses RE2/J with bounded, linear-time execution. Lookarounds, backreferences, atomic groups, possessive quantifiers, recursion, subroutines, and Unicode character classes are rejected. Escaped or quoted literal text remains valid. Existing `Values` glob matching is unchanged.
+- A rule can have one `host-header-rewrite` and one `url-rewrite` transform (`Transforms` of `CreateRule`, `ModifyRule`
+  and CloudFormation's `ListenerRule`), which
+  [rewrite a request](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/rule-transforms.html) before a
+  `forward` action sends it to an instance, IP or Lambda target. They don't change which rule a request takes. The
+  first match of `Regex` is replaced with `Replace`, in which `$1` is the first capture group. A request the expression
+  doesn't match goes to the target as it is, and one whose result isn't a valid host or path is answered `500`. A URL
+  rewrite sees the path with the query string. A host rewrite sees the host name without its port, which stays unless
+  `Replace` names another, and it applies with `routing.http.preserve_host_header.enabled` too. AWS's pages don't say
+  either, nor what several `Rewrites` in one transform do: in Floci the first that matches is used. `ModifyRule` keeps
+  the transforms it doesn't name, and `ResetTransforms` removes them. So does an empty `Transforms` list in a stack; a
+  stack update that drops the property leaves them. `Regex` and `Replace` are at most 1,024 characters, with the
+  regular expression features listed above.
 - A `source-ip` condition matches when one of its blocks holds the client's address, the one Floci adds to `X-Forwarded-For`.
   A client on the Docker host that connects to a published port has the Docker network's gateway as its address, and so has
   every client on Docker Desktop. With [addresses in a VPC](#addresses-in-a-vpc), it is the client that connects to the load
@@ -727,8 +739,8 @@ Differences from AWS:
   is the relay's when Floci runs natively on a Docker Desktop host.
 - A request Floci cannot parse as HTTP, or whose client disconnects before the response, leaves
   no entry. AWS logs both, the second with status 460.
-- The `classification` and `classification_reason` fields, the transform fields and the HTTP/2
-  `RST_STREAM` error codes are always `-`.
+- The `classification` and `classification_reason` fields and the HTTP/2 `RST_STREAM` error codes are
+  always `-`.
 - The bucket's Region is not checked.
 - At most 100,000 entries of one load balancer wait for the next delivery: later ones are dropped,
   with a warning in Floci's log, until it runs.

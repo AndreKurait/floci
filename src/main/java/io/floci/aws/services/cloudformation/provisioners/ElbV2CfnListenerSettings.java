@@ -17,10 +17,11 @@ import java.util.function.BiConsumer;
 /**
  * What an in-place update of an {@code AWS::ElasticLoadBalancingV2::Listener} changes with its ModifyListener request,
  * the port, protocol, SSL policy, certificates, ALPN policy, mutual authentication and default actions, and one of a
- * {@code ListenerRule} with its SetRulePriorities and ModifyRule requests, the priority, conditions and actions. They
- * are kept until the update commits, and a rollback puts them back. The previous template cannot give them all: it may name a secret by
- * reference, or ask to keep the client secret the update replaced. So the snapshot holds that secret, as the stored
- * listener or rule does, and like every {@code __Floci} attribute it is in no answer, event or {@code Fn::GetAtt}.
+ * {@code ListenerRule} with its SetRulePriorities and ModifyRule requests, the priority, conditions, actions and
+ * transforms. They are kept until the update commits, and a rollback puts them back. The previous template cannot give
+ * them all: it may name a secret by reference, or ask to keep the client secret the update replaced. So the snapshot
+ * holds that secret, as the stored listener or rule does, and like every {@code __Floci} attribute it is in no answer,
+ * event or {@code Fn::GetAtt}.
  */
 final class ElbV2CfnListenerSettings {
 
@@ -28,6 +29,7 @@ final class ElbV2CfnListenerSettings {
     private static final String SNAPSHOT = CfnRollback.LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR;
     private static final String[] LISTENER = {"port", "protocol", "sslPolicy", "defaultCertificate", "certificateList",
             "alpnPolicy", "defaultActions", "mutualAuthentication"};
+    private static final String[] MODIFY_RULE = {"conditions", "actions", "transforms"};
     private final ElbV2Service service;
 
     ElbV2CfnListenerSettings(ElbV2Service service) {
@@ -41,7 +43,7 @@ final class ElbV2CfnListenerSettings {
 
     /** Keeps the settings {@code rule} has now, before an update changes it. */
     void record(StackResource resource, Rule rule) {
-        resource.getAttributes().put(SNAPSHOT, settings(rule, "priority", "conditions", "actions"));
+        resource.getAttributes().put(SNAPSHOT, settings(rule, "priority", "conditions", "actions", "transforms"));
     }
 
     void restoreListener(StackResource resource) {
@@ -64,8 +66,8 @@ final class ElbV2CfnListenerSettings {
                     service.setRulePriorities(region, Map.of(arn, Integer.parseInt(prior.getPriority())));
                 }
             }, () -> {
-                if (!settings(prior, "conditions", "actions").equals(settings(current, "conditions", "actions"))) {
-                    service.modifyRule(region, arn, prior.getConditions(), prior.getActions());
+                if (!settings(prior, MODIFY_RULE).equals(settings(current, MODIFY_RULE))) {
+                    service.modifyRule(region, arn, prior.getConditions(), prior.getActions(), prior.getTransforms());
                 }
             });
         });
