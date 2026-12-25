@@ -36,17 +36,19 @@ import java.util.stream.Collectors;
 /**
  * What one provision of a resource needs of its handler ({@link CfnHandlerAccess}), asked for before the provisioner
  * runs, and what the provisioner itself asks for once it knows its requests: the handler may need any one of several
- * actions for an update, a request needs its own. The resource remembers what an update needed, as undoing it needs
- * the same and nothing else: a rollback by who made the update is never refused what the update was allowed, but for a
- * former value that a condition key refuses, and one by somebody else is.
+ * actions for an update, a request needs its own. The resource remembers what undoing an update needs, which is what an
+ * update the other way round would and nothing else: enabling a key again is another action than disabling it.
  */
 public final class CfnHandlerWork {
 
-    /** The {@link Work} the update in flight needed beside what it wrote, comma separated, or {@link #NONE}. */
+    /** The {@link Work} undoing the update in flight needs beside what it writes, comma separated, or {@link #NONE}. */
     static final String WORK_ATTR = "__FlociHandlerWork";
-    /** The properties it wrote that take no other action than those that write them, comma separated. */
+    /**
+     * The properties that writes that take no other action than those that write them, each with the {@link Grant} it is,
+     * comma separated: {@code Enabled=GIVE}.
+     */
     static final String WRITTEN_ATTR = "__FlociHandlerWritten";
-    /** The properties saying who may use the resource that it gave or took away, comma separated. */
+    /** The same of the properties saying who may use the resource that it gives or takes away. */
     static final String GRANTS_ATTR = "__FlociHandlerGrants";
     /** What the rollback puts back of the values condition keys read, a JSON object, until the update is done. */
     static final String VALUES_ATTR = "__FlociHandlerValues";
@@ -117,53 +119,77 @@ public final class CfnHandlerWork {
             }
             return true;
         }
-        Set<String> written = recovers ? new LinkedHashSet<>(changes.byName().keySet()) : changes.written();
-        List<Work> works = tagWorks(type, changes, written, ctx);
-        Map<String, List<Grant>> grants = updateGrants(type, changes, recovers, ctx);
-        written.removeAll(grants.keySet());
-        Map<String, List<Grant>> writes = writes(type, changes, written, grants, recovers, ctx);
-        if (recovers && writes.isEmpty()) {
-            works.add(Work.UPDATE);
-        }
-        if (works.isEmpty() && grants.isEmpty() && writes.isEmpty()) {
+        Side prior = new Side(PropertyChange::prior, ctx.priorEngine());
+        Side current = new Side(PropertyChange::current, ctx.engine());
+        Done done = done(type, changes, prior, current, recovers);
+        if (done.works().isEmpty() && done.grants().isEmpty() && done.writes().isEmpty()) {
             // A value that cannot be read counts as unchanged, and fails the resource as provisioning it would.
             ctx.engine().resolveNodeOmittingNoValue(properties);
             resource.getAttributes().put(WORK_ATTR, NONE);
             return false;
         }
-        CfnUpdatedValues updated = updated(changes, recovers, ctx);
-        handlers.requireGrants(type, grants, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
+        CfnUpdatedValues updated = new CfnUpdatedValues(given(changes, false, prior), given(changes, recovers, current),
+                recovers);
+        handlers.requireGrants(type, done.grants(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), updated, ctx.region());
-        handlers.requireWritten(type, writes, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
+        handlers.requireWritten(type, done.writes(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), updated, ctx.region());
-        handlers.requireChange(type, works, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
+        handlers.requireChange(type, done.works(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
-        remember(resource, GRANTS_ATTR, grants.keySet());
-        remember(resource, WRITTEN_ATTR, writes.keySet());
+        Done undone = done(type, changes, current, prior, recovers);
+        remember(resource, GRANTS_ATTR, recorded(undone.grants()));
+        remember(resource, WRITTEN_ATTR, recorded(undone.writes()));
         remember(resource, VALUES_ATTR, Optional.ofNullable(updated.undo(type)).stream().toList());
-        // Undoing a change of tags takes away what it added or puts back what it took.
-        remember(resource, WORK_ATTR, works.stream().map(work -> work == Work.TAG ? Work.UNTAG : work)
-                .map(Work::name).toList());
+        remember(resource, WORK_ATTR, undone.works().stream().map(Work::name).toList());
         return true;
     }
 
+    /** What the properties are on one side of an update: those the resource had, or those it is given. */
+    private record Side(Function<PropertyChange, JsonNode> property, CloudFormationTemplateEngine engine) {
+
+        JsonNode of(PropertyChange change) {
+            return value(property.apply(change), engine);
+        }
+
+        /** @param missing what a template without the property says, or null for nothing */
+        JsonNode of(PropertyChange change, JsonNode missing) {
+            JsonNode value = of(change);
+            return value == null ? missing : value;
+        }
+    }
+
+    /**
+     * What an update does.
+     *
+     * @param grants what it does to each property saying who may use the resource
+     * @param writes what it does to each other one
+     * @param works  what it does beside those
+     */
+    private record Done(Map<String, List<Grant>> grants, Map<String, List<Grant>> writes, List<Work> works) {
+    }
+
     /** @param again whether those are written again that did not change */
-    private static CfnUpdatedValues updated(PropertyChanges changes, boolean again, ProvisionContext ctx) {
-        return new CfnUpdatedValues(given(changes, false, PropertyChange::prior, ctx.priorEngine()),
-                given(changes, again, PropertyChange::current, ctx.engine()), again);
+    private static Done done(String resourceType, PropertyChanges changes, Side from, Side to, boolean again) {
+        Set<String> written = again ? new LinkedHashSet<>(changes.byName().keySet()) : changes.written();
+        List<Work> works = tagWorks(resourceType, changes, written, from, to);
+        Map<String, List<Grant>> grants = updateGrants(resourceType, changes, from, to, again);
+        written.removeAll(grants.keySet());
+        Map<String, List<Grant>> writes = writes(resourceType, changes, written, grants, from, to, again);
+        if (again && writes.isEmpty()) {
+            works.add(Work.UPDATE);
+        }
+        return new Done(grants, writes, works);
     }
 
     /** What {@code side} of the changes gives a property that is written, or the part of one. */
-    private static Function<String, JsonNode> given(PropertyChanges changes, boolean again,
-                                                    Function<PropertyChange, JsonNode> side,
-                                                    CloudFormationTemplateEngine engine) {
+    private static Function<String, JsonNode> given(PropertyChanges changes, boolean again, Side side) {
         return name -> {
             String property = CfnPropertyValues.property(name);
             if (!again && !changes.written().contains(property)) {
                 return null;
             }
             PropertyChange change = changes.byName().get(property);
-            JsonNode value = change == null ? null : value(side.apply(change), engine);
+            JsonNode value = change == null ? null : side.of(change);
             return value == null || name.equals(property) ? value : CfnPropertyValues.part(name, value).get("");
         };
     }
@@ -176,15 +202,14 @@ public final class CfnHandlerWork {
      * @param again whether those are written again that did not change
      */
     private static Map<String, List<Grant>> writes(String resourceType, PropertyChanges changes, Set<String> written,
-                                                   Map<String, List<Grant>> grants, boolean again,
-                                                   ProvisionContext ctx) {
+                                                   Map<String, List<Grant>> grants, Side from, Side to,
+                                                   boolean again) {
         Map<String, List<Grant>> writes = new LinkedHashMap<>();
         for (String property : written) {
             PropertyChange change = changes.byName().get(property);
             JsonNode missing = CfnHandlerRequests.missing(resourceType, property);
-            JsonNode prior = changes.written().contains(property)
-                    ? value(change.prior(), ctx.priorEngine(), missing) : null;
-            JsonNode current = value(change.current(), ctx.engine(), missing);
+            JsonNode prior = changes.written().contains(property) ? from.of(change, missing) : null;
+            JsonNode current = to.of(change, missing);
             Set<String> parts = CfnHandlerRequests.parts(resourceType, property);
             boolean changed = false;
             for (String part : parts) {
@@ -224,6 +249,11 @@ public final class CfnHandlerWork {
         }
     }
 
+    private static List<String> recorded(Map<String, List<Grant>> done) {
+        return done.entrySet().stream().flatMap(property -> property.getValue().stream()
+                .map(grant -> property.getKey() + "=" + grant)).toList();
+    }
+
     /**
      * Whether a provision has anything to do where the provisioner requires its requests itself
      * ({@link CfnResourceProvisioner#requiresItsRequests}), as {@link #require} answers: an update that changes nothing
@@ -242,15 +272,15 @@ public final class CfnHandlerWork {
     }
 
     /** What the change of the tags is, which are taken out of {@code written} where they have actions of their own. */
-    private static List<Work> tagWorks(String resourceType, PropertyChanges changes, Set<String> written,
-                                       ProvisionContext ctx) {
+    private static List<Work> tagWorks(String resourceType, PropertyChanges changes, Set<String> written, Side from,
+                                       Side to) {
         List<Work> works = new ArrayList<>();
         String tags = CfnHandlerRequests.tagPointer(resourceType);
         String holder = tags == null ? null : tags.split("/")[1];
         if (holder != null && !CfnHandlerRequests.needs(resourceType, Work.TAG).isEmpty()) {
             written.remove(holder);
             if (changes.written().contains(holder)) {
-                works.add(givesTags(resourceType, changes.byName().get(holder), ctx) ? Work.TAG : Work.UNTAG);
+                works.add(givesTags(resourceType, changes.byName().get(holder), from, to) ? Work.TAG : Work.UNTAG);
             }
         }
         return works;
@@ -261,13 +291,13 @@ public final class CfnHandlerWork {
      *
      * @param again whether it gives those again that did not change
      */
-    private static Map<String, List<Grant>> updateGrants(String resourceType, PropertyChanges changes, boolean again,
-                                                         ProvisionContext ctx) {
+    private static Map<String, List<Grant>> updateGrants(String resourceType, PropertyChanges changes, Side from,
+                                                         Side to, boolean again) {
         Set<String> written = again ? changes.byName().keySet() : changes.written();
         Map<String, List<Grant>> grants = new LinkedHashMap<>();
         for (String property : CfnHandlerRequests.granting(resourceType)) {
             if (written.contains(property)) {
-                List<Grant> given = grants(changes.byName().get(property), again, ctx).stream()
+                List<Grant> given = grants(changes.byName().get(property), from, to, again).stream()
                         .filter(grant -> !CfnHandlerRequests.needs(resourceType, property, grant).isEmpty()).toList();
                 if (!given.isEmpty()) {
                     grants.put(property, given);
@@ -281,9 +311,9 @@ public final class CfnHandlerWork {
      * What the change does to who may use the resource. A list, as the rules of a security group are one, gives the
      * entries that were not there before and drops those that are not there now; their descriptions say nothing of it.
      */
-    private static List<Grant> grants(PropertyChange change, boolean again, ProvisionContext ctx) {
-        JsonNode prior = value(change.prior(), ctx.priorEngine());
-        JsonNode current = value(change.current(), ctx.engine());
+    private static List<Grant> grants(PropertyChange change, Side from, Side to, boolean again) {
+        JsonNode prior = from.of(change);
+        JsonNode current = to.of(change);
         if ((prior == null || prior.isArray()) && (current == null || current.isArray())) {
             List<JsonNode> before = entries(prior);
             List<JsonNode> after = entries(current);
@@ -304,27 +334,22 @@ public final class CfnHandlerWork {
         return value == null || value.isMissingNode() || value.isNull() ? null : value;
     }
 
-    private static JsonNode value(JsonNode property, CloudFormationTemplateEngine engine, JsonNode missing) {
-        JsonNode value = value(property, engine);
-        return value == null ? missing : value;
-    }
-
     private static List<JsonNode> entries(JsonNode list) {
         return list == null ? List.of() : list.valueStream().map(entry -> entry instanceof ObjectNode rule
                 ? rule.deepCopy().without("Description") : entry).toList();
     }
 
     /** Whether the change gives the resource a tag it did not have, or another value of one. */
-    private static boolean givesTags(String resourceType, PropertyChange change, ProvisionContext ctx) {
-        Map<String, String> before = tags(resourceType, change, change.prior(), ctx.priorEngine());
-        return tags(resourceType, change, change.current(), ctx.engine()).entrySet().stream()
+    private static boolean givesTags(String resourceType, PropertyChange change, Side from, Side to) {
+        Map<String, String> before = tags(resourceType, change, from);
+        return tags(resourceType, change, to).entrySet().stream()
                 .anyMatch(tag -> !tag.getValue().equals(before.get(tag.getKey())));
     }
 
-    private static Map<String, String> tags(String resourceType, PropertyChange change, JsonNode value,
-                                            CloudFormationTemplateEngine engine) {
+    private static Map<String, String> tags(String resourceType, PropertyChange change, Side side) {
+        JsonNode value = side.property().apply(change);
         return value == null ? Map.of() : CfnHandlerRequests.tags(resourceType, JacksonConfig.jsonMapper()
-                .createObjectNode().set(change.name(), engine.resolveNode(value)));
+                .createObjectNode().set(change.name(), side.engine().resolveNode(value)));
     }
 
     /**
@@ -510,12 +535,18 @@ public final class CfnHandlerWork {
     }
 
     /**
-     * Undoing one given takes it away or gives the former one, so what allowed the update allows either, but for a
-     * former value that a condition key reads: that is given.
+     * What the rollback does to each property that {@link #recorded} has. One that an older version recorded has its
+     * name alone, as one that may be taken away. A former value that a condition key reads is given.
      */
-    private static Map<String, List<Grant>> undone(StackResource resource, String properties, CfnUpdatedValues undone) {
-        return Arrays.stream(properties.split(",")).collect(Collectors.toMap(UnaryOperator.identity(), property ->
-                List.of(undone.gives(resource.getResourceType(), property) ? Grant.GIVE : Grant.TAKE)));
+    private static Map<String, List<Grant>> undone(StackResource resource, String recorded, CfnUpdatedValues undone) {
+        Map<String, List<Grant>> grants = new LinkedHashMap<>();
+        for (String each : recorded.split(",")) {
+            String[] property = each.split("=");
+            Grant grant = property.length == 1 ? Grant.TAKE : Grant.valueOf(property[1]);
+            grants.computeIfAbsent(property[0], name -> new ArrayList<>()).add(grant == Grant.TAKE
+                    && undone.gives(resource.getResourceType(), property[0]) ? Grant.GIVE : grant);
+        }
+        return grants;
     }
 
     /** The update is done, so nothing of it is undone any more. */

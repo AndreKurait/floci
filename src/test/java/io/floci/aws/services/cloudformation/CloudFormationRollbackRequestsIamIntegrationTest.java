@@ -101,6 +101,32 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 .formatted(suffix, account, regions));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            kms:EnableKey | kms:DisableKey | AWS::KMS::Key | "Enabled": false | "Enabled": true
+            kms:EnableKeyRotation | kms:DisableKeyRotation | AWS::KMS::Key | "EnableKeyRotation": false | "EnableKeyRotation": true
+            events:PutTargets | events:RemoveTargets | AWS::Events::Rule | "ScheduleExpression": "rate(1 day)", "Targets": [{"Id": "a", "Arn": "arn:aws:sqs:us-east-1:000000000000:a"}] | "ScheduleExpression": "rate(1 day)", "Targets": [{"Id": "a", "Arn": "arn:aws:sqs:us-east-1:000000000000:a"}, {"Id": "b", "Arn": "arn:aws:sqs:us-east-1:000000000000:b"}]
+            elasticloadbalancing:EnableAvailabilityZonesForLoadBalancer | elasticloadbalancing:DisableAvailabilityZonesForLoadBalancer | AWS::ElasticLoadBalancing::LoadBalancer | "Listeners": [{"LoadBalancerPort": "80", "InstancePort": "80", "Protocol": "HTTP"}], "AvailabilityZones": ["us-east-1a"] | "Listeners": [{"LoadBalancerPort": "80", "InstancePort": "80", "Protocol": "HTTP"}], "AvailabilityZones": ["us-east-1a", "us-east-1b"]
+            """)
+    void aPropertyIsPutBackOnlyByWhoMay(String give, String take, String type, String without, String with) {
+        assertUndoneOnlyByWhoMay(give, take, resource(type, without), resource(type, with));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            kms:TagResource | kms:UntagResource | AWS::KMS::Key | "Description": "k" | "Tags": [{"Key": "team", "Value": "red"}]
+            logs:PutRetentionPolicy | logs:DeleteRetentionPolicy | AWS::Logs::LogGroup | "LogGroupClass": "STANDARD" | "RetentionInDays": 7
+            s3:PutBucketWebsite | s3:DeleteBucketWebsite | AWS::S3::Bucket | "BucketEncryption": {"ServerSideEncryptionConfiguration": [{"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]} | "WebsiteConfiguration": {"IndexDocument": "index.html"}
+            backup:PutBackupVaultAccessPolicy | backup:DeleteBackupVaultAccessPolicy | AWS::Backup::BackupVault | "BackupVaultName": "v" | "AccessPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Deny", "Principal": "*", "Action": "backup:DeleteRecoveryPoint", "Resource": "*"}]}
+            """)
+    void aPropertyThatWasTakenAwayIsGivenBackOnlyByWhoMay(String give, String take, String type, String kept,
+                                                          String taken) {
+        deploy("CreateStack", root, resource(type, kept + ", " + taken), "CREATE_COMPLETE");
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", give, "*")), resource(type, kept), give);
+        continueRollback(caller(ALL, statement("Deny", take, "*")), "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
     private void assertUndoneOnlyByWhoMay(String give, String take, String without, String with) {
         deploy("CreateStack", root, without, "CREATE_COMPLETE");
         assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", take, "*")), with, take);

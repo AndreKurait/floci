@@ -357,9 +357,9 @@ class CfnResourceDispatcherHandlerAccessTest {
                 + first + "}, {\"Region\": \"us-west-2\"" + (second.isEmpty() ? "" : ", ") + second + "}]}";
     }
 
-    /** Whoever gave a property may take it back, and nobody else. */
+    /** Whoever gave a property may take it back, and only who may give it gives back one that was taken. */
     @Test
-    void undoingAPropertyNeedsAnActionThatGivesOrTakesIt() {
+    void undoingAPropertyNeedsWhatChangingItTheOtherWayRoundNeeds() {
         type = "AWS::Lambda::Function";
         String limited = "{\"FunctionName\": \"one\", \"ReservedConcurrentExecutions\": 5}";
         String free = "{\"FunctionName\": \"one\"}";
@@ -374,7 +374,39 @@ class CfnResourceDispatcherHandlerAccessTest {
 
         StackResource unset = update(allowed(unlimit), limited, free);
         assertAllowed(unset);
+        assertThrows(AwsException.class, () -> rollback(allowed(unlimit), unset));
+        rollback(allowed(limit), unset);
+        // What an older version recorded of an update says only which properties it wrote.
+        unset.getAttributes().put(CfnHandlerWork.WRITTEN_ATTR, "ReservedConcurrentExecutions");
         rollback(allowed(unlimit), unset);
+    }
+
+    @Test
+    void undoingAnEntryOfAListNeedsTheActionForThatEntry() {
+        type = "AWS::SSO::PermissionSet";
+        String one = "{\"Name\": \"one\", \"ManagedPolicies\": [\"a\"]}";
+        String both = "{\"Name\": \"one\", \"ManagedPolicies\": [\"a\", \"b\"]}";
+        String attach = "sso:AttachManagedPolicyToPermissionSet";
+        String detach = "sso:DetachManagedPolicyFromPermissionSet";
+
+        StackResource attached = update(allowed(attach), one, both);
+        assertAllowed(attached);
+        assertThrows(AwsException.class, () -> rollback(allowed(attach), attached));
+        rollback(allowed(detach), attached);
+
+        StackResource detached = update(allowed(detach), both, one);
+        assertAllowed(detached);
+        assertThrows(AwsException.class, () -> rollback(allowed(detach), detached));
+        rollback(allowed(attach), detached);
+    }
+
+    @Test
+    void undoingAChangeOfATagThatWasTakenNeedsTheActionThatTags() {
+        StackResource untagged = update(allowed(UNTAG), TAGGED, PRIOR);
+        assertAllowed(untagged);
+
+        assertThrows(AwsException.class, () -> rollback(allowed(UNTAG), untagged));
+        rollback(allowed(TAG), untagged);
     }
 
     private static String rules(String... entries) {
@@ -418,7 +450,7 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertEquals(List.of("delete one"), done);
     }
 
-    /** A rollback needs what the update did, so the one that follows an update never lacks what it had. */
+    /** The one action that changes a resource changes it back. */
     @Test
     void undoingAnUpdateNeedsWhatTheUpdateNeeded() {
         StackResource updated = update(allowed(UPDATE), DESCRIBED);

@@ -541,7 +541,8 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 - An update needs permission for what it changes alone: a role whose template did not change needs none. A
   replacement needs those of a create and a delete.
 - A rollback acts with the same permissions, so it also needs those that undo a change. A role that may put an inline
-  policy but not delete one can end in `UPDATE_ROLLBACK_FAILED`.
+  policy but not delete one can end in `UPDATE_ROLLBACK_FAILED`. The rollback needs what an update the other way round
+  would: after one that disabled a KMS key, `kms:EnableKey`.
 - A request made with the caller's own permissions carries `aws:ViaAWSService` and `aws:CalledVia`
   (`cloudformation.amazonaws.com`); one made as the service role does not. For Cloud Control no AWS page says what
   `aws:CalledVia` names, so there an Allow that depends on it does not hold and a Deny does.
