@@ -13,15 +13,20 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.http.WebSocket;
 import io.vertx.core.http.WebSocketClient;
+import io.vertx.core.http.WebSocketClientOptions;
 import io.vertx.core.http.WebSocketConnectOptions;
 import io.vertx.core.net.SocketAddress;
 import jakarta.inject.Inject;
@@ -34,9 +39,14 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -52,6 +62,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -65,6 +76,9 @@ class ElbV2ForwardedHeadersIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String CLIENT = "127.0.0.1";
     private static final String SPOOFED = "198.51.100.7";
+    private static final String HOST = "forwarded.elb.invalid";
+    private static final int SLOW_CHUNKS = 8;
+    private static final byte[] SLOW_CHUNK = randomBytes(16 * 1024, 33);
 
     @Inject
     Vertx vertx;
@@ -83,6 +97,37 @@ class ElbV2ForwardedHeadersIntegrationTest {
     void startBackend() throws Exception {
         backend = vertx.createHttpServer()
                 .requestHandler(withHealthCheck(request -> {
+                    if ("/echo".equals(request.path())) {
+                        request.body().onSuccess(body -> request.response()
+                                .putHeader("Content-Type", String.valueOf(request.getHeader("Content-Type")))
+                                .putHeader("X-Seen-Proto", String.valueOf(request.getHeader("X-Forwarded-Proto")))
+                                .putHeader("X-Seen-Port", String.valueOf(request.getHeader("X-Forwarded-Port")))
+                                .putHeader("X-Seen-For", String.join("|", request.headers().getAll("X-Forwarded-For")))
+                                .putHeader("X-Seen-Host", String.valueOf(request.getHeader("Host")))
+                                .end(body));
+                        return;
+                    }
+                    if ("/body".equals(request.path())) {
+                        int size = Integer.parseInt(request.getParam("size"));
+                        boolean slow = request.getParam("slow") != null;
+                        request.body().onSuccess(body -> {
+                            HttpServerResponse response = request.response()
+                                    .putHeader("X-Received-Length", String.valueOf(body.length()))
+                                    .putHeader("X-Received-Sha256", sha256(body.getBytes()))
+                                    .putHeader("X-Sent-Sha256", sha256(bodyBytes(size)));
+                            if (slow) {
+                                response.setChunked(true);
+                                streamInPieces(response, bodyBytes(size), 0);
+                            } else {
+                                response.end(Buffer.buffer(bodyBytes(size)));
+                            }
+                        });
+                        return;
+                    }
+                    if ("/slow".equals(request.path())) {
+                        streamSlowly(request.response().setChunked(true), 0);
+                        return;
+                    }
                     if ("websocket".equalsIgnoreCase(request.getHeader("Upgrade"))) {
                         handshake.complete(MultiMap.caseInsensitiveMultiMap().addAll(request.headers()));
                         request.toWebSocket();
@@ -341,6 +386,225 @@ class ElbV2ForwardedHeadersIntegrationTest {
             // The connection ends after the answer; a connection left open would time out here.
             reader.lines().toList();
         }
+    }
+
+    @Test
+    void anHttp2RequestAndAStreamedAnswerPassUnchangedWithTheForwardedHeaders() throws Exception {
+        bodyAndStreamPassUnchanged(HttpVersion.HTTP_2);
+    }
+
+    @Test
+    void anHttp11RequestAndAStreamedAnswerPassUnchangedWithTheForwardedHeaders() throws Exception {
+        bodyAndStreamPassUnchanged(HttpVersion.HTTP_1_1);
+    }
+
+    private void bodyAndStreamPassUnchanged(HttpVersion version) throws Exception {
+        byte[] payload = randomBytes(1024 * 1024, 21);
+        HttpClient client = http2Client(List.of(version));
+        Certificate certificate = createHttpsListener();
+        try {
+            ElbV2TlsReadiness.await(Duration.ofSeconds(10), () -> {
+                Exchange exchange = http2Request(client, HttpMethod.POST, "/echo", Buffer.buffer(payload), null);
+                HttpClientResponse response = exchange.response();
+                assertEquals(version, response.version());
+                assertEquals(200, response.statusCode());
+                assertEquals("https", response.getHeader("X-Seen-Proto"));
+                assertEquals(String.valueOf(listenerPort), response.getHeader("X-Seen-Port"));
+                assertEquals(CLIENT, response.getHeader("X-Seen-For"));
+                assertEquals(HOST + ":" + listenerPort, response.getHeader("X-Seen-Host"));
+                assertArrayEquals(payload, exchange.body().getBytes());
+            });
+            Exchange slow = http2Request(client, HttpMethod.GET, "/slow", null, null);
+            assertEquals(200, slow.response().statusCode());
+            assertArrayEquals(slowBody().getBytes(), slow.body().getBytes());
+        } finally {
+            client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            releaseHttpsListener(certificate);
+        }
+    }
+
+    @Test
+    void bodiesArriveUnchangedInBothDirectionsOverHttp11() throws Exception {
+        bodiesArriveUnchanged(HttpVersion.HTTP_1_1);
+    }
+
+    @Test
+    void bodiesArriveUnchangedInBothDirectionsOverHttp2() throws Exception {
+        bodiesArriveUnchanged(HttpVersion.HTTP_2);
+    }
+
+    private void bodiesArriveUnchanged(HttpVersion version) throws Exception {
+        HttpClient client = http2Client(List.of(version));
+        Certificate certificate = createHttpsListener();
+        try {
+            for (int size : List.of(1, 8191, 8192, 8193, 16384, 65536, 1048576)) {
+                byte[] payload = randomBytes(size, 2000 + size);
+                for (boolean slow : List.of(false, true)) {
+                    String path = "/body?size=" + size + (slow ? "&slow=1" : "");
+                    Exchange[] answered = new Exchange[1];
+                    ElbV2TlsReadiness.await(Duration.ofSeconds(10),
+                            () -> answered[0] = http2Request(client, HttpMethod.POST, path, Buffer.buffer(payload), null));
+                    HttpClientResponse response = answered[0].response();
+                    String context = version + " " + size + " slow=" + slow;
+                    assertEquals(200, response.statusCode(), context);
+                    assertEquals(version, response.version(), context);
+                    // The target's own count and digest of what it received: the request leg, checked at the target.
+                    assertEquals(String.valueOf(size), response.getHeader("X-Received-Length"), context);
+                    assertEquals(sha256(payload), response.getHeader("X-Received-Sha256"), context);
+                    // The answer: what the target sent, against what the client got back.
+                    Buffer answer = answered[0].body();
+                    assertEquals(size, answer.length(), context);
+                    assertEquals(response.getHeader("X-Sent-Sha256"), sha256(answer.getBytes()), context);
+                }
+            }
+        } finally {
+            client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            releaseHttpsListener(certificate);
+        }
+    }
+
+    @Test
+    void aWebSocketOnAnHttpsListenerUpgradesWhenTheClientOffersHttp11Only() throws Exception {
+        Certificate certificate = createHttpsListener();
+        // Without ALPN the client offers no protocol, and the TLS server answers with HTTP/1.1, as a WebSocket needs.
+        WebSocketClient client = vertx.createWebSocketClient(new WebSocketClientOptions()
+                .setSsl(true).setTrustAll(true).setVerifyHost(false).setUseAlpn(false));
+        try {
+            ElbV2TlsReadiness.await(Duration.ofSeconds(10), () -> {
+                WebSocket socket = client.connect(new WebSocketConnectOptions()
+                                .setHost(CLIENT).setPort(listenerPort).setSsl(true).setURI("/socket"))
+                        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                socket.close();
+            });
+            MultiMap headers = handshake.get(5, TimeUnit.SECONDS);
+            assertEquals("https", headers.get("X-Forwarded-Proto"));
+        } finally {
+            client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            releaseHttpsListener(certificate);
+        }
+    }
+
+    @Test
+    void aGrpcTargetGroupAnswersAnHttp2RequestOverAnHttpsListener() throws Exception {
+        String httpTargetGroupArn = targetGroupArn;
+        HttpClient client = http2Client(List.of(HttpVersion.HTTP_2));
+        HttpServerOptions tlsOptions = new HttpServerOptions();
+        ElbV2TlsTargets.selfSigned(tlsOptions, "backend.example.test");
+        HttpServer tlsBackend = vertx.createHttpServer(tlsOptions).requestHandler(request ->
+                request.body().onSuccess(body -> request.response()
+                        .putHeader("Content-Type", String.valueOf(request.getHeader("Content-Type")))
+                        .end(body))).listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        String grpcTargetGroupArn = createGrpcTargetGroup("forwarded-headers-grpc", tlsBackend.actualPort());
+        try {
+            targetGroupArn = grpcTargetGroupArn;
+            registerTarget(grpcTargetGroupArn, "127.0.0.1", tlsBackend.actualPort());
+            Certificate certificate = createHttpsListener();
+            try {
+                ElbV2TlsReadiness.await(Duration.ofSeconds(10), () -> {
+                    Exchange exchange = http2Request(client, HttpMethod.POST, "/echo",
+                            Buffer.buffer("frame".getBytes(StandardCharsets.US_ASCII)), "application/grpc");
+                    HttpClientResponse response = exchange.response();
+                    assertEquals(HttpVersion.HTTP_2, response.version());
+                    assertEquals(200, response.statusCode());
+                    assertEquals("application/grpc", response.getHeader("Content-Type"));
+                    assertEquals("frame", exchange.body().toString(StandardCharsets.US_ASCII));
+                });
+            } finally {
+                releaseHttpsListener(certificate);
+            }
+        } finally {
+            client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            deleteTargetGroup(grpcTargetGroupArn);
+            targetGroupArn = httpTargetGroupArn;
+            tlsBackend.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    private HttpClient http2Client(List<HttpVersion> alpn) {
+        return vertx.createHttpClient(new HttpClientOptions().setSsl(true).setTrustAll(true)
+                .setVerifyHost(false).setForceSni(true).setUseAlpn(true).setAlpnVersions(alpn)
+                .setProtocolVersion(alpn.getFirst()));
+    }
+
+    private record Exchange(HttpClientResponse response, Buffer body) {
+    }
+
+    /** The response and its body; the body is read in the same chain, so no chunk arrives before its handler. */
+    private Exchange http2Request(HttpClient client, HttpMethod method, String path, Buffer body,
+                                  String contentType) throws Exception {
+        RequestOptions options = new RequestOptions().setMethod(method)
+                .setServer(SocketAddress.inetSocketAddress(listenerPort, CLIENT))
+                .setHost(HOST).setPort(listenerPort).setURI(path);
+        if (contentType != null) {
+            options.addHeader("Content-Type", contentType);
+        }
+        return client.request(options)
+                .compose(request -> body == null ? request.send() : request.send(body))
+                .compose(response -> response.body().map(bytes -> new Exchange(response, bytes)))
+                .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    }
+
+    private String createGrpcTargetGroup(String name, int port) {
+        return given()
+                .formParam("Action", "CreateTargetGroup")
+                .formParam("Name", name)
+                .formParam("Protocol", "HTTPS")
+                .formParam("ProtocolVersion", "GRPC")
+                .formParam("Port", port)
+                .formParam("TargetType", "ip")
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract()
+                .path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
+    }
+
+    private void streamSlowly(HttpServerResponse response, int chunk) {
+        if (chunk == SLOW_CHUNKS) {
+            response.end();
+            return;
+        }
+        response.write(Buffer.buffer(SLOW_CHUNK));
+        vertx.setTimer(10, ignored -> streamSlowly(response, chunk + 1));
+    }
+
+    private static Buffer slowBody() {
+        Buffer body = Buffer.buffer();
+        for (int chunk = 0; chunk < SLOW_CHUNKS; chunk++) {
+            body.appendBytes(SLOW_CHUNK);
+        }
+        return body;
+    }
+
+    private void streamInPieces(HttpServerResponse response, byte[] body, int offset) {
+        if (offset >= body.length) {
+            response.end();
+            return;
+        }
+        int end = Math.min(body.length, offset + body.length / 4 + 1);
+        response.write(Buffer.buffer(Arrays.copyOfRange(body, offset, end)));
+        vertx.setTimer(20, ignored -> streamInPieces(response, body, end));
+    }
+
+    private static byte[] bodyBytes(int size) {
+        return randomBytes(size, 1000 + size);
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static byte[] randomBytes(int length, long seed) {
+        byte[] bytes = new byte[length];
+        new Random(seed).nextBytes(bytes);
+        return bytes;
     }
 
     /** An HTTPS listener with a self-signed certificate for the name the test calls it by. */
