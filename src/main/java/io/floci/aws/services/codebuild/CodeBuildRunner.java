@@ -710,9 +710,9 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         }
     }
 
-    private List<String> buildEnvList(String region, Build build, Project project,
-                                      ParsedBuildspec buildspec, String logStream,
-                                      Map<String, String> credentials, Map<String, String> secrets) {
+    List<String> buildEnvList(String region, Build build, Project project,
+                              ParsedBuildspec buildspec, String logStream,
+                              Map<String, String> credentials, Map<String, String> secrets) {
         Map<String, String> env = new LinkedHashMap<>();
 
         env.put("CODEBUILD_BUILD_ID", build.getId());
@@ -737,7 +737,8 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         if (secrets != null) {
             env.putAll(secrets);
         } else {
-            putUncheckedSecrets(region, buildspec, env);
+            // As the source: a build's thread names no account of its own.
+            RequestScopes.runAs(projectAccount(project), region, () -> putUncheckedSecrets(region, buildspec, env));
         }
 
         if (project.getEnvironment() != null && project.getEnvironment().getEnvironmentVariables() != null) {

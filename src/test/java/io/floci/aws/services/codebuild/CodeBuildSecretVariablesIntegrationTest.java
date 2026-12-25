@@ -253,12 +253,14 @@ class CodeBuildSecretVariablesIntegrationTest {
     void withEnforcementOffNoRoleIsNeededAndAMissingVariableIsLeftOut() {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
         String name = "/" + uniqueName("default-");
-        RequestScopes.runAs("000000000000", REGION, () -> {
-            ssm.putParameter(name, "from-parameter", "String", null, false, REGION);
-            cleanup.register(() -> RequestScopes.runAs("000000000000", REGION, () -> ssm.deleteParameter(name, REGION)));
-        });
+        for (String account : List.of(ACCOUNT, OTHER_ACCOUNT, "000000000000")) {
+            RequestScopes.runAs(account, REGION, () -> {
+                ssm.putParameter(name, "from-" + account, "String", null, false, REGION);
+                cleanup.register(() -> RequestScopes.runAs(account, REGION, () -> ssm.deleteParameter(name, REGION)));
+            });
+        }
 
-        assertTrue(environment(null, parameterStore(name)).contains("VALUE=from-parameter"));
+        assertTrue(environment(null, parameterStore(name)).contains("VALUE=from-" + ACCOUNT));
         assertTrue(environment(null, parameterStore(name + "-missing")).stream()
                 .noneMatch(entry -> entry.startsWith("VALUE=")));
     }
