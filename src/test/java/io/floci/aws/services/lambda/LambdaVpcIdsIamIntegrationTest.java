@@ -240,6 +240,17 @@ class LambdaVpcIdsIamIntegrationTest {
             denied(() -> createWith(caller, name, subnets(defaults.subnet(), UNKNOWN_SUBNET), defaults.group()));
         }
         assertNotStored(name);
+        UserCredentials onVpc = user("unknown-deny-on-vpc", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["lambda:CreateFunction","iam:PassRole"],"Resource":"*"},
+                  {"Effect":"Deny","Action":"lambda:CreateFunction","Resource":"*",
+                    "Condition":{"ForAnyValue:StringEquals":{"lambda:VpcIds":["%s"]}}}]}"""
+                .formatted(defaults.vpc()));
+        String named = "unknown-deny-on-vpc-" + suffix();
+        try (LambdaClient caller = caller(onVpc)) {
+            denied(() -> createWith(caller, named, subnets(defaults.subnet(), UNKNOWN_SUBNET), defaults.group()));
+        }
+        assertNotStored(named);
     }
 
     /**
