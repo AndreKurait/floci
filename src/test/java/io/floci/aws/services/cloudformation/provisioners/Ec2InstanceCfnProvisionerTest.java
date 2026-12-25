@@ -369,6 +369,21 @@ class Ec2InstanceCfnProvisionerTest {
         data.setImageId("ami-from-template");
         data.setInstanceType("m5.large");
         data.setKeyName("template-key");
+        data.setEncodedUserData("Ym9vdA==");
+        data.setInstanceInitiatedShutdownBehavior("terminate");
+        LaunchTemplateData.CreditSpecification credits = new LaunchTemplateData.CreditSpecification();
+        credits.setCpuCredits("unlimited");
+        data.setCreditSpecification(credits);
+        LaunchTemplateData.Placement placement = new LaunchTemplateData.Placement();
+        placement.setAvailabilityZone("us-east-1c");
+        data.setPlacement(placement);
+        LaunchTemplateData.InstanceMarketOptions market = new LaunchTemplateData.InstanceMarketOptions();
+        market.setMarketType("spot");
+        data.setInstanceMarketOptions(market);
+        LaunchTemplateData.CapacityReservationSpecification capacity =
+                new LaunchTemplateData.CapacityReservationSpecification();
+        capacity.setCapacityReservationPreference("none");
+        data.setCapacityReservationSpecification(capacity);
         Instance instance = new Instance();
         instance.setInstanceId("i-2");
         stubLaunch(instance);
@@ -378,9 +393,32 @@ class Ec2InstanceCfnProvisionerTest {
                 """), ctx());
 
         verify(ec2).runInstances(eq("us-east-1"), eq("ami-from-template"), eq("m5.large"), eq(1), eq(1),
-                eq("template-key"), anyList(), any(), any(), anyList(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
-                any());
+                eq("template-key"), anyList(), any(), any(), anyList(), eq("boot"), any(), any(),
+                any(), anyInt(), eq("us-east-1c"), any(), eq("unlimited"), eq("Ym9vdA=="), anyBoolean(), any(), any(),
+                any(), eq(true), any(), eq(capacity), any(), eq("terminate"), any());
+    }
+
+    @Test
+    void whatTheInstanceDeclaresWinsOverItsLaunchTemplate() throws Exception {
+        LaunchTemplateData data = templateVersion("lt-1", "1");
+        data.setImageId("ami-1");
+        data.setEncodedUserData("Ym9vdA==");
+        data.setInstanceInitiatedShutdownBehavior("terminate");
+        LaunchTemplateData.CreditSpecification credits = new LaunchTemplateData.CreditSpecification();
+        credits.setCpuCredits("unlimited");
+        data.setCreditSpecification(credits);
+        Instance instance = new Instance();
+        instance.setInstanceId("i-2");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "1"}, "UserData": "bmV3",
+                 "InstanceInitiatedShutdownBehavior": "stop", "CreditSpecification": {"CPUCredits": "standard"}}
+                """), ctx());
+
+        verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), any(), eq(1), eq(1), any(), anyList(), any(), any(),
+                anyList(), eq("new"), any(), any(), any(), anyInt(), any(), any(), eq("standard"), eq("bmV3"),
+                anyBoolean(), any(), any(), any(), eq(false), any(), any(), any(), eq("stop"), any());
     }
 
     @Test

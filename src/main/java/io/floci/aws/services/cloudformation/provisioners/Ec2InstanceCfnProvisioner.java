@@ -223,6 +223,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // "You must provide base64-encoded text."
         String encodedUserData = declaredText(ctx.resolveOptional(props, "UserData"));
         String userData = Ec2UserDataDecoder.decode(encodedUserData);
+        boolean ownUserData = encodedUserData != null;
+        if (!ownUserData && ltData != null) {
+            userData = Ec2UserDataDecoder.decodeIfMissing(ltData.getUserData(), ltData.getEncodedUserData());
+            encodedUserData = ltData.getEncodedUserData();
+        }
         // The property names a profile; it is resolved to the ARN here, at provision time, as the
         // RunInstances handler resolves IamInstanceProfile.Name, so an unknown name fails the resource.
         // Without it the launch template's profile applies, as RunInstances falls back to the
@@ -270,7 +275,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
             Set<String> dropped = ctx.changes(INSTANCE, props).dropped();
             boolean otherChange = reconcileMutableProperties(region, prior, instanceType, securityGroupIds);
-            if (userDataChanges(prior, userData, encodedUserData, ctx.changes(INSTANCE, props).kindOf("UserData"))) {
+            PropertyChanges.Kind userDataChange = ctx.changes(INSTANCE, props).kindOf("UserData");
+            if ((ownUserData || userDataChange == PropertyChanges.Kind.DROPPED
+                    || userDataChange == PropertyChanges.Kind.CHANGED)
+                    && userDataDiffers(prior, userData, encodedUserData)) {
                 rewriteUserData(region, prior, userData, encodedUserData);
                 otherChange = true;
             }
@@ -343,6 +351,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         List<Tag> instanceTags = tags;
         List<Tag> templateVolumeTags = List.of();
         List<Tag> templateInterfaceTags = List.of();
+        boolean spot = false;
+        LaunchTemplateData.CapacityReservationSpecification capacity = null;
         if (ltData != null) {
             // What RunInstances takes from the template beside this request, its groups and its interface among it.
             LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(ltData, request);
@@ -362,6 +372,18 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             }
             addresses = addresses.from(ltData, placed);
             ebsOptimized = ebsOptimized != null ? ebsOptimized : taken.getEbsOptimized();
+            shutdownBehavior = shutdownBehavior != null ? shutdownBehavior
+                    : ltData.getInstanceInitiatedShutdownBehavior();
+            if (cpuCredits == null && ltData.getCreditSpecification() != null) {
+                cpuCredits = ltData.getCreditSpecification().getCpuCredits();
+            }
+            if (launchZone == null && ltData.getPlacement() != null) {
+                launchZone = zoneForLaunch(region, ltData.getPlacement().getAvailabilityZone(),
+                        declaredText(ltData.getPlacement().getAvailabilityZoneId()));
+            }
+            spot = ltData.getInstanceMarketOptions() != null
+                    && "spot".equals(ltData.getInstanceMarketOptions().getMarketType());
+            capacity = taken.getCapacityReservationSpecification();
             // Checked before the launch, as RunInstances checks them.
             instanceTags = Ec2QueryHandler.withTemplateTags(taken.getInstanceTags(), tags);
             templateVolumeTags = Ec2QueryHandler.withTemplateTags(
@@ -380,7 +402,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                     securityGroupIds, subnetId, null, instanceTags, userData, iamInstanceProfileArn,
                     associatePublicIp, existingInterface, 0, launchZone, metadataOptions, cpuCredits,
-                    encodedUserData, false, null, tenancy, mappings, false, privateIpAddress, null, deleteInterface,
+                    encodedUserData, false, null, tenancy, mappings, spot, privateIpAddress, capacity, deleteInterface,
                     shutdownBehavior, addresses);
         }
         Instance instance = reservation.getInstances().get(0);
@@ -618,17 +640,12 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Whether the instance gets other user data. What the template never declared stays, as it may have been set
-     * outside the stack; what it no longer declares is cleared. An instance launched while the encoded text was taken
-     * for the user data itself keeps it until the property changes, as a rewrite restarts it.
+     * Whether the instance has other user data than this. One launched while the encoded text was taken for the user
+     * data itself has it as well, until the property changes: a rewrite restarts the instance.
      */
-    private static boolean userDataChanges(Instance prior, String userData, String encodedUserData,
-                                           PropertyChanges.Kind change) {
-        if (encodedUserData == null) {
-            return prior.getUserData() != null
-                    && (change == PropertyChanges.Kind.DROPPED || change == PropertyChanges.Kind.CHANGED);
-        }
-        return !userData.equals(prior.getUserData()) && !encodedUserData.equals(prior.getUserData());
+    private static boolean userDataDiffers(Instance prior, String userData, String encodedUserData) {
+        return !Objects.equals(userData, prior.getUserData())
+                && (encodedUserData == null || !encodedUserData.equals(prior.getUserData()));
     }
 
     /**
