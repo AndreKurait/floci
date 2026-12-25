@@ -26,14 +26,17 @@ import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.testing.NamedVpcs;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageJson;
 import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,7 +82,8 @@ class ElastiCacheServerlessServiceTest {
                     AccountAwareStorageBackend<?> store = new AccountAwareStorageBackend<>(new InMemoryStorage<>(),
                             requestInstance, "000000000000");
                     return "elasticache-serverless-caches.json".equals(file)
-                            || "elasticache-serverless-snapshots.json".equals(file) ? spy(store) : store;
+                            || "elasticache-serverless-snapshots.json".equals(file)
+                            || "elasticache-serverless-snapshot-data.json".equals(file) ? spy(store) : store;
                 }));
         config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
@@ -693,7 +697,7 @@ class ElastiCacheServerlessServiceTest {
 
         service.deleteServerlessCache("gone-cache", "final");
 
-        assertEquals(ARCHIVE, service.describeServerlessCacheSnapshots(null, "final", null).getFirst().getArchive());
+        assertEquals(ARCHIVE, archiveOf("final"));
         error("ServerlessCacheNotFoundFault", () -> service.getServerlessCache("gone-cache"));
     }
 
@@ -724,8 +728,33 @@ class ElastiCacheServerlessServiceTest {
 
     private static final String NEW_ARCHIVE = "UkVESVMwMDEyZGF0YQ==";
 
+    @SuppressWarnings("unchecked")
+    private AccountAwareStorageBackend<ServerlessCacheSnapshot> records() {
+        return (AccountAwareStorageBackend<ServerlessCacheSnapshot>) stores.get("elasticache-serverless-snapshots.json");
+    }
+
+    @SuppressWarnings("unchecked")
+    private AccountAwareStorageBackend<String> archives() {
+        return (AccountAwareStorageBackend<String>) stores.get("elasticache-serverless-snapshot-data.json");
+    }
+
     private String archiveOf(String snapshotName) {
-        return service.describeServerlessCacheSnapshots(null, snapshotName, null).getFirst().getArchive();
+        return archives().get("us-east-1/" + snapshotName).orElse(null);
+    }
+
+    /** A record as the build before the store of archives saved it, with the archive inside. */
+    private ServerlessCacheSnapshot recordWithItsArchive(String name, String archive) {
+        ServerlessCacheSnapshot record = new ServerlessCacheSnapshot();
+        record.setServerlessCacheSnapshotName(name);
+        record.setArn(resolver.buildArn("elasticache", "us-east-1",
+                ElastiCacheResourceType.SERVERLESS_CACHE_SNAPSHOT.resource(name)));
+        record.setSnapshotType("manual");
+        record.setStatus("available");
+        record.setCreateTime(Instant.parse("2026-12-01T00:00:00Z"));
+        record.setServerlessCacheName("origin");
+        record.setEngine("valkey");
+        record.setArchive(archive);
+        return record;
     }
 
     private static Thread start(Runnable action, AtomicReference<Throwable> failure) {
@@ -1097,5 +1126,212 @@ class ElastiCacheServerlessServiceTest {
         error("InvalidParameterValue", () -> service.deleteServerlessCache("limits", "x".repeat(256)));
 
         assertEquals("available", service.getServerlessCache("limits").getStatus());
+    }
+
+    @Test
+    void aSnapshotKeepsItsDataInTheStoreOfItsOwnAndNotInItsRecord() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        service.createServerlessCache(create("apart", "valkey", null));
+
+        service.createServerlessCacheSnapshot("apart", "kept", null, Map.of());
+
+        assertEquals(ARCHIVE, archiveOf("kept"));
+        ServerlessCacheSnapshot record = records().get("us-east-1/kept").orElseThrow();
+        assertNull(record.getArchive());
+        assertFalse(StorageJson.mapper().writeValueAsString(record).contains("archive"));
+    }
+
+    @Test
+    void aRecordThatStillHoldsItsArchiveReadsAndIsSavedWithIt() {
+        // Catches: a record of the earlier form losing its archive when it is saved again before it is moved.
+        String json = StorageJson.mapper().writeValueAsString(recordWithItsArchive("earlier", ARCHIVE));
+
+        assertTrue(json.contains("\"archive\""), json);
+        assertEquals(ARCHIVE, StorageJson.mapper().readValue(json, ServerlessCacheSnapshot.class).getArchive());
+    }
+
+    @Test
+    void aRecordOfTheEarlierFormIsMovedOnceAndOnlyOnce() {
+        records().put("us-east-1/earlier", recordWithItsArchive("earlier", ARCHIVE));
+        records().putForAccount("111122223333", "us-east-1/other", recordWithItsArchive("other", NEW_ARCHIVE));
+
+        service.moveArchivesToTheirStore();
+
+        assertEquals(ARCHIVE, archiveOf("earlier"));
+        assertNull(records().get("us-east-1/earlier").orElseThrow().getArchive());
+        assertEquals(NEW_ARCHIVE, archives().getForAccount("111122223333", "us-east-1/other").orElseThrow());
+        assertNull(records().getForAccount("111122223333", "us-east-1/other").orElseThrow().getArchive());
+        assertEquals("earlier", service.describeServerlessCacheSnapshots(null, "earlier", null).getFirst()
+                .getServerlessCacheSnapshotName());
+
+        // A later write to the data stands in for anything a second move could overwrite it with.
+        archives().put("us-east-1/earlier", NEW_ARCHIVE);
+        clearInvocations(records());
+        clearInvocations(archives());
+        service.moveArchivesToTheirStore();
+        new ElastiCacheServerlessService(factory, resolver, runtime, memcached).moveArchivesToTheirStore();
+
+        verify(records(), never()).putForAccount(any(), any(), any());
+        verify(archives(), never()).putForAccount(any(), any(), any());
+        assertEquals(NEW_ARCHIVE, archiveOf("earlier"));
+    }
+
+    @Test
+    void aMoveThatStopsBetweenItsTwoWritesLeavesTheSnapshotWithAllItsDataAndTheNextMoveFinishesIt() {
+        records().put("us-east-1/earlier", recordWithItsArchive("earlier", ARCHIVE));
+        doThrow(new IllegalStateException("the record store refused the write")).when(records())
+                .putForAccount(any(), any(), any());
+
+        service.moveArchivesToTheirStore();
+
+        assertEquals(ARCHIVE, archiveOf("earlier"));
+        assertEquals(ARCHIVE, records().get("us-east-1/earlier").orElseThrow().getArchive());
+        assertEquals(1, service.describeServerlessCacheSnapshots(null, null, null).size());
+        doCallRealMethod().when(records()).putForAccount(any(), any(), any());
+
+        service.moveArchivesToTheirStore();
+
+        assertEquals(ARCHIVE, archiveOf("earlier"));
+        assertNull(records().get("us-east-1/earlier").orElseThrow().getArchive());
+    }
+
+    @Test
+    void aMoveWhoseDataWriteFailsLeavesTheRecordWithItsArchive() {
+        // Catches: the record rewritten without its archive before the archive is somewhere else.
+        records().put("us-east-1/earlier", recordWithItsArchive("earlier", ARCHIVE));
+        doThrow(new IllegalStateException("the data store refused the write")).when(archives())
+                .putForAccount(any(), any(), any());
+
+        service.moveArchivesToTheirStore();
+
+        assertEquals(ARCHIVE, records().get("us-east-1/earlier").orElseThrow().getArchive());
+        verify(records(), never()).putForAccount(any(), any(), any());
+        doCallRealMethod().when(archives()).putForAccount(any(), any(), any());
+
+        service.moveArchivesToTheirStore();
+
+        assertEquals(ARCHIVE, archiveOf("earlier"));
+        assertNull(records().get("us-east-1/earlier").orElseThrow().getArchive());
+    }
+
+    @Test
+    void aSnapshotThatStopsBetweenItsDataAndItsRecordIsNotListedAndTheNextOfTheNameReplacesTheData() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        service.createServerlessCache(create("halfway", "valkey", null));
+        doThrow(new IllegalStateException("the record store refused the write")).when(records()).put(any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> service.createServerlessCacheSnapshot("halfway", "half", null, Map.of()));
+
+        assertTrue(service.describeServerlessCacheSnapshots(null, null, null).isEmpty());
+        error("ServerlessCacheSnapshotNotFoundFault", () -> service.describeServerlessCacheSnapshots(null, "half", null));
+        doCallRealMethod().when(records()).put(any(), any());
+        when(containers.snapshot(anyString(), any())).thenReturn(NEW_ARCHIVE);
+
+        service.createServerlessCacheSnapshot("halfway", "half", null, Map.of());
+
+        assertEquals(NEW_ARCHIVE, archiveOf("half"));
+        assertEquals(1, service.describeServerlessCacheSnapshots(null, null, null).size());
+    }
+
+    @Test
+    void aSnapshotWhoseDataCannotBeWrittenIsNotListedAndWritesNoRecord() {
+        // Catches: the record written first, so that a stop after it lists a snapshot that has no data.
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        service.createServerlessCache(create("nodata", "valkey", null));
+        doThrow(new IllegalStateException("the data store refused the write")).when(archives()).put(any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> service.createServerlessCacheSnapshot("nodata", "none", null, Map.of()));
+
+        assertTrue(service.describeServerlessCacheSnapshots(null, null, null).isEmpty());
+        verify(records(), never()).put(any(), any());
+    }
+
+    @Test
+    void aFinalSnapshotWhoseDataCannotBeWrittenKeepsTheCacheAndListsNoSnapshot() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        ServerlessCache cache = service.createServerlessCache(create("keep-cache", "valkey", null));
+        doThrow(new IllegalStateException("the data store refused the write")).when(archives()).put(any(), any());
+
+        assertThrows(IllegalStateException.class, () -> service.deleteServerlessCache("keep-cache", "final"));
+
+        assertEquals("available", service.getServerlessCache("keep-cache").getStatus());
+        verify(proxies, never()).stopProxy(cache.getBackingCacheClusterId());
+        assertTrue(service.describeServerlessCacheSnapshots(null, null, null).isEmpty());
+    }
+
+    @Test
+    void aTagChangeOnASnapshotLeavesItsDataAlone() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        service.createServerlessCache(create("tagged-cache", "valkey", null));
+        String arn = service.createServerlessCacheSnapshot("tagged-cache", "tagged", null, Map.of()).getArn();
+        clearInvocations(archives());
+
+        service.addTagsToResource(arn, Map.of("team", "red"), "us-east-1");
+
+        verify(archives(), never()).put(any(), any());
+        verify(archives(), never()).putForAccount(any(), any(), any());
+        assertEquals(ARCHIVE, archiveOf("tagged"));
+        assertNull(records().get("us-east-1/tagged").orElseThrow().getArchive());
+    }
+
+    @Test
+    void deletingASnapshotRemovesItsRecordBeforeItsData() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        service.createServerlessCache(create("deleted-cache", "valkey", null));
+        service.createServerlessCacheSnapshot("deleted-cache", "gone", null, Map.of());
+
+        service.deleteServerlessCacheSnapshot("gone");
+
+        InOrder order = inOrder(records(), archives());
+        order.verify(records()).delete("us-east-1/gone");
+        order.verify(archives()).delete("us-east-1/gone");
+        assertNull(archiveOf("gone"));
+    }
+
+    @Test
+    void aDeleteThatCannotRemoveTheDataStillRemovesTheSnapshotAndTheNextLoadSweepsTheData() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        service.createServerlessCache(create("swept-cache", "valkey", null));
+        service.createServerlessCacheSnapshot("swept-cache", "gone", null, Map.of());
+        doThrow(new IllegalStateException("the data store refused the removal")).when(archives()).delete(any());
+
+        assertEquals("deleting", service.deleteServerlessCacheSnapshot("gone").getStatus());
+
+        error("ServerlessCacheSnapshotNotFoundFault", () -> service.describeServerlessCacheSnapshots(null, "gone", null));
+        assertEquals(ARCHIVE, archiveOf("gone"));
+        doCallRealMethod().when(archives()).delete(any());
+
+        service.moveArchivesToTheirStore();
+
+        assertNull(archiveOf("gone"));
+    }
+
+    @Test
+    void anArchiveWithNoRecordIsRemovedAtLoadAndOneWithARecordStays() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        service.createServerlessCache(create("sweep-cache", "valkey", null));
+        service.createServerlessCacheSnapshot("sweep-cache", "kept", null, Map.of());
+        archives().put("us-east-1/orphan", ARCHIVE);
+        archives().putForAccount("111122223333", "us-east-1/stray", ARCHIVE);
+
+        service.moveArchivesToTheirStore();
+
+        assertNull(archiveOf("orphan"));
+        assertTrue(archives().getForAccount("111122223333", "us-east-1/stray").isEmpty());
+        assertEquals(ARCHIVE, archiveOf("kept"));
+    }
+
+    @Test
+    void resetClearsTheDataOfTheSnapshotsToo() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        service.createServerlessCache(create("reset-data-cache", "valkey", null));
+        service.createServerlessCacheSnapshot("reset-data-cache", "wiped", null, Map.of());
+
+        service.clear();
+
+        assertTrue(records().get("us-east-1/wiped").isEmpty());
+        assertNull(archiveOf("wiped"));
     }
 }

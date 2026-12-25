@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.elasticache.ElastiCacheTagResourceArn.TagResourceRef;
@@ -15,6 +16,7 @@ import io.floci.aws.services.elasticache.model.ServerlessCache.DataStorage;
 import io.floci.aws.services.elasticache.model.ServerlessCache.EcpuPerSecond;
 import io.floci.aws.services.elasticache.model.ServerlessCacheSnapshot;
 import io.floci.core.lifecycle.Resettable;
+import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -40,8 +42,15 @@ public class ElastiCacheServerlessService implements Resettable {
     /** The file of the snapshots of the caches, which outlive the cache they were taken of. */
     static final String SNAPSHOT_STORE = "elasticache-serverless-snapshots.json";
 
+    /**
+     * The file of the RDB archives of those snapshots, as base64 text under the key of the snapshot's record. A record
+     * is written after its archive and removed before it, so a record that is there always has its archive.
+     */
+    static final String SNAPSHOT_DATA_STORE = "elasticache-serverless-snapshot-data.json";
+
     private final AccountAwareStorageBackend<ServerlessCache> caches;
     private final AccountAwareStorageBackend<ServerlessCacheSnapshot> snapshots;
+    private final AccountAwareStorageBackend<String> snapshotArchives;
     private final RegionResolver resolver;
     private final ElastiCacheService runtime;
     private final ElastiCacheMemcachedService memcached;
@@ -54,9 +63,47 @@ public class ElastiCacheServerlessService implements Resettable {
                 new TypeReference<Map<String, ServerlessCache>>() {});
         this.snapshots = factory.create("elasticache", SNAPSHOT_STORE,
                 new TypeReference<Map<String, ServerlessCacheSnapshot>>() {});
+        this.snapshotArchives = factory.create("elasticache", SNAPSHOT_DATA_STORE,
+                new TypeReference<Map<String, String>>() {});
         this.resolver = resolver;
         this.runtime = runtime;
         this.memcached = memcached;
+    }
+
+    /**
+     * Moves the archives that snapshot records still hold, as an earlier build saved them, to the store of archives,
+     * then removes the archives that have no record. A record that holds an archive is the one that has not been moved:
+     * its archive is written to the store first and the record is rewritten without it second, so a move that stops in
+     * between leaves the archive in both places and the next start finishes it. A record without an archive has
+     * nothing to move, which is what keeps a move that is done from being done again. An archive with no record is
+     * what a snapshot leaves when it stops between its two writes, or a delete between its two removals; nothing
+     * reads it, and the next snapshot of that name replaces it.
+     */
+    @PostConstruct
+    void moveArchivesToTheirStore() {
+        for (AccountEntry<ServerlessCacheSnapshot> entry : snapshots.scanAllAccountEntries(key -> true)) {
+            if (entry.value().getArchive() == null) {
+                continue;
+            }
+            try {
+                snapshotArchives.putForAccount(entry.accountId(), entry.key(), entry.value().getArchive());
+                snapshots.putForAccount(entry.accountId(), entry.key(), copy(entry.value()));
+                LOG.infov("Moved the data of serverless cache snapshot {0} to its own store", entry.key());
+            } catch (RuntimeException failure) {
+                LOG.warnv(failure, "Could not move the data of serverless cache snapshot {0}, it stays in its record",
+                        entry.key());
+            }
+        }
+        for (AccountEntry<String> entry : snapshotArchives.scanAllAccountEntries(key -> true)) {
+            if (snapshots.getForAccount(entry.accountId(), entry.key()).isEmpty()) {
+                try {
+                    snapshotArchives.deleteForAccount(entry.accountId(), entry.key());
+                } catch (RuntimeException failure) {
+                    LOG.warnv(failure, "Could not remove the data of serverless cache snapshot {0} that has no record",
+                            entry.key());
+                }
+            }
+        }
     }
 
     public record CreateServerlessCacheRequest(String serverlessCacheName, String engine, String majorEngineVersion,
@@ -547,12 +594,13 @@ public class ElastiCacheServerlessService implements Resettable {
         snapshot.setEngine(cache.getEngine());
         snapshot.setMajorEngineVersion(cache.getMajorEngineVersion());
         snapshot.setBytesUsedForCache(archive.length() * 3L / 4L);
-        snapshot.setArchive(archive);
         if (pendingFinal) {
             snapshot.setPendingBackingClusterId(cache.getBackingCacheClusterId());
             snapshot.setPendingContainerId(containerId);
         }
         snapshot.setTags(tags);
+        // The archive first: a snapshot that is listed always has its data, and one that stops here has none listed.
+        snapshotArchives.put(snapshotKey, archive);
         snapshots.put(snapshotKey, snapshot);
         LOG.infov("Serverless cache snapshot {0} of {1} created", snapshotName, cache.getServerlessCacheName());
         return snapshot;
@@ -577,10 +625,21 @@ public class ElastiCacheServerlessService implements Resettable {
         String name = normalizedSnapshotName(snapshotName);
         synchronized (snapshotLock(name)) {
             ServerlessCacheSnapshot snapshot = requireSnapshot(name);
+            // The record first: a snapshot that is listed always has its data, and one that stops here has none listed.
             snapshots.delete(key(name));
+            removeArchive(name);
             ServerlessCacheSnapshot deleted = copy(snapshot);
             deleted.setStatus("deleting");
             return deleted;
+        }
+    }
+
+    /** Removes the archive of a snapshot whose record is gone; one that stays is replaced by the next snapshot. */
+    private void removeArchive(String snapshotName) {
+        try {
+            snapshotArchives.delete(key(snapshotName));
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not remove the data of deleted serverless cache snapshot {0}", snapshotName);
         }
     }
 
@@ -774,6 +833,7 @@ public class ElastiCacheServerlessService implements Resettable {
         }
         caches.clear();
         snapshots.clear();
+        snapshotArchives.clear();
     }
 
     private static ServerlessCacheSnapshot copy(ServerlessCacheSnapshot snapshot) {
@@ -788,7 +848,6 @@ public class ElastiCacheServerlessService implements Resettable {
         copy.setEngine(snapshot.getEngine());
         copy.setMajorEngineVersion(snapshot.getMajorEngineVersion());
         copy.setBytesUsedForCache(snapshot.getBytesUsedForCache());
-        copy.setArchive(snapshot.getArchive());
         copy.setPendingBackingClusterId(snapshot.getPendingBackingClusterId());
         copy.setPendingContainerId(snapshot.getPendingContainerId());
         copy.setTags(snapshot.getTags());

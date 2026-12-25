@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -9,7 +10,8 @@ import java.util.Map;
 
 /**
  * A manual snapshot of a serverless cache: the record CreateServerlessCacheSnapshot and DescribeServerlessCacheSnapshots
- * answer with, and the RDB archive it holds, as the base64 text a cluster snapshot keeps apart.
+ * answer with. Its RDB archive, as base64 text, is kept apart in a store of its own, as a cluster snapshot's is; only
+ * a record saved before that still holds it, in {@link #getArchive()}, until the service moves it out.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -25,6 +27,11 @@ public class ServerlessCacheSnapshot {
     private String engine;
     private String majorEngineVersion;
     private long bytesUsedForCache;
+    /**
+     * The archive of a record saved with it inside, null for every other record and then left out of what is saved: a
+     * record that has one is the marker that its archive has not been moved to the store of archives yet.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String archive;
     /**
      * The backing cluster of the cache whose delete took this as its final snapshot, from then until that delete has

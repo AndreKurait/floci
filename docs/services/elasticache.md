@@ -183,13 +183,21 @@ implemented.
 
 ### Serverless snapshots
 
-`CreateServerlessCacheSnapshot` saves the data of a Valkey or Redis serverless cache and keeps it with the
-snapshot record, named in lowercase (1 to 255 characters). The snapshot's ARN is
+`CreateServerlessCacheSnapshot` saves the data of a Valkey or Redis serverless cache and keeps it in a store of
+its own beside the snapshot record, named in lowercase (1 to 255 characters). The snapshot's ARN is
 `arn:aws:elasticache:<region>:<account>:serverlesscachesnapshot:<name>`, and `AddTagsToResource`,
 `RemoveTagsFromResource` and `ListTagsForResource` take it. A snapshot outlives its cache, and a name in use is
 refused with `ServerlessCacheSnapshotAlreadyExistsFault`. A Memcached serverless cache holds no data Floci can
 save, so it cannot be snapshotted and is refused with `InvalidServerlessCacheStateFault`. A snapshot cannot be
 restored into a serverless cache.
+
+With persistent storage the records are in `elasticache-serverless-snapshots.json` and the data in
+`elasticache-serverless-snapshot-data.json`, so that a tag change, which saves the record, does not rewrite the
+data. A snapshot writes its data before its record and a delete removes its record before its data, so a snapshot
+that is listed always has its data. An earlier build kept the data inside the record: the first start of this build
+moves it to the new file, once, and a record that is already moved is left as it is. A move that stops halfway
+leaves the data in both files, and the next start finishes it. Nothing reads the data back yet, so a start of an
+earlier build on the same files reads the records without their data and loses nothing it could use.
 
 `DeleteServerlessCache` with `FinalSnapshotName` takes that snapshot before it deletes anything, and deletes the
 cache only once the snapshot exists. A name in use, a Memcached cache or a cache whose data cannot be read
