@@ -419,11 +419,11 @@ queue="$(aws sqs create-queue --queue-name smoke-alerts --query QueueUrl --outpu
 queue_arn="$(aws sqs get-queue-attributes --queue-url "$queue" --attribute-names QueueArn \
     --query Attributes.QueueArn --output text)"
 aws sns subscribe --topic-arn "$topic" --protocol sqs --notification-endpoint "$queue_arn" >/dev/null
-# The image's AWS CLI v1 takes a blob argument as its text.
+# The image's AWS CLI v1 takes a blob argument as its text. 30 seconds is the least AMP's quota allows a rule group.
 aws amp create-rule-groups-namespace --workspace-id "$workspace" --name smoke --data '
 groups:
   - name: smoke
-    interval: 5s
+    interval: 30s
     rules:
       - alert: FlociSmokeAlert
         expr: vector(1)
@@ -443,7 +443,7 @@ alertmanager_config: |
           sigv4:
             region: us-east-1
 " >/dev/null
-deadline=$((SECONDS + 240))
+deadline=$((SECONDS + 300))
 until [[ "$(aws sqs receive-message --queue-url "$queue" --wait-time-seconds 10 --query 'Messages[0].Body' \
         --output text)" == *floci-smoke-alert* ]]; do
     if (( SECONDS >= deadline )); then
