@@ -358,6 +358,28 @@ class GlueJsonHandlerTest {
     }
 
     @Test
+    void aTableIsCreatedWithItsIndexesOrNotAtAll() throws Exception {
+        createPartitionedTable("idx_db_create", "other", "tenant");
+        String request = """
+                {"DatabaseName":"idx_db_create","TableInput":{"Name":"events","PartitionKeys":[
+                  {"Name":"tenant","Type":"string"},{"Name":"year","Type":"int"}]},"PartitionIndexes":[
+                  {"IndexName":"first","Keys":["tenant"]},{"IndexName":"second","Keys":["%s"]}]}""";
+
+        assertEquals("InvalidInputException", assertThrows(AwsException.class, () -> handler.handle("CreateTable",
+                mapper.readTree(request.formatted("month")), REGION)).getErrorCode());
+        assertEquals("AlreadyExistsException", assertThrows(AwsException.class, () -> handler.handle("CreateTable",
+                mapper.readTree(request.formatted("tenant")), REGION)).getErrorCode());
+        assertThrows(AwsException.class, () -> listIndexes("idx_db_create", "events"));
+
+        assertEquals(200, handler.handle("CreateTable", mapper.readTree(request.formatted("year")), REGION)
+                .getStatus());
+        settleIndexes("idx_db_create", "events");
+        List<Map<String, Object>> indexes = listIndexes("idx_db_create", "events");
+        assertEquals(List.of("first", "second"), indexes.stream().map(index -> index.get("IndexName")).toList());
+        assertEquals("ACTIVE", statusOf(indexes, "second"));
+    }
+
+    @Test
     void anIndexNameCannotBeReused() throws Exception {
         createPartitionedTable("idx_db_dup", "events", "tenant", "year");
         createIndex("idx_db_dup", "events", "dup", "tenant");

@@ -77,8 +77,8 @@ what the request added last. Setting the property `format-version` upgrades the 
 `TableInput` said before, unless the request has a new one.
 
 No AWS page says how Glue answers a wrong input, so these refusals are Floci's: an unknown type, a field ID used twice,
-a partition or sort field of no column, a bucket that does not exist, an update without an `Action` and the two
-encryption key actions are an `InvalidInputException`, and nothing is written.
+a partition or sort field of no column, a partition index, a bucket that does not exist, an update without an `Action`
+and the two encryption key actions are an `InvalidInputException`, and nothing is written.
 
 Under IAM enforcement the caller also needs `s3:PutObject` on the metadata file a create or an update writes, and
 `s3:GetObject` on the current one for an update, as on the Iceberg REST endpoint.
@@ -105,6 +105,8 @@ that an update needs no interruption:
 | CreatePartitionIndex | Registers a partition index on a table. Keys must name partition columns, and a table holds at most 3 indexes. The index reports `CREATING` before `ACTIVE`. |
 | GetPartitionIndexes | Lists a table's partition indexes, each with its keys resolved to name and type. |
 | DeletePartitionIndex | Removes a partition index from a table. The index reports `DELETING` before it disappears. |
+
+`CreateTable` makes its `PartitionIndexes`, at most 3, with the table, and no table where one of them is refused.
 
 Partition indexes carry the AWS lifecycle. A new index reports `CREATING` and then `ACTIVE`; a
 deleted one reports `DELETING` and then disappears. As on AWS, only one index per table may be

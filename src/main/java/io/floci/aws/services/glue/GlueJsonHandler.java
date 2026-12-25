@@ -296,7 +296,11 @@ public class GlueJsonHandler {
                 if (!request.hasNonNull("TableInput")) {
                     throw GlueErrors.invalidInput("CreateIcebergTableInput cannot be equal to null");
                 }
-                glueService.createTable(dbName, tableInput(request));
+                List<PartitionIndex> indexes = new ArrayList<>();
+                for (JsonNode index : request.path("PartitionIndexes")) {
+                    indexes.add(mapper.treeToValue(index, PartitionIndex.class));
+                }
+                glueService.createTable(dbName, tableInput(request), indexes);
                 yield Response.ok().build();
             }
             case "GetTable" -> {

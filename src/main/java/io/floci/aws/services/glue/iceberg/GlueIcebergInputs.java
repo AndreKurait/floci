@@ -59,6 +59,9 @@ public class GlueIcebergInputs {
     public void create(String database, Table table, JsonNode request, Caller caller) {
         requireValid("CreateTable", CREATE, request);
         JsonNode input = request.get(CREATE).path("IcebergInput");
+        if (!request.path("PartitionIndexes").isEmpty()) {
+            throw invalid("Cannot create partition indexes on an Iceberg table");
+        }
         glue.getDatabase(database);
         ObjectNode created = creation(table, input);
         try {
