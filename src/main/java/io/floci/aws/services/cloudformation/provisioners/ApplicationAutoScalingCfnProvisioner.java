@@ -80,17 +80,24 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
             throw CfnExceptions.alreadyExists(SCALABLE_TARGET, triple.composite());
         }
         // A target that was deregistered outside the stack is registered again from the whole template.
-        Map<String, String> tags = registered && ctx.leavesTags(r) ? null : ctx.resolveTags(props, "Tags");
-        if (registered && ctx.changesTagsAlone(r)) {
-            // RegisterScalableTarget leaves what it does not get.
+        if (!registered || !ctx.changesTagsAlone(r)) {
             service.registerScalableTarget(triple.serviceNamespace(), triple.resourceId(), triple.scalableDimension(),
-                    null, null, null, null, tags, ctx.region());
-        } else {
-            service.registerScalableTarget(triple.serviceNamespace(), triple.resourceId(), triple.scalableDimension(),
-                    min, max, roleArn, suspended, tags, ctx.region());
+                    min, max, roleArn, suspended, registered ? Map.of() : ctx.resolveTags(props, "Tags"),
+                    ctx.region());
+        }
+        if (registered) {
+            // RegisterScalableTarget takes no tag away.
+            MovedTags.move(r, props, ctx, service.describeScalableTargets(triple.serviceNamespace(),
+                    List.of(triple.resourceId()), triple.scalableDimension(), ctx.region()).getFirst()
+                    .getScalableTargetArn(), this::tagCalls);
         }
         r.setPhysicalId(triple.composite());
         r.getAttributes().put("Id", triple.composite());
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> service.listTagsForResource(arn, region),
+                keys -> service.untagResource(arn, keys, region), tags -> service.tagResource(arn, tags, region));
     }
 
     private void provisionPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
