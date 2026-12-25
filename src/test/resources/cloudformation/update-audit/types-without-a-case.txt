@@ -43,7 +43,6 @@ AWS::CloudFormation::StackSet
 AWS::CloudFormation::WaitCondition
 AWS::CloudFormation::WaitConditionHandle
 AWS::CloudFront::CachePolicy
-AWS::CloudFront::ConnectionGroup
 AWS::CloudFront::Distribution
 AWS::CloudFront::DistributionTenant
 AWS::CloudFront::FieldLevelEncryptionProfile
@@ -63,8 +62,6 @@ AWS::CodePipeline::CustomActionType
 AWS::CodePipeline::Pipeline
 AWS::CodePipeline::Webhook
 AWS::Cognito::ManagedLoginBranding
-AWS::Cognito::UserPoolDomain
-AWS::Cognito::UserPoolGroup
 AWS::Cognito::UserPoolIdentityProvider
 AWS::Cognito::UserPoolResourceServer
 AWS::Cognito::UserPoolUser
@@ -74,7 +71,6 @@ AWS::Config::ConfigRule
 AWS::Config::ConfigurationRecorder
 AWS::Config::DeliveryChannel
 AWS::DMS::Certificate
-AWS::DSQL::Cluster
 AWS::EC2::DHCPOptions
 AWS::EC2::EIPAssociation
 AWS::EC2::EgressOnlyInternetGateway
@@ -134,12 +130,10 @@ AWS::Glue::SchemaVersionMetadata
 AWS::GuardDuty::Detector
 AWS::GuardDuty::MalwareProtectionPlan
 AWS::GuardDuty::Member
-AWS::IAM::AccessKey
 AWS::IAM::ServerCertificate
 AWS::IdentityStore::GroupMembership
 AWS::IoT::Authorizer
 AWS::IoT::Certificate
-AWS::IoT::DomainConfiguration
 AWS::IoT::JobTemplate
 AWS::IoT::Logging
 AWS::IoT::Policy

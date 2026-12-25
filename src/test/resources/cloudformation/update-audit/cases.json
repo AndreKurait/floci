@@ -2592,5 +2592,42 @@
     "fixed": {"TableBucketName": "{S}"},
     "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"EncryptionConfiguration": {"SSEAlgorithm": "aws:kms", "KMSKeyArn": "@{KeyAArn}"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "UserPoolGroup": {
+    "type": "AWS::Cognito::UserPoolGroup",
+    "fixed": {"UserPoolId": "@{Users}", "GroupName": "{S}"},
+    "a": {"Description": "a", "Precedence": 1, "RoleArn": "@{RoleAArn}"},
+    "b": {"Precedence": 2, "RoleArn": "@{RoleBArn}"}
+  },
+  "UserPoolDomain": {
+    "type": "AWS::Cognito::UserPoolDomain",
+    "extra": {"P": {"Type": "AWS::Cognito::UserPool", "Properties": {"UserPoolName": "p-{S}"}}},
+    "fixed": {"UserPoolId": {"Ref": "P"}, "Domain": "own-{S}"},
+    "a": {"ManagedLoginVersion": 1},
+    "b": {"ManagedLoginVersion": 2}
+  },
+  "IotDomainConfiguration": {
+    "type": "AWS::IoT::DomainConfiguration",
+    "fixed": {"DomainConfigurationName": "{S}", "ServiceType": "DATA"},
+    "a": {"DomainConfigurationStatus": "ENABLED", "TlsConfig": {"SecurityPolicy": "IoTSecurityPolicy_TLS12_1_2_2022_10"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DomainConfigurationStatus": "DISABLED", "TlsConfig": {"SecurityPolicy": "IoTSecurityPolicy_TLS13_1_2_2022_10"}, "AuthorizerConfig": {"AllowAuthorizerOverride": true}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DsqlCluster": {
+    "type": "AWS::DSQL::Cluster",
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DeletionProtectionEnabled": false, "KmsEncryptionKey": "@{KeyAArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "ConnectionGroup": {
+    "type": "AWS::CloudFront::ConnectionGroup",
+    "fixed": {"Name": "{S}"},
+    "a": {"Enabled": true, "Ipv6Enabled": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Enabled": false, "Ipv6Enabled": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AccessKey": {
+    "type": "AWS::IAM::AccessKey",
+    "extra": {"Owner": {"Type": "AWS::IAM::User"}},
+    "fixed": {"UserName": {"Ref": "Owner"}},
+    "a": {"Status": "Active"},
+    "b": {"Status": "Inactive"}
   }
 }

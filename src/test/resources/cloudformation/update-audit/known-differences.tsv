@@ -30,6 +30,8 @@ DatabaseClusterSnapshot	both	rds-cluster-snapshots.port	a mocked cluster listens
 DatabaseClusterSnapshot	both	rds-clusters.endpoint.port	a mocked cluster listens on a port of its own
 DatabaseClusterSnapshot	both	rds-clusters.readerEndpoint.port	a mocked cluster listens on a port of its own
 DatabaseSnapshot	both	rds-snapshots.port	a mocked instance listens on a port of its own
+DsqlCluster	ba	dsql-clusters.deletionProtectionEnabled	open: no AWS page says what dropping it does
+DsqlCluster	ba	dsql-clusters.kmsEncryptionKey	open: no AWS page says what dropping it does
 Ec2CapacityReservation	both	ec2-capacity-reservations.creationParameters	the create request, which a repeated ClientToken is compared with
 Ec2CapacityReservation	both	ec2-capacity-reservations.requestParameters	the create request, which a repeated ClientToken is compared with
 EksClusterAuto	ba	eks-access-entries	open: no AWS page says what turning Auto Mode off does to the node role's entry

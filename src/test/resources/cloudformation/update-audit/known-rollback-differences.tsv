@@ -1,0 +1,21 @@
+AgentCoreHarness	both	bedrock-agentcore-harnesses	the update and its rollback each give a harness its next version
+Alias	ab	lambda-aliases.description	taken away by an empty one, as an update does
+Authorizer	both	apigateway-authorizers.providerARNs	an empty list for none
+Database	both	not deployed	open: a changed DB instance is not rolled back
+DatabaseStorage	ab	not deployed	open: a changed DB instance is not rolled back
+EksClusterOneWay	ab	eks-clusters.version	the version of a cluster is not lowered
+EndpointServicePayer	ab	ec2-vpc-endpoint-services.payerResponsibility	written out as the default a resource has that never named it
+Fleet	both	ec2-fleets	a fleet keeps an entry for each of its changes
+Group	ab	autoscaling-groups.capacityRebalance	written out as the default a resource has that never named it
+Group	both	autoscaling-groups.desiredCapacityType	written out as the default a resource has that never named it
+Group	ab	autoscaling-groups.maxInstanceLifetime	written out as the default a resource has that never named it
+PrometheusWorkspace	both	aps-workspace-configurations.outOfOrderTimeWindowInSeconds	written out as the default a resource has that never named it
+PrometheusWorkspace	both	aps-workspace-configurations.ruleQueryOffsetInSeconds	written out as the default a resource has that never named it
+Secret	both	secretsmanager-secrets	the version the update made stays as the previous one
+Stream	both	kinesis-streams	the shards that were split or merged stay until their records expire
+TableProtected	ab	dynamodb-tables.contributorInsights	written out as the default a resource has that never named it
+TableProtected	ab	dynamodb-tables.onDemandMaxReadRequestUnits	written out as the default a resource has that never named it
+TableProtected	ab	dynamodb-tables.onDemandMaxWriteRequestUnits	written out as the default a resource has that never named it
+TableProtected	ab	dynamodb-tables.tableClass	written out as the default a resource has that never named it
+TopicPolicy	both	sns-topics.Attributes.Policy	the topic's default policy, written out
+User	ba	not deployed	a password that was taken away is not kept, so it cannot come back

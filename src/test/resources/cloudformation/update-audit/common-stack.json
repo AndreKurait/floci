@@ -1,6 +1,7 @@
 {
   "Resources": {
     "Images": {"Type": "AWS::ECR::Repository"},
+    "IotEndpoint": {"Type": "AWS::IoT::DomainConfiguration", "Properties": {"DomainConfigurationName": "update-audit-common", "ServiceType": "DATA", "DomainConfigurationStatus": "DISABLED"}},
     "Metrics": {"Type": "AWS::APS::Workspace"},
     "Rules": {"Type": "AWS::APS::RuleGroupsNamespace", "Properties": {"Name": "rules", "Workspace": {"Ref": "Metrics"}, "Data": "groups:\n- name: g\n  rules:\n  - record: a\n    expr: sum(up)\n"}},
     "Detector": {"Type": "AWS::GuardDuty::Detector", "Properties": {"Enable": true}},

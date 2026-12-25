@@ -8,7 +8,10 @@ import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.regions.Region;
@@ -58,10 +61,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * type. {@code @{Name}} in a case is an output of {@code common-stack.json}, and {@code {S}} the name of the case's own
  * stack.
  *
+ * <p>The same cases show that an update which fails is undone: a resource whose stack rolls back after its own update
+ * was done has what it had before. A rollback is an update the other way round, so what an update of the case leaves
+ * may stay, and {@code known-rollback-differences.tsv} has what stays besides.
+ *
  * <p>A new resource type needs a case. {@code types-without-a-case.txt} names the ones that have none yet.
  * {@code known-differences.tsv} has the differences that stay: a case, {@code ab}, {@code ba} or {@code both}, the start
  * of a field, and the reason. AWS has most of them, too. A reason that begins with "gap:" is still to be repaired, and
- * one with "open:" needs a look at real AWS first. Both files only shrink.
+ * one with "open:" needs a look at real AWS first. All three files only shrink.
  *
  * <p>The cases run in {@link #PARTS} tests, so that none comes near the time limit of a test: part {@code n} has the
  * cases whose number in {@code cases.json} leaves {@code n} when divided by {@link #PARTS}. A part needs nothing from
@@ -69,9 +76,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 @QuarkusTest
 @TestProfile(CloudFormationUpdateAuditTest.Profile.class)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CloudFormationUpdateAuditTest {
 
     private static final Path RESOURCES = Path.of("src/test/resources/cloudformation/update-audit");
+    private static final String KNOWN_DIFFERENCES = "known-differences.tsv";
+    /** The same for a resource that a failed update left changed. */
+    private static final String KNOWN_ROLLBACK_DIFFERENCES = "known-rollback-differences.tsv";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
     /** How many tests the cases are shared among. */
@@ -114,10 +125,13 @@ class CloudFormationUpdateAuditTest {
         GENERATED.put(Pattern.compile("(?<=/)a-[0-9a-z]{17}\\b"), "<association id>");
         // Before <hex>, which an id that happens to be all digits would be taken for.
         GENERATED.put(Pattern.compile("\\b(db|cluster)-[0-9A-F]{24}\\b"), "<id>");
-        GENERATED.put(Pattern.compile("\\bd[0-9a-f]{13}(?=\\.cloudfront\\.net\\b)"), "<distribution>");
+        GENERATED.put(Pattern.compile("\\bd[0-9a-z]{13}(?=\\.cloudfront\\.net\\b)"), "<distribution>");
         GENERATED.put(Pattern.compile("\\b[0-9a-f]{16,}\\b"), "<hex>");
         GENERATED.put(Pattern.compile("\\b(AROA|AIDA|AGPA|ANPA|AIPA|AKIA|ASCA)[A-Z0-9]{12,}\\b"), "<iam id>");
         GENERATED.put(Pattern.compile("\\bcar-[a-z0-9]{8}\\b"), "<id>");
+        GENERATED.put(Pattern.compile("(?<=:domainconfiguration/[\\w:<>-]{1,128}/)[0-9a-f]{5}\\b"), "<id>");
+        // The secret of an access key.
+        GENERATED.put(Pattern.compile("(?<![\\w+/])[A-Za-z0-9+/]{40}(?![\\w+/=])"), "<secret>");
         // Before a time, which one of digits alone looks like.
         GENERATED.put(Pattern.compile("(?<=-)[0-9a-f]{8,13}\\b"), "<random>");
         GENERATED.put(Pattern.compile("\\b1[6-9]\\d{8}(\\d{3})?(\\.\\d+)?\\b"), "<time>");
@@ -135,12 +149,12 @@ class CloudFormationUpdateAuditTest {
 
     private record StoredFile(String text, Map<String, String> records) { }
 
-    /** A line of known-differences.tsv. */
+    /** A line of known-differences.tsv or known-rollback-differences.tsv. */
     private record Known(String name, String direction, String field, String reason) {
 
         static Known of(String line) {
             String[] parts = line.split("\t");
-            assertEquals(4, parts.length, "Expected case, direction, field and reason in known-differences.tsv: " + line);
+            assertEquals(4, parts.length, "Expected case, direction, field and reason: " + line);
             return new Known(parts[0], parts[1], parts[2], parts[3]);
         }
 
@@ -224,9 +238,37 @@ class CloudFormationUpdateAuditTest {
         return names;
     }
 
+    /** What the two states that one direction of a case is to have the same have not in common. */
+    private interface Audit {
+        List<String> differences(JsonNode one, String stack, JsonNode first, JsonNode second) throws IOException;
+    }
+
     @ParameterizedTest(name = "cases numbered {0} modulo " + PARTS)
     @MethodSource("parts")
+    @Order(1)
     void anUpdateLeavesTheServicesWhatACreateDoes(int part) throws IOException {
+        audit(part, KNOWN_DIFFERENCES, List.of(), this::betweenUpdateAndCreate, "An update left another state than a "
+                + "create, or a case could not be deployed. < is in the created resource, > in the updated one.");
+    }
+
+    /** After the other one, which makes what a rollback would otherwise be the first to make in the account. */
+    @ParameterizedTest(name = "cases numbered {0} modulo " + PARTS)
+    @MethodSource("parts")
+    @Order(2)
+    void anUpdateThatFailsLeavesTheServicesWhatTheyHad(int part) throws IOException {
+        List<Known> updates = known(KNOWN_DIFFERENCES).stream()
+                .map(one -> new Known(one.name(), "both", one.field(), one.reason())).toList();
+        audit(part, KNOWN_ROLLBACK_DIFFERENCES, updates, this::betweenRollbackAndBefore, "The rollback of an update "
+                + "left another state than there was before, or failed. < is in the resource before the update, > in the "
+                + "one after.");
+    }
+
+    private static List<Known> known(String file) throws IOException {
+        return Files.readAllLines(RESOURCES.resolve(file)).stream().map(Known::of).toList();
+    }
+
+    private void audit(int part, String knownDifferences, List<Known> allowed, Audit audit, String message)
+            throws IOException {
         deployTheCommonStackOnce();
         Set<String> found = new TreeSet<>();
         List<String> report = new ArrayList<>();
@@ -236,20 +278,20 @@ class CloudFormationUpdateAuditTest {
             cloudFormation = client;
             for (String name : own) {
                 JsonNode one = cases.get(name);
-                compare(name, one, "ab", one.get("a"), one.get("b"), found, report);
+                compare(audit, name, one, "ab", one.get("a"), one.get("b"), found, report);
                 if (!one.has("oneWay")) {
-                    compare(name, one, "ba", one.get("b"), one.get("a"), found, report);
+                    compare(audit, name, one, "ba", one.get("b"), one.get("a"), found, report);
                 }
             }
         }
-        List<Known> known = Files.readAllLines(RESOURCES.resolve("known-differences.tsv")).stream().map(Known::of).toList();
+        List<Known> known = known(knownDifferences);
         assertEquals(List.of(), report.stream()
+                        .filter(line -> allowed.stream().noneMatch(one -> one.covers(line.split("\n")[0])))
                         .filter(line -> known.stream().noneMatch(one -> one.covers(line.split("\n")[0]))).toList(),
-                "An update left another state than a create, or a case could not be deployed. < is in the created resource, "
-                        + "> in the updated one.");
+                message);
         assertEquals(List.of(), known.stream().filter(one -> own.contains(one.name()))
                         .filter(one -> found.stream().noneMatch(one::covers)).toList(),
-                "These differences are gone, so their rows in known-differences.tsv go, too");
+                "These differences are gone, so their rows in " + knownDifferences + " go, too");
     }
 
     @Test
@@ -262,14 +304,15 @@ class CloudFormationUpdateAuditTest {
         assertEquals(once, audited, "Each case of update-audit/cases.json belongs to one part, and to no more");
 
         Set<String> unknown = new TreeSet<>();
-        for (String line : Files.readAllLines(RESOURCES.resolve("known-differences.tsv"))) {
-            String name = Known.of(line).name();
-            if (!once.containsKey(name)) {
-                unknown.add(name);
+        for (String file : List.of(KNOWN_DIFFERENCES, KNOWN_ROLLBACK_DIFFERENCES)) {
+            for (String line : Files.readAllLines(RESOURCES.resolve(file))) {
+                String name = Known.of(line).name();
+                if (!once.containsKey(name)) {
+                    unknown.add(file + " " + name);
+                }
             }
         }
-        assertEquals(Set.of(), unknown, "known-differences.tsv has rows of cases that cases.json does not, which no part "
-                + "would check");
+        assertEquals(Set.of(), unknown, "These rows are of cases that cases.json does not have, which no part would check");
     }
 
     @Test
@@ -285,19 +328,45 @@ class CloudFormationUpdateAuditTest {
     }
 
     /** Compares a resource created from {@code second} with one created from {@code first} and updated to it. */
-    private void compare(String name, JsonNode one, String direction, JsonNode first, JsonNode second, Set<String> found,
-                         List<String> report) throws IOException {
-        String created = ("c" + name + direction).toLowerCase();
-        String updated = ("u" + name + direction).toLowerCase();
-        List<String> differences = new ArrayList<>();
+    private List<String> betweenUpdateAndCreate(JsonNode one, String stack, JsonNode first, JsonNode second)
+            throws IOException {
+        String created = "c" + stack;
+        String updated = "u" + stack;
+        Map<String, String> before = stored();
+        CfnStackWaits.createStack(cloudFormation, created, template(one, second, created), "CREATE_COMPLETE");
+        Map<String, String> between = stored();
+        Map<String, List<Held>> wanted = held(before, between, created);
+        CfnStackWaits.createStack(cloudFormation, updated, template(one, first, updated), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(cloudFormation, updated, template(one, second, updated), "UPDATE_COMPLETE");
+        return differences(wanted, held(between, stored(), updated));
+    }
+
+    /** Compares a resource before an update to {@code second} that a later resource fails with it after the rollback. */
+    private List<String> betweenRollbackAndBefore(JsonNode one, String name, JsonNode first, JsonNode second)
+            throws IOException {
+        String stack = "r" + name;
+        String id = CfnStackWaits.createStack(cloudFormation, stack, template(one, first, stack), "CREATE_COMPLETE")
+                .stackId();
         try {
             Map<String, String> before = stored();
-            CfnStackWaits.createStack(cloudFormation, created, template(one, second, created), "CREATE_COMPLETE");
-            Map<String, String> between = stored();
-            Map<String, List<Held>> wanted = held(before, between, created);
-            CfnStackWaits.createStack(cloudFormation, updated, template(one, first, updated), "CREATE_COMPLETE");
-            CfnStackWaits.updateStack(cloudFormation, updated, template(one, second, updated), "UPDATE_COMPLETE");
-            differences.addAll(differences(wanted, held(between, stored(), updated)));
+            ObjectNode failing = (ObjectNode) MAPPER.readTree(template(one, second, stack));
+            ((ObjectNode) failing.get("Resources")).setAll((ObjectNode) MAPPER.readTree(
+                    "{" + CfnStackWaits.failingResourceAfter("R").strip().substring(1) + "}"));
+            CfnStackWaits.updateStack(cloudFormation, stack, failing.toString(), "UPDATE_ROLLBACK_COMPLETE");
+            Map<String, String> after = stored();
+            return differences(held(after, before, stack), held(before, after, stack));
+        } finally {
+            // An account has only so many of some resources. One that is protected from its deletion may stay.
+            cloudFormation.deleteStack(request -> request.stackName(id));
+            CfnStackWaits.awaitTerminal(id);
+        }
+    }
+
+    private static void compare(Audit audit, String name, JsonNode one, String direction, JsonNode first,
+                                JsonNode second, Set<String> found, List<String> report) throws IOException {
+        List<String> differences = new ArrayList<>();
+        try {
+            differences.addAll(audit.differences(one, (name + direction).toLowerCase(), first, second));
         } catch (RuntimeException | AssertionError failure) {
             differences.add("not deployed\t" + failure);
         }
