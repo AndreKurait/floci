@@ -41,7 +41,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     private static final Pattern VERSION = Pattern.compile("\"(?:Version|currentVersion)\":\"([^\"]+)\"");
 
     @ParameterizedTest
-    @MethodSource({"watchers", "devices", "deployments", "others"})
+    @MethodSource({"stores", "watchers", "devices", "deployments", "others"})
     void aSettingStaysAsTheUpdateFindsIt(Kept kept) {
         String role = EnforcementFixtures.createRole(cleanup, port(), account, "/", "given-" + suffix, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*","Service":[
@@ -82,6 +82,36 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
         return CfnRequests.cfn("DescribeStacks", stack).headers(root).when().post("/").then().statusCode(200).extract()
                 .xmlPath().getString("DescribeStacksResponse.DescribeStacksResult.Stacks.member.Outputs.member"
                         + ".OutputValue");
+    }
+
+    static Stream<Kept> stores() {
+        return Stream.of(
+                kept("AWS::CodeArtifact::Repository", """
+                        'DomainName':'{name}','RepositoryName':'app','Description':'first','PermissionsPolicyDocument':
+                        {'Version':'2012-10-17','Statement':[{'Sid':'template','Effect':'Allow','Principal':'*',
+                        'Action':'codeartifact:DescribeRepository','Resource':'*'}]}""" + LIST)
+                        .before(rest("codeartifact", "POST", "/v1/domain?domain={name}", "{}"))
+                        .tags("codeartifact:TagResource")
+                        .change(rest("codeartifact", "PUT",
+                                "/v1/repository/permissions/policy?domain={name}&repository=app", """
+                                {'policyDocument':'{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[{
+                                \\"Sid\\":\\"outside\\",\\"Effect\\":\\"Deny\\",\\"Principal\\":\\"*\\",
+                                \\"Action\\":\\"codeartifact:DeleteRepository\\",
+                                \\"Resource\\":\\"*\\"}]}'}""".replace("\n", "")))
+                        .read(rest("codeartifact", "GET",
+                                "/v1/repository/permissions/policy?domain={name}&repository=app", null), "outside")
+                        .then("'first'", "'second'", "codeartifact:UpdateRepository"),
+                kept("AWS::CodeArtifact::PackageGroup", """
+                        'DomainName':'{name}','Pattern':'/npm/team/*','Description':'template',
+                        'OriginConfiguration':{'Restrictions':{'Publish':{'RestrictionMode':'BLOCK'}}}""" + LIST)
+                        .before(rest("codeartifact", "POST", "/v1/domain?domain={name}", "{}"))
+                        .tags("codeartifact:TagResource")
+                        .change(rest("codeartifact", "PUT", "/v1/package-group?domain={name}",
+                                "{'packageGroup':'/npm/team/*','description':'outside'}"))
+                        .read(rest("codeartifact", "GET",
+                                "/v1/package-group?domain={name}&package-group=%2Fnpm%2Fteam%2F%2A", null), "outside")
+                        .then("'RestrictionMode':'BLOCK'", "'RestrictionMode':'ALLOW'",
+                                "codeartifact:UpdatePackageGroupOriginConfiguration"));
     }
 
     static Stream<Kept> watchers() {

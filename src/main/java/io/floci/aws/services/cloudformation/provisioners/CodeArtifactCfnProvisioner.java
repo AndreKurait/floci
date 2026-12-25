@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Provisions CodeArtifact domains, repositories and package groups. An update brings all of them to what the template
@@ -69,10 +70,11 @@ public class CodeArtifactCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         requireOwnDomain(values);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        Predicate<String> left = left(r, props, creates, ctx);
         switch (r.getResourceType()) {
             case DOMAIN -> domain(r, values, tags, creates, ctx);
-            case REPOSITORY -> repository(r, values, tags, creates, ctx);
-            case PACKAGE_GROUP -> packageGroup(r, values, tags, creates, ctx);
+            case REPOSITORY -> repository(r, values, tags, creates, left, ctx);
+            case PACKAGE_GROUP -> packageGroup(r, values, tags, creates, left, ctx);
             default -> throw new IllegalArgumentException("Unhandled resource type " + r.getResourceType());
         }
         settle(r, tags, digest);
@@ -116,16 +118,17 @@ public class CodeArtifactCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     private void repository(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
-                            ProvisionContext ctx) {
+                            Predicate<String> left, ProvisionContext ctx) {
         String region = ctx.region();
         if (creates) {
             String domain = text(values, "DomainName");
             String name = text(values, "RepositoryName");
             create(REPOSITORY, name, "ConflictException", () -> r.setPhysicalId(codeArtifact.createRepository(region,
                     domain, null, name, text(values, "Description"), texts(values, "Upstreams"), tags).getArn()));
-            convergeRepository(r.getPhysicalId(), values, region);
+            convergeRepository(r.getPhysicalId(), values, NOTHING_LEFT, region);
         } else {
-            change(r, r.getPhysicalId(), tags, ctx, () -> convergeRepository(r.getPhysicalId(), values, region));
+            change(r, r.getPhysicalId(), tags, ctx,
+                    () -> convergeRepository(r.getPhysicalId(), values, left, region));
         }
         CodeArtifactRepository repository = repositoryOf(r.getPhysicalId(), region);
         r.getAttributes().put("Arn", repository.getArn());
@@ -135,17 +138,22 @@ public class CodeArtifactCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     /** A repository has either upstreams or an external connection, so what goes does so before anything comes. */
-    private void convergeRepository(String arn, JsonNode wanted, String region) {
+    private void convergeRepository(String arn, JsonNode wanted, Predicate<String> left, String region) {
         String domain = nameOf(arn, 1);
         String repository = nameOf(arn, 2);
-        List<String> connections = listed(wanted, "ExternalConnections");
         List<String> held = connections(repositoryOf(arn, region));
+        List<String> connections = left.test("ExternalConnections") ? held : listed(wanted, "ExternalConnections");
         held.stream().filter(connection -> !connections.contains(connection)).forEach(connection ->
                 codeArtifact.disassociateExternalConnection(region, domain, null, repository, connection));
-        codeArtifact.updateRepository(region, domain, null, repository, text(wanted, "Description"),
-                listed(wanted, "Upstreams"));
+        if (!left.test("Description") || !left.test("Upstreams")) {
+            codeArtifact.updateRepository(region, domain, null, repository, text(wanted, "Description"),
+                    listed(wanted, "Upstreams"));
+        }
         connections.stream().filter(connection -> !held.contains(connection)).forEach(connection ->
                 codeArtifact.associateExternalConnection(region, domain, null, repository, connection));
+        if (left.test("PermissionsPolicyDocument")) {
+            return;
+        }
         String policy = policy(wanted);
         if (policy != null) {
             codeArtifact.putRepositoryPermissionsPolicy(region, domain, null, repository, policy, null);
@@ -155,7 +163,7 @@ public class CodeArtifactCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     private void packageGroup(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
-                              ProvisionContext ctx) {
+                              Predicate<String> left, ProvisionContext ctx) {
         String region = ctx.region();
         String domain = text(values, "DomainName");
         String pattern = text(values, "Pattern");
@@ -165,17 +173,18 @@ public class CodeArtifactCfnProvisioner extends InPlaceCfnLifecycle {
             JsonNode wanted = rootGroup(arn, values, region);
             if (creates) {
                 r.setPhysicalId(arn);
-                takeOver(r, arn, tags, ctx, () -> convergePackageGroup(arn, wanted, region));
+                takeOver(r, arn, tags, ctx, () -> convergePackageGroup(arn, wanted, NOTHING_LEFT, region));
             } else {
-                change(r, arn, tags, ctx, () -> convergePackageGroup(arn, wanted, region));
+                change(r, arn, tags, ctx, () -> convergePackageGroup(arn, wanted, left, region));
             }
         } else if (creates) {
             create(PACKAGE_GROUP, pattern, "ConflictException", () -> r.setPhysicalId(codeArtifact
                     .createPackageGroup(region, domain, null, pattern, text(values, "ContactInfo"),
                             text(values, "Description"), tags).arn()));
-            convergePackageGroup(r.getPhysicalId(), values, region);
+            convergePackageGroup(r.getPhysicalId(), values, NOTHING_LEFT, region);
         } else {
-            change(r, r.getPhysicalId(), tags, ctx, () -> convergePackageGroup(r.getPhysicalId(), values, region));
+            change(r, r.getPhysicalId(), tags, ctx,
+                    () -> convergePackageGroup(r.getPhysicalId(), values, left, region));
         }
         r.getAttributes().put("Arn", r.getPhysicalId());
     }
@@ -206,11 +215,16 @@ public class CodeArtifactCfnProvisioner extends InPlaceCfnLifecycle {
         return wanted;
     }
 
-    private void convergePackageGroup(String arn, JsonNode wanted, String region) {
+    private void convergePackageGroup(String arn, JsonNode wanted, Predicate<String> left, String region) {
         String domain = nameOf(arn, 1);
         String pattern = codeArtifact.packageGroupPattern(arn);
-        codeArtifact.updatePackageGroup(region, domain, null, pattern, text(wanted, "ContactInfo"),
-                text(wanted, "Description"));
+        if (!left.test("ContactInfo") || !left.test("Description")) {
+            codeArtifact.updatePackageGroup(region, domain, null, pattern, text(wanted, "ContactInfo"),
+                    text(wanted, "Description"));
+        }
+        if (left.test("OriginConfiguration")) {
+            return;
+        }
         JsonNode restrictions = wanted.path("OriginConfiguration").path("Restrictions");
         Map<String, String> modes = new LinkedHashMap<>();
         List<PackageGroupAllowedRepositoryEdit> added = new ArrayList<>();
@@ -302,8 +316,8 @@ public class CodeArtifactCfnProvisioner extends InPlaceCfnLifecycle {
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         switch (resourceType) {
             case DOMAIN -> convergeDomain(nameOf(physicalId, 1), held, region);
-            case REPOSITORY -> convergeRepository(physicalId, held, region);
-            default -> convergePackageGroup(physicalId, held, region);
+            case REPOSITORY -> convergeRepository(physicalId, held, NOTHING_LEFT, region);
+            default -> convergePackageGroup(physicalId, held, NOTHING_LEFT, region);
         }
     }
 
