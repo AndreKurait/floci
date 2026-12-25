@@ -1,6 +1,7 @@
 package io.floci.aws.testing;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.core.RemoteApiVersion;
 import org.junit.jupiter.api.Assumptions;
 
 import java.io.IOException;
@@ -11,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 public final class DockerAvailability {
 
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(30);
+    private static final RemoteApiVersion DOCKER_28 = RemoteApiVersion.create(1, 48);
 
     private DockerAvailability() {
     }
@@ -58,6 +60,12 @@ public final class DockerAvailability {
     public static void assumeLinuxDocker(DockerClient dockerClient) {
         String osType = osType(dockerClient);
         Assumptions.assumeTrue("linux".equalsIgnoreCase(osType), "Docker runs " + osType + " containers, not Linux ones");
+    }
+
+    /** Whether the daemon {@code dockerClient} talks to is a Docker of version 28 or later. */
+    public static boolean isDocker28OrLater(DockerClient dockerClient) {
+        String version = dockerClient.versionCmd().exec().getApiVersion();
+        return RemoteApiVersion.parseConfig(version).isGreaterOrEqual(DOCKER_28);
     }
 
     private static String osType(DockerClient dockerClient) {

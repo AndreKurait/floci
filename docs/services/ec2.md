@@ -3692,6 +3692,13 @@ account and VPC identity through the namespace's unique control address.
 Public NAT routing can connect overlapping VPCs through managed public frontends;
 this mode does not add peering or arbitrary internet access.
 
+An instance's automatic public address is the address of its container on Floci's own Docker
+network. Since version 28 Docker drops what reaches such an address over another bridge, as
+packets from another VPC do. So the instance gets no answer from an internet-facing load
+balancer of another VPC. Where you need that, create Floci's network with the option
+`com.docker.network.bridge.gateway_mode_ipv4=nat-unprotected`. Other hosts that have a route
+to the network then reach its containers' unpublished ports, too, as before version 28.
+
 Hot attachment stays record-only by default. With shared VPC address spaces, set
 `FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ENABLED=true` to add a real device to the guest.
 This setting does not enable hot attachment with isolated address spaces, which has its own opt-in.

@@ -129,9 +129,13 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
         docker = TestDockerClients.local();
         cleanup.add(this::closeDocker);
         String network = "floci-nightly-" + namespace;
-        // With masquerading Docker would put the bridge's address in the place of an instance's public one.
-        docker.createNetworkCmd().withName(network).withDriver("bridge")
-                .withOptions(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false")).exec();
+        // With masquerading Docker would put the bridge's address in the place of an instance's public one. Since
+        // version 28 it drops what comes to that public address from another VPC, unless the network has this mode.
+        Map<String, String> options = new HashMap<>(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"));
+        if (DockerAvailability.isDocker28OrLater(docker)) {
+            options.put("com.docker.network.bridge.gateway_mode_ipv4", "nat-unprotected");
+        }
+        docker.createNetworkCmd().withName(network).withDriver("bridge").withOptions(options).exec();
         cleanup.add(this::removeLeftovers);
         int port = FreePorts.loopbackIpv4Port();
         ExposedPort flociPort = ExposedPort.tcp(FLOCI_PORT);

@@ -26,12 +26,13 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * A function whose port of the Docker bridge forwards 300 ms late, as on a host that starts many containers at once,
  * answers with its first container. Its first ARP request is lost, and the runtime's client gives up after a second,
- * just before Linux would repeat it. A Docker of version 28 or later waits for the port, so there the test shows no
- * more than that the function answers.
+ * just before Linux would repeat it. Since version 28 Docker waits for the port, so there is nothing to try there:
+ * Floci leaves Linux's own times alone, and only this test would close the port.
  */
 @QuarkusTest
 @TestProfile(LambdaLateBridgePortDockerNightlyIntegrationTest.OwnNetwork.class)
@@ -68,6 +69,7 @@ class LambdaLateBridgePortDockerNightlyIntegrationTest {
     @Test
     void aFunctionWhoseBridgePortForwardsLateAnswersWithItsFirstContainer() {
         DockerAvailability.assumeLinuxDocker(docker);
+        assumeFalse(DockerAvailability.isDocker28OrLater(docker), "This Docker waits for the port of the bridge");
         LocallyBuiltHelperImage.ensureBuilt(docker, containerBuilder, HELPER_IMAGE, HELPER_IMAGE,
                 "/docker/network-helper.Dockerfile");
         String network = docker.createNetworkCmd().withName(NETWORK)
