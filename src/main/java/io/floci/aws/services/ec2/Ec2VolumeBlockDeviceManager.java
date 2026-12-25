@@ -95,6 +95,9 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     private volatile Set<String> forgottenVolumes = Set.of();
     private volatile Set<String> forgottenSnapshots = Set.of();
 
+    /** Null outside CDI, as in tests that do not set it, where no instance sees counters of its own. */
+    private Ec2OwnUsage ownUsage;
+
     private volatile Boolean dockerAvailableCached;
     private volatile long dockerAvailableCheckNanos;
     /** ID of the most recent helper this process created or adopted. */
@@ -121,6 +124,11 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         this.containerDetector = containerDetector;
         this.config = config;
         this.nanoTime = nanoTime;
+    }
+
+    @Inject
+    void ownUsage(Ec2OwnUsage ownUsage) {
+        this.ownUsage = ownUsage;
     }
 
     /**
@@ -1260,6 +1268,9 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             throw attachmentFailure(volume, instance, helperId, allocatedLoop, normalizedDevice, targetResult.summary());
         }
 
+        if (ownUsage != null) {
+            ownUsage.attached(instance.getInstanceId(), volume.getVolumeId());
+        }
         LOG.infov("Attached volume {0} as block device {1} (loop device {2}) to instance {3}",
                 volume.getVolumeId(), normalizedDevice, loopDev, instance.getInstanceId());
         return Optional.of(normalizedDevice);

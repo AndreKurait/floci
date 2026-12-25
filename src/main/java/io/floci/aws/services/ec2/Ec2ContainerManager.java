@@ -1782,7 +1782,8 @@ public class Ec2ContainerManager {
         }
         if (ownUsage != null && guestVmType == null) {
             Set<String> mounted = options.mounts().stream().map(Mount::getTarget).collect(Collectors.toSet());
-            ownUsage.files(instanceId, limits, image.swapDevice(), image.swapGib()).forEach((file, hidden) -> {
+            ownUsage.files(instanceId, limits, image.swapDevice(), image.swapGib(),
+                    mounts.stream().map(PreparedMount::volumeId).toList()).forEach((file, hidden) -> {
                 if (!mounted.contains(hidden)) {
                     specBuilder.withReadOnlyBind(file, hidden);
                 }
