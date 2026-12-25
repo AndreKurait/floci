@@ -188,7 +188,7 @@ class SamlSourceIdentityWireIntegrationTest {
             String missing = "arn:aws:iam::" + ACCOUNT + ":policy/" + fixture.name;
             StsException failure = assertThrows(StsException.class, () -> fixture.assume("present", null,
                     List.of(PolicyDescriptorType.builder().arn(missing).build())));
-            assertEquals("MalformedPolicyDocument", failure.awsErrorDetails().errorCode());
+            assertEquals("ValidationError", failure.awsErrorDetails().errorCode());
             verify(iam, never()).registerSession(anyString(), anyString(), anyString(), anyString(),
                     any(Instant.class), nullable(String.class), anyString(), anyString(), anyString(),
                     anyMap(), anyMap(), nullable(String.class), anyList());
