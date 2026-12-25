@@ -797,9 +797,9 @@ class ElbV2DedicatedListenerSocketTest {
                 preface("172.16.0.9") + preface("10.0.1.9") + GET).contains("in range"));
     }
 
-    // Catches: a client that turns into the relay as it upgrades its connection to HTTP/2.
+    // Catches: a client that turns into the relay when it asks to upgrade to HTTP/2 on a plain listener, which is refused.
     @Test
-    void aClientThatUpgradesToHttp2IsStillTheOneTheNodesRelayNames() throws Exception {
+    void aClientThatAsksForHttp2OnAPlainListenerIsStillTheOneTheNodesRelayNames() throws Exception {
         nodeRelaysNameClients();
         Listener selected = listener("upgraded", "HTTP");
         publishRuntime(plane, selected, REGION, null, List.of(

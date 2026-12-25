@@ -306,6 +306,21 @@ class ElbV2ForwardedHeadersIntegrationTest {
         }
     }
 
+    @Test
+    void aCleartextHttp2PrefaceIsNotTakenUpOnAPlainListener() throws Exception {
+        // Catches: a plain listener reading the HTTP/2 connection preface and answering with HTTP/2 frames.
+        startHttpListener();
+        try (Socket socket = new Socket("127.0.0.1", listenerPort)) {
+            socket.setSoTimeout(5_000);
+            OutputStream out = socket.getOutputStream();
+            out.write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            String status = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII)).readLine();
+            assertTrue(status != null && status.startsWith("HTTP/1.1 "), "the status line was " + status);
+        }
+    }
+
     /** An HTTPS listener with a self-signed certificate for the name the test calls it by. */
     private Certificate createHttpsListener() throws Exception {
         CertificateGenerator.GeneratedCertificate pair = new CertificateGenerator().generateSelfSignedCertificate(
