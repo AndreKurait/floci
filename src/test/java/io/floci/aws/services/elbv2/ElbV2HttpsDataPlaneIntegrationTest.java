@@ -76,6 +76,7 @@ import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -1637,18 +1638,36 @@ class ElbV2HttpsDataPlaneIntegrationTest {
 
     @Test
     @Order(11)
-    void anHttpsListenerOffersHttp2ByDefault() throws Exception {
+    void anHttpsListenerOffersHttp2OnlyWhileItsLoadBalancerKeepsRoutingHttp2() throws Exception {
         LoadBalancerRef loadBalancer = createLoadBalancer("https-http2");
         Certificate certificate = requestCertificate(loadBalancer.dnsName());
         String listenerArn = createFixedResponseListener(
                 loadBalancer.arn(), "HTTPS", HTTPS_PORT, certificate.getArn(), "http2");
         try {
             ElbV2TlsReadiness.await(() -> assertEquals("h2", negotiatedProtocol(loadBalancer.dnsName(), certificate)));
+
+            setRoutingHttp2(loadBalancer.arn(), "false");
+            ElbV2TlsReadiness.await(() -> assertNotEquals("h2", negotiatedProtocol(loadBalancer.dnsName(), certificate)));
+
+            setRoutingHttp2(loadBalancer.arn(), "true");
+            ElbV2TlsReadiness.await(() -> assertEquals("h2", negotiatedProtocol(loadBalancer.dnsName(), certificate)));
         } finally {
             deleteListener(listenerArn);
             awaitListenerPortClosed();
             deleteLoadBalancer(loadBalancer.arn());
         }
+    }
+
+    private static void setRoutingHttp2(String loadBalancerArn, String value) {
+        String body = given()
+                .formParam("Action", "ModifyLoadBalancerAttributes")
+                .formParam("LoadBalancerArn", loadBalancerArn)
+                .formParam("Attributes.member.1.Key", "routing.http2.enabled")
+                .formParam("Attributes.member.1.Value", value)
+                .header("Authorization", AUTH)
+                .post("/")
+                .then().statusCode(200).extract().body().asString();
+        assertFalse(body.contains("<Error>"), body);
     }
 
     /** The application protocol the listener picks in ALPN, which is "h2" only when it offers HTTP/2. */

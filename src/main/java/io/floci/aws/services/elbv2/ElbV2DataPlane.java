@@ -119,6 +119,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -938,6 +939,36 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
     }
 
+    /**
+     * Starts the TLS servers of a load balancer's listeners again. A server takes its ALPN offer from the attributes of
+     * the load balancers it serves when it is made, so a changed routing.http2.enabled needs new servers.
+     */
+    void restartSecureListeners(String loadBalancerArn) {
+        if (stopping) {
+            return;
+        }
+        List<String> dedicated = new ArrayList<>();
+        Set<Integer> shared = new TreeSet<>();
+        for (Map.Entry<String, ListenerBinding> entry : listenerBindings.entrySet()) {
+            ListenerBinding binding = entry.getValue();
+            if (!loadBalancerArn.equals(binding.loadBalancerArn()) || !binding.secure() || binding.tcp()) {
+                continue;
+            }
+            if (binding.dedicatedOnly()) {
+                dedicated.add(entry.getKey());
+            } else {
+                shared.add(binding.port());
+            }
+        }
+        for (String arn : dedicated) {
+            ListenerBinding binding = listenerBindings.get(arn);
+            if (binding != null) {
+                closeOwnedListener(arn);
+                ensureOwnedListener(arn, binding);
+            }
+        }
+        shared.forEach(this::restartPortServer);
+    }
 
     private boolean currentDedicatedSocket(String listenerArn, Object owner) {
         DedicatedSocket current = dedicatedSockets.get(listenerArn);

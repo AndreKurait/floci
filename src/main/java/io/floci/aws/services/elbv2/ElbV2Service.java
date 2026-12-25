@@ -1205,13 +1205,22 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         requireValidAttributeValue(newAttrs, ElbV2ForwardedHeaders.XFF_MODE_ATTRIBUTE, ElbV2ForwardedHeaders.XFF_MODES);
         ElbV2AttributeRules.requireForLoadBalancer(lb, newAttrs);
         requireDeliverableAccessLogs(region, lb, newAttrs);
+        boolean http2Before = http2Enabled(lb);
         lb.getAttributes().putAll(newAttrs);
         persistRegion(loadBalancers, region);
+        if (http2Before != http2Enabled(lb)) {
+            dataPlane.restartSecureListeners(lb.getLoadBalancerArn());
+        }
+    }
+
+    private static boolean http2Enabled(LoadBalancer lb) {
+        return !"false".equalsIgnoreCase(lb.getAttributes().get(ElbV2DataPlane.HTTP2_ATTRIBUTE));
     }
 
     /** Restores only attributes changed by a failed CloudFormation update; null means previously absent. */
     public void restoreLoadBalancerAttributes(String region, String arn, Map<String, String> previous) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
+        boolean http2Before = http2Enabled(lb);
         previous.forEach((key, value) -> {
             if (value == null) {
                 lb.getAttributes().remove(key);
@@ -1220,6 +1229,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             }
         });
         persistRegion(loadBalancers, region);
+        if (http2Before != http2Enabled(lb)) {
+            dataPlane.restartSecureListeners(lb.getLoadBalancerArn());
+        }
     }
 
     /**
