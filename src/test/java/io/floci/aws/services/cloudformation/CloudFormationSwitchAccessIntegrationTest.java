@@ -124,9 +124,12 @@ class CloudFormationSwitchAccessIntegrationTest extends CloudFormationEnforcemen
         String arn = "arn:aws:apigateway:us-east-1::/domainnames/" + domain;
         String remove = "apigateway:RemoveCertificateFromDomain";
         deploy("CreateStack", root, resource(type, "\"DomainName\":\"" + domain + "\","
-                + certificate.formatted("arn:aws:acm:us-east-1:" + account + ":certificate/tls")
-                + ",\"MutualTlsAuthentication\":{\"TruststoreUri\":\"s3://tls-" + suffix + "/truststore.pem\"}"),
-                "CREATE_COMPLETE");
+                + certificate.formatted("arn:aws:acm:us-east-1:" + account + ":certificate/tls")), "CREATE_COMPLETE");
+        given().port(port()).header("Authorization", auth(account, "apigateway")).contentType("application/json")
+                .body("""
+                        {"patchOperations": [{"op": "add", "path": "/mutualTlsAuthentication/truststoreUri",
+                                              "value": "s3://tls/truststore.pem"}]}""")
+                .when().patch("/domainnames/" + domain).then().statusCode(200);
         String deletes = statement("Allow", "apigateway:DELETE", arn);
 
         cfn("DeleteStack", caller(STACKS_ONLY, deletes)).when().post("/").then().statusCode(200);
