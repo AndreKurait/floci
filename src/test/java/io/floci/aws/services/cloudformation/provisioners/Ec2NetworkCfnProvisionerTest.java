@@ -1610,15 +1610,38 @@ class Ec2NetworkCfnProvisionerTest {
         reconciled.getNatGatewayAddresses().add(declared);
         when(ec2.updateNatGatewaySecondaryAddresses(REGION, NAT_ID, List.of(declaredAlloc), List.of(), null))
                 .thenReturn(reconciled);
+        ObjectNode previous = publicNatProps();
+        previous.putArray("SecondaryAllocationIds").add("eipalloc-0cccccccccccccccc");
         StackResource r = prior("AWS::EC2::NatGateway", "Nat", NAT_ID, Map.of("NatGatewayId", NAT_ID));
 
-        provisioner.provision(r, props, ctx(NAT_ID, props));
+        provisioner.provision(r, props, ctx(NAT_ID, previous));
 
         verify(ec2).updateNatGatewaySecondaryAddresses(REGION, NAT_ID, List.of(declaredAlloc), List.of(), null);
         assertEquals(NAT_ID, r.getPhysicalId());
         assertEquals("203.0.113.81", r.getAttributes().get(CfnRollback.USES_ATTR_PREFIX + "SecondaryPublicIp.0"));
         assertFalse(r.getAttributes().containsKey(CfnRollback.USES_ATTR_PREFIX + "SecondaryPublicIp.1"),
                 "the secondary added outside the stack is gone");
+    }
+
+    /** An update that leaves the declared set does not write it again, so a secondary added outside the stack stays. */
+    @Test
+    void anUpdateThatLeavesTheDeclaredSecondariesKeepsTheOnesAddedOutsideTheStack() {
+        ObjectNode previous = publicNatProps();
+        previous.putArray("SecondaryAllocationIds").add("eipalloc-0bbbbbbbbbbbbbbbb");
+        ObjectNode props = previous.deepCopy();
+        props.putArray("Tags").addObject().put("Key", "Team").put("Value", "network");
+        when(ec2.describeNatGateways(REGION, List.of(NAT_ID), Map.of()))
+                .thenReturn(List.of(natGatewayHoldingAnOutsideSecondary("public")));
+        // Only reached by an implementation that writes the set again: it reports a gateway with none left.
+        when(ec2.updateNatGatewaySecondaryAddresses(any(), any(), any(), any(), any()))
+                .thenReturn(natGateway(NAT_ID, "eni-0123456789abcdef0", "10.0.1.50"));
+        StackResource r = prior("AWS::EC2::NatGateway", "Nat", NAT_ID, Map.of("NatGatewayId", NAT_ID));
+
+        provisioner.provision(r, props, ctx(NAT_ID, previous));
+
+        verify(ec2, never()).updateNatGatewaySecondaryAddresses(any(), any(), any(), any(), any());
+        assertEquals(NAT_ID, r.getPhysicalId());
+        assertEquals(OUTSIDE_PUBLIC_IP, r.getAttributes().get(CfnRollback.USES_ATTR_PREFIX + "SecondaryPublicIp.0"));
     }
 
     /** Declaring a secondary for the first time on a kept gateway brings the set to the template's. */

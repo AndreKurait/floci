@@ -163,7 +163,9 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
-            Ec2Tags.reconcileOwned(ec2, region, volumeId, owned, tags, currentTags);
+            if (!ctx.leavesTags(r)) {
+                Ec2Tags.reconcileOwned(ec2, region, volumeId, owned, tags, currentTags);
+            }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
             if (modifies) {
                 modify(region, volumeId, size, type, iops, throughput);

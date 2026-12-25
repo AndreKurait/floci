@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
+import io.floci.aws.services.ec2.model.VpcEndpointServicePermission;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -70,16 +71,21 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
         VpcEndpointServiceConfiguration service;
         if (ctx.isUpdate()) {
             requireUpdate(r, spec, payerResponsibility, ctx.changes(SERVICE, props), ctx);
-            privateLink.update(region, ctx.priorPhysicalId(), spec);
-            Ec2Tags.reconcileOwned(ec2Service, region, ctx.priorPhysicalId(),
-                    Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), tags);
+            if (!ctx.leavesAllBut(SERVICE, props, "PayerResponsibility", "Tags")) {
+                privateLink.update(region, ctx.priorPhysicalId(), changed(spec, props,
+                        privateLink.describeOne(region, ctx.priorPhysicalId()), ctx));
+            }
+            if (!ctx.leavesTags(r)) {
+                Ec2Tags.reconcileOwned(ec2Service, region, ctx.priorPhysicalId(),
+                        Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), tags);
+            }
             service = privateLink.describeOne(region, ctx.priorPhysicalId());
         } else {
             service = privateLink.create(region, spec);
         }
         String serviceId = service.getServiceId();
         r.setPhysicalId(serviceId);
-        if (payerResponsibility != null) {
+        if (payerResponsibility != null && !ctx.leaves(SERVICE, props, "PayerResponsibility")) {
             boolean made = !ctx.isUpdate();
             CfnRollback.guarded(r, ctx, made, () -> privateLink.delete(region, List.of(serviceId)), () -> { },
                     () -> {
@@ -101,6 +107,24 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
             r.getAttributes().put("PrivateDnsNameConfiguration.Type", "TXT");
             r.getAttributes().put("PrivateDnsNameConfiguration.Value", service.getPrivateDnsVerificationValue());
         }
+    }
+
+    /** What {@code spec} says of the properties the update changes; the others keep what the service holds. */
+    private static Ec2PrivateLinkService.ServiceSpec changed(Ec2PrivateLinkService.ServiceSpec spec, JsonNode props,
+                                                             VpcEndpointServiceConfiguration held,
+                                                             ProvisionContext ctx) {
+        return new Ec2PrivateLinkService.ServiceSpec(
+                ctx.leaves(SERVICE, props, "AcceptanceRequired")
+                        ? Boolean.valueOf(held.isAcceptanceRequired()) : spec.acceptanceRequired(),
+                ctx.leaves(SERVICE, props, "NetworkLoadBalancerArns")
+                        ? held.networkLoadBalancerArns() : spec.networkLoadBalancerArns(),
+                ctx.leaves(SERVICE, props, "GatewayLoadBalancerArns")
+                        ? held.gatewayLoadBalancerArns() : spec.gatewayLoadBalancerArns(),
+                ctx.leaves(SERVICE, props, "PrivateDnsName") ? held.getPrivateDnsName() : spec.privateDnsName(),
+                ctx.leaves(SERVICE, props, "SupportedIpAddressTypes")
+                        ? held.supportedIpAddressTypes() : spec.supportedIpAddressTypes(),
+                ctx.leaves(SERVICE, props, "SupportedRegions") ? held.supportedRegions() : spec.supportedRegions(),
+                spec.tags(), spec.clientToken());
     }
 
     /** Requires each request the changed properties take: who pays has its own. */
@@ -149,14 +173,27 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
                 .put("ServiceId", serviceId).put("PayerResponsibility", payerResponsibility));
     }
 
+    private static List<String> principals(List<VpcEndpointServicePermission> permissions) {
+        return permissions.stream().map(VpcEndpointServicePermission::getPrincipal).toList();
+    }
+
     private void provisionPermissions(StackResource r, JsonNode props, ProvisionContext ctx) {
         String serviceId = blankToNull(ctx.resolveOptional(props, "ServiceId"));
         if (serviceId == null) {
             throw new AwsException("ValidationError", "Property ServiceId cannot be empty.", 400);
         }
         String prior = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
-        privateLink.replaceAllPermissions(ctx.region(), serviceId, ctx.resolveStringList(props, "AllowedPrincipals"),
-                ctx.resolveStringList(props, "TransitGatewayAttachmentAllowedPrincipals"));
+        List<String> principals = ctx.resolveStringList(props, "AllowedPrincipals");
+        List<String> attachmentPrincipals = ctx.resolveStringList(props, "TransitGatewayAttachmentAllowedPrincipals");
+        if (serviceId.equals(prior)) {
+            // A list the update leaves stays as it is: it may have been changed outside the stack since.
+            VpcEndpointServiceConfiguration held = privateLink.describeOne(ctx.region(), serviceId);
+            principals = ctx.leaves(PERMISSIONS, props, "AllowedPrincipals")
+                    ? principals(held.getAllowedPrincipals()) : principals;
+            attachmentPrincipals = ctx.leaves(PERMISSIONS, props, "TransitGatewayAttachmentAllowedPrincipals")
+                    ? principals(held.getTransitGatewayAttachmentPrincipals()) : attachmentPrincipals;
+        }
+        privateLink.replaceAllPermissions(ctx.region(), serviceId, principals, attachmentPrincipals);
         if (prior != null && !prior.equals(serviceId)) {
             revokeAll(prior, ctx.region());
         }

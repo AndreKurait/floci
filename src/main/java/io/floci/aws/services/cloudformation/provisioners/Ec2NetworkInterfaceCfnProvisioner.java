@@ -35,8 +35,6 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
     private static final String ATTACHMENT = "AWS::EC2::NetworkInterfaceAttachment";
     private static final String SNAPSHOT_ATTR = "__FlociEc2NetworkInterfaceUpdateSnapshot";
     private static final String TAG_KEYS_ATTR = "__FlociEc2NetworkInterfaceTagKeys";
-    private static final List<String> ADDRESSES = List.of("PrivateIpAddresses", "SecondaryPrivateIpAddressCount",
-            "Ipv4Prefixes", "Ipv4PrefixCount", "Ipv6Addresses", "Ipv6AddressCount", "Ipv6Prefixes", "Ipv6PrefixCount");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final Ec2Service ec2;
@@ -135,26 +133,32 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         String region = ctx.region();
         String id = ctx.priorPhysicalId();
         NetworkInterface held = networkInterface(region, id);
-        JsonNode written = writtenAddresses(props, ctx);
-        PrivateAddresses named = privateAddresses(written, ctx);
+        PrivateAddresses named = privateAddresses(props, ctx);
         requireSamePrimaryAddress(named, held);
-        Wanted ipv4 = new Wanted(named.secondaries(),
-                ctx.resolveOptionalInt(written, "SecondaryPrivateIpAddressCount"));
+        Wanted ipv4 = new Wanted(named.secondaries(), ctx.resolveOptionalInt(props, "SecondaryPrivateIpAddressCount"));
         Ec2Service.requireSecondarySource(!ipv4.named().isEmpty(), ipv4.count());
-        Wanted ipv6 = new Wanted(entries(written, "Ipv6Addresses", "Ipv6Address", ctx),
-                ctx.resolveOptionalInt(written, "Ipv6AddressCount"));
+        Wanted ipv6 = new Wanted(entries(props, "Ipv6Addresses", "Ipv6Address", ctx),
+                ctx.resolveOptionalInt(props, "Ipv6AddressCount"));
         Ec2Service.requireIpv6Source(ipv6.named().isEmpty() ? null : "Ipv6Addresses", ipv6.count());
-        PrefixRequest ipv4Prefixes = ipv4Prefixes(written, ctx);
-        PrefixRequest ipv6Prefixes = ipv6Prefixes(written, ctx);
+        PrefixRequest ipv4Prefixes = ipv4Prefixes(props, ctx);
+        PrefixRequest ipv6Prefixes = ipv6Prefixes(props, ctx);
         Ec2Service.requirePrefixesAlone(false, ipv4Prefixes, false, ipv6Prefixes);
-        AddressMoves moves = new WantedAddresses(ipv4, Wanted.of(ipv4Prefixes), ipv6, Wanted.of(ipv6Prefixes))
-                .moves(held);
-        List<String> groups = ctx.resolveStringList(props, "GroupSet");
-        String description = ctx.resolveOptional(props, "Description");
-        Boolean declaredCheck = ctx.resolveOptionalBoolean(props, "SourceDestCheck");
+        // What the update leaves is not written again: it may have been changed outside the stack since.
+        AddressMoves moves = new WantedAddresses(
+                ctx.leaves(INTERFACE, props, "PrivateIpAddresses", "SecondaryPrivateIpAddressCount")
+                        ? Wanted.AS_IT_IS : ipv4,
+                ctx.leaves(INTERFACE, props, "Ipv4Prefixes", "Ipv4PrefixCount")
+                        ? Wanted.AS_IT_IS : Wanted.of(ipv4Prefixes),
+                ctx.leaves(INTERFACE, props, "Ipv6Addresses", "Ipv6AddressCount") ? Wanted.AS_IT_IS : ipv6,
+                ctx.leaves(INTERFACE, props, "Ipv6Prefixes", "Ipv6PrefixCount")
+                        ? Wanted.AS_IT_IS : Wanted.of(ipv6Prefixes)).moves(held);
+        JsonNode written = ctx.written(INTERFACE, props);
+        List<String> groups = ctx.resolveStringList(written, "GroupSet");
+        String description = ctx.resolveOptional(written, "Description");
+        Boolean declaredCheck = ctx.resolveOptionalBoolean(written, "SourceDestCheck");
         // "The default value is true".
         boolean check = declaredCheck != null ? declaredCheck
-                : ctx.previouslyDeclared("SourceDestCheck") || held.isSourceDestCheck();
+                : ctx.changes(INTERFACE, props).dropped().contains("SourceDestCheck") || held.isSourceDestCheck();
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         Map<String, String> currentTags = Ec2Tags.current(ec2, region, id);
@@ -171,17 +175,13 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
-            Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, currentTags);
+            if (!ctx.leavesTags(r)) {
+                Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, currentTags);
+            }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
             settle(region, held, groups, description, check, moves);
             publish(r, networkInterface(region, id));
         });
-    }
-
-    /** The address properties, without those the update leaves: what came or went outside the stack stays so. */
-    private static JsonNode writtenAddresses(JsonNode props, ProvisionContext ctx) {
-        return ((ObjectNode) props.deepCopy()).remove(ADDRESSES.stream()
-                .filter(name -> ctx.leaves(INTERFACE, props, name)).toList());
     }
 
     /**
@@ -213,6 +213,8 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
      * has.
      */
     private record Wanted(List<String> named, Integer count) {
+        static final Wanted AS_IT_IS = new Wanted(List.of(), null);
+
         static Wanted of(PrefixRequest prefixes) {
             return new Wanted(prefixes.named(), prefixes.count());
         }

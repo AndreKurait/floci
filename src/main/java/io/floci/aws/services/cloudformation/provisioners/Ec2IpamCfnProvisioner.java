@@ -70,8 +70,8 @@ public class Ec2IpamCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         switch (r.getResourceType()) {
-            case IPAM -> ipam(r, values, tags, creates, ctx);
-            case POOL -> pool(r, values, tags, creates, ctx);
+            case IPAM -> ipam(r, props, values, tags, creates, ctx);
+            case POOL -> pool(r, props, values, tags, creates, ctx);
             case POOL_CIDR -> poolCidr(r, values, creates, ctx.region());
             case ALLOCATION -> allocation(r, values, creates, ctx.region());
             default -> throw new IllegalArgumentException("Unhandled resource type " + r.getResourceType());
@@ -79,14 +79,16 @@ public class Ec2IpamCfnProvisioner extends InPlaceCfnLifecycle {
         settle(r, tags, digest);
     }
 
-    private void ipam(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
+    private void ipam(StackResource r, JsonNode props, JsonNode values, Map<String, String> tags, boolean creates,
                       ProvisionContext ctx) {
         String region = ctx.region();
-        String description = text(values, "Description");
-        String tier = text(values, "Tier");
-        String meteredAccount = text(values, "MeteredAccount");
-        Boolean privateGua = flag(values, "EnablePrivateGua");
-        List<String> regions = values.hasNonNull("OperatingRegions") ? values.get("OperatingRegions").valueStream()
+        // What an update leaves is not written again: it may have been changed outside the stack since.
+        JsonNode written = creates ? values : ctx.written(IPAM, props, values);
+        String description = text(written, "Description");
+        String tier = text(written, "Tier");
+        String meteredAccount = text(written, "MeteredAccount");
+        Boolean privateGua = flag(written, "EnablePrivateGua");
+        List<String> regions = written.hasNonNull("OperatingRegions") ? written.get("OperatingRegions").valueStream()
                 .map(operating -> text(operating, "RegionName")).toList() : null;
         if (creates) {
             r.setPhysicalId(ipams.createIpam(region, description, regions == null ? List.of(region) : regions, null,
@@ -97,8 +99,11 @@ public class Ec2IpamCfnProvisioner extends InPlaceCfnLifecycle {
             // "This option is disabled by default" and "ipam-owner (default)": what a template that drops them goes
             // back to.
             change(r, r.getPhysicalId(), tags, ctx, () -> ipams.modifyIpam(region, r.getPhysicalId(), description,
-                    regions, removed, Boolean.TRUE.equals(privateGua),
-                    meteredAccount == null ? "ipam-owner" : meteredAccount, tier));
+                    regions, removed,
+                    ctx.leaves(IPAM, props, "EnablePrivateGua") ? null
+                            : Boolean.valueOf(Boolean.TRUE.equals(privateGua)),
+                    meteredAccount == null && !ctx.leaves(IPAM, props, "MeteredAccount")
+                            ? "ipam-owner" : meteredAccount, tier));
         }
         Ipam ipam = ipams.requireIpam(region, r.getPhysicalId());
         r.getAttributes().put("IpamId", ipam.getIpamId());
@@ -108,15 +113,16 @@ public class Ec2IpamCfnProvisioner extends InPlaceCfnLifecycle {
         r.getAttributes().put("ScopeCount", String.valueOf(ipam.getScopes().size()));
     }
 
-    private void pool(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
+    private void pool(StackResource r, JsonNode props, JsonNode values, Map<String, String> tags, boolean creates,
                       ProvisionContext ctx) {
         String region = ctx.region();
-        String description = text(values, "Description");
-        Boolean autoImport = flag(values, "AutoImport");
-        Integer min = number(values, "AllocationMinNetmaskLength");
-        Integer max = number(values, "AllocationMaxNetmaskLength");
-        Integer standard = number(values, "AllocationDefaultNetmaskLength");
-        List<Tag> resourceTags = values.path("AllocationResourceTags").valueStream()
+        JsonNode written = creates ? values : ctx.written(POOL, props, values);
+        String description = text(written, "Description");
+        Boolean autoImport = flag(written, "AutoImport");
+        Integer min = number(written, "AllocationMinNetmaskLength");
+        Integer max = number(written, "AllocationMaxNetmaskLength");
+        Integer standard = number(written, "AllocationDefaultNetmaskLength");
+        List<Tag> resourceTags = written.path("AllocationResourceTags").valueStream()
                 .map(tag -> new Tag(text(tag, "Key"), text(tag, "Value"))).toList();
         List<String> cidrs = cidrs(values);
         if (creates) {
@@ -136,7 +142,7 @@ public class Ec2IpamCfnProvisioner extends InPlaceCfnLifecycle {
             List<String> dropped = ipams.getIpamPoolCidrs(region, r.getPhysicalId()).stream()
                     .map(IpamPoolCidr::getCidr).filter(cidr -> before.contains(cidr) && !cidrs.contains(cidr)).toList();
             List<String> added = cidrs.stream().filter(cidr -> !before.contains(cidr)).toList();
-            List<Tag> droppedTags = values.hasNonNull("AllocationResourceTags")
+            List<Tag> droppedTags = written.hasNonNull("AllocationResourceTags")
                     ? ipams.requirePool(region, r.getPhysicalId()).getAllocationResourceTags() : List.of();
             dropped.forEach(cidr -> {
                 ctx.requireUpdateCall(r, DEPROVISION, poolAndCidr(r.getPhysicalId(), cidr));

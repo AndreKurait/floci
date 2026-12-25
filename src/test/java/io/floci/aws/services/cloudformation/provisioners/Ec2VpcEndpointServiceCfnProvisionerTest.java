@@ -84,7 +84,8 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
 
         provisioner.provision(resource, props("{\"PayerResponsibility\": \"ServiceOwner\"}"), ctx(SERVICE_ID));
 
-        verify(privateLink).update(any(), any(), any(Ec2PrivateLinkService.ServiceSpec.class));
+        // ModifyVpcEndpointServiceConfiguration does not take it, and the update leaves everything else.
+        verify(privateLink, never()).update(any(), any(), any(Ec2PrivateLinkService.ServiceSpec.class));
         verify(privateLink).modifyPayerResponsibility(REGION, SERVICE_ID, "ServiceOwner");
     }
 

@@ -48,10 +48,13 @@ public class Ec2CapacityReservationCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = Ec2Tags.specified(props.get("TagSpecifications"),
                 Ec2ResourceType.CAPACITY_RESERVATION.typeName(), ctx);
-        Integer count = number(values, "InstanceCount");
-        Instant endDate = instant(text(values, "EndDate"));
-        String endDateType = text(values, "EndDateType");
-        String criteria = text(values, "InstanceMatchCriteria");
+        // What an update leaves is not written again: it may have been changed outside the stack since.
+        JsonNode written = creates ? values : ctx.written(RESERVATION, props, values);
+        boolean leavesEnd = !creates && ctx.leaves(RESERVATION, props, "EndDate", "EndDateType");
+        Integer count = number(written, "InstanceCount");
+        Instant endDate = leavesEnd ? null : instant(text(values, "EndDate"));
+        String endDateType = leavesEnd ? null : text(values, "EndDateType");
+        String criteria = text(written, "InstanceMatchCriteria");
         if (creates) {
             List<Tag> newTags = Ec2Tags.validatedTags(tags);
             r.setPhysicalId(ec2.createCapacityReservation(ctx.region(), text(values, "InstanceType"),
@@ -62,7 +65,8 @@ public class Ec2CapacityReservationCfnProvisioner extends InPlaceCfnLifecycle {
         } else {
             // "Default: open", so that is what a template that drops the criteria goes back to.
             change(r, r.getPhysicalId(), tags, ctx, () -> ec2.modifyCapacityReservation(ctx.region(),
-                    r.getPhysicalId(), count, endDate, endDateType, criteria == null ? "open" : criteria));
+                    r.getPhysicalId(), count, endDate, endDateType,
+                    criteria == null && !ctx.leaves(RESERVATION, props, "InstanceMatchCriteria") ? "open" : criteria));
         }
         publish(r, find(ctx.region(), r.getPhysicalId()));
         settle(r, tags, digest);

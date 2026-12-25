@@ -102,8 +102,10 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
         String region = ctx.region();
         String id = ctx.priorPhysicalId();
         VpcPeeringConnection held = connection(region, id);
-        Boolean accepterDns = dnsOption(props, "PeerVpcPeeringConnectionOptions", ctx);
-        Boolean requesterDns = dnsOption(props, "VpcPeeringConnectionOptions", ctx);
+        // What the update leaves is not written again: it may have been changed outside the stack since.
+        JsonNode written = ctx.written(TYPE, props);
+        Boolean accepterDns = dnsOption(written, "PeerVpcPeeringConnectionOptions", ctx);
+        Boolean requesterDns = dnsOption(written, "VpcPeeringConnectionOptions", ctx);
         requireOwnOptions(r, held, accepterDns, requesterDns, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
@@ -116,7 +118,9 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
             settleOptions(region, id, role, accepterDns, requesterDns);
-            Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, currentTags);
+            if (!ctx.leavesTags(r)) {
+                Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, currentTags);
+            }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         });
     }

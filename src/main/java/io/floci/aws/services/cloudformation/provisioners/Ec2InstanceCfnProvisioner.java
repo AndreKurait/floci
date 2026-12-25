@@ -275,16 +275,22 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 && !declaredCreateOnlyChanged(attributesBefore, declaredCreateOnly)) {
             // A reused instance still has its mutable properties reconciled to the template rather
             // than left at their prior values; re-read it so the published attributes reflect them.
-            LaunchTemplateData.MetadataOptions metadataOptionsToApply = Ec2CfnMetadataOptions.toApply(
-                    Ec2CfnMetadataOptions.parseDeclaredMembers(attributesBefore.get(DECLARED_METADATA_OPTIONS_ATTR)),
-                    metadataOptions);
-            if (iamInstanceProfileArn != null && !iamInstanceProfileArn.equals(prior.getIamInstanceProfileArn())) {
+            // One the update leaves, here and in the launch template, is not written again: it may have been changed
+            // outside the stack since.
+            LaunchTemplateData.MetadataOptions metadataOptionsToApply =
+                    ctx.leaves(INSTANCE, props, "MetadataOptions", "LaunchTemplate") ? null
+                            : Ec2CfnMetadataOptions.toApply(Ec2CfnMetadataOptions.parseDeclaredMembers(
+                                    attributesBefore.get(DECLARED_METADATA_OPTIONS_ATTR)), metadataOptions);
+            String profileToApply = ctx.leaves(INSTANCE, props, "IamInstanceProfile", "LaunchTemplate")
+                    ? prior.getIamInstanceProfileArn() : iamInstanceProfileArn;
+            if (profileToApply != null && !profileToApply.equals(prior.getIamInstanceProfileArn())) {
                 ctx.passRoles(r, props, List.of(
-                        new RoleRequest("ec2:AssociateIamInstanceProfile", profileRequest(iamInstanceProfileArn))));
+                        new RoleRequest("ec2:AssociateIamInstanceProfile", profileRequest(profileToApply))));
             }
-            requireProfileChange(r, prior, iamInstanceProfileArn, attributesBefore.get(DECLARED_IAM_PROFILE_ATTR), ctx);
+            requireProfileChange(r, prior, profileToApply, attributesBefore.get(DECLARED_IAM_PROFILE_ATTR), ctx);
             PropertyChanges.Kind userDataChange = ctx.changes(INSTANCE, props).kindOf("UserData");
-            boolean rewritesUserData = (ownUserData || userDataChange == PropertyChanges.Kind.DROPPED
+            boolean rewritesUserData = !ctx.leaves(INSTANCE, props, "UserData")
+                    && (ownUserData || userDataChange == PropertyChanges.Kind.DROPPED
                     || userDataChange == PropertyChanges.Kind.CHANGED)
                     && userDataDiffers(prior, userData, encodedUserData);
             boolean hostNamesChange = hostNames != null
@@ -303,19 +309,26 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
             Set<String> dropped = ctx.changes(INSTANCE, props).dropped();
-            boolean otherChange = reconcileMutableProperties(region, prior, instanceType, securityGroupIds);
+            JsonNode written = ctx.written(INSTANCE, props);
+            boolean otherChange = reconcileMutableProperties(region, prior,
+                    ctx.leaves(INSTANCE, props, "InstanceType", "LaunchTemplate") ? null : instanceType,
+                    ctx.leaves(INSTANCE, props, "SecurityGroupIds", "SecurityGroups", "NetworkInterfaces")
+                            ? List.of() : securityGroupIds);
             if (rewritesUserData) {
                 rewriteUserData(region, prior, userData, encodedUserData);
                 otherChange = true;
             }
-            otherChange |= reconcileInstanceSettings(region, prior, monitoring, sourceDestCheck, ebsOptimized,
-                    shutdownBehavior, dropped);
-            boolean tagsChanged = Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(),
-                    Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), desiredTags);
+            otherChange |= reconcileInstanceSettings(region, prior, ctx.resolveOptionalBoolean(written, "Monitoring"),
+                    ctx.resolveOptionalBoolean(written, "SourceDestCheck"),
+                    ctx.resolveOptionalBoolean(written, "EbsOptimized"),
+                    shutdownBehavior(ctx.resolveOptional(written, "InstanceInitiatedShutdownBehavior")), dropped);
+            boolean tagsChanged = !ctx.leavesTags(r) && Ec2Tags.reconcileOwned(ec2Service, region,
+                    prior.getInstanceId(), Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), desiredTags);
             String profileBefore = prior.getIamInstanceProfileArn();
-            boolean profileChange = profileChange(prior, iamInstanceProfileArn,
+            boolean profileChange = profileChange(prior, profileToApply,
                     attributesBefore.get(DECLARED_IAM_PROFILE_ATTR)) != ProfileChange.NONE;
-            Boolean wantedTermination = disableApiTermination != null ? disableApiTermination
+            Boolean declaredTermination = ctx.resolveOptionalBoolean(written, "DisableApiTermination");
+            Boolean wantedTermination = declaredTermination != null ? declaredTermination
                     : dropped.contains("DisableApiTermination") ? Boolean.FALSE : null;
             Boolean terminationBefore = wantedTermination != null
                     && wantedTermination != prior.isDisableApiTermination() ? prior.isDisableApiTermination() : null;
@@ -333,7 +346,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 if (hostNamesChange) {
                     changeHostNames(region, prior, hostNames);
                 }
-                reconcileIamInstanceProfile(region, prior, iamInstanceProfileArn,
+                reconcileIamInstanceProfile(region, prior, profileToApply,
                         attributesBefore.get(DECLARED_IAM_PROFILE_ATTR));
                 if (profileChange && profileBefore == null) {
                     // Asked for only once there is an association, which is what names the instance.

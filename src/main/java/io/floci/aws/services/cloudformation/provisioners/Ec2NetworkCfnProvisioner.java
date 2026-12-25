@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -444,6 +445,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      * ever did.
      */
     private void applyTags(StackResource r, boolean reused, String resourceId, JsonNode props, ProvisionContext ctx) {
+        if (reused && ctx.leavesTags(r)) {
+            return;
+        }
         boolean declared = props != null && props.has("Tags");
         if (!declared && !ctx.changes(r.getResourceType(), props).dropped().contains("Tags")) {
             return;
@@ -650,8 +654,10 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 && matchesSubnetZoneId(azId, existing.getAvailabilityZoneId())
                 && ipv6Native == existing.isIpv6Native()
                 && Objects.equals(outpostArn, existing.getOutpostArn());
+        // What the update leaves is not written again: it may have been changed outside the stack since.
+        Predicate<String> leaves = property -> reuse && ctx.leaves(SUBNET, props, property);
         VpcIpv6CidrBlockAssociation heldIpv6 = reuse ? ipv6Block(existing) : null;
-        boolean ipv6Changes = reuse && (ipv6Cidr == null
+        boolean ipv6Changes = reuse && !leaves.test("Ipv6CidrBlock") && (ipv6Cidr == null
                 ? heldIpv6 != null && ctx.droppedProperties(props).contains("Ipv6CidrBlock")
                 : heldIpv6 == null || !CidrCanonicalizer.sameBlock(ipv6Cidr, heldIpv6.getIpv6CidrBlock()));
         if (!reuse) {
@@ -698,7 +704,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             // A flag the previous template declared and this one drops goes back to false, the launch default.
             String desiredMapPublicIp = mapPublicIpOnLaunch == null && reuse && ctx.changes(SUBNET, props).dropped().contains("MapPublicIpOnLaunch")
                     ? "false" : mapPublicIpOnLaunch;
-            if (desiredMapPublicIp != null) {
+            if (desiredMapPublicIp != null && !leaves.test("MapPublicIpOnLaunch")) {
                 if (reuse && ctx.isUpdate() && existing.isMapPublicIpOnLaunch() != Boolean.parseBoolean(desiredMapPublicIp)) {
                     ObjectNode prior = inPlacePrior(r, subnet.getSubnetId(), ctx);
                     prior.put("mapPublicIpOnLaunch", String.valueOf(existing.isMapPublicIpOnLaunch()));
@@ -708,21 +714,26 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             }
             String desiredAssignIpv6 = assignIpv6 == null && reuse && ctx.droppedProperties(props)
                     .contains("AssignIpv6AddressOnCreation") ? "false" : assignIpv6;
-            setSubnetAttribute(r, subnet, reuse, ctx, "assignIpv6AddressOnCreation", desiredAssignIpv6,
+            setSubnetAttribute(r, subnet, reuse, ctx, "assignIpv6AddressOnCreation",
+                    leaves.test("AssignIpv6AddressOnCreation") ? null : desiredAssignIpv6,
                     String.valueOf(subnet.isAssignIpv6AddressOnCreation()));
             // Dropping these leaves the subnet as it is: no AWS page gives a value a drop returns to.
-            setSubnetAttribute(r, subnet, reuse, ctx, "enableDns64", enableDns64 == null ? null : enableDns64.toString(),
+            setSubnetAttribute(r, subnet, reuse, ctx, "enableDns64",
+                    enableDns64 == null || leaves.test("EnableDns64") ? null : enableDns64.toString(),
                     String.valueOf(subnet.isEnableDns64()));
             setSubnetAttribute(r, subnet, reuse, ctx, "enableLniAtDeviceIndex",
-                    lniIndex == null ? null : lniIndex.toString(), Objects.toString(subnet.getEnableLniAtDeviceIndex(), ""));
-            setSubnetAttribute(r, subnet, reuse, ctx, "privateDnsHostnameTypeOnLaunch", hostnameType,
-                    subnet.getPrivateDnsHostnameTypeOnLaunch());
-            setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsARecordOnLaunch",
-                    aRecord == null ? null : aRecord.toString(),
-                    String.valueOf(subnet.isEnableResourceNameDnsARecordOnLaunch()));
-            setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsAAAARecordOnLaunch",
-                    aaaaRecord == null ? null : aaaaRecord.toString(),
-                    String.valueOf(subnet.isEnableResourceNameDnsAAAARecordOnLaunch()));
+                    lniIndex == null || leaves.test("EnableLniAtDeviceIndex") ? null : lniIndex.toString(),
+                    Objects.toString(subnet.getEnableLniAtDeviceIndex(), ""));
+            if (!leaves.test("PrivateDnsNameOptionsOnLaunch")) {
+                setSubnetAttribute(r, subnet, reuse, ctx, "privateDnsHostnameTypeOnLaunch", hostnameType,
+                        subnet.getPrivateDnsHostnameTypeOnLaunch());
+                setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsARecordOnLaunch",
+                        aRecord == null ? null : aRecord.toString(),
+                        String.valueOf(subnet.isEnableResourceNameDnsARecordOnLaunch()));
+                setSubnetAttribute(r, subnet, reuse, ctx, "enableResourceNameDnsAAAARecordOnLaunch",
+                        aaaaRecord == null ? null : aaaaRecord.toString(),
+                        String.valueOf(subnet.isEnableResourceNameDnsAAAARecordOnLaunch()));
+            }
         });
     }
 
@@ -1047,8 +1058,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                         "SecondaryPrivateIpAddressCount")
                 .anyMatch(name -> (props != null && props.hasNonNull(name)) || ctx.previouslyDeclared(name));
         if (reuse) {
+            boolean leavesSecondaries = ctx.leaves(NAT_GATEWAY, props, "SecondaryAllocationIds",
+                    "SecondaryPrivateIpAddresses", "SecondaryPrivateIpAddressCount");
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
-                if (managesSecondaries && !holdsSecondaries(existing, secondaryAllocationIds, secondaryPrivateIps, secondaryCountValue)) {
+                if (managesSecondaries && !leavesSecondaries && !holdsSecondaries(existing, secondaryAllocationIds,
+                        secondaryPrivateIps, secondaryCountValue)) {
                     ObjectNode prior = inPlacePrior(r, existing.getNatGatewayId(), ctx);
                     if (!prior.has("natSecondaries")) {
                         prior.set("natSecondaries", natSecondaries(existing));
@@ -1119,7 +1133,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 () -> releaseAddress(ctx.region(), addr.getAllocationId(), r.getAttributes().containsKey(EIP_ASSOCIATED_ATTR)),
                 () -> undoInPlace(r), () -> {
                     applyTags(r, existing != null, addr.getAllocationId(), props, ctx);
-                    associateWithInstance(r, existing != null, addr, instanceId, ctx);
+                    if (existing == null || !ctx.leaves(EIP, props, "InstanceId")) {
+                        associateWithInstance(r, existing != null, addr, instanceId, ctx);
+                    }
                 });
     }
 
@@ -1180,8 +1196,12 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                     () -> ec2Service.deleteManagedPrefixList(ctx.region(), created.getPrefixListId()),
                     () -> undoInPlace(r), () -> applyTags(r, false, created.getPrefixListId(), props, ctx));
         } else {
-            updatePrefixList(r, existing, name, family,
-                    maxEntries != null ? maxEntries : existing.getMaxEntries(), entries, props, ctx);
+            // What the update leaves keeps the value the list has: it may have been changed outside the stack since.
+            updatePrefixList(r, existing,
+                    ctx.leaves(PREFIX_LIST, props, "PrefixListName") ? existing.getPrefixListName() : name, family,
+                    maxEntries == null || ctx.leaves(PREFIX_LIST, props, "MaxEntries")
+                            ? existing.getMaxEntries() : maxEntries,
+                    ctx.leaves(PREFIX_LIST, props, "Entries") ? existing.currentEntries() : entries, props, ctx);
             setPrefixListAttributes(r, ec2Service.describeManagedPrefixLists(ctx.region(),
                     List.of(existing.getPrefixListId()), Map.of()).getFirst());
         }

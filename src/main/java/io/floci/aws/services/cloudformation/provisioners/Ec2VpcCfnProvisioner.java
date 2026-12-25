@@ -98,12 +98,18 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         // omits the property (or resolves it to AWS::NoValue, which the engine renders blank) gets
         // the default, as CloudFormation applies it on every update too. Every property resolves
         // before the VPC exists, so a resolution failure cannot leave a VPC outside the guard.
-        boolean dnsSupport = Boolean.parseBoolean(ctx.resolveOrDefault(props, "EnableDnsSupport", "true"));
-        boolean dnsHostnames = Boolean.parseBoolean(ctx.resolveOrDefault(props, "EnableDnsHostnames", "false"));
+        boolean declaredDnsSupport = Boolean.parseBoolean(ctx.resolveOrDefault(props, "EnableDnsSupport", "true"));
+        boolean declaredDnsHostnames = Boolean.parseBoolean(
+                ctx.resolveOrDefault(props, "EnableDnsHostnames", "false"));
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
         Vpc reconciled = anotherPool(ofPool, props, ctx) ? null
                 : existingVpcToReconcile(ctx.isUpdate() ? ctx.priorPhysicalId() : null, cidr, desiredTenancy, region);
         boolean reused = reconciled != null;
+        // An attribute the update leaves keeps the value the VPC has: it may have been changed outside the stack since.
+        boolean dnsSupport = reused && ctx.leaves(r.getResourceType(), props, "EnableDnsSupport")
+                ? reconciled.isEnableDnsSupport() : declaredDnsSupport;
+        boolean dnsHostnames = reused && ctx.leaves(r.getResourceType(), props, "EnableDnsHostnames")
+                ? reconciled.isEnableDnsHostnames() : declaredDnsHostnames;
         // Only the keys the last deployment wrote are the stack's to remove; a new VPC has no tags.
         String priorTagKeys = r.getAttributes().get(TAG_KEYS_ATTR);
         Set<String> ownedTags = reused ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
@@ -127,7 +133,9 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
             }
             // CreateVpc takes the tags, so on AWS the request that sets an attribute after it finds them and a policy
             // on aws:ResourceTag decides that request by them: the tags go on before it is asked for.
-            Ec2Tags.reconcileOwned(ec2Service, region, vpcId, ownedTags, desiredTags);
+            if (!reused || !ctx.leavesTags(r)) {
+                Ec2Tags.reconcileOwned(ec2Service, region, vpcId, ownedTags, desiredTags);
+            }
             if (!reused) {
                 requireDnsAttributes(r, vpc, dnsSupport, dnsHostnames, ctx);
             }

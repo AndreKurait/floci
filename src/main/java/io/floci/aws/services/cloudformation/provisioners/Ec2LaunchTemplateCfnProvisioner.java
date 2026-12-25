@@ -106,8 +106,11 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
                         r.getLogicalId(), e.getMessage());
             }
             // A tag write that fails puts back the new version and the tags the update touched.
-            CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r),
-                    () -> Ec2Tags.reconcileOwned(ec2Service, region, previousId, owned, desiredTags));
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
+                if (!ctx.leavesTags(r)) {
+                    Ec2Tags.reconcileOwned(ec2Service, region, previousId, owned, desiredTags);
+                }
+            });
         } else {
             ctx.requireCreate(r, props);
             // A changed name is a replacement. The template of the previous execution stays until the update commits.

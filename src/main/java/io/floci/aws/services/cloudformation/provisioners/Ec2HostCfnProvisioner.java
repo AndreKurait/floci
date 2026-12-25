@@ -43,9 +43,11 @@ public class Ec2HostCfnProvisioner extends InPlaceCfnLifecycle {
         }
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        String placement = text(values, "AutoPlacement");
-        String recovery = text(values, "HostRecovery");
-        String maintenance = text(values, "HostMaintenance");
+        // What an update leaves is not written again: it may have been changed outside the stack since.
+        JsonNode written = creates ? values : ctx.written(TYPE, props, values);
+        String placement = text(written, "AutoPlacement");
+        String recovery = text(written, "HostRecovery");
+        String maintenance = text(written, "HostMaintenance");
         if (creates) {
             List<Tag> newTags = Ec2Tags.validatedTags(tags);
             r.setPhysicalId(ec2.allocateHosts(ctx.region(), text(values, "AvailabilityZone"),

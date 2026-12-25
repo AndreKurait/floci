@@ -109,19 +109,27 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Leaves the DNS options as they are where the template says nothing of them, and the private DNS where it never
-     * did. One that says no more has what a create gives it.
+     * did. One that says no more has what a create gives it. What the update leaves is not written again: it may have
+     * been changed outside the stack since.
      */
     private void update(StackResource r, JsonNode props, VpcEndpoint held, ProvisionContext ctx) {
         String region = ctx.region();
         String id = held.getVpcEndpointId();
-        List<String> routeTables = resolveIdList(props, "RouteTableIds", ctx);
-        List<String> subnets = resolveIdList(props, "SubnetIds", ctx);
-        List<String> groups = resolveIdList(props, "SecurityGroupIds", ctx);
-        String policy = policyDocument(props, ctx);
+        JsonNode written = ctx.written(TYPE, props);
+        List<String> routeTables = ctx.leaves(TYPE, props, "RouteTableIds") ? held.getRouteTableIds()
+                : resolveIdList(props, "RouteTableIds", ctx);
+        List<String> subnets = ctx.leaves(TYPE, props, "SubnetIds") ? held.getSubnetIds()
+                : resolveIdList(props, "SubnetIds", ctx);
+        List<String> groups = ctx.leaves(TYPE, props, "SecurityGroupIds") ? held.getSecurityGroupIds()
+                : resolveIdList(props, "SecurityGroupIds", ctx);
+        String policy = policyDocument(written, ctx);
+        boolean resetsPolicy = policy == null && !ctx.leaves(TYPE, props, "PolicyDocument");
         Boolean privateDns = ctx.changes(TYPE, props).dropped().contains("PrivateDnsEnabled")
-                ? Boolean.valueOf(Ec2Service.endpointPrivateDnsName(held) != null) : privateDnsEnabled(props, ctx);
-        String addressType = ipAddressType(props, ctx);
-        VpcEndpointDnsOptions dns = dnsOptions(props, ctx);
+                ? Boolean.valueOf(Ec2Service.endpointPrivateDnsName(held) != null) : privateDnsEnabled(written, ctx);
+        String declaredAddressType = ipAddressType(written, ctx);
+        String addressType = declaredAddressType == null && !ctx.leaves(TYPE, props, "IpAddressType")
+                ? "ipv4" : declaredAddressType;
+        VpcEndpointDnsOptions dns = dnsOptions(written, ctx);
         requireJoined(r, held, routeTables, subnets, groups, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
@@ -135,9 +143,10 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
                     without(routeTables, held.getRouteTableIds()), without(held.getRouteTableIds(), routeTables),
                     without(subnets, held.getSubnetIds()), without(held.getSubnetIds(), subnets),
                     without(groups, held.getSecurityGroupIds()), without(held.getSecurityGroupIds(), groups),
-                    policy, policy == null, privateDns, List.of(), addressType != null ? addressType : "ipv4", false,
-                    dns));
-            Ec2Tags.reconcileOwned(ec2Service, region, id, owned, tags, currentTags);
+                    policy, resetsPolicy, privateDns, List.of(), addressType, false, dns));
+            if (!ctx.leavesTags(r)) {
+                Ec2Tags.reconcileOwned(ec2Service, region, id, owned, tags, currentTags);
+            }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         });
     }

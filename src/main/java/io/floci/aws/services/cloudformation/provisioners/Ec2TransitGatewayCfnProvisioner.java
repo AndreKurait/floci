@@ -96,7 +96,7 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
 
     private void createGateway(StackResource r, JsonNode props, ProvisionContext ctx) {
         String region = ctx.region();
-        TransitGatewayOptions options = options(props, ctx);
+        TransitGatewayOptions options = options(props, ctx.changes(GATEWAY, props).dropped(), ctx);
         BigInteger asn = ctx.resolveOptionalBigInteger(props, "AmazonSideAsn");
         options.setAmazonSideAsn(asn == null ? null : asn.longValueExact());
         options.setMulticastSupport(ctx.resolveOptional(props, "MulticastSupport"));
@@ -124,25 +124,27 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
         TransitGateway held = gateway(ctx.region(), ctx.priorPhysicalId());
         ObjectNode snapshot = MAPPER.createObjectNode().put("description", held.getDescription());
         snapshot.set("options", MAPPER.valueToTree(held.getOptions()));
-        TransitGatewayOptions options = options(props, ctx);
-        List<String> cidrs = ctx.resolveStringList(props, "TransitGatewayCidrBlocks");
-        String description = ctx.resolveOptional(props, "Description");
+        // What the update leaves is not written again: it may have been changed outside the stack since.
+        JsonNode written = ctx.written(GATEWAY, props);
+        TransitGatewayOptions options = options(written, ctx.changes(GATEWAY, props).dropped(), ctx);
+        List<String> cidrs = ctx.resolveStringList(written, "TransitGatewayCidrBlocks");
+        String description = ctx.resolveOptional(written, "Description");
         changeInPlace(r, props, ctx, snapshot, () -> settleGateway(ctx.region(), ctx.priorPhysicalId(), description,
                 options, cidrs.isEmpty() ? held.getOptions().getTransitGatewayCidrBlocks() : cidrs));
     }
 
     /** What an update may change; AWS's page of the type names the default an option goes back to once it is dropped. */
-    private static TransitGatewayOptions options(JsonNode props, ProvisionContext ctx) {
+    private static TransitGatewayOptions options(JsonNode props, Set<String> dropped, ProvisionContext ctx) {
         TransitGatewayOptions options = new TransitGatewayOptions();
         options.setAutoAcceptSharedAttachments(orDefault(ctx.resolveOptional(props, "AutoAcceptSharedAttachments"),
-                "disable", ctx.previouslyDeclared("AutoAcceptSharedAttachments")));
+                "disable", dropped.contains("AutoAcceptSharedAttachments")));
         options.setDnsSupport(orDefault(ctx.resolveOptional(props, "DnsSupport"), "enable",
-                ctx.previouslyDeclared("DnsSupport")));
+                dropped.contains("DnsSupport")));
         options.setVpnEcmpSupport(orDefault(ctx.resolveOptional(props, "VpnEcmpSupport"), "enable",
-                ctx.previouslyDeclared("VpnEcmpSupport")));
+                dropped.contains("VpnEcmpSupport")));
         options.setSecurityGroupReferencingSupport(orDefault(
                 ctx.resolveOptional(props, "SecurityGroupReferencingSupport"), "disable",
-                ctx.previouslyDeclared("SecurityGroupReferencingSupport")));
+                dropped.contains("SecurityGroupReferencingSupport")));
         options.setDefaultRouteTableAssociation(ctx.resolveOptional(props, "DefaultRouteTableAssociation"));
         options.setAssociationDefaultRouteTableId(ctx.resolveOptional(props, "AssociationDefaultRouteTableId"));
         options.setDefaultRouteTablePropagation(ctx.resolveOptional(props, "DefaultRouteTablePropagation"));
@@ -265,7 +267,9 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
         Ec2Tags.snapshotOwned(snapshot, owned, tags, current, r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
-            Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, current);
+            if (!ctx.leavesTags(r)) {
+                Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, current);
+            }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
             settle.run();
         });

@@ -75,7 +75,7 @@ public class Ec2ClientVpnCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = Ec2Tags.specified(props.get("TagSpecifications"), "client-vpn-endpoint", ctx);
         switch (r.getResourceType()) {
-            case ENDPOINT -> endpoint(r, values, tags, creates, ctx.region(), ctx);
+            case ENDPOINT -> endpoint(r, props, values, tags, creates, ctx);
             case ASSOCIATION -> association(r, values, creates, ctx.region());
             case ROUTE -> route(r, values, creates, ctx.region());
             case RULE -> rule(r, values, creates, ctx.region());
@@ -84,13 +84,16 @@ public class Ec2ClientVpnCfnProvisioner extends InPlaceCfnLifecycle {
         settle(r, tags, digest);
     }
 
-    private void endpoint(StackResource r, JsonNode values, Map<String, String> tags, boolean creates, String region,
+    private void endpoint(StackResource r, JsonNode props, JsonNode values, Map<String, String> tags, boolean creates,
                           ProvisionContext ctx) {
-        JsonNode log = values.path("ConnectionLogOptions");
-        JsonNode connect = values.path("ClientConnectOptions");
-        JsonNode banner = values.path("ClientLoginBannerOptions");
-        Boolean enforced = flag(values.path("ClientRouteEnforcementOptions"), "Enforced");
-        List<String> dnsServers = texts(values, "DnsServers");
+        String region = ctx.region();
+        // What an update leaves is not written again: it may have been changed outside the stack since.
+        JsonNode written = creates ? values : ctx.written(ENDPOINT, props, values);
+        JsonNode log = written.path("ConnectionLogOptions");
+        JsonNode connect = written.path("ClientConnectOptions");
+        JsonNode banner = written.path("ClientLoginBannerOptions");
+        Boolean enforced = flag(written.path("ClientRouteEnforcementOptions"), "Enforced");
+        List<String> dnsServers = texts(written, "DnsServers");
         List<String> securityGroups = texts(values, "SecurityGroupIds");
         if (creates) {
             List<Tag> newTags = Ec2Tags.validatedTags(tags);
@@ -106,15 +109,23 @@ public class Ec2ClientVpnCfnProvisioner extends InPlaceCfnLifecycle {
                     .getClientVpnEndpointId());
         } else {
             // What a template drops goes back to the default its page names, where the create gives it that one too.
-            Integer port = number(values, "VpnPort");
-            Integer hours = number(values, "SessionTimeoutHours");
-            EndpointChange change = new EndpointChange(text(values, "ServerCertificateArn"), flag(log, "Enabled"),
-                    text(log, "CloudwatchLogGroup"), text(log, "CloudwatchLogStream"), dnsServers != null, dnsServers,
-                    port == null ? Integer.valueOf(443) : port, text(values, "Description"),
-                    Boolean.TRUE.equals(flag(values, "SplitTunnel")), securityGroups, text(values, "VpcId"),
-                    text(values, "SelfServicePortal"), flag(connect, "Enabled"), text(connect, "LambdaFunctionArn"),
-                    hours == null ? Integer.valueOf(24) : hours, flag(banner, "Enabled"), text(banner, "BannerText"),
-                    enforced, flag(values, "DisconnectOnSessionTimeout"));
+            Integer port = number(written, "VpnPort");
+            Integer hours = number(written, "SessionTimeoutHours");
+            // A request that names the VPC without the groups gives the endpoint the VPC's default group.
+            boolean leavesGroups = ctx.leaves(ENDPOINT, props, "VpcId", "SecurityGroupIds");
+            EndpointChange change = new EndpointChange(text(written, "ServerCertificateArn"), flag(log, "Enabled"),
+                    text(log, "CloudwatchLogGroup"), text(log, "CloudwatchLogStream"),
+                    ctx.leaves(ENDPOINT, props, "DnsServers") ? null : dnsServers != null, dnsServers,
+                    port == null && !ctx.leaves(ENDPOINT, props, "VpnPort") ? Integer.valueOf(443) : port,
+                    text(written, "Description"),
+                    ctx.leaves(ENDPOINT, props, "SplitTunnel") ? null
+                            : Boolean.valueOf(Boolean.TRUE.equals(flag(written, "SplitTunnel"))),
+                    leavesGroups ? null : securityGroups, leavesGroups ? null : text(values, "VpcId"),
+                    text(written, "SelfServicePortal"), flag(connect, "Enabled"), text(connect, "LambdaFunctionArn"),
+                    hours == null && !ctx.leaves(ENDPOINT, props, "SessionTimeoutHours")
+                            ? Integer.valueOf(24) : hours,
+                    flag(banner, "Enabled"), text(banner, "BannerText"),
+                    enforced, flag(written, "DisconnectOnSessionTimeout"));
             change(r, null, Map.of(), ctx, () -> clientVpn.modifyEndpoint(region, r.getPhysicalId(), change, false));
         }
         r.getAttributes().put("Id", r.getPhysicalId());
