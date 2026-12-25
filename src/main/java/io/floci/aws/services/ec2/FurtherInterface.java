@@ -43,15 +43,23 @@ record FurtherInterface(LaunchTemplateData.NetworkInterface asked, LaunchAddress
             }
         }
         type.ifPresent(held -> {
-            if (further.stream().anyMatch(each -> card(each) < 0 || card(each) >= held.maximumNetworkCards())) {
-                throw new AwsException("InvalidParameterValue", "Instance type " + held.instanceType + " has "
-                        + held.maximumNetworkCards() + " network card(s), numbered from 0.", 400);
-            }
-            if (further.size() >= held.maximumNetworkInterfaces()) {
-                throw new AwsException("AttachmentLimitExceeded", "Interface count " + (further.size() + 1)
-                        + " exceeds the limit for " + held.instanceType, 400);
-            }
+            further.forEach(each -> requireCard(held, card(each)));
+            requireNumber(held, further.size() + 1);
         });
+    }
+
+    static void requireCard(CatalogInstanceType type, int networkCardIndex) {
+        if (networkCardIndex < 0 || networkCardIndex >= type.maximumNetworkCards()) {
+            throw new AwsException("InvalidParameterValue", "Instance type " + type.instanceType + " has "
+                    + type.maximumNetworkCards() + " network card(s), numbered from 0.", 400);
+        }
+    }
+
+    static void requireNumber(CatalogInstanceType type, int interfaces) {
+        if (interfaces > type.maximumNetworkInterfaces()) {
+            throw new AwsException("AttachmentLimitExceeded", "Interface count " + interfaces
+                    + " exceeds the limit for " + type.instanceType, 400);
+        }
     }
 
     /**
@@ -68,7 +76,7 @@ record FurtherInterface(LaunchTemplateData.NetworkInterface asked, LaunchAddress
 
     /** "You can attach a network interface only to an instance in the same Availability Zone as the network interface." */
     static void requireZone(String interfaceZone, String instanceZone) {
-        if (interfaceZone != null && !interfaceZone.equals(instanceZone)) {
+        if (interfaceZone != null && instanceZone != null && !interfaceZone.equals(instanceZone)) {
             throw new AwsException("InvalidParameterCombination", "You may not attach a network interface to an"
                     + " instance if they are not in the same availability zone", 400);
         }

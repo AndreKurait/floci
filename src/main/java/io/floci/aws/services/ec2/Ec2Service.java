@@ -32027,10 +32027,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * {@code instanceOwnerId}.
      */
     public NetworkInterfaceAttachment attachNetworkInterface(String region, String networkInterfaceId,
-                                                              String instanceId, int deviceIndex) {
+                                                              String instanceId, int deviceIndex,
+                                                              int networkCardIndex) {
         synchronized (interfaceDeviceLock(callerAccountId(), region, instanceId)) {
-            return attachNetworkInterfaceAndPlug(region, networkInterfaceId, instanceId, deviceIndex);
+            return attachNetworkInterfaceAndPlug(region, networkInterfaceId, instanceId, deviceIndex,
+                    networkCardIndex);
         }
+    }
+
+    public NetworkInterfaceAttachment attachNetworkInterface(String region, String networkInterfaceId,
+                                                              String instanceId, int deviceIndex) {
+        return attachNetworkInterface(region, networkInterfaceId, instanceId, deviceIndex, 0);
     }
 
     private Object interfaceDeviceLock(String account, String region, String instanceId) {
@@ -32038,7 +32045,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private NetworkInterfaceAttachment attachNetworkInterfaceAndPlug(String region, String networkInterfaceId,
-                                                                     String instanceId, int deviceIndex) {
+                                                                     String instanceId, int deviceIndex,
+                                                                     int networkCardIndex) {
         Instance pluggedInstance;
         InstanceNetworkInterface pluggedInterface;
         String interfaceOwner;
@@ -32056,14 +32064,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "The instance '" + instanceId + "' is not in a state from which an interface can be attached", 400);
             }
             boolean indexTaken = inst.getNetworkInterfaces().stream()
-                    .anyMatch(eni -> eni.getDeviceIndex() == deviceIndex && eni.getNetworkCardIndex() == 0);
+                    .anyMatch(eni -> eni.getDeviceIndex() == deviceIndex
+                            && eni.getNetworkCardIndex() == networkCardIndex);
             if (indexTaken) {
                 throw new AwsException("InvalidParameterValue",
                         "Device index " + deviceIndex + " is already in use on instance '" + instanceId + "'", 400);
             }
 
-            InstanceNetworkInterface attached = recordAttachment(held.account(), region, ni, inst, deviceIndex, 0,
-                    false);
+            FurtherInterface.requireZone(ni.getAvailabilityZone(),
+                    inst.getPlacement() == null ? null : inst.getPlacement().getAvailabilityZone());
+            instanceTypeCatalog.find(inst.getInstanceType()).ifPresent(type -> {
+                FurtherInterface.requireCard(type, networkCardIndex);
+                FurtherInterface.requireNumber(type, inst.getNetworkInterfaces().size() + 1);
+            });
+
+            InstanceNetworkInterface attached = recordAttachment(held.account(), region, ni, inst, deviceIndex,
+                    networkCardIndex, false);
             storeInstance(region, inst);
             instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
             // IMDS lists the interface under network/interfaces/macs/ from now on, as EC2 does.

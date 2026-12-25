@@ -6900,11 +6900,13 @@ public class Ec2QueryHandler {
         int deviceIndex = parseIntParam(p, "DeviceIndex", 0);
         checkDryRun(p, "NetworkInterfaceId", "InstanceId", "DeviceIndex");
         NetworkInterfaceAttachment attachment =
-                service.attachNetworkInterface(region, networkInterfaceId, instanceId, deviceIndex);
+                service.attachNetworkInterface(region, networkInterfaceId, instanceId, deviceIndex,
+                        parseIntParam(p, "NetworkCardIndex", 0));
         XmlBuilder xml = new XmlBuilder()
                 .start("AttachNetworkInterfaceResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .elem("attachmentId", attachment.getAttachmentId())
+                .elem("networkCardIndex", String.valueOf(attachment.getNetworkCardIndex()))
                 .end("AttachNetworkInterfaceResponse");
         return xmlResponse(xml.build());
     }

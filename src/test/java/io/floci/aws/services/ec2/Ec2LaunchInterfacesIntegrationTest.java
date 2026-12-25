@@ -10,12 +10,14 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Address;
 import software.amazon.awssdk.services.ec2.model.AllocateAddressResponse;
+import software.amazon.awssdk.services.ec2.model.AttachNetworkInterfaceResponse;
 import software.amazon.awssdk.services.ec2.model.DefaultTargetCapacityType;
 import software.amazon.awssdk.services.ec2.model.FleetType;
 import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceNetworkInterface;
 import software.amazon.awssdk.services.ec2.model.InstanceNetworkInterfaceSpecification;
+import software.amazon.awssdk.services.ec2.model.InstanceStateName;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
 import software.amazon.awssdk.services.ec2.model.NetworkInterfaceStatus;
@@ -189,6 +191,29 @@ class Ec2LaunchInterfacesIntegrationTest {
         assertTrue(ec2.describeInstances(request -> request.filters(filter -> filter.name("vpc-id").values(vpc),
                 filter -> filter.name("instance-state-name").values("pending", "running"))).reservations().isEmpty());
         assertEquals(NetworkInterfaceStatus.AVAILABLE, networkInterface(existing).status());
+    }
+
+    @Test
+    void anAttachIsHeldToTheInstancesZoneAndType() {
+        String instance = launch(1, primary -> primary.deviceIndex(0).subnetId(front),
+                second -> second.deviceIndex(1).subnetId(back)).getFirst().instanceId();
+        String elsewhere = existing(subnet("10.178.2.0/24", "us-west-2b"), backGroup);
+        String third = existing(back, backGroup);
+        String fourth = existing(back, backGroup);
+        assertEquals(InstanceStateName.RUNNING, described(instance).state().name());
+        assertAwsError("InvalidParameterCombination", 400, () -> attach(elsewhere, instance, 2, null));
+        assertAwsError("InvalidParameterValue", 400, () -> attach(third, instance, 2, 1));
+        assertAwsError("InvalidParameterValue", 400, () -> attach(third, instance, 1, 0));
+
+        assertEquals(0, attach(third, instance, 2, 0).networkCardIndex());
+        assertAwsError("AttachmentLimitExceeded", 400, () -> attach(fourth, instance, 3, null));
+        assertEquals(NetworkInterfaceStatus.AVAILABLE, networkInterface(fourth).status());
+        assertEquals(3, interfacesOf(instance).size());
+    }
+
+    private AttachNetworkInterfaceResponse attach(String networkInterface, String instance, int device, Integer card) {
+        return ec2.attachNetworkInterface(request -> request.networkInterfaceId(networkInterface)
+                .instanceId(instance).deviceIndex(device).networkCardIndex(card));
     }
 
     @Test
