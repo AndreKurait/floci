@@ -607,9 +607,12 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         boolean asked = functions.isAnotherAccounts(functionName);
         boolean restored = !asked || !hasSettingsOf(prior, current);
         if (restored) {
-            updateAlias(region, functionName, prior.getName(), prior.getFunctionVersion(),
-                    prior.getDescription() != null ? prior.getDescription() : "",
+            boolean clears = prior.getDescription() == null && current.getDescription() != null;
+            updateAlias(region, functionName, prior.getName(), prior.getFunctionVersion(), prior.getDescription(),
                     prior.getRoutingConfig() != null ? prior.getRoutingConfig() : Map.of());
+            if (clears) {
+                clearDescription(region, functionName, prior.getName());
+            }
         }
         Optional<ProvisionedConcurrencyPool.Status> held = asked
                 ? heldConcurrency(region, functionName, prior.getName(), account) : Optional.empty();
