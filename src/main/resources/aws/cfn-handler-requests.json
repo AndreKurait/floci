@@ -13515,36 +13515,8 @@
           "Description",
           "EnablePrimaryIpv6"
         ],
-        "ec2:AssignIpv6Addresses": [
-          "Ipv6AddressCount",
-          "Ipv6Addresses",
-          "Ipv6PrefixCount",
-          "Ipv6Prefixes"
-        ],
-        "ec2:AssignPrivateIpAddresses": [
-          "Ipv4PrefixCount",
-          "Ipv4Prefixes",
-          "PrivateIpAddress",
-          "PrivateIpAddresses",
-          "SecondaryPrivateIpAddressCount"
-        ],
         "ec2:ModifyPublicIpDnsNameOptions": [
           "PublicIpDnsHostnameTypeSpecification"
-        ]
-      },
-      "drops": {
-        "ec2:UnassignIpv6Addresses": [
-          "Ipv6AddressCount",
-          "Ipv6Addresses",
-          "Ipv6PrefixCount",
-          "Ipv6Prefixes"
-        ],
-        "ec2:UnassignPrivateIpAddresses": [
-          "Ipv4PrefixCount",
-          "Ipv4Prefixes",
-          "PrivateIpAddress",
-          "PrivateIpAddresses",
-          "SecondaryPrivateIpAddressCount"
         ]
       },
       "granting": {
