@@ -45,6 +45,13 @@ AWS::RDS::DBInstance	rds-instances.engineVersion	an engine version does not go b
 AWS::RDS::DBInstance	status	an engine version does not go back, which fails the rollback
 AWS::Redshift::ClusterParameterGroup	redshift-events	the event of the change stays
 AWS::Route53::HealthCheck	route53-health-checks.healthCheckVersion	counts the update and its undo
+AWS::SNS::Subscription	sns-subscriptions.Attributes = {}	written out as the default a resource has that never named it
+AWS::SNS::Subscription	sns-subscriptions.Attributes.DeliveryPolicy =	written out as the default a resource has that never named it
+AWS::SNS::Subscription	sns-subscriptions.Attributes.FilterPolicy =	written out as the default a resource has that never named it
+AWS::SNS::Subscription	sns-subscriptions.Attributes.FilterPolicyScope = MessageAttributes	written out as the default a resource has that never named it
+AWS::SNS::Subscription	sns-subscriptions.Attributes.RawMessageDelivery = false	written out as the default a resource has that never named it
+AWS::SNS::Subscription	sns-subscriptions.Attributes.RedrivePolicy =	written out as the default a resource has that never named it
+AWS::SNS::Topic	[sns-topics.Attributes.FifoThroughputScope = Topic]	written out as the default a resource has that never named it
 AWS::SNS::TopicPolicy	sns-topics.Attributes.Policy	the topic's default policy, written out
 AWS::SSM::Document	ssm-documents	the version of the update stays, the default is the previous one
 AWS::SSO::Application	ssoadmin-application-update-overrides	the same settings, kept apart from those of the create

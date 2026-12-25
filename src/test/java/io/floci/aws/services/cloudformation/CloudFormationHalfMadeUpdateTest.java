@@ -66,8 +66,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * A type whose update makes only one such call has nothing to undo, and a call that takes away what a replacement has
  * replaced does not fail the update.
  *
- * <p>{@code half-made-updates.tsv} has what stays: a type, the start of a field, and the reason. A reason that begins
- * with "gap:" is still to be repaired. The test fails for a row that nothing needs any more, so the file only shrinks.
+ * <p>{@code half-made-updates.tsv} has what stays: a type, the start of a field, and the reason. A field with its
+ * value, as {@code RawMessageDelivery = false}, is for this value alone. A reason that begins with "gap:" is still to
+ * be repaired. The test fails for a row that nothing needs any more, so the file only shrinks.
  * {@code types-without-a-case.txt} names the types that this does not reach.
  *
  * <p>The types run in {@link #PARTS} tests, so that none takes much longer than a minute: part {@code n} has the types
@@ -105,7 +106,8 @@ class CloudFormationHalfMadeUpdateTest {
         }
 
         boolean covers(Left left) {
-            return type.equals(left.type) && left.field.startsWith(field);
+            return type.equals(left.type) && (field.contains(" =") ? left.text.strip().endsWith(field)
+                    : left.field.startsWith(field));
         }
     }
 
