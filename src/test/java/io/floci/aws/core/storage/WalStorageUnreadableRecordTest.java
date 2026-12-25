@@ -1,5 +1,6 @@
 package io.floci.aws.core.storage;
 
+import io.floci.aws.testing.FileSystemAssumptions;
 import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.AfterEach;
@@ -13,10 +14,12 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -29,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 /**
@@ -41,6 +45,7 @@ class WalStorageUnreadableRecordTest {
     private static final TypeReference<Map<String, Object>> ANYTHING = new TypeReference<>() {};
     /** Whole, but its value is an object where the store holds strings. */
     private static final byte[] OTHER_TYPE = put("bad", Map.of("a", 1));
+    private static final byte[] CBOR_NULL = {(byte) 0xF6};
 
     @TempDir
     Path directory;
@@ -58,6 +63,9 @@ class WalStorageUnreadableRecordTest {
         return Stream.of(
                 arguments("a value of another type", OTHER_TYPE),
                 arguments("bytes that are no CBOR", record(WalStorage.OP_PUT, cbor("bad"), new byte[] {(byte) 0xFF})),
+                arguments("a put of a null", record(WalStorage.OP_PUT, cbor("bad"), CBOR_NULL)),
+                arguments("a put under a null", record(WalStorage.OP_PUT, CBOR_NULL, cbor("bad"))),
+                arguments("a deletion of a null", record(WalStorage.OP_DELETE, CBOR_NULL)),
                 arguments("a batch with a null", record(WalStorage.OP_BATCH, nullInAMap)),
                 arguments("a deletion batch with a null", record(WalStorage.OP_DELETE_BATCH, nullInAList)),
                 arguments("a mixed batch that is too short", record(WalStorage.OP_MIXED_BATCH, new byte[3])),
@@ -93,6 +101,20 @@ class WalStorageUnreadableRecordTest {
     @Test
     void aWholeLastRecordThatCannotBeReadFailsTheLoadToo() throws IOException {
         assertRefused(join(put("first", "1"), OTHER_TYPE));
+    }
+
+    @Test
+    void aTornTailThatCannotBeCutFailsTheLoad() throws IOException {
+        byte[] journal = join(put("first", "1"), new byte[] {WalStorage.OP_PUT, 0});
+        Files.write(wal(), journal);
+        FileSystemAssumptions.assumePosixPermissions(wal());
+        Files.setPosixFilePermissions(wal(), PosixFilePermissions.fromString("r--------"));
+        assumeFalse(Files.isWritable(wal()), "the journal stays writable for this user");
+
+        UncheckedIOException failed = assertThrows(UncheckedIOException.class, create(STRINGS)::load);
+
+        assertTrue(failed.getMessage().contains("Failed to cut"), failed::getMessage);
+        assertArrayEquals(journal, Files.readAllBytes(wal()));
     }
 
     @Test

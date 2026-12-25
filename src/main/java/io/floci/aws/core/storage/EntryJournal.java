@@ -14,6 +14,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.CharacterCodingException;
@@ -326,7 +327,8 @@ final class EntryJournal<E> {
             LOG.warnv("Cut {0} unreadable bytes from the end of {1} at offset {2}; the records in them are lost",
                     fileSize - lastGoodOffset, path, lastGoodOffset);
         } catch (IOException e) {
-            LOG.errorv(e, "Failed to cut the unreadable tail of {0}", path);
+            // A record appended behind the tail would make it one that the next load refuses.
+            throw new UncheckedIOException("Failed to cut the unreadable tail of " + path, e);
         }
     }
 }

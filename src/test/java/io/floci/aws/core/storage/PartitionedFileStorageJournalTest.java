@@ -174,6 +174,22 @@ class PartitionedFileStorageJournalTest {
     }
 
     @Test
+    void aTornTailThatCannotBeCutFailsLoad() throws Exception {
+        open(1).putEntry("table", "a", "1");
+        Files.write(journal(), new byte[] {EntryJournal.OP_DELETE, 0}, StandardOpenOption.APPEND);
+        FileSystemAssumptions.assumePosixPermissions(journal());
+        Files.setPosixFilePermissions(journal(), PosixFilePermissions.fromString("r--------"));
+        assumeFalse(Files.isWritable(journal()), "the journal stays writable for this user");
+        byte[] before = Files.readAllBytes(journal());
+
+        UncheckedIOException failed = assertThrows(UncheckedIOException.class,
+                create(1, PartitionedFileStorage.Mode.JOURNAL)::load);
+
+        assertTrue(failed.getMessage().contains("Failed to cut"), failed::getMessage);
+        assertArrayEquals(before, Files.readAllBytes(journal()));
+    }
+
+    @Test
     void zeroBytesWithARecordBehindThemFailLoad() throws Exception {
         byte[] behind = record(EntryJournal.OP_DELETE, "behind".getBytes());
         byte[] endsInZero = record(EntryJournal.OP_PUT_ENTRY, "table".getBytes(), "k".getBytes(),

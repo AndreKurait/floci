@@ -1105,9 +1105,15 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
                     K key = (K) walMapper.readValue(keyBytes, Object.class);
                     V value = walMapper.readValue(valueBytes,
                             walMapper.constructType(typeReference.getType()).getContentType());
+                    if (key == null || value == null) {
+                        throw new UnreadableRecordException("a put holds a null");
+                    }
                     store.put(key, value);
                 } else {
                     K key = (K) walMapper.readValue(keyBytes, Object.class);
+                    if (key == null) {
+                        throw new UnreadableRecordException("a deletion holds a null");
+                    }
                     store.remove(key);
                 }
                 consumed = recordEnd;
@@ -1149,8 +1155,8 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
                     + "the entries in them are lost, entries appended from now on are replayed on the next load",
                     fileSize - lastGoodOffset, walPath, lastGoodOffset);
         } catch (IOException e) {
-            LOG.errorv(e, "Failed to cut the unreadable tail of WAL {0}; entries appended after it "
-                    + "will not be replayed until the next compaction", walPath);
+            // A record appended behind the tail would make it one that the next load refuses.
+            throw new UncheckedIOException("Failed to cut the unreadable tail of WAL " + walPath, e);
         }
     }
 
