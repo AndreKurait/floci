@@ -68,6 +68,9 @@ The plugin starts from the domain's settings at creation. A domain created while
 | `DeleteDomain` | `DELETE /2021-01-01/opensearch/domain/{name}` | Delete a domain |
 | `ListDomainNames` | `GET /2021-01-01/domain` | List the caller's Region's domains (supports `?engineType=` filter) |
 
+`UpgradeDomain` and `StartServiceSoftwareUpdate` answer a request without a member they require, such as `DomainName`,
+or with a null one, with `ValidationException`.
+
 ### Tags
 
 | Operation | Method + Path | Description |

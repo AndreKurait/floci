@@ -1,0 +1,2 @@
+POST /2021-01-01/opensearch/upgradeDomain	{"TargetVersion":"OpenSearch_2.11"}	DomainName	ValidationException	1 validation error detected: Value null at 'domainName' failed to satisfy constraint: Member must not be null
+POST /2021-01-01/opensearch/serviceSoftwareUpdate/start	{}	DomainName	ValidationException	1 validation error detected: Value null at 'domainName' failed to satisfy constraint: Member must not be null

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
@@ -48,6 +49,8 @@ import java.util.UUID;
 public class OpenSearchController {
 
     private static final Logger LOG = Logger.getLogger(OpenSearchController.class);
+    private static final RequiredMembers REQUIRED = new RequiredMembers("opensearch", "ValidationException",
+            SmithyValidationErrors.Violations.QUOTED, false);
 
     private final OpenSearchService service;
     private final OpenSearchVpcEndpointService vpcEndpoints;
@@ -495,6 +498,7 @@ public class OpenSearchController {
     public Response upgradeDomain(@Context HttpHeaders headers, String body) {
         try {
             JsonNode req = objectMapper.readTree(body);
+            REQUIRED.check("UpgradeDomain", req::hasNonNull);
             String domainName = JsonNodes.asText(req.path("DomainName"), null);
             String targetVersion = JsonNodes.asText(req.path("TargetVersion"), null);
             Domain domain = service.upgradeDomain(domainName, targetVersion,
@@ -525,6 +529,7 @@ public class OpenSearchController {
     @POST
     @Path("/opensearch/serviceSoftwareUpdate/start")
     public Response startServiceSoftwareUpdate(String body) {
+        REQUIRED.check("StartServiceSoftwareUpdate", readBody(body)::hasNonNull);
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode options = response.putObject("ServiceSoftwareOptions");
         options.put("UpdateAvailable", false);
