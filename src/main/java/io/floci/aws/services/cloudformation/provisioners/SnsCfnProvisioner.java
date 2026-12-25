@@ -412,6 +412,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 topicName, attributes, Map.of(), ctx.region());
         Topic topic = creation.topic();
         boolean created = creation.created();
+        if (ctx.isUpdate() && !created) {
+            requireSubscribing(r, topic.getTopicArn(), desiredSubscriptions, ctx);
+        }
         // createTopic leaves an existing topic untouched, so an update writes the mutable
         // attributes itself. A property the template dropped is reset, not left standing.
         Map<String, String> desired = new HashMap<>();
@@ -623,6 +626,18 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 snsService.setTopicAttributes(topicArn, name, value, region);
             }
         });
+    }
+
+    /** Requires what each subscription an update adds to a topic needs, before anything is written. */
+    private void requireSubscribing(StackResource r, String topicArn, List<SubscriptionTarget> desired,
+                                    ProvisionContext ctx) {
+        List<Subscription> existing = snsService.listSubscriptionsByTopic(topicArn, ctx.region());
+        for (SubscriptionTarget target : desired) {
+            if (existing.stream().noneMatch(target::matches)) {
+                ctx.requireUpdateCall(r, "sns:Subscribe", MAPPER.createObjectNode().put("TopicArn", topicArn)
+                        .put("Protocol", target.protocol()).put("Endpoint", target.endpoint()));
+            }
+        }
     }
 
     /**

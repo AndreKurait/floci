@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.AwsJson11Controller.CONTENT_TYPE_AWS_JSON_1_1;
@@ -497,6 +498,31 @@ class CloudFormationHandlerAccessIntegrationTest {
                 {"Resources": {"Vault": {"Type": "AWS::Backup::BackupVault", "Properties": {
                   "BackupVaultName": "%s", "LockConfiguration": {"MinRetentionDays": %d}}}}}"""
                 .formatted(stack, minRetentionDays);
+    }
+
+    /** A policy on the protocol of a Subscribe holds for the subscriptions a stack gives a topic. */
+    @Test
+    void aTopicTakesOnlySubscriptionsItsCallerMayMake() {
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": "sns:Subscribe", "Resource": "*",
+                  "Condition": {"StringEquals": {"sns:Protocol": "email-json"}}}""");
+
+        CfnStackWaits.createStack(deployer, stack, topic("email", "email-json"), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "sns:Subscribe");
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, topic("email"), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, topic("email", "email-json"), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "sns:Subscribe");
+        CfnStackWaits.updateStack(deployer, stack, topic("email", "email"), "UPDATE_COMPLETE");
+    }
+
+    private String topic(String... protocols) {
+        String subscriptions = IntStream.range(0, protocols.length)
+                .mapToObj(i -> "{\"Protocol\": \"%s\", \"Endpoint\": \"reader%d@example.com\"}".formatted(protocols[i], i))
+                .collect(Collectors.joining(", "));
+        return """
+                {"Resources": {"Topic": {"Type": "AWS::SNS::Topic", "Properties": {
+                  "TopicName": "%s", "Subscription": [%s]}}}}""".formatted(stack, subscriptions);
     }
 
     private String bucket(String accessControl) {

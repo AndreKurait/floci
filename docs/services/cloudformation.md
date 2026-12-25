@@ -777,7 +777,7 @@ are all it may need, more than one request takes, so Floci asks for less:
   ARN of each of the `Targets`, `codebuild:UpdateProjectVisibility` with the `Visibility`,
   `ec2:ModifySubnetAttribute` with `MapPublicIpOnLaunch`, `kms:EnableKeyRotation` with the `RotationPeriodInDays`,
   `s3:PutInventoryConfiguration` with the `OptionalFields` of each inventory, and `sns:Subscribe` with the `Protocol`
-  and the `Endpoint` of each `Subscription` of a topic.
+  and the `Endpoint` of each `Subscription` of a topic. An update is checked with those of each subscription it adds.
 - The lock of a backup vault is checked with its days, as `backup:MinRetentionDays`, `backup:MaxRetentionDays` and
   `backup:ChangeableForDays`, on a create and on an update that changes it.
 - An update is checked with the new value of each such property that it changes, before anything is changed: a function
