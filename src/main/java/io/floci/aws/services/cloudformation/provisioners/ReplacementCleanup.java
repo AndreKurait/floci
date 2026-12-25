@@ -115,8 +115,8 @@ public final class ReplacementCleanup {
     /**
      * Records a replacement the provisioner decided on, spelling out whether this update created the
      * entity under the new physical id. {@code replacementCreated} is false when that entity already
-     * existed and the provision only took it over, the way us-east-1's idempotent {@code CreateBucket}
-     * answers for a bucket the account already owns. The prior entity is still displaced, so a
+     * existed and the provision only took it over, the way SNS's idempotent {@code Subscribe} answers
+     * for an endpoint that is subscribed to the topic already. The prior entity is still displaced, so a
      * committed update deletes it, but {@link #rollback} points the resource back without deleting an
      * entity this update never created.
      */

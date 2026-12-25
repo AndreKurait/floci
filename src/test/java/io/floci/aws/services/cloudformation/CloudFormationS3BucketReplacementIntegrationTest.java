@@ -131,37 +131,6 @@ class CloudFormationS3BucketReplacementIntegrationTest {
     }
 
     /**
-     * A rename onto a name the account already owns creates no bucket, so a failed update rolls the
-     * resource back to the original bucket without deleting the one this update never created.
-     */
-    @Test
-    void aFailedRenameOntoAnAlreadyOwnedBucketLeavesThatBucketStanding() {
-        String suffix = Long.toString(System.nanoTime(), 36);
-        String stackName = "s3-owned-" + suffix;
-        String oldBucket = "s3-owned-old-" + suffix;
-        String ownedBucket = "s3-owned-existing-" + suffix;
-
-        createBucket(ownedBucket);
-
-        createStack(stackName, template(oldBucket, "", false));
-        assertBucketPresent(oldBucket);
-
-        String failingSecret = """
-            ,"Failure":{"Type":"AWS::SecretsManager::Secret","DependsOn":"Bucket",
-              "Properties":{"Name":"s3-owned-secret-%s","SecretString":"x",
-                "GenerateSecretString":{"PasswordLength":32}}}""".formatted(suffix);
-        updateStack(stackName, template(ownedBucket, failingSecret, false));
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
-
-        String describe = describeStack(stackName);
-        assertEquals(oldBucket, output(describe, "BucketRef"));
-        assertBucketPresent(oldBucket);
-        assertBucketPresent(ownedBucket);
-
-        deleteStack(stackName);
-    }
-
-    /**
      * In the account regional namespace the bucket is named {@code <prefix>-<account>-<region>-an}
      * and that name is its physical id and {@code Ref}; changing the prefix replaces the bucket and
      * deletes the one under the old derived name once the update commits.
@@ -298,10 +267,6 @@ class CloudFormationS3BucketReplacementIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<Status>" + status + "</Status>"));
-    }
-
-    private static void createBucket(String bucket) {
-        given().when().put("/" + bucket).then().statusCode(200);
     }
 
     private static void assertBucketPresent(String bucket) {

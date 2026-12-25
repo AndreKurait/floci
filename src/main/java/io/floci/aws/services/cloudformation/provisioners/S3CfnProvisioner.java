@@ -193,8 +193,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         // AWS. With the name now stable across updates, the second UpdateStack must skip the create
         // and only reconcile the bucket's configuration. A replacing update derives a different
         // name and still creates, hence reusesPriorEntity rather than isUpdate.
-        Unwind unwind = new Unwind();
-        boolean replacementCreated = true;
+        boolean created = false;
         r.getAttributes().remove(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
         try {
             // Built before anything is created, so a configuration that fails validation creates nothing.
@@ -220,17 +219,13 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                         s3Service.snapshotBucketConfiguration(bucketName));
             }
             if (!ctx.reusesPriorEntity(bucketName)) {
-                // In us-east-1 CreateBucket also answers for a bucket the account already owns,
-                // which this resource must never delete. Its settings are captured before anything
-                // changes them, so a later failure of this provision puts them back instead of
-                // leaving a bucket the template did not create with a configuration it declared.
-                boolean owned = s3Service.ownsBucket(bucketName);
-                if (owned) {
-                    unwind.preOwnedSnapshot = s3Service.snapshotBucketConfiguration(bucketName);
+                // In us-east-1 CreateBucket also answers for a bucket the account already owns. This
+                // resource did not make that one, so it stays as it is.
+                if (s3Service.ownsBucket(bucketName)) {
+                    throw new AwsException("AlreadyExists", bucketName + " already exists", 400);
                 }
                 s3Service.createBucket(bucketName, ctx.region());
-                unwind.created = !owned;
-                replacementCreated = !owned;
+                created = true;
                 if (objectLockEnabledOnCreate) {
                     s3Service.enableObjectLockOnCreate(bucketName);
                 }
@@ -250,9 +245,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             if (notifications != null && !left.test("NotificationConfiguration")) {
                 NotificationConfiguration current = s3Service.getBucketNotificationConfiguration(bucketName);
                 if (!sameConfiguration(notifications, current)) {
-                    S3Service.NotificationRestorePoint replaced = s3Service.notificationRestorePoint(bucketName);
                     s3Service.putBucketNotificationConfiguration(bucketName, notifications);
-                    unwind.replacedNotifications = replaced;
                 }
             }
             settle.accept("CorsConfiguration", () -> applyBucketCorsConfiguration(bucketName, props, ctx));
@@ -310,7 +303,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                 s3Service.putBucketAbac(bucketName, "Disabled");
             }
         } catch (RuntimeException failure) {
-            unwind(r, bucketName, unwind, ctx, failure);
+            unwind(r, bucketName, created, ctx, failure);
             throw failure;
         }
         r.setPhysicalId(bucketName);
@@ -328,10 +321,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("BucketName", bucketName);
         // A change to BucketName is create-only, so the engine replaces the resource: this update
         // created the bucket above, and the one the prior physical id named is left for the cleanup
-        // once the update commits, or put back when a later resource fails the update. A name the
-        // account already owned was not created here, so a rollback must not delete it.
-        ReplacementCleanup.record(r, ctx, attributesBefore,
-                ctx.isUpdate() && !ctx.priorPhysicalId().equals(r.getPhysicalId()), replacementCreated);
+        // once the update commits, or put back when a later resource fails the update.
+        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private void applyBucketCorsConfiguration(String bucketName, JsonNode props, ProvisionContext ctx) {
@@ -930,16 +921,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** What a provision changed that a failure has to undo. */
-    private static final class Unwind {
-        private boolean created;
-        private S3Service.NotificationRestorePoint replacedNotifications;
-        // Settings of a bucket us-east-1's create answered for, so a failed provision restores them.
-        private String preOwnedSnapshot;
-    }
-
     /** Restores an in-place bucket update or removes a newly created bucket after a failed provision. */
-    private void unwind(StackResource r, String bucketName, Unwind unwind, ProvisionContext ctx,
+    private void unwind(StackResource r, String bucketName, boolean created, ProvisionContext ctx,
                         RuntimeException failure) {
         String before = r.getAttributes().get(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
         try {
@@ -948,17 +931,10 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                     && !ctx.mayUndo(r)) {
                 return;
             }
-            if (unwind.created) {
+            if (created) {
                 s3Service.deleteBucket(bucketName);
-            } else if (unwind.preOwnedSnapshot != null) {
-                s3Service.restoreBucketConfiguration(bucketName, unwind.preOwnedSnapshot);
             } else if (before != null) {
                 rollbackUpdate(r);
-            } else if (unwind.replacedNotifications != null) {
-                // The bucket's own stored configuration goes back as stored: it is not a new request, so it is
-                // checked neither for its destinations nor for overlapping entries, which one saved before that
-                // refusal may have.
-                s3Service.restoreBucketNotificationConfiguration(unwind.replacedNotifications);
             }
         } catch (RuntimeException e) {
             LOG.warnv("Could not undo the failed provision of bucket {0}: {1}", bucketName, e.getMessage());
@@ -966,7 +942,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             if (ctx.isUpdate()) {
                 r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
                         "Could not restore bucket " + bucketName + ": " + e.getMessage());
-                if (unwind.created) {
+                if (created) {
                     // The bucket this update created stays listed, so a later commit or the stack delete removes it.
                     ReplacementCleanup.recordOrphan(r, bucketName, BUCKET, ctx.region());
                 }

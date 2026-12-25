@@ -28,7 +28,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -722,39 +721,25 @@ class S3CfnProvisionerTest {
         assertEquals("old-bucket", r.getPhysicalId());
     }
 
-    /**
-     * A rename onto a name the account already owns does not create a bucket, so a rollback points
-     * the resource back without deleting a bucket this update never created. The prior bucket stays
-     * displaced and is still the one a committed cleanup deletes.
-     */
-    @Test
-    void rollingBackARenameOntoAnOwnedBucketLeavesThatBucketStanding() {
+    // Catches: a create or a rename that goes on with the bucket us-east-1's CreateBucket answers for.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aBucketTheAccountHasAlreadyIsNotTakenOver(boolean renamed) {
         when(s3.ownsBucket("new-bucket")).thenReturn(true);
         StackResource r = resource("Bucket", "AWS::S3::Bucket");
-        r.setPhysicalId("old-bucket");
-        r.getAttributes().put("BucketName", "old-bucket");
-        r.getAttributes().put("Arn", "arn:aws:s3:::old-bucket");
-        provisioner.provision(r, props("{\"BucketName\": \"new-bucket\"}"), replacingContext("old-bucket"));
+        r.setPhysicalId(renamed ? "old-bucket" : null);
 
-        assertEquals("new-bucket", r.getPhysicalId());
-        assertTrue(provisioner.rollbackUpdate(r));
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"BucketName": "new-bucket", "Tags": [{"Key": "k", "Value": "v"}]}
+                """), renamed ? replacingContext("old-bucket") : ctx));
 
-        assertEquals("old-bucket", r.getPhysicalId());
-        assertEquals("arn:aws:s3:::old-bucket", r.getAttributes().get("Arn"));
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("new-bucket already exists", refused.getMessage());
+        assertEquals(renamed ? "old-bucket" : null, r.getPhysicalId());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketTagging(anyString(), any());
+        verify(s3, never()).restoreBucketConfiguration(anyString(), any());
         verify(s3, never()).deleteBucket(anyString());
-    }
-
-    /** A committed rename onto an owned bucket deletes only the bucket the stack owned. */
-    @Test
-    void committingARenameOntoAnOwnedBucketDeletesOnlyThePriorBucket() {
-        when(s3.ownsBucket("new-bucket")).thenReturn(true);
-        StackResource r = resource("Bucket", "AWS::S3::Bucket");
-        r.setPhysicalId("old-bucket");
-        provisioner.provision(r, props("{\"BucketName\": \"new-bucket\"}"), replacingContext("old-bucket"));
-
-        assertEquals(new UpdateCleanupResult(true, true, "old-bucket", 0, null), provisioner.completeUpdate(r));
-        verify(s3).deleteBucket("old-bucket");
-        verify(s3, never()).deleteBucket("new-bucket");
     }
 
     private ProvisionContext replacingContext(String priorPhysicalId) {
@@ -958,23 +943,6 @@ class S3CfnProvisionerTest {
                 """));
 
         verify(s3, never()).putObjectLockConfiguration(anyString(), any(), any(), anyInt());
-    }
-
-    @Test
-    void aFailedCreateOfABucketTheAccountOwnedIsRestored() {
-        when(s3.ownsBucket("b")).thenReturn(true);
-        doThrow(new AwsException("MalformedXML", "bad", 400)).when(s3).putBucketCors(eq("b"), anyString());
-
-        assertThrows(AwsException.class, () -> provisionBucket("""
-                {"BucketName": "b", "ObjectLockEnabled": true,
-                 "ObjectLockConfiguration": {"ObjectLockEnabled": "Enabled"},
-                 "CorsConfiguration": {"CorsRules": [{"AllowedOrigins": ["*"], "AllowedMethods": ["GET"]}]}}
-                """));
-
-        InOrder order = inOrder(s3);
-        order.verify(s3).snapshotBucketConfiguration("b");
-        order.verify(s3).enableObjectLockOnCreate("b");
-        order.verify(s3).restoreBucketConfiguration("b", "snapshot");
     }
 
     @Test
@@ -1185,19 +1153,6 @@ class S3CfnProvisionerTest {
         assertEquals(null, r.getPhysicalId());
     }
 
-    /** CreateBucket also answers in us-east-1 for a bucket the account already owns; that one stays. */
-    @Test
-    void aRejectedDestinationNeverDeletesABucketTheAttemptDidNotCreate() {
-        rejectDestinations();
-        when(s3.ownsBucket("b")).thenReturn(true);
-
-        assertThrows(AwsException.class, () -> provisionBucket("""
-                {"BucketName": "b", %s}
-                """.formatted(REJECTED_QUEUE)));
-
-        verify(s3, never()).deleteBucket(anyString());
-    }
-
     @Test
     void aBucketThatCannotBeDeletedAfterARejectionKeepsTheOriginalFailure() {
         rejectDestinations();
@@ -1227,33 +1182,6 @@ class S3CfnProvisionerTest {
         verify(s3, never()).deleteBucket(anyString());
         verify(s3, never()).putBucketNotificationConfiguration(anyString(), any(), eq(true));
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
-    }
-
-    /**
-     * A provision that replaced the configuration of a bucket it did not create, and then failed, puts the bucket's
-     * stored configuration back as stored, never as a new, re-checked request.
-     */
-    @Test
-    void aFailedProvisionRestoresTheStoredNotificationConfiguration() {
-        when(s3.ownsBucket("b")).thenReturn(true);
-        when(s3.snapshotBucketConfiguration("b")).thenReturn(null);
-        S3Service.NotificationRestorePoint stored = inlineMock(S3Service.NotificationRestorePoint.class);
-        when(s3.notificationRestorePoint("b")).thenReturn(stored);
-        doThrow(new AwsException("MalformedXML", "bad", 400)).when(s3).putBucketCors(eq("b"), anyString());
-
-        assertThrows(AwsException.class, () -> provisionBucket("""
-                {"BucketName": "b",
-                 "NotificationConfiguration": {"QueueConfigurations": [
-                   {"Event": "s3:ObjectCreated:*", "Queue": "arn:aws:sqs:us-east-1:000000000000:q"}]},
-                 "CorsConfiguration": {"CorsRules": [{"AllowedMethods": ["GET"], "AllowedOrigins": ["*"]}]}}
-                """));
-
-        InOrder order = inOrder(s3);
-        order.verify(s3).notificationRestorePoint("b");
-        order.verify(s3).putBucketNotificationConfiguration(eq("b"), any());
-        order.verify(s3).restoreBucketNotificationConfiguration(stored);
-        verify(s3, never()).putBucketNotificationConfiguration(anyString(), any(), eq(true));
-        verify(s3, never()).deleteBucket(anyString());
     }
 
     /** A replacing update creates a new bucket; rejected, that one is deleted and the original stays. */

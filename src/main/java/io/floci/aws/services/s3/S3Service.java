@@ -8851,63 +8851,6 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return event.toString();
     }
 
-    /**
-     * A bucket's notification configuration as it is stored, which {@link #restoreBucketNotificationConfiguration}
-     * puts back unchanged. Only this service makes one, from the bucket's own record, so a configuration a caller
-     * supplies can never be restored past the checks {@code PutBucketNotificationConfiguration} makes.
-     */
-    public static final class NotificationRestorePoint {
-        private final String bucketName;
-        private final String ownerAccount;
-        private final Instant creationDate;
-        private final NotificationConfiguration configuration;
-
-        private NotificationRestorePoint(String bucketName, String ownerAccount, Instant creationDate,
-                                         NotificationConfiguration configuration) {
-            this.bucketName = bucketName;
-            this.ownerAccount = ownerAccount;
-            this.creationDate = creationDate;
-            this.configuration = configuration;
-        }
-    }
-
-    /**
-     * The bucket's notification configuration as stored now, for a rollback to restore, with the owner and creation
-     * date that tell this bucket from one later created under its name.
-     */
-    public NotificationRestorePoint notificationRestorePoint(String bucketName) {
-        AccountAwareStorageBackend.OwnedEntry<Bucket> entry = resolveBucketEntry(bucketName)
-                .orElseThrow(() -> noSuchBucket());
-        Bucket bucket = entry.value();
-        return new NotificationRestorePoint(bucketName, entry.account(), bucket.getCreationDate(),
-                bucket.getNotificationConfiguration());
-    }
-
-    /**
-     * Puts back the configuration {@code point} captured, as a rollback restores stored state rather than making a
-     * new request: the bucket held it already, so none of the checks of {@code PutBucketNotificationConfiguration}
-     * apply (a configuration stored before an entry overlap was refused included) and no test event is sent. Only
-     * the bucket it was captured from takes it: a bucket since deleted, or deleted and created again under its name,
-     * by its owner or another account, is left as it is, and false is returned.
-     */
-    public boolean restoreBucketNotificationConfiguration(NotificationRestorePoint point) {
-        AccountAwareStorageBackend.OwnedEntry<Bucket> entry = resolveBucketEntry(point.bucketName).orElse(null);
-        if (entry == null || !Objects.equals(entry.account(), point.ownerAccount)
-                || !Objects.equals(entry.value().getCreationDate(), point.creationDate)) {
-            LOG.warnv("Not restoring the notification configuration of bucket {0}: it is no longer the bucket it "
-                    + "was captured from", point.bucketName);
-            return false;
-        }
-        Bucket bucket = entry.value();
-        synchronized (bucket) {
-            requireSameRecord(point.bucketName, bucket);
-            bucket.setNotificationConfiguration(point.configuration);
-            bucketStore.put(point.bucketName, bucket);
-        }
-        LOG.infov("Restored notification configuration for bucket: {0}", point.bucketName);
-        return true;
-    }
-
     public NotificationConfiguration getBucketNotificationConfiguration(String bucketName) {
         Bucket bucket = resolveBucket(bucketName)
                 .orElseThrow(() -> noSuchBucket());

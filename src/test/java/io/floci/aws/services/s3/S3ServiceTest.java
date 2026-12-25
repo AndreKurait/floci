@@ -1409,7 +1409,7 @@ class S3ServiceTest {
                 buckets.put(key, bucket);
             });
         }
-        S3Service.NotificationRestorePoint stored = service.notificationRestorePoint("test-bucket");
+        String stored = service.snapshotBucketConfiguration("test-bucket");
         NotificationConfiguration replacement = new NotificationConfiguration();
         replacement.getQueueConfigurations().add(new QueueNotification("replacement",
                 "arn:aws:sqs:us-east-1:000000000000:replacement", List.of("s3:ObjectRemoved:*"), List.of()));
@@ -1421,46 +1421,9 @@ class S3ServiceTest {
         assertEquals("replacement", service.getBucketNotificationConfiguration("test-bucket")
                 .getQueueConfigurations().getFirst().id());
 
-        assertTrue(service.restoreBucketNotificationConfiguration(stored));
+        service.restoreBucketConfiguration("test-bucket", stored);
         assertEquals(List.of("first", "second"), service.getBucketNotificationConfiguration("test-bucket")
                 .getQueueConfigurations().stream().map(QueueNotification::id).toList());
-    }
-
-    // A restore point belongs to the bucket it was captured from: one deleted and created again under the same name
-    // while the provision ran keeps its own configuration, and the restore is skipped.
-    @Test
-    void aRestorePointIsNotAppliedToABucketCreatedAgainUnderTheSameName() {
-        InMemoryStorage<String, Bucket> buckets = new InMemoryStorage<>();
-        S3Service service = new S3Service(buckets, new InMemoryStorage<>(), tempDir.resolve("notification-recreated"),
-                false);
-        service.createBucket("test-bucket", "us-east-1");
-        NotificationConfiguration original = new NotificationConfiguration();
-        original.getQueueConfigurations().add(new QueueNotification("original",
-                "arn:aws:sqs:us-east-1:000000000000:original", List.of("s3:ObjectCreated:*"), List.of()));
-        service.putBucketNotificationConfiguration("test-bucket", original, true);
-        S3Service.NotificationRestorePoint stored = service.notificationRestorePoint("test-bucket");
-
-        service.deleteBucket("test-bucket");
-        service.createBucket("test-bucket", "us-east-1");
-        // Created again within the same instant on a fast clock; its creation date is what tells it apart.
-        for (String key : buckets.keys()) {
-            buckets.get(key).filter(bucket -> "test-bucket".equals(bucket.getName())).ifPresent(bucket -> {
-                bucket.setCreationDate(bucket.getCreationDate().plusSeconds(1));
-                buckets.put(key, bucket);
-            });
-        }
-        NotificationConfiguration recreated = new NotificationConfiguration();
-        recreated.getQueueConfigurations().add(new QueueNotification("recreated",
-                "arn:aws:sqs:us-east-1:000000000000:recreated", List.of("s3:ObjectRemoved:*"), List.of()));
-        service.putBucketNotificationConfiguration("test-bucket", recreated, true);
-
-        assertFalse(service.restoreBucketNotificationConfiguration(stored));
-        assertEquals("recreated", service.getBucketNotificationConfiguration("test-bucket")
-                .getQueueConfigurations().getFirst().id());
-
-        service.deleteBucket("test-bucket");
-        assertFalse(service.restoreBucketNotificationConfiguration(stored), "a deleted bucket is not recreated");
-        assertThrows(AwsException.class, () -> service.getBucketNotificationConfiguration("test-bucket"));
     }
 
     @Test
