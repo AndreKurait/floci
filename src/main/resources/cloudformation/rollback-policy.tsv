@@ -515,7 +515,7 @@ AWS::Route53::CidrCollection	own
 AWS::Route53::DNSSEC	own
 AWS::Route53::DelegationSet	own
 AWS::Route53::HealthCheck	own
-AWS::Route53::HostedZone	none:the update makes several calls and clears by the previous template
+AWS::Route53::HostedZone	own
 AWS::Route53::KeySigningKey	own
 AWS::Route53::QueryLoggingConfig	own
 AWS::Route53::RecordSet	own

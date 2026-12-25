@@ -1102,6 +1102,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(resource);
         }
+        resource.getAttributes().remove(CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR);
         Map<String, String> attributesBefore = Map.copyOf(resource.getAttributes());
         String name = ctx.resolveOptional(props, "Name");
         if (name == null || name.isBlank()) {
@@ -1172,7 +1173,9 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                 : ctx.priorEngine().resolveNode(ctx.priorProperties());
         if (!createdHere) {
             requireNetworks(resource, id, vpcs, prior, ctx);
-            updateZone(id, comment, vpcs, prior);
+            if (ctx.isUpdate()) {
+                snapshotZone(resource, id);
+            }
         }
 
         CfnRollback.guarded(resource, ctx, createdHere, () -> {
@@ -1185,7 +1188,10 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                 resource.setPhysicalId(priorZoneId);
                 restoreZoneAttributes(resource, attributesBefore);
             }
-        }, () -> { }, () -> {
+        }, () -> restoreZone(resource), () -> {
+            if (!createdHere) {
+                updateZone(id, comment, vpcs, prior);
+            }
             for (int i = 1; createdHere && i < vpcs.size(); i++) {
                 ctx.requireUpdateCall(resource, ASSOCIATE_VPC, zoneAndVpc(id, vpcs.get(i)));
                 route53Service.associateVpcWithHostedZone(id, vpcs.get(i), comment);
@@ -1271,6 +1277,55 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                         () -> route53Service.disassociateVpcFromHostedZone(id, vpc, comment), "VPCAssociationNotFound");
             }
         }
+    }
+
+    private void snapshotZone(StackResource resource, String id) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.set("zone", MAPPER.valueToTree(route53Service.getHostedZone(id)));
+        route53Service.findQueryLoggingConfig(id)
+                .ifPresent(config -> snapshot.set("queryLogging", MAPPER.valueToTree(config)));
+        snapshot.set("tags", MAPPER.valueToTree(
+                route53Service.listTagsForResource(Route53ResourceType.HOSTED_ZONE.stem(), id)));
+        resource.getAttributes().put(CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    /** Undoes an in-place update. The networks it took away come back first, since a private zone must keep one. */
+    private void restoreZone(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return;
+        }
+        HostedZone before = MAPPER.convertValue(snapshot.get("zone"), HostedZone.class);
+        String id = before.getId();
+        route53Service.updateHostedZoneComment(id, before.getComment());
+        List<VpcAssociation> held = List.copyOf(route53Service.getHostedZone(id).getVpcAssociations());
+        for (VpcAssociation vpc : before.getVpcAssociations()) {
+            if (!holds(held, vpc)) {
+                route53Service.associateVpcWithHostedZone(id, vpc, before.getComment());
+            }
+        }
+        for (VpcAssociation vpc : held) {
+            if (!holds(before.getVpcAssociations(), vpc)) {
+                route53Service.disassociateVpcFromHostedZone(id, vpc, before.getComment());
+            }
+        }
+        if (snapshot.has("queryLogging")) {
+            route53Service.restoreQueryLoggingConfig(
+                    MAPPER.convertValue(snapshot.get("queryLogging"), QueryLoggingConfig.class));
+        } else {
+            route53Service.findQueryLoggingConfig(id)
+                    .ifPresent(config -> route53Service.deleteQueryLoggingConfig(config.getId()));
+        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+        String type = Route53ResourceType.HOSTED_ZONE.stem();
+        Map<String, String> current = route53Service.listTagsForResource(type, id);
+        if (!current.equals(tags)) {
+            route53Service.changeTagsForResource(type, id, tags.entrySet().stream()
+                            .map(tag -> Map.of("Key", tag.getKey(), "Value", tag.getValue())).toList(),
+                    current.keySet().stream().filter(key -> !tags.containsKey(key)).toList());
+        }
+        resource.getAttributes().remove(CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR);
     }
 
     /** Puts back the attributes the new zone overwrote, so the resource describes the prior zone again. */
@@ -1362,6 +1417,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().remove(RECORD_UPDATE_ATTR);
             return UpdateCleanupResult.notApplicable();
         }
+        resource.getAttributes().remove(CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR);
         return replacesWithCleanup(resource)
                 ? ReplacementCleanup.complete(resource, this::deleteDisplaced) : UpdateCleanupResult.notApplicable();
     }
@@ -1384,6 +1440,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         if (HOSTED_ZONE.equals(resource.getResourceType())) {
+            resource.getAttributes().remove(CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR);
             ReplacementCleanup.clear(resource);
         } else if (HEALTH_CHECK.equals(resource.getResourceType())) {
             resource.getAttributes().remove(CfnRollback.HEALTH_CHECK_UPDATE_SNAPSHOT_ATTR);
@@ -1395,12 +1452,16 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR);
+    }
+
     /**
-     * A health check replacement is undone through the cleanup record, and an in-place update from
-     * the snapshot taken before it. With neither on the resource the provision failed before it
-     * changed anything. A record set group and a record set are put back from the snapshot their
-     * update kept. A hosted zone's replacement is undone through the cleanup record, and its other
-     * updates keep the engine's default.
+     * A replacement of a health check or a hosted zone is undone through the cleanup record, and an
+     * in-place update from the snapshot taken before it. With neither on the resource the provision
+     * failed before it changed anything. A record set group and a record set are put back from the
+     * snapshot their update kept.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -1411,7 +1472,10 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             return rollbackRecordSetUpdate(resource);
         }
         if (HOSTED_ZONE.equals(resource.getResourceType())) {
-            return ReplacementCleanup.rollback(resource, this::deleteDisplaced);
+            if (!ReplacementCleanup.rollback(resource, this::deleteDisplaced)) {
+                restoreZone(resource);
+            }
+            return true;
         }
         if (!HEALTH_CHECK.equals(resource.getResourceType())) {
             return false;

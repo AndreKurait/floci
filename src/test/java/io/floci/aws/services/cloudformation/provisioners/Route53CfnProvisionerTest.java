@@ -1674,12 +1674,14 @@ class Route53CfnProvisionerTest {
     }
 
     @Test
-    void otherRoute53TypesKeepTheDefaultRollback() {
+    void aZoneTheUpdateDidNotReachIsRolledBackWithoutACall() {
         StackResource zone = new StackResource();
         zone.setLogicalId("Zone");
         zone.setResourceType("AWS::Route53::HostedZone");
+        Route53Service service = mock(Route53Service.class);
 
-        assertFalse(provisioner(mock(Route53Service.class)).rollbackUpdate(zone));
+        assertTrue(provisioner(service).rollbackUpdate(zone));
+        verifyNoInteractions(service);
     }
 
     /** A service holding check hc-1 (HTTP on 10.0.0.5:80) that creates hc-2. */

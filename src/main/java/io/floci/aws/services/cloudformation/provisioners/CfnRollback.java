@@ -675,6 +675,12 @@ public final class CfnRollback {
      */
     public static final String ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR = "__FlociEcsClusterSettingsSnapshot";
 
+    /**
+     * Holds the comment, networks, query logging configuration and tags of a Route 53 hosted zone before an
+     * in-place update, so a failed stack update can put them back.
+     */
+    public static final String HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR = "__FlociRoute53HostedZoneUpdateSnapshot";
+
     /** Holds a CloudFront connection group as it was before an in-place update, for its rollback. */
     public static final String CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociConnectionGroupUpdateSnapshot";
 
