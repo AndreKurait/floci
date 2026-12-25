@@ -707,6 +707,26 @@ def test_what_a_request_reaches_its_resource_through_may_be_inside_a_property_of
     assert [needed[operation][0].get("members") for operation in calls] == [given, given, None]
 
 
+def test_what_a_request_names_a_resource_by_may_be_inside_a_property_of_the_same_structures():
+    named = [{"types": ["thing"], "arn": "source.thingArn"}, fill("GroupName", "source.groupName"),
+             {"types": ["thing"], "arn": "source.otherArn"}]
+    shapes = {THING: {"type": "structure", "members": {"Source": "Source"}}, "Text": {"type": "string"},
+              "Source": {"type": "structure", "members": {"ThingArn": "Text", "GroupName": "Text"}}}
+    calls = {operation: [f"test:{operation.title()}Thing"] for operation in ("create", "update", "delete")}
+    needed, _ = needs(calls, operations={calls[operation][0]: named for operation in calls},
+                      identifier=("Id",), properties=("Source",), shapes=shapes)
+
+    # The schema has no `OtherArn` in it, and nobody gives a delete its properties.
+    given = {"source.groupName": "Source/GroupName", "source.thingArn": "Source/ThingArn"}
+    assert [needed[operation][0].get("members") for operation in calls] == [given, given, None]
+
+
+def test_the_model_an_inference_profile_copies_is_the_one_its_template_gives():
+    create = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]["AWS::Bedrock::ApplicationInferenceProfile"]
+
+    assert create["needs"]["create"][0]["members"] == {"modelSource.copyFrom": "ModelSource/CopyFrom"}
+
+
 def test_the_id_of_a_type_named_as_a_member_ends_is_what_its_requests_reach_the_resource_through():
     types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
 

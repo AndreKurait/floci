@@ -77,6 +77,28 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(on("Allow", "s3tables:CreateNamespace", BUCKET + "other"), NAMESPACE, namespace));
     }
 
+    /** What a create names inside a structure of its request is what the template gives in the structure of a property. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            Bedrock::ApplicationInferenceProfile | bedrock:CreateInferenceProfile | {"InferenceProfileName": "p", \
+            "ModelSource": {"CopyFrom": "%s"}} | arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-micro-v1:0
+            APS::Scraper | aps:CreateScraper | {"Source": {"EksConfiguration": {"ClusterArn": "%s"}}} \
+            | arn:aws:eks:us-east-1:000000000000:cluster/orders
+            APS::Scraper | aps:CreateScraper | {"Destination": {"AmpConfiguration": {"WorkspaceArn": "%s"}}} \
+            | arn:aws:aps:us-east-1:000000000000:workspace/ws-1
+            SES::ConfigurationSet | ses:CreateConfigurationSet | {"ArchivingOptions": {"ArchiveArn": "%s"}} \
+            | arn:aws:ses:us-east-1:000000000000:mailmanager-archive/a-1
+            """)
+    void aCreateIsCheckedOnTheResourceAStructureOfTheTemplateNames(String type, String action, String properties,
+                                                                   String named) {
+        String template = properties.formatted(named);
+        String all = statement("Allow", action) + ",";
+
+        assertDoesNotThrow(() -> create(all + on("Deny", action, named + "-other"), "AWS::" + type, template));
+        assertTrue(assertRefused(() -> create(all + on("Deny", action, named), "AWS::" + type, template)).getMessage()
+                .contains(named));
+    }
+
     /** The template names the workspace by its ARN and the request by its ID, which the rule group's ARN has too. */
     @Test
     void theIdOfWhatAResourceIsPartOfIsReadFromTheArnTheTemplateGives() {

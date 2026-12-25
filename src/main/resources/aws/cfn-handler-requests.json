@@ -300,17 +300,31 @@
           {
             "action": "aps:CreateScraper",
             "call": "aps:CreateScraper",
+            "members": {
+              "destination.ampConfiguration.workspaceArn": "Destination/AmpConfiguration/WorkspaceArn",
+              "destination.cloudWatchConfiguration.datasetArn": "Destination/CloudWatchConfiguration/DatasetArn",
+              "source.eksConfiguration.clusterArn": "Source/EksConfiguration/ClusterArn"
+            },
             "requestTags": true
           }
         ],
         "update": [
           {
             "action": "aps:CreateScraper",
-            "call": "aps:CreateScraper"
+            "call": "aps:CreateScraper",
+            "members": {
+              "destination.ampConfiguration.workspaceArn": "Destination/AmpConfiguration/WorkspaceArn",
+              "destination.cloudWatchConfiguration.datasetArn": "Destination/CloudWatchConfiguration/DatasetArn",
+              "source.eksConfiguration.clusterArn": "Source/EksConfiguration/ClusterArn"
+            }
           },
           {
             "action": "aps:UpdateScraper",
-            "call": "aps:UpdateScraper"
+            "call": "aps:UpdateScraper",
+            "members": {
+              "destination.ampConfiguration.workspaceArn": "Destination/AmpConfiguration/WorkspaceArn",
+              "destination.cloudWatchConfiguration.datasetArn": "Destination/CloudWatchConfiguration/DatasetArn"
+            }
           },
           {
             "action": "aps:DeleteScraperLoggingConfiguration",
@@ -4735,6 +4749,9 @@
           {
             "action": "bedrock:CreateInferenceProfile",
             "call": "bedrock:CreateInferenceProfile",
+            "members": {
+              "modelSource.copyFrom": "ModelSource/CopyFrom"
+            },
             "requestTags": true
           }
         ],
@@ -5184,7 +5201,10 @@
             "action": "bedrock-agentcore:UpdateHarness",
             "call": "bedrock-agentcore:UpdateHarness",
             "members": {
-              "harnessId": "Arn"
+              "harnessId": "Arn",
+              "model.geminiModelConfig.apiKeyArn": "Model/GeminiModelConfig/ApiKeyArn",
+              "model.liteLlmModelConfig.apiKeyArn": "Model/LiteLlmModelConfig/ApiKeyArn",
+              "model.openAiModelConfig.apiKeyArn": "Model/OpenAiModelConfig/ApiKeyArn"
             }
           }
         ],
@@ -5490,6 +5510,9 @@
           {
             "action": "budgets:ModifyBudget",
             "call": "budgets:CreateBudget",
+            "members": {
+              "Budget.BudgetName": "Budget/BudgetName"
+            },
             "requestTags": true
           }
         ],
@@ -5542,7 +5565,8 @@
             "action": "budgets:CreateBudgetAction",
             "call": "budgets:CreateBudgetAction",
             "members": {
-              "BudgetName": "BudgetName"
+              "BudgetName": "BudgetName",
+              "Definition.IamActionDefinition.PolicyArn": "Definition/IamActionDefinition/PolicyArn"
             },
             "requestTags": true
           }
@@ -5553,7 +5577,8 @@
             "call": "budgets:UpdateBudgetAction",
             "members": {
               "ActionId": "ActionId",
-              "BudgetName": "BudgetName"
+              "BudgetName": "BudgetName",
+              "Definition.IamActionDefinition.PolicyArn": "Definition/IamActionDefinition/PolicyArn"
             }
           }
         ],
@@ -7373,7 +7398,8 @@
             "action": "codebuild:CreateProject",
             "call": "codebuild:CreateProject",
             "members": {
-              "name": "Name"
+              "name": "Name",
+              "environment.fleet.fleetArn": "Environment/Fleet/FleetArn"
             },
             "conditions": {
               "artifacts.encryptionDisabled": "Artifacts/EncryptionDisabled",
@@ -7391,7 +7417,6 @@
               "environment.computeType": "Environment/ComputeType",
               "environment.environmentVariables[].name": "Environment/EnvironmentVariables[]/Name",
               "environment.environmentVariables[].value": "Environment/EnvironmentVariables[]/Value",
-              "environment.fleet.fleetArn": "Environment/Fleet/FleetArn",
               "environment.image": "Environment/Image",
               "environment.imagePullCredentialsType": "Environment/ImagePullCredentialsType",
               "environment.privilegedMode": "Environment/PrivilegedMode",
@@ -7433,7 +7458,8 @@
             "action": "codebuild:UpdateProject",
             "call": "codebuild:UpdateProject",
             "members": {
-              "name": "Name"
+              "name": "Name",
+              "environment.fleet.fleetArn": "Environment/Fleet/FleetArn"
             },
             "changed": {
               "artifacts.encryptionDisabled": "Artifacts/EncryptionDisabled",
@@ -7451,7 +7477,6 @@
               "environment.computeType": "Environment/ComputeType",
               "environment.environmentVariables[].name": "Environment/EnvironmentVariables[]/Name",
               "environment.environmentVariables[].value": "Environment/EnvironmentVariables[]/Value",
-              "environment.fleet.fleetArn": "Environment/Fleet/FleetArn",
               "environment.image": "Environment/Image",
               "environment.imagePullCredentialsType": "Environment/ImagePullCredentialsType",
               "environment.privilegedMode": "Environment/PrivilegedMode",
@@ -8617,7 +8642,8 @@
             "action": "cognito-idp:SetRiskConfiguration",
             "call": "cognito-idp:SetRiskConfiguration",
             "members": {
-              "UserPoolId": "UserPoolId"
+              "UserPoolId": "UserPoolId",
+              "AccountTakeoverRiskConfiguration.NotifyConfiguration.SourceArn": "AccountTakeoverRiskConfiguration/NotifyConfiguration/SourceArn"
             }
           }
         ],
@@ -8626,7 +8652,8 @@
             "action": "cognito-idp:SetRiskConfiguration",
             "call": "cognito-idp:SetRiskConfiguration",
             "members": {
-              "UserPoolId": "UserPoolId"
+              "UserPoolId": "UserPoolId",
+              "AccountTakeoverRiskConfiguration.NotifyConfiguration.SourceArn": "AccountTakeoverRiskConfiguration/NotifyConfiguration/SourceArn"
             }
           }
         ],
@@ -9134,7 +9161,12 @@
             "action": "dms:CreateEndpoint",
             "call": "dms:CreateEndpoint",
             "members": {
-              "CertificateArn": "CertificateArn"
+              "CertificateArn": "CertificateArn",
+              "KafkaSettings.SslCaCertificateArn": "KafkaSettings/SslCaCertificateArn",
+              "KafkaSettings.SslClientCertificateArn": "KafkaSettings/SslClientCertificateArn",
+              "KafkaSettings.SslClientKeyArn": "KafkaSettings/SslClientKeyArn",
+              "KinesisSettings.StreamArn": "KinesisSettings/StreamArn",
+              "RedisSettings.SslCaCertificateArn": "RedisSettings/SslCaCertificateArn"
             },
             "requestTags": true
           }
@@ -9146,7 +9178,12 @@
             "members": {
               "CertificateArn": "CertificateArn",
               "EndpointArn": "EndpointArn",
-              "EndpointIdentifier": "EndpointIdentifier"
+              "EndpointIdentifier": "EndpointIdentifier",
+              "KafkaSettings.SslCaCertificateArn": "KafkaSettings/SslCaCertificateArn",
+              "KafkaSettings.SslClientCertificateArn": "KafkaSettings/SslClientCertificateArn",
+              "KafkaSettings.SslClientKeyArn": "KafkaSettings/SslClientKeyArn",
+              "KinesisSettings.StreamArn": "KinesisSettings/StreamArn",
+              "RedisSettings.SslCaCertificateArn": "RedisSettings/SslCaCertificateArn"
             }
           }
         ],
@@ -11168,7 +11205,9 @@
             "members": {
               "ServerCertificateArn": "ServerCertificateArn",
               "SecurityGroupIds[]": "SecurityGroupIds",
-              "VpcId": "VpcId"
+              "VpcId": "VpcId",
+              "ClientConnectOptions.LambdaFunctionArn": "ClientConnectOptions/LambdaFunctionArn",
+              "TransitGatewayConfiguration.TransitGatewayId": "TransitGatewayConfiguration/TransitGatewayId"
             },
             "requestTags": true
           }
@@ -11181,7 +11220,9 @@
               "ServerCertificateArn": "ServerCertificateArn",
               "SecurityGroupIds[]": "SecurityGroupIds",
               "VpcId": "VpcId",
-              "ClientVpnEndpointId": "Id"
+              "ClientVpnEndpointId": "Id",
+              "ClientConnectOptions.LambdaFunctionArn": "ClientConnectOptions/LambdaFunctionArn",
+              "TransitGatewayConfiguration.TransitGatewayId": "TransitGatewayConfiguration/TransitGatewayId"
             },
             "changed": {
               "Description": "Description",
@@ -11929,7 +11970,9 @@
               "SecurityGroupIds[]": "SecurityGroupIds",
               "Placement.GroupName": "PlacementGroupName",
               "SubnetId": "SubnetId",
-              "NetworkInterfaces[].SubnetId": "SubnetId"
+              "NetworkInterfaces[].SubnetId": "SubnetId",
+              "LaunchTemplate.LaunchTemplateId": "LaunchTemplate/LaunchTemplateId",
+              "LaunchTemplate.LaunchTemplateName": "LaunchTemplate/LaunchTemplateName"
             },
             "requestTags": true
           }
@@ -12352,6 +12395,9 @@
           {
             "action": "ec2:CreateLaunchTemplate",
             "call": "ec2:CreateLaunchTemplate",
+            "members": {
+              "LaunchTemplateData.Placement.HostResourceGroupArn": "LaunchTemplateData/Placement/HostResourceGroupArn"
+            },
             "requestTags": true
           }
         ],
@@ -12361,7 +12407,8 @@
             "call": "ec2:CreateLaunchTemplateVersion",
             "members": {
               "LaunchTemplateId": "LaunchTemplateId",
-              "LaunchTemplateName": "LaunchTemplateName"
+              "LaunchTemplateName": "LaunchTemplateName",
+              "LaunchTemplateData.Placement.HostResourceGroupArn": "LaunchTemplateData/Placement/HostResourceGroupArn"
             }
           }
         ],
@@ -15143,7 +15190,8 @@
             "action": "ecs:CreateCapacityProvider",
             "call": "ecs:CreateCapacityProvider",
             "members": {
-              "name": "Name"
+              "name": "Name",
+              "autoScalingGroupProvider.autoScalingGroupArn": "AutoScalingGroupProvider/AutoScalingGroupArn"
             },
             "conditions": {
               "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "ManagedInstancesProvider/InstanceLaunchTemplate/InstanceMetadataTagsPropagation",
@@ -16325,7 +16373,9 @@
             "call": "eks:CreatePodIdentityAssociation",
             "members": {
               "targetRoleArn": "TargetRoleArn",
-              "clusterName": "ClusterName"
+              "clusterName": "ClusterName",
+              "workloadIdentityConfig.providerArn": "WorkloadIdentityConfig/ProviderArn",
+              "workloadIdentityConfig.templateArn": "WorkloadIdentityConfig/TemplateArn"
             },
             "requestTags": true
           }
@@ -16336,7 +16386,9 @@
             "call": "eks:UpdatePodIdentityAssociation",
             "members": {
               "targetRoleArn": "TargetRoleArn",
-              "clusterName": "ClusterName"
+              "clusterName": "ClusterName",
+              "workloadIdentityConfig.providerArn": "WorkloadIdentityConfig/ProviderArn",
+              "workloadIdentityConfig.templateArn": "WorkloadIdentityConfig/TemplateArn"
             }
           }
         ],
@@ -16878,7 +16930,10 @@
             "action": "emr-serverless:UpdateApplication",
             "call": "emr-serverless:UpdateApplication",
             "members": {
-              "applicationId": "ApplicationId"
+              "applicationId": "ApplicationId",
+              "monitoringConfiguration.cloudWatchLoggingConfiguration.encryptionKeyArn": "MonitoringConfiguration/CloudWatchLoggingConfiguration/EncryptionKeyArn",
+              "monitoringConfiguration.managedPersistenceMonitoringConfiguration.encryptionKeyArn": "MonitoringConfiguration/ManagedPersistenceMonitoringConfiguration/EncryptionKeyArn",
+              "monitoringConfiguration.s3MonitoringConfiguration.encryptionKeyArn": "MonitoringConfiguration/S3MonitoringConfiguration/EncryptionKeyArn"
             }
           }
         ],
@@ -18635,7 +18690,8 @@
             "action": "events:CreateConnection",
             "call": "events:CreateConnection",
             "members": {
-              "Name": "Name"
+              "Name": "Name",
+              "InvocationConnectivityParameters.ResourceParameters.ResourceConfigurationArn": "InvocationConnectivityParameters/ResourceParameters/ResourceConfigurationArn"
             }
           }
         ],
@@ -18644,7 +18700,8 @@
             "action": "events:UpdateConnection",
             "call": "events:UpdateConnection",
             "members": {
-              "Name": "Name"
+              "Name": "Name",
+              "InvocationConnectivityParameters.ResourceParameters.ResourceConfigurationArn": "InvocationConnectivityParameters/ResourceParameters/ResourceConfigurationArn"
             }
           }
         ],
@@ -19017,6 +19074,9 @@
           {
             "action": "fis:CreateExperimentTemplate",
             "call": "fis:CreateExperimentTemplate",
+            "members": {
+              "logConfiguration.cloudWatchLogsConfiguration.logGroupArn": "LogConfiguration/CloudWatchLogsConfiguration/LogGroupArn"
+            },
             "requestTags": true
           }
         ],
@@ -19025,7 +19085,8 @@
             "action": "fis:UpdateExperimentTemplate",
             "call": "fis:UpdateExperimentTemplate",
             "members": {
-              "id": "Id"
+              "id": "Id",
+              "logConfiguration.cloudWatchLogsConfiguration.logGroupArn": "LogConfiguration/CloudWatchLogsConfiguration/LogGroupArn"
             }
           }
         ],
@@ -19268,7 +19329,9 @@
           {
             "action": "glue:CreateConnection",
             "call": "glue:CreateConnection",
-            "conditions": {
+            "members": {
+              "ConnectionInput.AuthenticationConfiguration.KmsKeyArn": "ConnectionInput/AuthenticationConfiguration/KmsKeyArn",
+              "ConnectionInput.AuthenticationConfiguration.SecretArn": "ConnectionInput/AuthenticationConfiguration/SecretArn",
               "ConnectionInput.ConnectionType": "ConnectionInput/ConnectionType"
             },
             "requestTags": true
@@ -19279,9 +19342,9 @@
             "action": "glue:UpdateConnection",
             "call": "glue:UpdateConnection",
             "members": {
-              "Name": "Name"
-            },
-            "changed": {
+              "Name": "Name",
+              "ConnectionInput.AuthenticationConfiguration.KmsKeyArn": "ConnectionInput/AuthenticationConfiguration/KmsKeyArn",
+              "ConnectionInput.AuthenticationConfiguration.SecretArn": "ConnectionInput/AuthenticationConfiguration/SecretArn",
               "ConnectionInput.ConnectionType": "ConnectionInput/ConnectionType"
             }
           }
@@ -19784,7 +19847,8 @@
             "call": "glue:CreateTable",
             "members": {
               "DatabaseName": "DatabaseName",
-              "Name": "Name"
+              "Name": "Name",
+              "TableInput.Name": "TableInput/Name"
             }
           }
         ],
@@ -19801,7 +19865,8 @@
             "call": "glue:UpdateTable",
             "members": {
               "DatabaseName": "DatabaseName",
-              "Name": "Name"
+              "Name": "Name",
+              "TableInput.Name": "TableInput/Name"
             }
           },
           {
@@ -19809,7 +19874,8 @@
             "call": "glue:CreateTable",
             "members": {
               "DatabaseName": "DatabaseName",
-              "Name": "Name"
+              "Name": "Name",
+              "TableInput.Name": "TableInput/Name"
             }
           }
         ],
@@ -20232,7 +20298,9 @@
             "call": "guardduty:UpdatePublishingDestination",
             "members": {
               "DetectorId": "DetectorId",
-              "DestinationId": "Id"
+              "DestinationId": "Id",
+              "destinationProperties.destinationArn": "DestinationProperties/DestinationArn",
+              "destinationProperties.kmsKeyArn": "DestinationProperties/KmsKeyArn"
             }
           }
         ],
@@ -21425,7 +21493,8 @@
             "call": "identitystore:CreateGroupMembership",
             "members": {
               "GroupId": "GroupId",
-              "IdentityStoreId": "IdentityStoreId"
+              "IdentityStoreId": "IdentityStoreId",
+              "MemberId.UserId": "MemberId/UserId"
             }
           }
         ],
@@ -23393,7 +23462,10 @@
               "DurableConfig.KMSKeyArn": "KmsKeyArn",
               "KMSKeyArn": "KmsKeyArn",
               "FunctionName": "FunctionName",
-              "Layers[]": "Layers"
+              "Layers[]": "Layers",
+              "CapacityProviderConfig.LambdaManagedInstancesCapacityProviderConfig.CapacityProviderArn": "CapacityProviderConfig/LambdaManagedInstancesCapacityProviderConfig/CapacityProviderArn",
+              "Code.SourceKMSKeyArn": "Code/SourceKMSKeyArn",
+              "DeadLetterConfig.TargetArn": "DeadLetterConfig/TargetArn"
             },
             "conditions": {
               "Layers[]": "Layers",
@@ -23425,7 +23497,9 @@
               "DurableConfig.KMSKeyArn": "KmsKeyArn",
               "KMSKeyArn": "KmsKeyArn",
               "FunctionName": "FunctionName",
-              "Layers[]": "Layers"
+              "Layers[]": "Layers",
+              "CapacityProviderConfig.LambdaManagedInstancesCapacityProviderConfig.CapacityProviderArn": "CapacityProviderConfig/LambdaManagedInstancesCapacityProviderConfig/CapacityProviderArn",
+              "DeadLetterConfig.TargetArn": "DeadLetterConfig/TargetArn"
             },
             "changed": {
               "Layers[]": "Layers",
@@ -26363,7 +26437,8 @@
             "action": "network-firewall:CreateFirewallPolicy",
             "call": "network-firewall:CreateFirewallPolicy",
             "members": {
-              "FirewallPolicyName": "FirewallPolicyName"
+              "FirewallPolicyName": "FirewallPolicyName",
+              "FirewallPolicy.TLSInspectionConfigurationArn": "FirewallPolicy/TLSInspectionConfigurationArn"
             },
             "requestTags": true
           }
@@ -26374,7 +26449,8 @@
             "call": "network-firewall:UpdateFirewallPolicy",
             "members": {
               "FirewallPolicyArn": "FirewallPolicyArn",
-              "FirewallPolicyName": "FirewallPolicyName"
+              "FirewallPolicyName": "FirewallPolicyName",
+              "FirewallPolicy.TLSInspectionConfigurationArn": "FirewallPolicy/TLSInspectionConfigurationArn"
             }
           }
         ],
@@ -26647,7 +26723,10 @@
             "action": "es:CreateDomain",
             "call": "es:CreateDomain",
             "members": {
-              "DomainName": "DomainName"
+              "DomainName": "DomainName",
+              "AdvancedSecurityOptions.MasterUserOptions.MasterUserARN": "AdvancedSecurityOptions/MasterUserOptions/MasterUserARN",
+              "DomainEndpointOptions.CustomEndpointCertificateArn": "DomainEndpointOptions/CustomEndpointCertificateArn",
+              "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN"
             },
             "conditions": {
               "VPCOptions.SecurityGroupIds[]": "VPCOptions/SecurityGroupIds",
@@ -26661,7 +26740,10 @@
             "action": "es:UpdateDomainConfig",
             "call": "es:UpdateDomainConfig",
             "members": {
-              "DomainName": "DomainName"
+              "DomainName": "DomainName",
+              "AdvancedSecurityOptions.MasterUserOptions.MasterUserARN": "AdvancedSecurityOptions/MasterUserOptions/MasterUserARN",
+              "DomainEndpointOptions.CustomEndpointCertificateArn": "DomainEndpointOptions/CustomEndpointCertificateArn",
+              "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN"
             }
           },
           {
@@ -26737,7 +26819,10 @@
               "action": "es:UpdateDomainConfig",
               "call": "es:UpdateDomainConfig",
               "members": {
-                "DomainName": "DomainName"
+                "DomainName": "DomainName",
+                "AdvancedSecurityOptions.MasterUserOptions.MasterUserARN": "AdvancedSecurityOptions/MasterUserOptions/MasterUserARN",
+                "DomainEndpointOptions.CustomEndpointCertificateArn": "DomainEndpointOptions/CustomEndpointCertificateArn",
+                "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN"
               }
             }
           ],
@@ -26746,7 +26831,10 @@
               "action": "es:UpdateDomainConfig",
               "call": "es:UpdateDomainConfig",
               "members": {
-                "DomainName": "DomainName"
+                "DomainName": "DomainName",
+                "AdvancedSecurityOptions.MasterUserOptions.MasterUserARN": "AdvancedSecurityOptions/MasterUserOptions/MasterUserARN",
+                "DomainEndpointOptions.CustomEndpointCertificateArn": "DomainEndpointOptions/CustomEndpointCertificateArn",
+                "IdentityCenterOptions.IdentityCenterInstanceARN": "IdentityCenterOptions/IdentityCenterInstanceARN"
               }
             }
           ]
@@ -28831,7 +28919,8 @@
             "action": "rum:CreateAppMonitor",
             "call": "rum:CreateAppMonitor",
             "members": {
-              "Name": "Name"
+              "Name": "Name",
+              "AppMonitorConfiguration.GuestRoleArn": "AppMonitorConfiguration/GuestRoleArn"
             },
             "requestTags": true
           }
@@ -28841,7 +28930,8 @@
             "action": "rum:UpdateAppMonitor",
             "call": "rum:UpdateAppMonitor",
             "members": {
-              "Name": "Name"
+              "Name": "Name",
+              "AppMonitorConfiguration.GuestRoleArn": "AppMonitorConfiguration/GuestRoleArn"
             }
           },
           {
@@ -32420,7 +32510,9 @@
             "call": "ses:CreateConfigurationSet",
             "members": {
               "ConfigurationSetName": "Name",
-              "ConfigurationSet.Name": "Name"
+              "ConfigurationSet.Name": "Name",
+              "ArchivingOptions.ArchiveArn": "ArchivingOptions/ArchiveArn",
+              "TrackingOptions.MessageThreading.ReplyRuleSetArn": "TrackingOptions/MessageThreading/ReplyRuleSetArn"
             },
             "requestTags": true
           }
@@ -32479,7 +32571,8 @@
             "action": "ses:UpdateConfigurationSet",
             "call": "ses:UpdateConfigurationSet",
             "members": {
-              "ConfigurationSetName": "Name"
+              "ConfigurationSetName": "Name",
+              "TrackingOptions.MessageThreading.ReplyRuleSetArn": "TrackingOptions/MessageThreading/ReplyRuleSetArn"
             }
           }
         ],
@@ -32549,7 +32642,12 @@
             "action": "ses:CreateConfigurationSetEventDestination",
             "call": "ses:CreateConfigurationSetEventDestination",
             "members": {
-              "ConfigurationSetName": "ConfigurationSetName"
+              "ConfigurationSetName": "ConfigurationSetName",
+              "EventDestination.EventBridgeDestination.EventBusArn": "EventDestination/EventBridgeDestination/EventBusArn",
+              "EventDestination.KinesisFirehoseDestination.DeliveryStreamARN": "EventDestination/KinesisFirehoseDestination/DeliveryStreamARN",
+              "EventDestination.KinesisFirehoseDestination.DeliveryStreamArn": "EventDestination/KinesisFirehoseDestination/DeliveryStreamARN",
+              "EventDestination.SNSDestination.TopicARN": "EventDestination/SnsDestination/TopicARN",
+              "EventDestination.SnsDestination.TopicArn": "EventDestination/SnsDestination/TopicARN"
             }
           }
         ],
@@ -32558,7 +32656,12 @@
             "action": "ses:UpdateConfigurationSetEventDestination",
             "call": "ses:UpdateConfigurationSetEventDestination",
             "members": {
-              "ConfigurationSetName": "ConfigurationSetName"
+              "ConfigurationSetName": "ConfigurationSetName",
+              "EventDestination.EventBridgeDestination.EventBusArn": "EventDestination/EventBridgeDestination/EventBusArn",
+              "EventDestination.KinesisFirehoseDestination.DeliveryStreamARN": "EventDestination/KinesisFirehoseDestination/DeliveryStreamARN",
+              "EventDestination.KinesisFirehoseDestination.DeliveryStreamArn": "EventDestination/KinesisFirehoseDestination/DeliveryStreamARN",
+              "EventDestination.SNSDestination.TopicARN": "EventDestination/SnsDestination/TopicARN",
+              "EventDestination.SnsDestination.TopicArn": "EventDestination/SnsDestination/TopicARN"
             }
           }
         ],
@@ -34312,6 +34415,11 @@
           {
             "action": "sagemaker:CreateDomain",
             "call": "sagemaker:CreateDomain",
+            "members": {
+              "DefaultSpaceSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "DefaultSpaceSettings/JupyterLabAppSettings/BuiltInLifecycleConfigArn",
+              "DefaultUserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "DefaultUserSettings/CodeEditorAppSettings/BuiltInLifecycleConfigArn",
+              "DefaultUserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "DefaultUserSettings/JupyterLabAppSettings/BuiltInLifecycleConfigArn"
+            },
             "conditions": {
               "AppNetworkAccessType": "AppNetworkAccessType",
               "AuthMode": "AuthMode"
@@ -34324,7 +34432,10 @@
             "action": "sagemaker:UpdateDomain",
             "call": "sagemaker:UpdateDomain",
             "members": {
-              "DomainId": "DomainId"
+              "DomainId": "DomainId",
+              "DefaultSpaceSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "DefaultSpaceSettings/JupyterLabAppSettings/BuiltInLifecycleConfigArn",
+              "DefaultUserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "DefaultUserSettings/CodeEditorAppSettings/BuiltInLifecycleConfigArn",
+              "DefaultUserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "DefaultUserSettings/JupyterLabAppSettings/BuiltInLifecycleConfigArn"
             },
             "changed": {
               "AppNetworkAccessType": "AppNetworkAccessType"
@@ -34515,7 +34626,9 @@
             "call": "sagemaker:CreateUserProfile",
             "members": {
               "DomainId": "DomainId",
-              "UserProfileName": "UserProfileName"
+              "UserProfileName": "UserProfileName",
+              "UserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "UserSettings/CodeEditorAppSettings/BuiltInLifecycleConfigArn",
+              "UserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "UserSettings/JupyterLabAppSettings/BuiltInLifecycleConfigArn"
             },
             "requestTags": true
           }
@@ -34526,7 +34639,9 @@
             "call": "sagemaker:UpdateUserProfile",
             "members": {
               "DomainId": "DomainId",
-              "UserProfileName": "UserProfileName"
+              "UserProfileName": "UserProfileName",
+              "UserSettings.CodeEditorAppSettings.BuiltInLifecycleConfigArn": "UserSettings/CodeEditorAppSettings/BuiltInLifecycleConfigArn",
+              "UserSettings.JupyterLabAppSettings.BuiltInLifecycleConfigArn": "UserSettings/JupyterLabAppSettings/BuiltInLifecycleConfigArn"
             }
           }
         ],
@@ -36866,7 +36981,9 @@
             "action": "xray:CreateSamplingRule",
             "call": "xray:CreateSamplingRule",
             "members": {
-              "SamplingRule.RuleARN": "RuleARN"
+              "SamplingRule.RuleARN": "RuleARN",
+              "SamplingRule.ResourceARN": "SamplingRule/ResourceARN",
+              "SamplingRule.RuleName": "SamplingRule/RuleName"
             },
             "requestTags": true
           }

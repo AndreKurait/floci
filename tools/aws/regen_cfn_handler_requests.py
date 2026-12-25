@@ -741,6 +741,12 @@ PAGES = {
     ("AWS::EC2::EIP", CREATE): ADDRESS | {"needs": "ec2:AllocateAddress", "covers": ("Address",),
                                           "own": {"InstanceId": ("ec2:AssociateAddress",)}},
     ("AWS::EC2::EIP", DELETE): ADDRESS | {"needs": "ec2:ReleaseAddress"},
+    # "The ARN of the model or system-defined inference profile that is the source for the inference profile." The schema
+    # gives the structure it is in as a choice of one, which the property types leave open.
+    ("AWS::Bedrock::ApplicationInferenceProfile", CREATE): {
+        "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
+                "aws-properties-bedrock-applicationinferenceprofile-inferenceprofilemodelsource.html",
+        "members": {"modelSource.copyFrom": "ModelSource/CopyFrom"}},
     # "Updates an existing gateway target", where the handler's access tokens are those the gateway gets for the target.
     ("AWS::BedrockAgentCore::GatewayTarget", UPDATE): {
         "page": AGENT_CORE.format("UpdateGatewayTarget"), "needs": "bedrock-agentcore:UpdateGatewayTarget"},
@@ -1534,11 +1540,12 @@ class Needs:
     def part(self, resource_type: str, member: str) -> str | None:
         """The part of a property that gives a request member inside structures, where the type's schema has a property
         and structures of the same names: `Export/DataQuery/QueryStatement` the `Export.DataQuery.QueryStatement` of a
-        Data Exports request."""
-        steps, shape = member.split("."), resource_type
-        for step in steps:
-            shape = self.shapes.get(shape, {}).get("members", {}).get(step)
-        return "/".join(steps) if len(steps) > 1 and shape is not None else None
+        Data Exports request, `Source/EksConfiguration/ClusterArn` the `source.eksConfiguration.clusterArn` of a
+        scraper's."""
+        name, *steps = member.split(".")
+        given = next((each for each in self.properties[resource_type] if each.lower() == name.lower()), None)
+        place = holding(self.shapes, resource_type)(given, steps) if steps else None
+        return "/".join((given, *place)) if place else None
 
     def request(self, resource_type: str, operation: str, action: str, named: str | None = None) -> dict:
         """The action with the request it is needed for, the one of `named` or as far as the table reads one."""
@@ -1616,7 +1623,7 @@ class Needs:
             # The `ResourceId` of the TagResource of EFS and Organizations is the id of whatever of theirs is tagged.
             members |= {member: identifier[0] for member in reaching.union(*(naming if kinds else ())) & {"ResourceId"}}
         if operation in (CREATE, UPDATE):
-            members |= {member: part for member in sorted(reaching)
+            members |= {member: part for member in sorted(reaching.union(*naming) - members.keys())
                         if (part := self.part(resource_type, member)) is not None}
         members |= {member: name for member, name in page.get("members", {}).items() if member in reaching}
         listed = self.requests[call].get("targets", {}).get("member")

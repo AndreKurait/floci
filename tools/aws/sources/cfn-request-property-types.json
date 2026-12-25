@@ -17,6 +17,7 @@
     "AWS::S3Tables::TableBucket": "AWS::S3Tables::TableBucket",
     "AWS::S3Vectors::Index": "AWS::S3Vectors::Index",
     "AWS::S3Vectors::VectorBucket": "AWS::S3Vectors::VectorBucket",
+    "AWS::SES::ConfigurationSet": "AWS::SES::ConfigurationSet",
     "AWS::StepFunctions::StateMachineAlias": "AWS::StepFunctions::StateMachineAlias"
   },
   "shapes": {
@@ -2698,6 +2699,206 @@
       "type": "string",
       "minLength": 3,
       "maxLength": 63
+    },
+    "AWS::SES::ConfigurationSet": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::SES::ConfigurationSet.Name",
+        "TrackingOptions": "AWS::SES::ConfigurationSet/TrackingOptions",
+        "DeliveryOptions": "AWS::SES::ConfigurationSet/DeliveryOptions",
+        "ReputationOptions": "AWS::SES::ConfigurationSet/ReputationOptions",
+        "SendingOptions": "AWS::SES::ConfigurationSet/SendingOptions",
+        "SuppressionOptions": "AWS::SES::ConfigurationSet/SuppressionOptions",
+        "VdmOptions": "AWS::SES::ConfigurationSet/VdmOptions",
+        "ArchivingOptions": "AWS::SES::ConfigurationSet/ArchivingOptions",
+        "Tags": "AWS::SES::ConfigurationSet.Tags"
+      }
+    },
+    "AWS::SES::ConfigurationSet.Name": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+    },
+    "AWS::SES::ConfigurationSet.Tags": {
+      "type": "list",
+      "member": "AWS::SES::ConfigurationSet/Tag",
+      "minItems": 0,
+      "maxItems": 50
+    },
+    "AWS::SES::ConfigurationSet/ArchivingOptions": {
+      "type": "structure",
+      "members": {
+        "ArchiveArn": "String"
+      }
+    },
+    "AWS::SES::ConfigurationSet/DashboardOptions": {
+      "type": "structure",
+      "members": {
+        "EngagementMetrics": "AWS::SES::ConfigurationSet/DashboardOptions.EngagementMetrics"
+      },
+      "required": [
+        "EngagementMetrics"
+      ]
+    },
+    "AWS::SES::ConfigurationSet/DashboardOptions.EngagementMetrics": {
+      "type": "string",
+      "pattern": "ENABLED|DISABLED"
+    },
+    "AWS::SES::ConfigurationSet/DeliveryOptions": {
+      "type": "structure",
+      "members": {
+        "TlsPolicy": "AWS::SES::ConfigurationSet/DeliveryOptions.TlsPolicy",
+        "SendingPoolName": "String",
+        "MaxDeliverySeconds": "Double"
+      }
+    },
+    "AWS::SES::ConfigurationSet/DeliveryOptions.TlsPolicy": {
+      "type": "string",
+      "pattern": "REQUIRE|OPTIONAL"
+    },
+    "AWS::SES::ConfigurationSet/GuardianOptions": {
+      "type": "structure",
+      "members": {
+        "OptimizedSharedDelivery": "AWS::SES::ConfigurationSet/GuardianOptions.OptimizedSharedDelivery"
+      },
+      "required": [
+        "OptimizedSharedDelivery"
+      ]
+    },
+    "AWS::SES::ConfigurationSet/GuardianOptions.OptimizedSharedDelivery": {
+      "type": "string",
+      "pattern": "ENABLED|DISABLED"
+    },
+    "AWS::SES::ConfigurationSet/MessageThreading": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "ReplyRuleSetArn": "AWS::SES::ConfigurationSet/MessageThreading.ReplyRuleSetArn",
+        "ReplyToLocalPartPrefix": "AWS::SES::ConfigurationSet/MessageThreading.ReplyToLocalPartPrefix",
+        "ReplyToDisplayName": "AWS::SES::ConfigurationSet/MessageThreading.ReplyToDisplayName"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::SES::ConfigurationSet/MessageThreading.ReplyRuleSetArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 1011,
+      "pattern": "^arn:(aws|aws-[a-z-]+):ses:[a-z]{2,4}-[a-z-]+-[0-9]:[0-9]{1,20}:mailmanager-rule-set/rs-[a-z0-9]{24,62}$"
+    },
+    "AWS::SES::ConfigurationSet/MessageThreading.ReplyToDisplayName": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[^\\r\\n\"\\\\]*$"
+    },
+    "AWS::SES::ConfigurationSet/MessageThreading.ReplyToLocalPartPrefix": {
+      "type": "string",
+      "maxLength": 16,
+      "pattern": "^([A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?)?$"
+    },
+    "AWS::SES::ConfigurationSet/ReputationOptions": {
+      "type": "structure",
+      "members": {
+        "ReputationMetricsEnabled": "Boolean"
+      }
+    },
+    "AWS::SES::ConfigurationSet/SendingOptions": {
+      "type": "structure",
+      "members": {
+        "SendingEnabled": "Boolean"
+      }
+    },
+    "AWS::SES::ConfigurationSet/SuppressionOptions": {
+      "type": "structure",
+      "members": {
+        "SuppressedReasons": "AWS::SES::ConfigurationSet/SuppressionOptions.SuppressedReasons",
+        "ValidationOptions": "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions"
+      }
+    },
+    "AWS::SES::ConfigurationSet/SuppressionOptions.SuppressedReasons": {
+      "type": "list",
+      "member": "AWS::SES::ConfigurationSet/SuppressionOptions.SuppressedReasons[]",
+      "uniqueItems": false
+    },
+    "AWS::SES::ConfigurationSet/SuppressionOptions.SuppressedReasons[]": {
+      "type": "string",
+      "pattern": "BOUNCE|COMPLAINT"
+    },
+    "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions": {
+      "type": "structure",
+      "members": {
+        "ConditionThreshold": "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold"
+      },
+      "required": [
+        "ConditionThreshold"
+      ]
+    },
+    "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold": {
+      "type": "structure",
+      "members": {
+        "ConditionThresholdEnabled": "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold.ConditionThresholdEnabled",
+        "OverallConfidenceThreshold": "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold.OverallConfidenceThreshold"
+      },
+      "required": [
+        "ConditionThresholdEnabled"
+      ]
+    },
+    "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold.ConditionThresholdEnabled": {
+      "type": "string",
+      "pattern": "ENABLED|DISABLED"
+    },
+    "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold.OverallConfidenceThreshold": {
+      "type": "structure",
+      "members": {
+        "ConfidenceVerdictThreshold": "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold.OverallConfidenceThreshold.ConfidenceVerdictThreshold"
+      },
+      "required": [
+        "ConfidenceVerdictThreshold"
+      ]
+    },
+    "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold.OverallConfidenceThreshold.ConfidenceVerdictThreshold": {
+      "type": "string",
+      "pattern": "MEDIUM|HIGH|MANAGED"
+    },
+    "AWS::SES::ConfigurationSet/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::SES::ConfigurationSet/Tag.Key",
+        "Value": "AWS::SES::ConfigurationSet/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SES::ConfigurationSet/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SES::ConfigurationSet/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::SES::ConfigurationSet/TrackingOptions": {
+      "type": "structure",
+      "members": {
+        "CustomRedirectDomain": "String",
+        "HttpsPolicy": "AWS::SES::ConfigurationSet/TrackingOptions.HttpsPolicy",
+        "MessageThreading": "AWS::SES::ConfigurationSet/MessageThreading"
+      }
+    },
+    "AWS::SES::ConfigurationSet/TrackingOptions.HttpsPolicy": {
+      "type": "string",
+      "pattern": "REQUIRE|REQUIRE_OPEN_ONLY|OPTIONAL"
+    },
+    "AWS::SES::ConfigurationSet/VdmOptions": {
+      "type": "structure",
+      "members": {
+        "DashboardOptions": "AWS::SES::ConfigurationSet/DashboardOptions",
+        "GuardianOptions": "AWS::SES::ConfigurationSet/GuardianOptions"
+      }
     },
     "AWS::StepFunctions::StateMachineAlias": {
       "type": "structure",
