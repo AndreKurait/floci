@@ -8,6 +8,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -86,19 +87,26 @@ public final class DeploymentPackage implements AutoCloseable {
             // With the permissions of any other object of S3, as it becomes the function's stored ZIP (putObject).
             Path staged = stagingDir.resolve(ZipExtractor.STAGING + UUID.randomUUID() + ".zip");
             try {
-                MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 long size;
-                try (OutputStream out = new DigestOutputStream(Files.newOutputStream(staged), digest)) {
+                // From one file straight to another, which writes nothing where the filesystem lets two files share it.
+                try (OutputStream out = Files.newOutputStream(staged)) {
                     size = object.body().transferTo(out);
                 }
-                return new DeploymentPackage(null, staged, size, Base64.getEncoder().encodeToString(digest.digest()));
+                return new DeploymentPackage(null, staged, size, sha256(staged));
             } catch (IOException | RuntimeException e) {
                 Files.deleteIfExists(staged);
                 throw e;
-            } catch (NoSuchAlgorithmException e) {
-                Files.deleteIfExists(staged);
-                throw new IllegalStateException("SHA-256 is not available", e);
             }
+        }
+    }
+
+    private static String sha256(Path file) throws IOException {
+        try (InputStream in = Files.newInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            in.transferTo(new DigestOutputStream(OutputStream.nullOutputStream(), digest));
+            return Base64.getEncoder().encodeToString(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
 
@@ -135,8 +143,14 @@ public final class DeploymentPackage implements AutoCloseable {
                          Runnable beforeInstall) throws IOException {
         if (link != null) {
             codeStore.install(link, codePath);
+            return;
+        }
+        Path kept = codeStore.kept(codePath, sha256);
+        if (kept != null) {
+            beforeInstall.run();
+            codeStore.install(codeStore.link(kept, codePath), codePath);
         } else {
-            codeStore.deploy(codePath, directory -> extractTo(extractor, directory, maxEntries, beforeInstall));
+            codeStore.deploy(codePath, sha256, directory -> extractTo(extractor, directory, maxEntries, beforeInstall));
         }
     }
 

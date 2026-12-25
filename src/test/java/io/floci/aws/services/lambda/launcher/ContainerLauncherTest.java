@@ -25,6 +25,7 @@ import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.AuthConfig;
+import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
@@ -63,6 +64,7 @@ import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.DockerPlatforms;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.NamedSubnetVpcs;
+import io.floci.aws.core.common.docker.OwnMounts;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -94,6 +96,7 @@ import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
 import io.floci.aws.services.lambda.zip.CodeStore;
+import io.floci.aws.services.lambda.zip.DeploymentPackage;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
@@ -163,6 +166,8 @@ import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static io.floci.aws.testing.DockerDaemonVersionFixtures.stubDaemonVersion;
@@ -3645,6 +3650,30 @@ class ContainerLauncherTest {
         try (Stream<Path> packages = Files.list(tempDir.resolve("code-store/000000000000/@packages"))) {
             assertEquals(replaced ? 1 : 0, packages.count(), "the package that was copied is not kept");
         }
+    }
+
+    @Test
+    void launchFunction_mountsAPackageThatStaysInPlaceOfCopyingIt() throws Exception {
+        OwnMounts mounts = mock(OwnMounts.class);
+        when(mounts.onHost(any())).thenAnswer(call -> Optional.of("/on/the/host/" + call.<Path>getArgument(0).getFileName()));
+        CodeStore store = new CodeStore(tempDir.resolve("code-store"), tempDir.toRealPath().resolve("packages"), mounts);
+        launcher.codeStore = store;
+        LambdaFunction fn = smallCodeFunction(store, "mounted-fn");
+        ByteArrayOutputStream zipped = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(zipped)) {
+            zip.putNextEntry(new ZipEntry("index.js"));
+            zip.write("code".getBytes(StandardCharsets.UTF_8));
+        }
+        DeploymentPackage.of(zipped.toByteArray())
+                .deployTo(store, Path.of(fn.getCodeLocalPath()), new ZipExtractor(), 10, () -> { });
+
+        launcher.launch(fn);
+
+        Bind mounted = captureRealContainerSpec().binds().stream()
+                .filter(bind -> "/var/task".equals(bind.getVolume().getPath())).findFirst().orElseThrow();
+        assertEquals("/on/the/host/" + Path.of(fn.getCodeLocalPath()).toRealPath().getFileName(), mounted.getPath());
+        assertEquals(AccessMode.ro, mounted.getAccessMode());
+        verify(dockerClient, never()).copyArchiveToContainerCmd(any());
     }
 
     /**

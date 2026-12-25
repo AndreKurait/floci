@@ -1287,6 +1287,7 @@ tags the update started from.
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_API_BIND_HOST` | (unset) | The one local listener address for runtime connections; unset follows `QUARKUS_HTTP_HOST` (see below) |
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_API_MAX_PORT` | `12499` | Last port in the Lambda Runtime API range. One port is held per running container, so the range width caps concurrent executions. Each running container also holds two streaming Docker connections plus one per extension, so a wider range needs a matching `FLOCI_DOCKER_STREAMING_MAX_CONNECTIONS` |
 | `FLOCI_SERVICES_LAMBDA_CODE_PATH` | `./data/lambda-code` | Directory where the code of functions is unpacked. All functions and versions with the same package lead to one copy of its files there, so don't edit them; use [hot reload](#hot-reload-via-bind-mount) for that |
+| `FLOCI_SERVICES_LAMBDA_PACKAGES_PATH` | *(unset)* | Directory in which unpacked packages stay by their digest, and from which functions mount them; see [Packages that outlive Floci](#packages-that-outlive-floci) |
 | `FLOCI_SERVICES_LAMBDA_POLL_INTERVAL_MS` | `1000` | Event-source mapping poll interval (milliseconds) |
 | `FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/Lambda` function metrics of the functions that ran, and the event source mapping metrics of a mapping with `MetricsConfig` `EventCount`, to CloudWatch once a minute |
 | `FLOCI_SERVICES_LAMBDA_ASYNC_RETRY_DELAY_SECONDS` | `60` | Wait before the first retry of a failed asynchronous invocation (seconds); the second waits twice this, `0` retries back to back |
@@ -1387,6 +1388,27 @@ FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY=8
 
 Hot reload mounts your own directory and uses no volume. The `process` and `kubernetes` executors use none
 either.
+
+### Packages that outlive Floci
+
+A Floci that starts with nothing each time, as in a CI job, unpacks every package again, and copies it for the
+functions. With `FLOCI_SERVICES_LAMBDA_PACKAGES_PATH` it unpacks each package once, into a directory of that path that has
+the package's SHA-256 as its name. Put a Docker volume there that stays:
+
+```bash
+docker run -d -p 4566:4566 -v /var/run/docker.sock:/var/run/docker.sock \
+  -v shared-packages:/app/packages -e FLOCI_SERVICES_LAMBDA_PACKAGES_PATH=/app/packages floci/floci
+```
+
+- The next Floci with the volume unpacks only packages that are new. A package has its name only once it is whole, so
+  one that a crash interrupted is unpacked again.
+- A function mounts its package read-only at `/var/task`, however small it is. Nothing is copied, not even at the first
+  start, and no volume or container is made for it. Floci asks Docker where its own container has the path mounted, so
+  that a named volume and a directory of the host both work. If the path is in Floci's container alone, functions get
+  their code as without the setting.
+- Accounts do not share, as above. Purging an account removes its packages.
+- Floci removes no other package from the path. Remove the volume yourself when no Floci uses it:
+  `docker volume rm shared-packages`.
 
 ### Environments ahead of calls
 
