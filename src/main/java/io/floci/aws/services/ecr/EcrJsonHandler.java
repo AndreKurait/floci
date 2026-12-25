@@ -61,7 +61,12 @@ public class EcrJsonHandler {
             "CreateRepositoryCreationTemplate", "UpdateRepositoryCreationTemplate",
             "DescribeRepositoryCreationTemplates", "DeleteRepositoryCreationTemplate",
             "ListImages", "DescribeImages",
-            "CreateRepository");
+            "CreateRepository", "DeleteRepository", "PutImageScanningConfiguration",
+            "SetRepositoryPolicy", "GetRepositoryPolicy", "DeleteRepositoryPolicy",
+            "PutLifecyclePolicy", "GetLifecyclePolicy", "DeleteLifecyclePolicy",
+            "PutImage", "BatchGetImage", "BatchDeleteImage",
+            "BatchCheckLayerAvailability", "GetDownloadUrlForLayer",
+            "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload");
 
     public Response handle(String action, JsonNode request, String region) {
         if (MODEL_CHECKED.contains(action)) {
@@ -69,6 +74,9 @@ public class EcrJsonHandler {
                 // ECR words these its own way (its modes in its own order, filters numbered from 1), so they
                 // come before the model's wording of the same constraints.
                 checkTagMutability(action, request);
+            }
+            if ("UploadLayerPart".equals(action)) {
+                request = withPartDecoded(request);
             }
             EcrRequestShapes.check(action, request);
         }
@@ -570,7 +578,7 @@ public class EcrJsonHandler {
         long lastByte = service.uploadLayerPart(repositoryName, uploadId,
                 parseLong(request.path("partFirstByte"), "partFirstByte"),
                 parseLong(request.path("partLastByte"), "partLastByte"),
-                parseBlob(request.path("layerPartBlob")),
+                request.path("layerPartBlob").binaryValue(),
                 registryId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("registryId", service.registryIdFor(registryId));
@@ -1197,15 +1205,25 @@ public class EcrJsonHandler {
         return JsonNodes.longValue(node);
     }
 
-    private static byte[] parseBlob(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return null;
+    /**
+     * {@code request} with its {@code layerPartBlob} as bytes, as the model check takes a blob: AWS JSON carries it as
+     * base64 text. Anything but text is left for that check to refuse.
+     */
+    private JsonNode withPartDecoded(JsonNode request) {
+        JsonNode part = request.path("layerPartBlob");
+        if (!part.isString()) {
+            return request;
         }
+        byte[] bytes;
         try {
-            return Base64.getDecoder().decode(JsonNodes.asText(node));
+            bytes = Base64.getDecoder().decode(part.stringValue());
         } catch (IllegalArgumentException e) {
             throw new AwsException("InvalidParameterException", "layerPartBlob must be base64-encoded.", 400);
         }
+        ObjectNode decoded = objectMapper.createObjectNode();
+        request.properties().forEach(member -> decoded.set(member.getKey(), member.getValue()));
+        decoded.put("layerPartBlob", bytes);
+        return decoded;
     }
 
     private static Integer parseMaxResults(JsonNode node) {
