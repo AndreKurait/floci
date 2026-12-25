@@ -1878,6 +1878,10 @@ listener relays the request unchanged and does not add a hop.
 (`arn:<partition>:apigateway:<region>::/vpclinks/<vpcLinkId>`). `UpdateVpcLink` changes only the
 name, as in the API model.
 
+`CreateStage` refuses the name of a stage the API has already, `$default` included, with `409`
+`ConflictException` and leaves that stage as it is. An `AWS::ApiGatewayV2::Stage` of that name fails the
+stack with the same message.
+
 `GetApis` pages with `MaxResults` and `NextToken`: a page holds at most `MaxResults` APIs and
 carries a `NextToken` unless it is the last. Without `MaxResults` every API comes back on one page.
 A `MaxResults` below 1 or an unreadable `NextToken` is refused with `BadRequestException`.

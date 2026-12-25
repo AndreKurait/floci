@@ -426,6 +426,23 @@ class ApiGatewayV2IntegrationTest {
                 .body("tags", not(hasKey("floci:internal")));
     }
 
+    // Catches: a second CreateStage of the name replacing the stage and its settings.
+    @Test @Order(51)
+    void createStageOfATakenNameIsRefused() {
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"stageName":"prod","description":"second"}
+                        """)
+                .when().post("/v2/apis/" + apiId + "/stages")
+                .then()
+                .statusCode(409)
+                .body("message", equalTo("Stage already exists"));
+        given().when().get("/v2/apis/" + apiId + "/stages/prod").then().statusCode(200)
+                .body("deploymentId", equalTo(deploymentId))
+                .body("description", nullValue());
+    }
+
     @Test @Order(51)
     void getStage() {
         given()

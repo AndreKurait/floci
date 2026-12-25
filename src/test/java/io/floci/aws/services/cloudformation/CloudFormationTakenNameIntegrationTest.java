@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.config.ConfigClient;
@@ -292,6 +293,23 @@ class CloudFormationTakenNameIntegrationTest {
                             + "' already exists.", () -> iot.describeThing(r -> r.thingName(name)).toString());
         } finally {
             iot.deleteThing(r -> r.thingName(name));
+        }
+    }
+
+    @Test
+    void aStageOfAnHttpApiIsLeftAlone() {
+        String name = stack.name();
+        ApiGatewayV2Client api = stack.client(ApiGatewayV2Client.builder());
+        String id = api.createApi(r -> r.name(name).protocolType("HTTP")).apiId();
+        try {
+            api.createStage(r -> r.apiId(id).stageName(name).stageVariables(Map.of("owner", "outside")));
+
+            assertLeftAlone("AWS::ApiGatewayV2::Stage", "StageName", """
+                    "ApiId": "%s", "AutoDeploy": true, "StageVariables": {"owner": "mine"}
+                    """.formatted(id), "Stage already exists",
+                    () -> api.getStage(r -> r.apiId(id).stageName(name)).toString());
+        } finally {
+            api.deleteApi(r -> r.apiId(id));
         }
     }
 
