@@ -348,6 +348,17 @@ class CfnReplacementIntegrationTest {
                 createOnlyRow("backup vault BackupVaultName", "", "", "AWS::Backup::BackupVault",
                         json("'BackupVaultName': 'repl-vault-@V@'"), json("'BackupVaultName': 'repl-vault-@V@'"),
                         "True", false, null),
+                createOnlyRow("network ACL VpcId",
+                        json("'VpcA': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.72.0.0/16'}},"
+                                + " 'VpcB': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.73.0.0/16'}}"),
+                        "", "AWS::EC2::NetworkAcl", json("'VpcId': {'Ref': 'VpcA'}"), json("'VpcId': {'Ref': 'VpcB'}"),
+                        "True", false, null),
+                createOnlyRow("flow log TrafficType",
+                        json("'Vpc': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.74.0.0/16'}}"), "",
+                        "AWS::EC2::FlowLog", json("'ResourceId': {'Ref': 'Vpc'}, 'ResourceType': 'VPC',"
+                                + " 'LogGroupName': 'repl-flows', 'TrafficType': 'ALL'"),
+                        json("'ResourceId': {'Ref': 'Vpc'}, 'ResourceType': 'VPC',"
+                                + " 'LogGroupName': 'repl-flows', 'TrafficType': 'REJECT'"), "True", false, null),
                 createOnlyRow("table bucket TableBucketName", "", "", "AWS::S3Tables::TableBucket",
                         json("'TableBucketName': 'repl-tables-@V@'"), json("'TableBucketName': 'repl-tables-@V@'"),
                         "True", false, null),

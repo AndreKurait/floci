@@ -210,7 +210,7 @@ AWS::EC2::EC2Fleet	engine
 AWS::EC2::EIP	engine
 AWS::EC2::EIPAssociation	engine
 AWS::EC2::EgressOnlyInternetGateway	engine
-AWS::EC2::FlowLog	unchecked:not read yet
+AWS::EC2::FlowLog	engine
 AWS::EC2::GatewayRouteTableAssociation	own:Another route table moves the association, which gives it another ID; another gateway is recorded as a replacement.
 AWS::EC2::Host	engine
 AWS::EC2::IPAM	engine

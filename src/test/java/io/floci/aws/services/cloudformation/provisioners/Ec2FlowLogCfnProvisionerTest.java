@@ -30,6 +30,7 @@ import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -169,22 +170,57 @@ class Ec2FlowLogCfnProvisionerTest {
     }
 
     @Test
-    void changingACreateOnlyPropertyReportsAnUnsupportedReplacement() {
-        StackResource r = resource();
-        r.setPhysicalId("fl-0abc");
+    void changingACreateOnlyPropertyMakesAnotherLogAndTheOldOneIsDeletedOnceTheUpdateIsDone() {
+        storedLog();
+        StackResource r = replaced(mapper.createObjectNode().put("ResourceId", "vpc-123").put("TrafficType", "REJECT"),
+                ctx());
+        verify(flowLogs).createFlowLog(eq("us-east-1"), eq("vpc-123"), isNull(), eq("REJECT"), isNull(), isNull(),
+                isNull(), isNull(), isNull(), eq(600), isNull(), isNull(), isNull(), eq(FlowLogExtras.NONE), any());
+
+        assertNull(provisioner.completeUpdate(r).failureReason());
+
+        verify(flowLogs).deleteFlowLogs("us-east-1", List.of("fl-0abc"));
+        verify(flowLogs, never()).deleteFlowLogs("us-east-1", List.of("fl-new"));
+        assertEquals("fl-new", r.getPhysicalId());
+    }
+
+    @Test
+    void aRollbackDeletesTheLogThatReplacedTheOldOne() {
+        storedLog();
+        StackResource r = replaced(mapper.createObjectNode().put("ResourceId", "vpc-123").put("TrafficType", "REJECT"),
+                ctx());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(flowLogs).deleteFlowLogs("us-east-1", List.of("fl-new"));
+        verify(flowLogs, never()).deleteFlowLogs("us-east-1", List.of("fl-0abc"));
+        assertEquals("fl-0abc", r.getPhysicalId());
+        assertEquals("fl-0abc", r.getAttributes().get("Id"));
+        assertEquals("[\"team\"]", r.getAttributes().get(Ec2FlowLogCfnProvisioner.TAG_KEYS_ATTR));
+    }
+
+    /** The stack's log {@code fl-0abc} of vpc-123 as createFlowLog stored it. */
+    private FlowLog storedLog() {
         FlowLog existing = flowLog("fl-0abc");
         existing.setResourceId("vpc-123");
-        existing.setTrafficType("ALL");
         when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+        return existing;
+    }
 
-        // Reusing regardless would report the stack complete while DescribeFlowLogs kept
-        // serving ALL for a template that now asks for REJECT.
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                mapper.createObjectNode().put("ResourceId", "vpc-123").put("TrafficType", "REJECT"), ctx()));
-        assertEquals("ValidationError", e.getErrorCode());
-        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
-        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any(), any());
+    /** The stack's {@code fl-0abc} after an update to {@code props}, for which {@code fl-new} has to be made. */
+    private StackResource replaced(JsonNode props, ProvisionContext ctx) {
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
+                any(), any(), any(), any(), any()))
+                .thenReturn(flowLog("fl-new"));
+        StackResource r = resource();
+        r.setPhysicalId("fl-0abc");
+        r.getAttributes().put("Id", "fl-0abc");
+        r.getAttributes().put(Ec2FlowLogCfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]");
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx);
+        assertEquals("fl-new", updated.getPhysicalId());
+        assertEquals("fl-new", updated.getAttributes().get("Id"));
+        verify(flowLogs, never()).deleteFlowLogs(any(), any());
+        return updated;
     }
 
     @Test
@@ -205,16 +241,14 @@ class Ec2FlowLogCfnProvisionerTest {
 
     @Test
     void anAggregationIntervalGivenAsAParameterIsComparedByItsValue() {
-        FlowLog existing = flowLog("fl-0abc");
-        existing.setResourceId("vpc-123");
+        FlowLog existing = storedLog();
         existing.setMaxAggregationInterval(60);
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
+                any(), any(), any(), any(), any()))
+                .thenReturn(flowLog("fl-new"));
 
-        updateWithIntervalParameter(existing, "60");
-
-        AwsException e = assertThrows(AwsException.class, () -> updateWithIntervalParameter(existing, "600"));
-        assertEquals("ValidationError", e.getErrorCode());
-        assertEquals("Updating MaxAggregationInterval requires resource replacement, which is not supported.",
-                e.getMessage());
+        assertEquals("fl-0abc", updateWithIntervalParameter(existing, "60").getPhysicalId());
+        assertEquals("fl-new", updateWithIntervalParameter(existing, "600").getPhysicalId());
     }
 
     @Test
@@ -260,9 +294,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"FileFormat", "HiveCompatiblePartitions", "PerHourPartition"})
-    void changingDestinationOptionsReportsAnUnsupportedReplacement(String changed) {
-        StackResource r = resource();
-        r.setPhysicalId("fl-0abc");
+    void changingDestinationOptionsMakesAnotherLog(String changed) {
         parquetLog();
         ObjectNode props = withOptions("parquet", false, false);
         ObjectNode options = (ObjectNode) props.get("DestinationOptions");
@@ -272,10 +304,7 @@ class Ec2FlowLogCfnProvisionerTest {
             options.put(changed, true);
         }
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
-        assertEquals("ValidationError", e.getErrorCode());
-        assertEquals("Updating DestinationOptions requires resource replacement, which is not supported.",
-                e.getMessage());
+        replaced(props, ctx());
     }
 
     /** A block an intrinsic selects whole has to be resolved before its members are read. */
@@ -349,13 +378,10 @@ class Ec2FlowLogCfnProvisionerTest {
     }
 
     @Test
-    void droppingDestinationOptionsFromAParquetLogReportsAnUnsupportedReplacement() {
-        StackResource r = resource();
-        r.setPhysicalId("fl-0abc");
+    void droppingDestinationOptionsFromAParquetLogMakesAnotherLog() {
         parquetLog();
 
-        assertThrows(AwsException.class, () -> provisioner.provision(r,
-                mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx()));
+        replaced(mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx());
     }
 
     @Test
@@ -393,39 +419,24 @@ class Ec2FlowLogCfnProvisionerTest {
     }
 
     @Test
-    void addingDestinationOptionsToANonS3LogStoredWithoutThemReportsAnUnsupportedReplacement() {
+    void addingDestinationOptionsToANonS3LogStoredWithoutThemMakesAnotherLog() {
         StackResource r = resource();
         r.setPhysicalId("fl-0abc");
-        FlowLog existing = flowLog("fl-0abc");
-        existing.setResourceId("vpc-123");
-        existing.setLogDestinationType("cloud-watch-logs");
-        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+        storedLog().setLogDestinationType("cloud-watch-logs");
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                withOptions("parquet", null, null).put("LogDestinationType", "cloud-watch-logs"), ctx()));
-        assertEquals("Updating DestinationOptions requires resource replacement, which is not supported.",
-                e.getMessage());
         provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123")
                 .put("LogDestinationType", "cloud-watch-logs"), ctx());
         assertEquals("fl-0abc", r.getPhysicalId());
+
+        replaced(withOptions("parquet", null, null).put("LogDestinationType", "cloud-watch-logs"), ctx());
     }
 
     @Test
-    void changingTheDeliverLogsPermissionArnReportsAnUnsupportedReplacement() {
-        StackResource r = resource();
-        r.setPhysicalId("fl-0abc");
-        FlowLog existing = flowLog("fl-0abc");
-        existing.setResourceId("vpc-123");
-        existing.setDeliverLogsPermissionArn("arn:aws:iam::000000000000:role/old-role");
-        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+    void changingTheDeliverLogsPermissionArnMakesAnotherLog() {
+        storedLog().setDeliverLogsPermissionArn("arn:aws:iam::000000000000:role/old-role");
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                mapper.createObjectNode().put("ResourceId", "vpc-123")
-                        .put("DeliverLogsPermissionArn", "arn:aws:iam::000000000000:role/new-role"), ctx()));
-        assertEquals("ValidationError", e.getErrorCode());
-        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
-        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any(), any());
+        replaced(mapper.createObjectNode().put("ResourceId", "vpc-123")
+                .put("DeliverLogsPermissionArn", "arn:aws:iam::000000000000:role/new-role"), ctx());
     }
 
     /** A context whose engine expands a list property into the text of its elements. */
@@ -488,40 +499,24 @@ class Ec2FlowLogCfnProvisionerTest {
     }
 
     @Test
-    void changingTheCrossAccountRoleReportsAnUnsupportedReplacement() {
-        StackResource r = resource();
-        r.setPhysicalId("fl-0abc");
+    void changingTheCrossAccountRoleMakesAnotherLog() {
         logWithTagFields("arn:aws:iam::111122223333:role/old", null);
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                withTagFields("arn:aws:iam::111122223333:role/new", null), ctx()));
-        assertEquals("ValidationError", e.getErrorCode());
-        assertEquals("Updating DeliverCrossAccountRole requires resource replacement, which is not supported.",
-                e.getMessage());
+        replaced(withTagFields("arn:aws:iam::111122223333:role/new", null), ctx());
     }
 
     @Test
-    void changingTheTagFieldSpecificationsReportsAnUnsupportedReplacement() {
-        StackResource r = resource();
-        r.setPhysicalId("fl-0abc");
+    void changingTheTagFieldSpecificationsMakesAnotherLog() {
         logWithTagFields(null, "network-interface", "Env");
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                withTagFields(null, "network-interface", "Env", "Team"), listCtx()));
-        assertEquals("ValidationError", e.getErrorCode());
-        assertEquals("Updating TagFieldSpecifications requires resource replacement, which is not supported.",
-                e.getMessage());
+        replaced(withTagFields(null, "network-interface", "Env", "Team"), listCtx());
     }
 
     @Test
-    void droppingTheTagFieldSpecificationsReportsAnUnsupportedReplacement() {
-        StackResource r = resource();
-        r.setPhysicalId("fl-0abc");
+    void droppingTheTagFieldSpecificationsMakesAnotherLog() {
         logWithTagFields(null, "instance", "Env");
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                withTagFields(null, null), ctx()));
-        assertEquals("ValidationError", e.getErrorCode());
+        replaced(withTagFields(null, null), ctx());
     }
 
     @Test
@@ -557,45 +552,29 @@ class Ec2FlowLogCfnProvisionerTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"changed-group", ""})
-    void changingOrDroppingTheLogGroupRequiresReplacement(String requested) {
-        StackResource r = resource();
-        r.setPhysicalId("fl-0abc");
-        FlowLog existing = flowLog("fl-0abc");
-        existing.setResourceId("vpc-123");
+    void changingOrDroppingTheLogGroupMakesAnotherLog(String requested) {
+        FlowLog existing = storedLog();
         existing.setLogDestinationType("cloud-watch-logs");
         existing.setLogGroupName("original-group");
-        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
         ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123")
                 .put("LogDestinationType", "cloud-watch-logs");
         if (!requested.isEmpty()) {
             props.put("LogGroupName", requested);
         }
 
-        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
-        assertEquals("ValidationError", error.getErrorCode());
-        assertTrue(error.getMessage().contains("LogGroupName"));
+        replaced(props, ctx());
+
         assertEquals("original-group", existing.getLogGroupName());
-        verifyNoInteractions(ec2);
     }
 
     @Test
-    void droppingACreateOnlyPropertyReportsAnUnsupportedReplacement() {
-        StackResource r = resource();
-        r.setPhysicalId("fl-0abc");
-        FlowLog existing = flowLog("fl-0abc");
-        existing.setResourceId("vpc-123");
+    void droppingACreateOnlyPropertyMakesAnotherLog() {
+        FlowLog existing = storedLog();
         existing.setLogFormat("${srcaddr}");
-        existing.setMaxAggregationInterval(60);
-        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+        existing.setMaxAggregationInterval(600);
 
         // Removing a property the template used to declare is as much a change as altering it.
-        // Skipping the blank request left the stack complete while the log kept the old format.
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx()));
-        assertEquals("ValidationError", e.getErrorCode());
-        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
-        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any(), any());
+        replaced(mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx());
     }
 
     @Test
@@ -620,18 +599,10 @@ class Ec2FlowLogCfnProvisionerTest {
     }
 
     @Test
-    void addingAPropertyTheLogNeverHadReportsAnUnsupportedReplacement() {
-        // The stored null used to short-circuit the comparison, so the new value was ignored and
-        // the stack reported complete while the log kept no format at all.
-        StackResource r = resource();
-        r.setPhysicalId("fl-0abc");
-        FlowLog existing = flowLog("fl-0abc");
-        existing.setResourceId("vpc-123");
-        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+    void addingAPropertyTheLogNeverHadMakesAnotherLog() {
+        storedLog();
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                mapper.createObjectNode().put("ResourceId", "vpc-123").put("LogFormat", "${srcaddr}"), ctx()));
-        assertEquals("ValidationError", e.getErrorCode());
+        replaced(mapper.createObjectNode().put("ResourceId", "vpc-123").put("LogFormat", "${srcaddr}"), ctx());
     }
 
     @Test
@@ -883,17 +854,19 @@ class Ec2FlowLogCfnProvisionerTest {
         when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
                 any(), any(), any(), any(), any()))
                 .thenReturn(flowLog("fl-new"));
-        provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123"), updateCtx("fl-gone"));
-        assertEquals("fl-new", r.getPhysicalId());
+        r.getAttributes().put("Id", "fl-gone");
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r,
+                mapper.createObjectNode().put("ResourceId", "vpc-123"), updateCtx("fl-gone"));
+        assertEquals("fl-new", updated.getPhysicalId());
 
-        assertTrue(provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(updated));
 
         // Otherwise the rolled-back stack keeps the failed update's log.
         verify(flowLogs).deleteFlowLogs("us-east-1", List.of("fl-new"));
-        assertEquals("fl-gone", r.getPhysicalId());
-        assertEquals("[\"team\"]", r.getAttributes().get(Ec2FlowLogCfnProvisioner.TAG_KEYS_ATTR));
-        assertEquals("fl-gone", r.getAttributes().get("Id"));
-        assertFalse(r.getAttributes().containsKey(CfnRollback.FLOW_LOG_UPDATE_SNAPSHOT_ATTR));
+        assertEquals("fl-gone", updated.getPhysicalId());
+        assertEquals("[\"team\"]", updated.getAttributes().get(Ec2FlowLogCfnProvisioner.TAG_KEYS_ATTR));
+        assertEquals("fl-gone", updated.getAttributes().get("Id"));
+        assertFalse(updated.getAttributes().containsKey(CfnRollback.FLOW_LOG_UPDATE_SNAPSHOT_ATTR));
     }
 
     /** A stack resource pointing at a stored flow log that EC2 reports {@code tags} on. */
