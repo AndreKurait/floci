@@ -60,7 +60,7 @@
 # src/main/resources/aws/stepfunctions-request-shapes.json, the Step Functions request constraints for every
 # operation, is generated from botocore's Step Functions model by tools/aws/regen_stepfunctions_shapes.py.
 # src/main/resources/aws/sagemaker-request-shapes.json, the SageMaker request constraints of the notebook instance,
-# lifecycle configuration and code repository operations, is generated from botocore's SageMaker model by
+# lifecycle configuration, code repository and model package group operations, is generated from botocore's SageMaker model by
 # tools/aws/regen_sagemaker_shapes.py.
 # src/main/resources/aws/firehose-request-shapes.json, the Firehose request constraints of the HTTP endpoint
 # destination operations, is generated from botocore's Firehose model by tools/aws/regen_firehose_shapes.py.

@@ -6,18 +6,23 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Optional;
+import java.util.stream.Stream;
+
 @ApplicationScoped
 public class SageMakerJsonHandler {
     private final SageMakerService service;
     private final SageMakerDomainService domainService;
     private final SageMakerNotebookService notebooks;
+    private final SageMakerModelPackageGroupService groups;
 
     @Inject
     public SageMakerJsonHandler(SageMakerService service, SageMakerDomainService domainService,
-                                SageMakerNotebookService notebooks) {
+                                SageMakerNotebookService notebooks, SageMakerModelPackageGroupService groups) {
         this.service = service;
         this.domainService = domainService;
         this.notebooks = notebooks;
+        this.groups = groups;
     }
 
     public Response handle(String action, JsonNode request, String region, Caller caller) {
@@ -66,22 +71,35 @@ public class SageMakerJsonHandler {
             case "UpdateCodeRepository" -> notebooks.updateCodeRepository(request, region);
             case "DeleteCodeRepository" -> notebooks.deleteCodeRepository(request, region);
             case "ListCodeRepositories" -> notebooks.listCodeRepositories(request, region);
-            case "AddTags" -> domainService.supportsArn(tagged(request)) ? domainService.addTags(request, region)
-                    : notebooks.supportsArn(tagged(request)) ? notebooks.addTags(request, region)
-                    : service.addTags(request);
-            case "ListTags" -> domainService.supportsArn(tagged(request)) ? domainService.listTags(request, region)
-                    : notebooks.supportsArn(tagged(request)) ? notebooks.listTags(request, region)
-                    : service.listTags(request);
-            case "DeleteTags" -> domainService.supportsArn(tagged(request))
-                    ? domainService.deleteTags(request, region)
-                    : notebooks.supportsArn(tagged(request)) ? notebooks.deleteTags(request, region)
-                    : service.deleteTags(request);
+            case "CreateModelPackageGroup" -> groups.createGroup(request, region);
+            case "DescribeModelPackageGroup" -> groups.describeGroup(request, region);
+            case "ListModelPackageGroups" -> groups.listGroups(request, region);
+            case "DeleteModelPackageGroup" -> groups.deleteGroup(request, region);
+            case "PutModelPackageGroupPolicy" -> groups.putPolicy(request, region);
+            case "GetModelPackageGroupPolicy" -> groups.getPolicy(request, region);
+            case "DeleteModelPackageGroupPolicy" -> groups.deletePolicy(request, region);
+            case "AddTags" -> named(request).map(kept -> kept.addTags(request, region))
+                    .orElseGet(() -> inDomain(request) ? domainService.addTags(request, region)
+                            : service.addTags(request));
+            case "ListTags" -> named(request).map(kept -> kept.listTags(request, region))
+                    .orElseGet(() -> inDomain(request) ? domainService.listTags(request, region)
+                            : service.listTags(request));
+            case "DeleteTags" -> named(request).map(kept -> kept.deleteTags(request, region))
+                    .orElseGet(() -> inDomain(request) ? domainService.deleteTags(request, region)
+                            : service.deleteTags(request));
             default -> throw SageMakerService.validation("Action " + action + " is not supported");
         };
         return Response.ok(entity).build();
     }
 
-    private static String tagged(JsonNode request) {
-        return SageMakerService.text(request, "ResourceArn");
+    /** The service of the named resources, if one of them keeps what a tag request names. */
+    private Optional<SageMakerNamedResourceService> named(JsonNode request) {
+        String arn = SageMakerService.text(request, "ResourceArn");
+        return Stream.<SageMakerNamedResourceService>of(notebooks, groups).filter(kept -> kept.supportsArn(arn))
+                .findFirst();
+    }
+
+    private boolean inDomain(JsonNode request) {
+        return domainService.supportsArn(SageMakerService.text(request, "ResourceArn"));
     }
 }

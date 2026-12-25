@@ -43,4 +43,12 @@ public final class SageMakerNamedEntities {
     public static class CodeRepository extends NamedResource {
         public Map<String, Object> gitConfig = new LinkedHashMap<>();
     }
+
+    @RegisterForReflection
+    public static class ModelPackageGroup extends NamedResource {
+        public String description;
+        public Map<String, Object> managedConfiguration;
+        /** The resource policy, as it was given. */
+        public String policy;
+    }
 }

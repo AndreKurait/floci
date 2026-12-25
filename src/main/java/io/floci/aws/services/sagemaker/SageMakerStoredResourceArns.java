@@ -20,13 +20,16 @@ public class SageMakerStoredResourceArns implements StoredResourceArns {
     private final SageMakerService sageMaker;
     private final SageMakerDomainService domains;
     private final SageMakerNotebookService notebooks;
+    private final SageMakerModelPackageGroupService groups;
 
     @Inject
     public SageMakerStoredResourceArns(SageMakerService sageMaker, SageMakerDomainService domains,
-                                       SageMakerNotebookService notebooks) {
+                                       SageMakerNotebookService notebooks,
+                                       SageMakerModelPackageGroupService groups) {
         this.sageMaker = sageMaker;
         this.domains = domains;
         this.notebooks = notebooks;
+        this.groups = groups;
     }
 
     @Override
@@ -51,6 +54,7 @@ public class SageMakerStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         return StoredResourceArns.withEmptyValues(domains.supportsArn(arn) ? domains.storedTags(arn)
-                : notebooks.supportsArn(arn) ? notebooks.storedTags(arn) : sageMaker.storedTags(arn));
+                : notebooks.supportsArn(arn) ? notebooks.storedTags(arn)
+                : groups.supportsArn(arn) ? groups.storedTags(arn) : sageMaker.storedTags(arn));
     }
 }

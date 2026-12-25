@@ -15,6 +15,7 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 | Notebook instances | `CreateNotebookInstance`, `DescribeNotebookInstance`, `UpdateNotebookInstance`, `StartNotebookInstance`, `StopNotebookInstance`, `DeleteNotebookInstance`, `ListNotebookInstances` |
 | Notebook lifecycle configurations | `CreateNotebookInstanceLifecycleConfig`, `DescribeNotebookInstanceLifecycleConfig`, `UpdateNotebookInstanceLifecycleConfig`, `DeleteNotebookInstanceLifecycleConfig`, `ListNotebookInstanceLifecycleConfigs` |
 | Code repositories | `CreateCodeRepository`, `DescribeCodeRepository`, `UpdateCodeRepository`, `DeleteCodeRepository`, `ListCodeRepositories` |
+| Model package groups | `CreateModelPackageGroup`, `DescribeModelPackageGroup`, `ListModelPackageGroups`, `DeleteModelPackageGroup`, `PutModelPackageGroupPolicy`, `GetModelPackageGroupPolicy`, `DeleteModelPackageGroupPolicy` |
 | Tags | `AddTags`, `ListTags`, `DeleteTags` |
 | Runtime | `POST /endpoints/{EndpointName}/invocations` |
 
@@ -89,7 +90,14 @@ containers join no network of that VPC.
 | `UpdateCodeRepository` | Gives a repository another secret. |
 | `DeleteCodeRepository` | Deletes a repository by name. |
 | `ListCodeRepositories` | Lists repositories with name and time filters, sorting and pagination. |
-| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, domain, user profile, notebook instance, lifecycle configuration or code repository identified by ARN. |
+| `CreateModelPackageGroup` | Keeps a model package group; no model package is registered in one. |
+| `DescribeModelPackageGroup` | Returns a group by name or ARN. |
+| `ListModelPackageGroups` | Lists the caller's groups with name and time filters, sorting and pagination. |
+| `DeleteModelPackageGroup` | Deletes a group by name or ARN, with its policy. |
+| `PutModelPackageGroupPolicy` | Gives a group its resource policy, which IAM enforcement evaluates. |
+| `GetModelPackageGroupPolicy` | Returns a group's resource policy. |
+| `DeleteModelPackageGroupPolicy` | Takes a group's resource policy away. |
+| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, domain, user profile, notebook instance, lifecycle configuration, code repository or model package group identified by ARN. |
 | `ListTags` | Lists tags on a SageMaker resource identified by ARN. |
 | `DeleteTags` | Removes tags by key from a SageMaker resource identified by ARN. |
 <!-- floci:actions:end -->
@@ -120,6 +128,15 @@ and `ec2:DescribeVpcs`, on a start `ec2:DescribeNetworkInterfaces` too; with a `
 `kms:CreateGrant` on the key; and `secretsmanager:GetSecretValue` on the secret of each repository it names. To delete
 one they are `ec2:DeleteNetworkInterface` on its interface and `kms:DescribeKey` on its key. The volume is not
 encrypted and the secret's value is not read.
+
+## Model package groups
+
+A [model package group](https://docs.aws.amazon.com/sagemaker/latest/dg/model-registry-model-group.html) is a record
+with its tags and resource policy; the calls on model packages are not supported, so a group stays empty. With IAM
+enforcement on, the [policy](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_PutModelPackageGroupPolicy.html)
+decides a request on the group with the caller's own policies: a `Deny` in it holds for every caller, and another
+account reaches the group by its ARN only where the policy allows it. Groups are not shared through AWS RAM, so
+`ListModelPackageGroups` with `CrossAccountFilterOption` `CrossAccount` gives none.
 
 ## Training contract
 

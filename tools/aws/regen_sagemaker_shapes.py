@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Vendor the request constraints of SageMaker's notebook operations from botocore's Apache-2.0 service model.
+"""Vendor the request constraints of SageMaker's notebook and model package group operations from botocore's Apache-2.0 service model.
 
-SageMakerRequestShapes checks the requests of the notebook instance, lifecycle configuration and code
-repository operations through RequestConstraintCheck using the model's types, required members, bounds,
+SageMakerRequestShapes checks the requests of the notebook instance, lifecycle configuration, code
+repository and model package group operations through RequestConstraintCheck using the model's types, required members, bounds,
 patterns and enums.
 
 Run from anywhere in the repo:
@@ -26,6 +26,9 @@ OPERATIONS = (
     "CreateNotebookInstanceLifecycleConfig", "DeleteNotebookInstanceLifecycleConfig",
     "DescribeNotebookInstanceLifecycleConfig", "ListNotebookInstanceLifecycleConfigs",
     "UpdateNotebookInstanceLifecycleConfig",
+    "CreateModelPackageGroup", "DeleteModelPackageGroup", "DeleteModelPackageGroupPolicy",
+    "DescribeModelPackageGroup", "GetModelPackageGroupPolicy", "ListModelPackageGroups",
+    "PutModelPackageGroupPolicy",
 )
 
 

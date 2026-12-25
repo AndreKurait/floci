@@ -20,7 +20,14 @@
     "DeleteNotebookInstanceLifecycleConfig": "DeleteNotebookInstanceLifecycleConfigInput",
     "DescribeNotebookInstanceLifecycleConfig": "DescribeNotebookInstanceLifecycleConfigInput",
     "ListNotebookInstanceLifecycleConfigs": "ListNotebookInstanceLifecycleConfigsInput",
-    "UpdateNotebookInstanceLifecycleConfig": "UpdateNotebookInstanceLifecycleConfigInput"
+    "UpdateNotebookInstanceLifecycleConfig": "UpdateNotebookInstanceLifecycleConfigInput",
+    "CreateModelPackageGroup": "CreateModelPackageGroupInput",
+    "DeleteModelPackageGroup": "DeleteModelPackageGroupInput",
+    "DeleteModelPackageGroupPolicy": "DeleteModelPackageGroupPolicyInput",
+    "DescribeModelPackageGroup": "DescribeModelPackageGroupInput",
+    "GetModelPackageGroupPolicy": "GetModelPackageGroupPolicyInput",
+    "ListModelPackageGroups": "ListModelPackageGroupsInput",
+    "PutModelPackageGroupPolicy": "PutModelPackageGroupPolicyInput"
   },
   "shapes": {
     "AdditionalCodeRepositoryNamesOrUrls": {
@@ -28,6 +35,12 @@
       "min": 0,
       "max": 3,
       "member": "CodeRepositoryNameOrUrl"
+    },
+    "ArnOrName": {
+      "type": "string",
+      "min": 1,
+      "max": 170,
+      "pattern": "(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:[a-z\\-]*\\/)?([a-zA-Z0-9]([a-zA-Z0-9-]){0,62})(?<!-)"
     },
     "Branch": {
       "type": "string",
@@ -80,6 +93,18 @@
         "Tags": "TagList"
       }
     },
+    "CreateModelPackageGroupInput": {
+      "type": "structure",
+      "required": [
+        "ModelPackageGroupName"
+      ],
+      "members": {
+        "ModelPackageGroupName": "EntityName",
+        "ModelPackageGroupDescription": "EntityDescription",
+        "Tags": "TagList",
+        "ManagedConfiguration": "ManagedConfiguration"
+      }
+    },
     "CreateNotebookInstanceInput": {
       "type": "structure",
       "required": [
@@ -122,6 +147,13 @@
     "CreationTime": {
       "type": "timestamp"
     },
+    "CrossAccountFilterOption": {
+      "type": "string",
+      "enum": [
+        "SameAccount",
+        "CrossAccount"
+      ]
+    },
     "DeleteCodeRepositoryInput": {
       "type": "structure",
       "required": [
@@ -129,6 +161,24 @@
       ],
       "members": {
         "CodeRepositoryName": "EntityName"
+      }
+    },
+    "DeleteModelPackageGroupInput": {
+      "type": "structure",
+      "required": [
+        "ModelPackageGroupName"
+      ],
+      "members": {
+        "ModelPackageGroupName": "ArnOrName"
+      }
+    },
+    "DeleteModelPackageGroupPolicyInput": {
+      "type": "structure",
+      "required": [
+        "ModelPackageGroupName"
+      ],
+      "members": {
+        "ModelPackageGroupName": "EntityName"
       }
     },
     "DeleteNotebookInstanceInput": {
@@ -156,6 +206,15 @@
       ],
       "members": {
         "CodeRepositoryName": "EntityName"
+      }
+    },
+    "DescribeModelPackageGroupInput": {
+      "type": "structure",
+      "required": [
+        "ModelPackageGroupName"
+      ],
+      "members": {
+        "ModelPackageGroupName": "ArnOrName"
       }
     },
     "DescribeNotebookInstanceInput": {
@@ -195,11 +254,26 @@
     "DisassociateNotebookInstanceLifecycleConfig": {
       "type": "boolean"
     },
+    "EntityDescription": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "[\\p{L}\\p{M}\\p{Z}\\p{S}\\p{N}\\p{P}]*"
+    },
     "EntityName": {
       "type": "string",
       "min": 1,
       "max": 63,
       "pattern": "[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}"
+    },
+    "GetModelPackageGroupPolicyInput": {
+      "type": "structure",
+      "required": [
+        "ModelPackageGroupName"
+      ],
+      "members": {
+        "ModelPackageGroupName": "EntityName"
+      }
     },
     "GitConfig": {
       "type": "structure",
@@ -457,6 +531,19 @@
         "SortOrder": "CodeRepositorySortOrder"
       }
     },
+    "ListModelPackageGroupsInput": {
+      "type": "structure",
+      "members": {
+        "CreationTimeAfter": "CreationTime",
+        "CreationTimeBefore": "CreationTime",
+        "MaxResults": "MaxResults",
+        "NameContains": "NameContains",
+        "NextToken": "NextToken",
+        "SortBy": "ModelPackageGroupSortBy",
+        "SortOrder": "SortOrder",
+        "CrossAccountFilterOption": "CrossAccountFilterOption"
+      }
+    },
     "ListNotebookInstanceLifecycleConfigsInput": {
       "type": "structure",
       "members": {
@@ -489,6 +576,18 @@
         "AdditionalCodeRepositoryEquals": "CodeRepositoryNameOrUrl"
       }
     },
+    "ManagedConfiguration": {
+      "type": "structure",
+      "members": {
+        "ManagedStorageType": "ManagedStorageType"
+      }
+    },
+    "ManagedStorageType": {
+      "type": "string",
+      "enum": [
+        "Restricted"
+      ]
+    },
     "MaxResults": {
       "type": "integer",
       "min": 1,
@@ -499,6 +598,19 @@
       "min": 0,
       "max": 1,
       "pattern": "(1|2)"
+    },
+    "ModelPackageGroupSortBy": {
+      "type": "string",
+      "enum": [
+        "Name",
+        "CreationTime"
+      ]
+    },
+    "NameContains": {
+      "type": "string",
+      "min": 0,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9\\-]+"
     },
     "NextToken": {
       "type": "string",
@@ -618,6 +730,23 @@
       "max": 20,
       "pattern": "(notebook-al1-v1|notebook-al2-v1|notebook-al2-v2|notebook-al2-v3|notebook-al2023-v1|notebook-al2023-v2)"
     },
+    "PolicyString": {
+      "type": "string",
+      "min": 1,
+      "max": 20480,
+      "pattern": ".*"
+    },
+    "PutModelPackageGroupPolicyInput": {
+      "type": "structure",
+      "required": [
+        "ModelPackageGroupName",
+        "ResourcePolicy"
+      ],
+      "members": {
+        "ModelPackageGroupName": "EntityName",
+        "ResourcePolicy": "PolicyString"
+      }
+    },
     "RoleArn": {
       "type": "string",
       "min": 20,
@@ -648,6 +777,13 @@
       "min": 0,
       "max": 5,
       "member": "SecurityGroupId"
+    },
+    "SortOrder": {
+      "type": "string",
+      "enum": [
+        "Ascending",
+        "Descending"
+      ]
     },
     "StartNotebookInstanceInput": {
       "type": "structure",
