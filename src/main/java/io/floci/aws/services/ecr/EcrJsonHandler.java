@@ -156,7 +156,7 @@ public class EcrJsonHandler {
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         String tagMutability = JsonNodes.asText(request.path("imageTagMutability"), null);
         List<RepositoryCreationTemplate.ExclusionFilter> exclusionFilters = parseExclusionFilters(request);
-        Boolean scanOnPush = request.path("imageScanningConfiguration").has("scanOnPush")
+        Boolean scanOnPush = request.path("imageScanningConfiguration").hasNonNull("scanOnPush")
                 ? JsonNodes.asBoolean(request.path("imageScanningConfiguration").path("scanOnPush"), false)
                 : null;
         String encType = JsonNodes.asText(request.path("encryptionConfiguration").path("encryptionType"), null);
@@ -869,7 +869,7 @@ public class EcrJsonHandler {
                             JsonNodes.asText(d.path("region"), null), JsonNodes.asText(d.path("registryId"), null)));
                 }
             }
-            RegistrySettings.DeleteReplication deletion = rule.has("deleteReplication")
+            RegistrySettings.DeleteReplication deletion = rule.hasNonNull("deleteReplication")
                     ? new RegistrySettings.DeleteReplication(JsonNodes.asBoolean(rule.path("deleteReplication").path("enabled"), false))
                     : null;
             rules.add(new RegistrySettings.ReplicationRule(destinations,

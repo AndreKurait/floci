@@ -419,7 +419,7 @@ public class KmsJsonHandler {
     private Response handleListGrants(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
         String marker = request.path("Marker").isMissingNode() ? null : JsonNodes.asText(request.path("Marker"), null);
-        Integer limit = request.path("Limit").isMissingNode() ? null : JsonNodes.asInt(request.path("Limit"), 0);
+        Integer limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.path("Limit"), 0) : null;
         String grantId = request.path("GrantId").isMissingNode() ? null : JsonNodes.asText(request.path("GrantId"), null);
         String granteePrincipal = request.path("GranteePrincipal").isMissingNode() ? null : JsonNodes.asText(request.path("GranteePrincipal"), null);
 
@@ -430,7 +430,7 @@ public class KmsJsonHandler {
     private Response handleListRetirableGrants(JsonNode request, String region) {
         String retiringPrincipal = JsonNodes.asText(request.path("RetiringPrincipal"), null);
         String marker = request.path("Marker").isMissingNode() ? null : JsonNodes.asText(request.path("Marker"), null);
-        Integer limit = request.path("Limit").isMissingNode() ? null : JsonNodes.asInt(request.path("Limit"), 0);
+        Integer limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.path("Limit"), 0) : null;
 
         Map<String, Object> result = service.listRetirableGrants(retiringPrincipal, region, marker, limit);
 

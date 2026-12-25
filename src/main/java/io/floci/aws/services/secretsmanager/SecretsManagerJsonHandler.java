@@ -174,7 +174,7 @@ public class SecretsManagerJsonHandler {
             errors = result.errors();
         } else {
             // Validate paging inputs before the service scans and filters the whole store.
-            int maxResults = request.has("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : 20;
+            int maxResults = request.hasNonNull("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : 20;
             if (maxResults < 1 || maxResults > 20) {
                 return Response.status(400)
                         .entity(new AwsErrorResponse("InvalidParameterException", "MaxResults must be between 1 and 20."))
@@ -716,7 +716,7 @@ public class SecretsManagerJsonHandler {
         String lambdaArn = request.hasNonNull("RotationLambdaARN") ? JsonNodes.asText(request.path("RotationLambdaARN")) : null;
                           
         boolean rotateImmediately = true;
-        if (request.has("RotateImmediately")) {
+        if (request.hasNonNull("RotateImmediately")) {
             rotateImmediately = JsonBooleanCoercion.checked(request.path("RotateImmediately"));
         }
 

@@ -1139,7 +1139,7 @@ public class VerifiedPermissionsService implements Resettable {
         if (reference == null || !reference.isObject()) {
             return false;
         }
-        if (reference.has("unspecified")) {
+        if (reference.hasNonNull("unspecified")) {
             return JsonNodes.asBoolean(reference.path("unspecified"), false) && entity == null;
         }
         JsonNode id = reference.get("identifier");

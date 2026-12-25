@@ -646,7 +646,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
             throw invalid("FilterExpression/Metrics and CostFilters/CostTypes cannot be combined.");
         }
         JsonNode period = budget.get("TimePeriod");
-        if (period != null && period.isObject() && period.has("Start") && period.has("End")
+        if (period != null && period.isObject() && period.hasNonNull("Start") && period.hasNonNull("End")
                 && JsonNodes.asDouble(period.path("Start"), 0.0) >= JsonNodes.asDouble(period.path("End"), 0.0)) {
             throw invalid("TimePeriod Start must be before End.");
         }

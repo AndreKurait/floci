@@ -83,6 +83,68 @@ class NullRequestMemberIntegrationTest {
         }
     }
 
+    /** An update that gives a number or a flag null, the requests that make and show what it updates, and what stays. */
+    enum Setting {
+        DESIRED_COUNT("ecs", "1.1", "AmazonEC2ContainerServiceV20141113.",
+                "{\"cluster\":\"%1$s\",\"serviceName\":\"%1$s\",\"taskDefinition\":\"%1$s\",\"desiredCount\":2}",
+                "CreateService", "UpdateService", "{\"cluster\":\"%1$s\",\"service\":\"%1$s\",\"desiredCount\":null}",
+                "DescribeServices", "{\"cluster\":\"%1$s\",\"services\":[\"%1$s\"]}", "services[0].desiredCount", 2,
+                "DeleteService", "{\"cluster\":\"%1$s\",\"service\":\"%1$s\",\"force\":true}"),
+        BUILD_TIMEOUT("codebuild", "1.1", "CodeBuild_20161006.",
+                "{\"name\":\"%1$s\",\"source\":{\"type\":\"NO_SOURCE\"},\"artifacts\":{\"type\":\"NO_ARTIFACTS\"},"
+                        + "\"environment\":{\"type\":\"LINUX_CONTAINER\",\"image\":\"aws/codebuild/standard:7.0\","
+                        + "\"computeType\":\"BUILD_GENERAL1_SMALL\"},\"timeoutInMinutes\":25,"
+                        + "\"serviceRole\":\"arn:aws:iam::000000000000:role/codebuild-role\"}",
+                "CreateProject", "UpdateProject", "{\"name\":\"%1$s\",\"timeoutInMinutes\":null}",
+                "BatchGetProjects", "{\"names\":[\"%1$s\"]}", "projects[0].timeoutInMinutes", 25,
+                "DeleteProject", "{\"name\":\"%1$s\"}"),
+        ON_DEMAND_LIMIT("dynamodb", "1.0", "DynamoDB_20120810.",
+                "{\"TableName\":\"%1$s\",\"BillingMode\":\"PAY_PER_REQUEST\","
+                        + "\"OnDemandThroughput\":{\"MaxReadRequestUnits\":5,\"MaxWriteRequestUnits\":6},"
+                        + "\"AttributeDefinitions\":[{\"AttributeName\":\"id\",\"AttributeType\":\"S\"}],"
+                        + "\"KeySchema\":[{\"AttributeName\":\"id\",\"KeyType\":\"HASH\"}]}",
+                "CreateTable", "UpdateTable", "{\"TableName\":\"%1$s\",\"OnDemandThroughput\":{"
+                        + "\"MaxReadRequestUnits\":null,\"MaxWriteRequestUnits\":7}}",
+                "DescribeTable", "{\"TableName\":\"%1$s\"}", "Table.OnDemandThroughput.MaxReadRequestUnits", 5,
+                "DeleteTable", "{\"TableName\":\"%1$s\"}");
+
+        private final String service;
+        private final String version;
+        private final String target;
+        private final String createBody;
+        private final String create;
+        private final String update;
+        private final String updateBody;
+        private final String show;
+        private final String showBody;
+        private final String shown;
+        private final Object kept;
+        private final String delete;
+        private final String deleteBody;
+
+        Setting(String service, String version, String target, String createBody, String create, String update,
+                String updateBody, String show, String showBody, String shown, Object kept, String delete,
+                String deleteBody) {
+            this.service = service;
+            this.version = version;
+            this.target = target;
+            this.createBody = createBody;
+            this.create = create;
+            this.update = update;
+            this.updateBody = updateBody;
+            this.show = show;
+            this.showBody = showBody;
+            this.shown = shown;
+            this.kept = kept;
+            this.delete = delete;
+            this.deleteBody = deleteBody;
+        }
+
+        ValidatableResponse send(String operation, String body, String name) {
+            return NullRequestMemberIntegrationTest.send(service, version, target + operation, body.formatted(name));
+        }
+    }
+
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
@@ -153,6 +215,55 @@ class NullRequestMemberIntegrationTest {
                     .body("Items.id.S", equalTo(List.of("one")));
         } finally {
             send("dynamodb", "1.0", "DynamoDB_20120810.DeleteTable", named + "}").statusCode(200);
+        }
+    }
+
+    /** A number or a flag that is null is one left out: it is neither 0 nor false. */
+    @ParameterizedTest
+    @EnumSource
+    void aNullNumberOrFlagOfAnUpdateLeavesTheSettingAsItIs(Setting setting) {
+        String name = EnforcementFixtures.uniqueName("null-number");
+        if (setting == Setting.DESIRED_COUNT) {
+            setting.send("CreateCluster", "{\"clusterName\":\"%s\"}", name).statusCode(200);
+            cleanup.register(() -> setting.send("DeleteCluster", "{\"cluster\":\"%s\"}", name).statusCode(200));
+            setting.send("RegisterTaskDefinition", "{\"family\":\"%s\",\"containerDefinitions\":[{\"name\":\"web\","
+                    + "\"image\":\"nginx\",\"memory\":128}]}", name).statusCode(200);
+        }
+        setting.send(setting.create, setting.createBody, name).statusCode(200);
+        cleanup.register(() -> setting.send(setting.delete, setting.deleteBody, name).statusCode(200));
+        setting.send(setting.update, setting.updateBody, name).statusCode(200);
+        setting.send(setting.show, setting.showBody, name).statusCode(200).body(setting.shown, equalTo(setting.kept));
+    }
+
+    /** A condition whose Exists is null compares its value, as one without Exists does. */
+    @Test
+    void aNullExistsOfAConditionIsNone() {
+        String named = "{\"TableName\":\"" + EnforcementFixtures.uniqueName("null-exists") + "\"";
+        send("dynamodb", "1.0", "DynamoDB_20120810.CreateTable", named + ",\"BillingMode\":\"PAY_PER_REQUEST\","
+                + "\"AttributeDefinitions\":[{\"AttributeName\":\"id\",\"AttributeType\":\"S\"}],"
+                + "\"KeySchema\":[{\"AttributeName\":\"id\",\"KeyType\":\"HASH\"}]}").statusCode(200);
+        cleanup.register(() -> send("dynamodb", "1.0", "DynamoDB_20120810.DeleteTable", named + "}").statusCode(200));
+        String item = named + ",\"Item\":{\"id\":{\"S\":\"one\"},\"state\":{\"S\":\"new\"}}";
+        send("dynamodb", "1.0", "DynamoDB_20120810.PutItem", item + "}").statusCode(200);
+        String conditional = item + ",\"Expected\":{\"state\":{\"Exists\":null,\"Value\":{\"S\":\"%s\"}}}}";
+        send("dynamodb", "1.0", "DynamoDB_20120810.PutItem", conditional.formatted("old")).statusCode(400)
+                .body(containsString("ConditionalCheckFailedException"));
+        send("dynamodb", "1.0", "DynamoDB_20120810.PutItem", conditional.formatted("new")).statusCode(200);
+    }
+
+    /** A null end of a time range is no end: every event is read, not those up to 1970. */
+    @Test
+    void aNullTimeOfALogReadIsNone() {
+        String named = "{\"logGroupName\":\"" + EnforcementFixtures.uniqueName("null-time") + "\"";
+        send("logs", "1.1", "Logs_20140328.CreateLogGroup", named + "}").statusCode(200);
+        cleanup.register(() -> send("logs", "1.1", "Logs_20140328.DeleteLogGroup", named + "}").statusCode(200));
+        send("logs", "1.1", "Logs_20140328.CreateLogStream", named + ",\"logStreamName\":\"s\"}").statusCode(200);
+        send("logs", "1.1", "Logs_20140328.PutLogEvents", named + ",\"logStreamName\":\"s\",\"logEvents\":["
+                + "{\"timestamp\":" + System.currentTimeMillis() + ",\"message\":\"written\"}]}").statusCode(200);
+        for (String read : List.of("GetLogEvents", "FilterLogEvents")) {
+            send("logs", "1.1", "Logs_20140328." + read, named + ("GetLogEvents".equals(read)
+                    ? ",\"logStreamName\":\"s\"" : "") + ",\"startTime\":null,\"endTime\":null}").statusCode(200)
+                    .body("events.message", equalTo(List.of("written")));
         }
     }
 

@@ -259,7 +259,7 @@ public class CloudMapHandler {
     // ──────────────────────────── Discovery ────────────────────────────
 
     private Response handleDiscoverInstances(JsonNode request, String region) {
-        Integer maxResults = request.has("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : null;
+        Integer maxResults = request.hasNonNull("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : null;
         CloudMapService.DiscoverResult result = service.discoverInstances(
                 text(request, "NamespaceName"), text(request, "ServiceName"),
                 text(request, "HealthStatus"), parseAttributes(request.path("QueryParameters")),

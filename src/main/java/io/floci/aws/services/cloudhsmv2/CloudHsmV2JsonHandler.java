@@ -378,8 +378,8 @@ public class CloudHsmV2JsonHandler {
             neverExpires = parseStringList(filters.path("neverExpires"));
         }
 
-        Boolean shared = request.path("Shared").isMissingNode() ? null : JsonNodes.asBoolean(request.path("Shared"), false);
-        Boolean sortAscending = request.path("SortAscending").isMissingNode() ? null : JsonNodes.asBoolean(request.path("SortAscending"), false);
+        Boolean shared = request.hasNonNull("Shared") ? JsonNodes.asBoolean(request.path("Shared"), false) : null;
+        Boolean sortAscending = request.hasNonNull("SortAscending") ? JsonNodes.asBoolean(request.path("SortAscending"), false) : null;
 
         Collection<Backup> backups = service.describeBackups(backupIds, clusterIds, states, sourceBackupIds, neverExpires, shared, sortAscending, region);
 

@@ -177,7 +177,7 @@ public class CloudWatchLogsHandler {
     private Response handleCreateLogGroup(JsonNode request, String region, Caller caller) {
         String name = JsonNodes.asText(request.path("logGroupName"));
         requireLogGroupName(name);
-        Integer retentionInDays = request.has("retentionInDays")
+        Integer retentionInDays = request.hasNonNull("retentionInDays")
                 ? JsonNodes.asInt(request.path("retentionInDays"), 0) : null;
         boolean deletionProtectionEnabled = JsonNodes.asBoolean(request.path("deletionProtectionEnabled"), false);
         Map<String, String> tags = extractTags(request.path("tags"));
@@ -632,8 +632,8 @@ public class CloudWatchLogsHandler {
     private Response handleGetLogEvents(JsonNode request, String region, Caller caller) {
         String groupName = resolveLogGroupName(request);
         String streamName = resolveLogStreamName(JsonNodes.asText(request.path("logStreamName"), null));
-        Long startTime = request.has("startTime") ? JsonNodes.asLong(request.path("startTime"), 0L) : null;
-        Long endTime = request.has("endTime") ? JsonNodes.asLong(request.path("endTime"), 0L) : null;
+        Long startTime = request.hasNonNull("startTime") ? JsonNodes.asLong(request.path("startTime"), 0L) : null;
+        Long endTime = request.hasNonNull("endTime") ? JsonNodes.asLong(request.path("endTime"), 0L) : null;
         int limit = eventLimit(request, "GetLogEvents");
         boolean startFromHead = JsonNodes.asBoolean(request.path("startFromHead"), false);
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;
@@ -651,8 +651,8 @@ public class CloudWatchLogsHandler {
 
     private Response handleFilterLogEvents(JsonNode request, String region, Caller caller) {
         String groupName = resolveLogGroupName(request);
-        Long startTime = request.has("startTime") ? JsonNodes.asLong(request.path("startTime"), 0L) : null;
-        Long endTime = request.has("endTime") ? JsonNodes.asLong(request.path("endTime"), 0L) : null;
+        Long startTime = request.hasNonNull("startTime") ? JsonNodes.asLong(request.path("startTime"), 0L) : null;
+        Long endTime = request.hasNonNull("endTime") ? JsonNodes.asLong(request.path("endTime"), 0L) : null;
         String filterPattern = JsonNodes.asText(request.path("filterPattern"), null);
         int limit = eventLimit(request, "FilterLogEvents");
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;

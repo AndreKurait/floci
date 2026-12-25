@@ -340,13 +340,13 @@ public class CognitoJsonHandler {
                 readStringList(request.path("CallbackURLs")),
                 JsonNodes.asText(request.path("DefaultRedirectURI"), null),
                 readStringList(request.path("ExplicitAuthFlows")),
-                request.has("AccessTokenValidity") ? JsonNodes.asInt(request.path("AccessTokenValidity"), 0)
+                request.hasNonNull("AccessTokenValidity") ? JsonNodes.asInt(request.path("AccessTokenValidity"), 0)
                         : null,
-                request.has("IdTokenValidity") ? JsonNodes.asInt(request.path("IdTokenValidity"), 0) : null,
+                request.hasNonNull("IdTokenValidity") ? JsonNodes.asInt(request.path("IdTokenValidity"), 0) : null,
                 readStringList(request.path("LogoutURLs")),
                 JsonNodes.asText(request.path("PreventUserExistenceErrors"), null),
                 readStringList(request.path("ReadAttributes")),
-                request.has("RefreshTokenValidity") ? JsonNodes.asInt(request.path("RefreshTokenValidity"), 0)
+                request.hasNonNull("RefreshTokenValidity") ? JsonNodes.asInt(request.path("RefreshTokenValidity"), 0)
                         : null,
                 readStringList(request.path("SupportedIdentityProviders")),
                 request.path("TokenValidityUnits").isObject()
@@ -358,7 +358,7 @@ public class CognitoJsonHandler {
                         ? objectMapper.convertValue(request.path("RefreshTokenRotation"),
                                 new TypeReference<Map<String, Object>>() {})
                         : null,
-                request.has("EnableTokenRevocation")
+                request.hasNonNull("EnableTokenRevocation")
                         ? JsonNodes.asBoolean(request.path("EnableTokenRevocation"), false)
                         : null,
                 authSessionValidity(request),
@@ -402,7 +402,7 @@ public class CognitoJsonHandler {
                 JsonNodes.asText(request.path("UserPoolId")),
                 JsonNodes.asText(request.path("ClientId")),
                 request.hasNonNull("ClientName") ? JsonNodes.asText(request.path("ClientName")) : null,
-                request.has("AllowedOAuthFlowsUserPoolClient") ? JsonNodes.asBoolean(request.path("AllowedOAuthFlowsUserPoolClient"), false) : null,
+                request.hasNonNull("AllowedOAuthFlowsUserPoolClient") ? JsonNodes.asBoolean(request.path("AllowedOAuthFlowsUserPoolClient"), false) : null,
                 request.has("AllowedOAuthFlows") ? readStringList(request.path("AllowedOAuthFlows")) : null,
                 request.has("AllowedOAuthScopes") ? readStringList(request.path("AllowedOAuthScopes")) : null,
                 request.path("AnalyticsConfiguration").isObject()
@@ -412,12 +412,12 @@ public class CognitoJsonHandler {
                 request.has("CallbackURLs") ? readStringList(request.path("CallbackURLs")) : null,
                 request.has("DefaultRedirectURI") ? JsonNodes.asText(request.path("DefaultRedirectURI"), null) : null,
                 request.has("ExplicitAuthFlows") ? readStringList(request.path("ExplicitAuthFlows")) : null,
-                request.has("AccessTokenValidity") ? JsonNodes.asInt(request.path("AccessTokenValidity"), 0) : null,
-                request.has("IdTokenValidity") ? JsonNodes.asInt(request.path("IdTokenValidity"), 0) : null,
+                request.hasNonNull("AccessTokenValidity") ? JsonNodes.asInt(request.path("AccessTokenValidity"), 0) : null,
+                request.hasNonNull("IdTokenValidity") ? JsonNodes.asInt(request.path("IdTokenValidity"), 0) : null,
                 request.has("LogoutURLs") ? readStringList(request.path("LogoutURLs")) : null,
                 request.has("PreventUserExistenceErrors") ? JsonNodes.asText(request.path("PreventUserExistenceErrors"), null) : null,
                 request.has("ReadAttributes") ? readStringList(request.path("ReadAttributes")) : null,
-                request.has("RefreshTokenValidity") ? JsonNodes.asInt(request.path("RefreshTokenValidity"), 0) : null,
+                request.hasNonNull("RefreshTokenValidity") ? JsonNodes.asInt(request.path("RefreshTokenValidity"), 0) : null,
                 request.has("SupportedIdentityProviders") ? readStringList(request.path("SupportedIdentityProviders")) : null,
                 request.path("TokenValidityUnits").isObject()
                         ? objectMapper.convertValue(request.path("TokenValidityUnits"),
@@ -428,7 +428,7 @@ public class CognitoJsonHandler {
                         ? objectMapper.convertValue(request.path("RefreshTokenRotation"),
                         new TypeReference<Map<String, Object>>() {})
                         : null,
-                request.has("EnableTokenRevocation") ? JsonNodes.asBoolean(request.path("EnableTokenRevocation"), false) : null,
+                request.hasNonNull("EnableTokenRevocation") ? JsonNodes.asBoolean(request.path("EnableTokenRevocation"), false) : null,
                 authSessionValidity(request),
                 enablePropagateAdditionalUserContextData(request)
         );
@@ -1387,7 +1387,7 @@ public class CognitoJsonHandler {
     }
 
     private static Boolean enablePropagateAdditionalUserContextData(JsonNode request) {
-        return request.has("EnablePropagateAdditionalUserContextData")
+        return request.hasNonNull("EnablePropagateAdditionalUserContextData")
                 ? JsonNodes.asBoolean(request.path("EnablePropagateAdditionalUserContextData"), false)
                 : null;
     }
@@ -1727,14 +1727,14 @@ public class CognitoJsonHandler {
 
     private static CognitoService.MfaSettingsUpdate mfaSettingsUpdate(JsonNode settings) {
         return new CognitoService.MfaSettingsUpdate(
-                settings.has("Enabled") ? JsonNodes.asBoolean(settings.path("Enabled"), false) : null,
-                settings.has("PreferredMfa") ? JsonNodes.asBoolean(settings.path("PreferredMfa"), false) : null);
+                settings.hasNonNull("Enabled") ? JsonNodes.asBoolean(settings.path("Enabled"), false) : null,
+                settings.hasNonNull("PreferredMfa") ? JsonNodes.asBoolean(settings.path("PreferredMfa"), false) : null);
     }
 
     /** {@code WebAuthnMfaSettings.Enabled}, or null when the request leaves passkey MFA as it is. */
     private static Boolean webAuthnMfaEnabled(JsonNode request) {
         JsonNode settings = request.path("WebAuthnMfaSettings");
-        return settings.has("Enabled") ? JsonNodes.asBoolean(settings.path("Enabled"), false) : null;
+        return settings.hasNonNull("Enabled") ? JsonNodes.asBoolean(settings.path("Enabled"), false) : null;
     }
 
     private Response handleStartWebAuthnRegistration(JsonNode request) {

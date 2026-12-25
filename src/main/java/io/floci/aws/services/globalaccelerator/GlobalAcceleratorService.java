@@ -573,10 +573,10 @@ public class GlobalAcceleratorService implements StoredResourceArns {
                         "EndpointId is required on every endpoint configuration.", 400);
             }
             description.setEndpointId(endpointId);
-            description.setWeight(configuration.has("Weight")
+            description.setWeight(configuration.hasNonNull("Weight")
                     ? requireWeight(JsonNodes.asInt(configuration.get("Weight"), 0))
                     : 128);
-            description.setClientIpPreservationEnabled(configuration.has("ClientIPPreservationEnabled")
+            description.setClientIpPreservationEnabled(configuration.hasNonNull("ClientIPPreservationEnabled")
                     ? JsonNodes.asBoolean(configuration.get("ClientIPPreservationEnabled"), false)
                     : endpointId.contains(":" + ElbResourceType.APPLICATION_LOAD_BALANCER.prefix()));
             description.setHealthState(HEALTH_STATE_HEALTHY);

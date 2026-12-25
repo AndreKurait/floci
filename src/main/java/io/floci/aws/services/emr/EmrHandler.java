@@ -444,7 +444,7 @@ public class EmrHandler {
     }
 
     private Response handleModifyCluster(JsonNode request) {
-        Integer level = request.has("StepConcurrencyLevel") ? JsonNodes.asInt(request.path("StepConcurrencyLevel"), 0) : null;
+        Integer level = request.hasNonNull("StepConcurrencyLevel") ? JsonNodes.asInt(request.path("StepConcurrencyLevel"), 0) : null;
         int result = service.modifyCluster(text(request, "ClusterId"), level);
         return Response.ok(objectMapper.createObjectNode().put("StepConcurrencyLevel", result)).build();
     }

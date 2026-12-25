@@ -164,19 +164,19 @@ public class DlmService implements Resettable, TagHandler {
             policy.setPolicyDetails(details);
             changed = true;
         }
-        if (request.has("CreateInterval")) {
+        if (request.hasNonNull("CreateInterval")) {
             policy.setCreateInterval(optionalPositiveInteger(request, "CreateInterval"));
             changed = true;
         }
-        if (request.has("RetainInterval")) {
+        if (request.hasNonNull("RetainInterval")) {
             policy.setRetainInterval(optionalPositiveInteger(request, "RetainInterval"));
             changed = true;
         }
-        if (request.has("CopyTags")) {
+        if (request.hasNonNull("CopyTags")) {
             policy.setCopyTags(optionalBoolean(request, "CopyTags"));
             changed = true;
         }
-        if (request.has("ExtendDeletion")) {
+        if (request.hasNonNull("ExtendDeletion")) {
             policy.setExtendDeletion(optionalBoolean(request, "ExtendDeletion"));
             changed = true;
         }

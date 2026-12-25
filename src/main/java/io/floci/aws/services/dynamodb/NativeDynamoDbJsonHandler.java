@@ -444,16 +444,16 @@ public class NativeDynamoDbJsonHandler {
                 validateProjectionSpec(projectionType, nonKeyAttributes);
                 GlobalSecondaryIndex gsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                 JsonNode gsiPt = gsiNode.path("ProvisionedThroughput");
-                if (!gsiPt.isMissingNode()) {
+                if (gsiNode.hasNonNull("ProvisionedThroughput")) {
                     gsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(gsiPt.path("ReadCapacityUnits"), 0));
                     gsi.getProvisionedThroughput().setWriteCapacityUnits(JsonNodes.asLong(gsiPt.path("WriteCapacityUnits"), 0));
                 }
                 JsonNode gsiOnDemand = gsiNode.path("OnDemandThroughput");
                 if (gsiOnDemand.isObject()) {
-                    if (gsiOnDemand.has("MaxReadRequestUnits")) {
+                    if (gsiOnDemand.hasNonNull("MaxReadRequestUnits")) {
                         gsi.setOnDemandMaxReadRequestUnits(JsonNodes.asInt(gsiOnDemand.get("MaxReadRequestUnits"), 0));
                     }
-                    if (gsiOnDemand.has("MaxWriteRequestUnits")) {
+                    if (gsiOnDemand.hasNonNull("MaxWriteRequestUnits")) {
                         gsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asInt(gsiOnDemand.get("MaxWriteRequestUnits"), 0));
                     }
                 }
@@ -542,8 +542,8 @@ public class NativeDynamoDbJsonHandler {
         if (!onDemand.isObject()) {
             return null;
         }
-        Integer maxRead = onDemand.has("MaxReadRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxReadRequestUnits"), 0) : null;
-        Integer maxWrite = onDemand.has("MaxWriteRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxWriteRequestUnits"), 0) : null;
+        Integer maxRead = onDemand.hasNonNull("MaxReadRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxReadRequestUnits"), 0) : null;
+        Integer maxWrite = onDemand.hasNonNull("MaxWriteRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxWriteRequestUnits"), 0) : null;
         return new OnDemandThroughput(maxRead, maxWrite);
     }
 
@@ -1452,7 +1452,7 @@ public class NativeDynamoDbJsonHandler {
             JsonNode condition = entry.getValue();
             JsonNode attrValue = existing != null ? existing.get(attrName) : null;
             boolean condResult;
-            if (condition.has("Exists") && !JsonNodes.asBoolean(condition.get("Exists"), false)) {
+            if (condition.hasNonNull("Exists") && !JsonNodes.asBoolean(condition.get("Exists"), false)) {
                 condResult = attrValue == null;
             } else {
                 // Exists:true always carries a Value, so it evaluates as an attribute
@@ -1493,11 +1493,11 @@ public class NativeDynamoDbJsonHandler {
             Map.Entry<String, JsonNode> entry = fields.next();
             String attrName = entry.getKey();
             JsonNode condition = entry.getValue();
-            boolean hasComparisonOperator = condition.has("ComparisonOperator");
-            boolean hasExists = condition.has("Exists");
-            boolean hasValue = condition.has("Value");
+            boolean hasComparisonOperator = condition.hasNonNull("ComparisonOperator");
+            boolean hasExists = condition.hasNonNull("Exists");
+            boolean hasValue = condition.hasNonNull("Value");
 
-            if (condition.has("AttributeValueList") && !hasComparisonOperator) {
+            if (condition.hasNonNull("AttributeValueList") && !hasComparisonOperator) {
                 throw legacyExpectedValidationError(
                         "AttributeValueList can only be used with a ComparisonOperator for Attribute: " + attrName);
             }
@@ -1514,7 +1514,7 @@ public class NativeDynamoDbJsonHandler {
                 throw legacyExpectedValidationError(
                         "Value cannot be used when Exists is false for Attribute: " + attrName);
             }
-            if (hasValue && condition.has("AttributeValueList")) {
+            if (hasValue && condition.hasNonNull("AttributeValueList")) {
                 throw legacyExpectedValidationError(
                         "Value and AttributeValueList cannot be used together for Attribute: " + attrName);
             }
@@ -1534,7 +1534,7 @@ public class NativeDynamoDbJsonHandler {
             case "IN" -> -1;
             default -> throw invalid.apply("Invalid comparison operator");
         };
-        boolean hasList = condition.has("AttributeValueList");
+        boolean hasList = condition.hasNonNull("AttributeValueList");
         if (required != 0 && !hasValue && !hasList) {
             throw invalid.apply(
                     "Value or AttributeValueList must be used with ComparisonOperator: "
@@ -1559,7 +1559,7 @@ public class NativeDynamoDbJsonHandler {
      * Operators that already use AttributeValueList (IN, BETWEEN) pass through unchanged.
      */
     private JsonNode normalizeLegacyCondition(JsonNode condition) {
-        if (!condition.has("Value") || condition.has("AttributeValueList")) {
+        if (!condition.hasNonNull("Value") || condition.hasNonNull("AttributeValueList")) {
             return condition;
         }
         ObjectNode normalized = objectMapper.createObjectNode();
@@ -1688,7 +1688,7 @@ public class NativeDynamoDbJsonHandler {
         }
         int i = 0;
         for (JsonNode spec : container) {
-            if (spec.has("Value")) {
+            if (spec.hasNonNull("Value")) {
                 values.set("v" + i++, spec.get("Value"));
             }
             for (JsonNode value : spec.path("AttributeValueList")) {
@@ -1727,7 +1727,7 @@ public class NativeDynamoDbJsonHandler {
             }
         });
         filter.properties().forEach(entry -> {
-            if (entry.getValue().has("ComparisonOperator")) {
+            if (entry.getValue().hasNonNull("ComparisonOperator")) {
                 // Filters have no Value member, so only AttributeValueList counts.
                 validateLegacyComparisonOperands(entry.getKey(), entry.getValue(), false,
                         detail -> new AwsException("ValidationException",
@@ -2496,16 +2496,16 @@ public class NativeDynamoDbJsonHandler {
                     GlobalSecondaryIndex newGsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                     newGsi.setThroughputGiven(createNode.hasNonNull("ProvisionedThroughput"));
                     JsonNode newGsiPt = createNode.path("ProvisionedThroughput");
-                    if (!newGsiPt.isMissingNode()) {
+                    if (createNode.hasNonNull("ProvisionedThroughput")) {
                         newGsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(newGsiPt.path("ReadCapacityUnits"), 0));
                         newGsi.getProvisionedThroughput().setWriteCapacityUnits(JsonNodes.asLong(newGsiPt.path("WriteCapacityUnits"), 0));
                     }
                     JsonNode newGsiOnDemand = createNode.path("OnDemandThroughput");
                     if (newGsiOnDemand.isObject()) {
-                        if (newGsiOnDemand.has("MaxReadRequestUnits")) {
+                        if (newGsiOnDemand.hasNonNull("MaxReadRequestUnits")) {
                             newGsi.setOnDemandMaxReadRequestUnits(JsonNodes.asInt(newGsiOnDemand.get("MaxReadRequestUnits"), 0));
                         }
-                        if (newGsiOnDemand.has("MaxWriteRequestUnits")) {
+                        if (newGsiOnDemand.hasNonNull("MaxWriteRequestUnits")) {
                             newGsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asInt(newGsiOnDemand.get("MaxWriteRequestUnits"), 0));
                         }
                     }
@@ -2661,8 +2661,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private static Throughput parseThroughput(JsonNode pt) {
-        Long readCapacity = pt.has("ReadCapacityUnits") ? JsonNodes.asLong(pt.get("ReadCapacityUnits"), 0L) : null;
-        Long writeCapacity = pt.has("WriteCapacityUnits") ? JsonNodes.asLong(pt.get("WriteCapacityUnits"), 0L) : null;
+        Long readCapacity = pt.hasNonNull("ReadCapacityUnits") ? JsonNodes.asLong(pt.get("ReadCapacityUnits"), 0L) : null;
+        Long writeCapacity = pt.hasNonNull("WriteCapacityUnits") ? JsonNodes.asLong(pt.get("WriteCapacityUnits"), 0L) : null;
         return new Throughput(readCapacity, writeCapacity);
     }
 

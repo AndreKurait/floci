@@ -541,7 +541,7 @@ public class EcsJsonHandler {
         String cluster = JsonNodes.asText(req.path("cluster"), null);
         List<String> taskRefs = jsonArrayToList(req.path("tasks"));
         boolean protectionEnabled = JsonNodes.asBoolean(req.path("protectionEnabled"), false);
-        Integer expiresInMinutes = req.has("expiresInMinutes") ? JsonNodes.asInt(req.path("expiresInMinutes"), 0) : null;
+        Integer expiresInMinutes = req.hasNonNull("expiresInMinutes") ? JsonNodes.asInt(req.path("expiresInMinutes"), 0) : null;
 
         return taskProtection(service.updateTaskProtection(cluster, taskRefs, protectionEnabled, expiresInMinutes,
                 region));
@@ -642,7 +642,7 @@ public class EcsJsonHandler {
         request.setCluster(JsonNodes.asText(req.path("cluster"), null));
         request.setService(JsonNodes.asText(req.path("service")));
         request.setTaskDefinition(req.hasNonNull("taskDefinition") ? JsonNodes.asText(req.path("taskDefinition")) : null);
-        request.setDesiredCount(req.has("desiredCount") ? JsonNodes.asInt(req.path("desiredCount"), 0) : null);
+        request.setDesiredCount(req.hasNonNull("desiredCount") ? JsonNodes.asInt(req.path("desiredCount"), 0) : null);
         request.setNetworkConfiguration(parseNetworkConfiguration(req.path("networkConfiguration")));
         request.setAvailabilityZoneRebalancing(parseChoice(req, "availabilityZoneRebalancing", AZ_REBALANCING));
         request.setForceNewDeployment(JsonNodes.asBoolean(req.path("forceNewDeployment"), false));
@@ -1283,9 +1283,9 @@ public class EcsJsonHandler {
             def.setName(JsonNodes.asText(item.path("name")));
             def.setImage(JsonNodes.asText(item.path("image")));
             def.setEssential(deserializedBoolean(item.path("essential"), true));
-            if (item.has("cpu")) { def.setCpu(JsonNodes.asInt(item.path("cpu"), 0)); }
-            if (item.has("memory")) { def.setMemory(JsonNodes.asInt(item.path("memory"), 0)); }
-            if (item.has("memoryReservation")) { def.setMemoryReservation(JsonNodes.asInt(item.path("memoryReservation"), 0)); }
+            if (item.hasNonNull("cpu")) { def.setCpu(JsonNodes.asInt(item.path("cpu"), 0)); }
+            if (item.hasNonNull("memory")) { def.setMemory(JsonNodes.asInt(item.path("memory"), 0)); }
+            if (item.hasNonNull("memoryReservation")) { def.setMemoryReservation(JsonNodes.asInt(item.path("memoryReservation"), 0)); }
 
             def.setPortMappings(parsePortMappings(item.path("portMappings")));
             def.setEnvironment(parseKeyValuePairs(item.path("environment")));
@@ -1560,10 +1560,10 @@ public class EcsJsonHandler {
             return null;
         }
         List<String> command = jsonArrayToList(node.path("command"));
-        Integer interval = node.has("interval") ? JsonNodes.asInt(node.path("interval"), 0) : null;
-        Integer timeout = node.has("timeout") ? JsonNodes.asInt(node.path("timeout"), 0) : null;
-        Integer retries = node.has("retries") ? JsonNodes.asInt(node.path("retries"), 0) : null;
-        Integer startPeriod = node.has("startPeriod") ? JsonNodes.asInt(node.path("startPeriod"), 0) : null;
+        Integer interval = node.hasNonNull("interval") ? JsonNodes.asInt(node.path("interval"), 0) : null;
+        Integer timeout = node.hasNonNull("timeout") ? JsonNodes.asInt(node.path("timeout"), 0) : null;
+        Integer retries = node.hasNonNull("retries") ? JsonNodes.asInt(node.path("retries"), 0) : null;
+        Integer startPeriod = node.hasNonNull("startPeriod") ? JsonNodes.asInt(node.path("startPeriod"), 0) : null;
         return new HealthCheck(command, interval, timeout, retries, startPeriod);
     }
 

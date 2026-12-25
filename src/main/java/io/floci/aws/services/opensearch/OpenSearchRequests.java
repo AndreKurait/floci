@@ -52,15 +52,15 @@ public final class OpenSearchRequests {
         // Omitted fields stay null so the service only applies what the request supplied.
         ClusterConfig cc = new ClusterConfig();
         cc.setInstanceType(node.hasNonNull("InstanceType") ? JsonNodes.asText(node.get("InstanceType")) : null);
-        cc.setInstanceCount(node.has("InstanceCount") ? JsonNodes.asInt(node.get("InstanceCount"), 0) : null);
-        cc.setDedicatedMasterEnabled(node.has("DedicatedMasterEnabled")
+        cc.setInstanceCount(node.hasNonNull("InstanceCount") ? JsonNodes.asInt(node.get("InstanceCount"), 0) : null);
+        cc.setDedicatedMasterEnabled(node.hasNonNull("DedicatedMasterEnabled")
                 ? JsonNodes.asBoolean(node.get("DedicatedMasterEnabled"), false) : null);
-        cc.setZoneAwarenessEnabled(node.has("ZoneAwarenessEnabled")
+        cc.setZoneAwarenessEnabled(node.hasNonNull("ZoneAwarenessEnabled")
                 ? JsonNodes.asBoolean(node.get("ZoneAwarenessEnabled"), false) : null);
         JsonNode azCount = node.path("ZoneAwarenessConfig").path("AvailabilityZoneCount");
         cc.setAvailabilityZoneCount(azCount.isNumber() ? JsonNodes.asInt(azCount, 0) : null);
         cc.setDedicatedMasterType(node.hasNonNull("DedicatedMasterType") ? JsonNodes.asText(node.get("DedicatedMasterType")) : null);
-        cc.setDedicatedMasterCount(node.has("DedicatedMasterCount") ? JsonNodes.asInt(node.get("DedicatedMasterCount"), 0) : null);
+        cc.setDedicatedMasterCount(node.hasNonNull("DedicatedMasterCount") ? JsonNodes.asInt(node.get("DedicatedMasterCount"), 0) : null);
         return cc;
     }
 
@@ -70,11 +70,11 @@ public final class OpenSearchRequests {
         }
         // Omitted fields stay null so the service only applies what the request supplied.
         EbsOptions ebs = new EbsOptions();
-        ebs.setEbsEnabled(node.has("EBSEnabled") ? JsonNodes.asBoolean(node.get("EBSEnabled"), false) : null);
+        ebs.setEbsEnabled(node.hasNonNull("EBSEnabled") ? JsonNodes.asBoolean(node.get("EBSEnabled"), false) : null);
         ebs.setVolumeType(node.hasNonNull("VolumeType") ? JsonNodes.asText(node.get("VolumeType")) : null);
-        ebs.setVolumeSize(node.has("VolumeSize") ? JsonNodes.asInt(node.get("VolumeSize"), 0) : null);
-        ebs.setIops(node.has("Iops") ? JsonNodes.asInt(node.get("Iops"), 0) : null);
-        ebs.setThroughput(node.has("Throughput") ? JsonNodes.asInt(node.get("Throughput"), 0) : null);
+        ebs.setVolumeSize(node.hasNonNull("VolumeSize") ? JsonNodes.asInt(node.get("VolumeSize"), 0) : null);
+        ebs.setIops(node.hasNonNull("Iops") ? JsonNodes.asInt(node.get("Iops"), 0) : null);
+        ebs.setThroughput(node.hasNonNull("Throughput") ? JsonNodes.asInt(node.get("Throughput"), 0) : null);
         return ebs;
     }
 
@@ -94,7 +94,7 @@ public final class OpenSearchRequests {
         }
         JsonNode start = node.path("OffPeakWindow").path("WindowStartTime");
         return new OffPeakWindowOptions(
-                node.has("Enabled") ? JsonNodes.asBoolean(node.get("Enabled"), false) : null,
+                node.hasNonNull("Enabled") ? JsonNodes.asBoolean(node.get("Enabled"), false) : null,
                 start.path("Hours").isNumber() ? JsonNodes.asLong(start.get("Hours"), 0L) : null,
                 start.path("Minutes").isNumber() ? JsonNodes.asLong(start.get("Minutes"), 0L) : null);
     }
@@ -103,7 +103,7 @@ public final class OpenSearchRequests {
         if (node == null || !node.isObject()) {
             return null;
         }
-        return new SoftwareUpdateOptions(node.has("AutoSoftwareUpdateEnabled")
+        return new SoftwareUpdateOptions(node.hasNonNull("AutoSoftwareUpdateEnabled")
                 ? JsonNodes.asBoolean(node.get("AutoSoftwareUpdateEnabled"), false) : null);
     }
 
@@ -135,13 +135,13 @@ public final class OpenSearchRequests {
             return null;
         }
         AdvancedSecurityOptions opts = new AdvancedSecurityOptions();
-        if (node.has("Enabled")) {
+        if (node.hasNonNull("Enabled")) {
             opts.setEnabled(JsonNodes.asBoolean(node.get("Enabled"), false));
         }
-        if (node.has("InternalUserDatabaseEnabled")) {
+        if (node.hasNonNull("InternalUserDatabaseEnabled")) {
             opts.setInternalUserDatabaseEnabled(JsonNodes.asBoolean(node.get("InternalUserDatabaseEnabled"), false));
         }
-        if (node.has("AnonymousAuthEnabled")) {
+        if (node.hasNonNull("AnonymousAuthEnabled")) {
             opts.setAnonymousAuthEnabled(JsonNodes.asBoolean(node.get("AnonymousAuthEnabled"), false));
         }
         if (node.hasNonNull("AnonymousAuthDisableDate")) {
@@ -170,7 +170,7 @@ public final class OpenSearchRequests {
             return null;
         }
         EncryptionAtRestOptions opts = new EncryptionAtRestOptions();
-        if (node.has("Enabled")) {
+        if (node.hasNonNull("Enabled")) {
             opts.setEnabled(JsonNodes.asBoolean(node.get("Enabled"), false));
         }
         if (node.hasNonNull("KmsKeyId")) {
@@ -184,7 +184,7 @@ public final class OpenSearchRequests {
             return null;
         }
         NodeToNodeEncryptionOptions opts = new NodeToNodeEncryptionOptions();
-        if (node.has("Enabled")) {
+        if (node.hasNonNull("Enabled")) {
             opts.setEnabled(JsonNodes.asBoolean(node.get("Enabled"), false));
         }
         return opts;
@@ -195,13 +195,13 @@ public final class OpenSearchRequests {
             return null;
         }
         DomainEndpointOptions opts = new DomainEndpointOptions();
-        if (node.has("EnforceHTTPS")) {
+        if (node.hasNonNull("EnforceHTTPS")) {
             opts.setEnforceHttps(JsonNodes.asBoolean(node.get("EnforceHTTPS"), false));
         }
         if (node.hasNonNull("TLSSecurityPolicy")) {
             opts.setTlsSecurityPolicy(JsonNodes.asText(node.get("TLSSecurityPolicy")));
         }
-        if (node.has("CustomEndpointEnabled")) {
+        if (node.hasNonNull("CustomEndpointEnabled")) {
             opts.setCustomEndpointEnabled(JsonNodes.asBoolean(node.get("CustomEndpointEnabled"), false));
         }
         if (node.hasNonNull("CustomEndpoint")) {

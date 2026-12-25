@@ -521,7 +521,7 @@ public class KinesisJsonHandler {
         JsonNode startPos = request.path("StartingPosition");
         String startType = JsonNodes.asText(startPos.path("Type"), "TRIM_HORIZON");
         String seqNumber = startPos.has("SequenceNumber") ? JsonNodes.asText(startPos.path("SequenceNumber"), null) : null;
-        Long timestampMs = startPos.has("Timestamp")
+        Long timestampMs = startPos.hasNonNull("Timestamp")
                 ? Math.round(JsonNodes.asDouble(startPos.path("Timestamp"), 0.0) * 1000) : null;
 
         KinesisConsumer consumer = service.describeStreamConsumer(null, null, consumerArn, region);
@@ -901,7 +901,7 @@ public class KinesisJsonHandler {
     @SuppressWarnings("unchecked")
     private Response handleGetRecords(JsonNode request, String region, boolean dryRun, Caller caller) {
         String iterator = JsonNodes.asText(request.path("ShardIterator"));
-        Integer limit = request.has("Limit") ? JsonNodes.asInt(request.path("Limit"), 0) : null;
+        Integer limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.path("Limit"), 0) : null;
 
         String iteratorStreamArn = service.streamArnOfIterator(iterator, region);
         requireStreamOfIterator(request, iterator, region);
@@ -984,7 +984,7 @@ public class KinesisJsonHandler {
             }
         }
 
-        int maxResults = request.has("MaxResults")
+        int maxResults = request.hasNonNull("MaxResults")
                 ? Math.min(JsonNodes.asInt(request.path("MaxResults"), LIST_SHARDS_MAX_PAGE_SIZE), LIST_SHARDS_MAX_PAGE_SIZE)
                 : LIST_SHARDS_MAX_PAGE_SIZE;
 

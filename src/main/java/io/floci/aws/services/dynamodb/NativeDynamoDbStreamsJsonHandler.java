@@ -181,7 +181,7 @@ public class NativeDynamoDbStreamsJsonHandler {
 
     private Response handleGetRecords(JsonNode request, String region) {
         String shardIterator = JsonNodes.asText(request.path("ShardIterator"));
-        Integer limit = request.has("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
+        Integer limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
 
         String streamArn = streamService.streamArnOf(shardIterator);
         requireInScope(streamArn, region,

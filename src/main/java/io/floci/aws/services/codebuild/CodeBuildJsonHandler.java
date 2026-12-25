@@ -126,13 +126,13 @@ public class CodeBuildJsonHandler {
         List<ProjectArtifacts> secondaryArtifacts = parseList(req, "secondaryArtifacts", ProjectArtifacts.class);
         ProjectEnvironment environment = req.has("environment") ? mapper.treeToValue(req.get("environment"), ProjectEnvironment.class) : null;
         String serviceRole = req.hasNonNull("serviceRole") ? JsonNodes.asText(req.path("serviceRole")) : null;
-        Integer timeout = req.has("timeoutInMinutes") ? JsonNodes.asInt(req.path("timeoutInMinutes"), 0) : null;
-        Integer queuedTimeout = req.has("queuedTimeoutInMinutes") ? JsonNodes.asInt(req.path("queuedTimeoutInMinutes"), 0) : null;
+        Integer timeout = req.hasNonNull("timeoutInMinutes") ? JsonNodes.asInt(req.path("timeoutInMinutes"), 0) : null;
+        Integer queuedTimeout = req.hasNonNull("queuedTimeoutInMinutes") ? JsonNodes.asInt(req.path("queuedTimeoutInMinutes"), 0) : null;
         String encryptionKey = req.hasNonNull("encryptionKey") ? JsonNodes.asText(req.path("encryptionKey")) : null;
         List<Map<String, String>> tags = parseTags(req);
         Map<String, Object> logsConfig = req.has("logsConfig") ? mapper.treeToValue(req.get("logsConfig"), Map.class) : null;
         Map<String, Object> vpcConfig = req.has("vpcConfig") ? mapper.treeToValue(req.get("vpcConfig"), Map.class) : null;
-        Integer concurrentBuildLimit = req.has("concurrentBuildLimit") ? JsonNodes.asInt(req.path("concurrentBuildLimit"), 0) : null;
+        Integer concurrentBuildLimit = req.hasNonNull("concurrentBuildLimit") ? JsonNodes.asInt(req.path("concurrentBuildLimit"), 0) : null;
 
         Project project = service.createProject(region, account, name, description,
                 source, secondarySources, sourceVersion,
@@ -153,13 +153,13 @@ public class CodeBuildJsonHandler {
         List<ProjectArtifacts> secondaryArtifacts = parseList(req, "secondaryArtifacts", ProjectArtifacts.class);
         ProjectEnvironment environment = req.has("environment") ? mapper.treeToValue(req.get("environment"), ProjectEnvironment.class) : null;
         String serviceRole = req.hasNonNull("serviceRole") ? JsonNodes.asText(req.path("serviceRole")) : null;
-        Integer timeout = req.has("timeoutInMinutes") ? JsonNodes.asInt(req.path("timeoutInMinutes"), 0) : null;
-        Integer queuedTimeout = req.has("queuedTimeoutInMinutes") ? JsonNodes.asInt(req.path("queuedTimeoutInMinutes"), 0) : null;
+        Integer timeout = req.hasNonNull("timeoutInMinutes") ? JsonNodes.asInt(req.path("timeoutInMinutes"), 0) : null;
+        Integer queuedTimeout = req.hasNonNull("queuedTimeoutInMinutes") ? JsonNodes.asInt(req.path("queuedTimeoutInMinutes"), 0) : null;
         String encryptionKey = req.hasNonNull("encryptionKey") ? JsonNodes.asText(req.path("encryptionKey")) : null;
         List<Map<String, String>> tags = parseTags(req);
         Map<String, Object> logsConfig = req.has("logsConfig") ? mapper.treeToValue(req.get("logsConfig"), Map.class) : null;
         Map<String, Object> vpcConfig = req.has("vpcConfig") ? mapper.treeToValue(req.get("vpcConfig"), Map.class) : null;
-        Integer concurrentBuildLimit = req.has("concurrentBuildLimit") ? JsonNodes.asInt(req.path("concurrentBuildLimit"), 0) : null;
+        Integer concurrentBuildLimit = req.hasNonNull("concurrentBuildLimit") ? JsonNodes.asInt(req.path("concurrentBuildLimit"), 0) : null;
 
         Project project = service.updateProject(region, name, description,
                 source, secondarySources, sourceVersion,
@@ -260,7 +260,7 @@ public class CodeBuildJsonHandler {
         String token = JsonNodes.asText(req.path("token"), null);
         String serverType = JsonNodes.asText(req.path("serverType"), null);
         String authType = JsonNodes.asText(req.path("authType"), null);
-        Boolean shouldOverwrite = req.has("shouldOverwrite") ? JsonNodes.asBoolean(req.path("shouldOverwrite"), false) : null;
+        Boolean shouldOverwrite = req.hasNonNull("shouldOverwrite") ? JsonNodes.asBoolean(req.path("shouldOverwrite"), false) : null;
         SourceCredential cred = service.importSourceCredentials(region, account, token, serverType, authType, shouldOverwrite);
         return Response.ok(Map.of("arn", cred.getArn())).build();
     }
@@ -283,12 +283,12 @@ public class CodeBuildJsonHandler {
     private Response startBuild(JsonNode req, String region, String account) throws Exception {
         String projectName = JsonNodes.asText(req.path("projectName"), null);
         String buildspecOverride = req.has("buildspecOverride") ? JsonNodes.asText(req.path("buildspecOverride"), null) : null;
-        ProjectEnvironment envOverride = req.has("environmentVariablesOverride") || req.has("privilegedModeOverride")
+        ProjectEnvironment envOverride = req.has("environmentVariablesOverride") || req.hasNonNull("privilegedModeOverride")
                 || req.has("environmentTypeOverride") ? buildEnvOverride(req) : null;
         ProjectArtifacts artifactsOverride = req.has("artifactsOverride")
                 ? mapper.treeToValue(req.get("artifactsOverride"), ProjectArtifacts.class) : null;
         String sourceVersion = req.has("sourceVersion") ? JsonNodes.asText(req.path("sourceVersion"), null) : null;
-        Integer timeout = req.has("timeoutInMinutes") ? JsonNodes.asInt(req.path("timeoutInMinutes"), 0) : null;
+        Integer timeout = req.hasNonNull("timeoutInMinutes") ? JsonNodes.asInt(req.path("timeoutInMinutes"), 0) : null;
         String imageOverride = req.has("imageOverride") ? JsonNodes.asText(req.path("imageOverride"), null) : null;
         String computeTypeOverride = req.has("computeTypeOverride") ? JsonNodes.asText(req.path("computeTypeOverride"), null) : null;
 
@@ -326,7 +326,7 @@ public class CodeBuildJsonHandler {
         if (req.has("computeTypeOverride")) {
             env.setComputeType(JsonNodes.asText(req.path("computeTypeOverride"), null));
         }
-        if (req.has("privilegedModeOverride")) {
+        if (req.hasNonNull("privilegedModeOverride")) {
             // The body check left a JSON boolean or "true" or "false" in any case, read as IAM reads it.
             Boolean privileged = JsonBooleanCoercion.deserialized(req.path("privilegedModeOverride"));
             env.setPrivilegedMode(Boolean.TRUE.equals(privileged));

@@ -398,7 +398,7 @@ public class ResourceExplorer2Controller {
     @Path("/DeleteResourceExplorerSetup")
     public Response deleteResourceExplorerSetup(String body) throws IOException {
         JsonNode req = parseBody(body);
-        Boolean deleteInAllRegions = req.has("DeleteInAllRegions")
+        Boolean deleteInAllRegions = req.hasNonNull("DeleteInAllRegions")
                 ? JsonNodes.asBoolean(req.get("DeleteInAllRegions"), false) : null;
         String taskId = service.deleteResourceExplorerSetup(
                 deleteInAllRegions, stringArray(req, "RegionList"));
@@ -462,7 +462,7 @@ public class ResourceExplorer2Controller {
     }
 
     private Integer validatedMaxResults(JsonNode req, int max) {
-        if (!req.has("MaxResults")) {
+        if (!req.hasNonNull("MaxResults")) {
             return null;
         }
         int value = JsonNodes.intValue(req.get("MaxResults"));

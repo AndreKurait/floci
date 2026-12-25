@@ -125,13 +125,13 @@ public class CloudTrailJsonHandler {
         String s3KeyPrefix = req.has("S3KeyPrefix") ? JsonNodes.asText(req.path("S3KeyPrefix"), null) : null;
         String snsTopicName = req.has("SnsTopicARN") ? JsonNodes.asText(req.path("SnsTopicARN"), null)
                 : req.has("SnsTopicName") ? JsonNodes.asText(req.path("SnsTopicName"), null) : null;
-        Boolean includeGlobal = req.has("IncludeGlobalServiceEvents")
+        Boolean includeGlobal = req.hasNonNull("IncludeGlobalServiceEvents")
                 ? JsonNodes.asBoolean(req.path("IncludeGlobalServiceEvents"), false) : null;
-        Boolean isMultiRegion = req.has("IsMultiRegionTrail")
+        Boolean isMultiRegion = req.hasNonNull("IsMultiRegionTrail")
                 ? JsonNodes.asBoolean(req.path("IsMultiRegionTrail"), false) : null;
-        Boolean enableLogFileValidation = req.has("EnableLogFileValidation")
+        Boolean enableLogFileValidation = req.hasNonNull("EnableLogFileValidation")
                 ? JsonNodes.asBoolean(req.path("EnableLogFileValidation"), false) : null;
-        Boolean isOrganizationTrail = req.has("IsOrganizationTrail")
+        Boolean isOrganizationTrail = req.hasNonNull("IsOrganizationTrail")
                 ? JsonNodes.asBoolean(req.path("IsOrganizationTrail"), false) : null;
 
         Trail trail = service.updateTrail(region, name, s3BucketName, s3KeyPrefix, snsTopicName,
@@ -441,7 +441,7 @@ public class CloudTrailJsonHandler {
         if (selectorsNode == null || !selectorsNode.isArray()) return result;
         for (JsonNode sel : selectorsNode) {
             String readWriteType = sel.hasNonNull("ReadWriteType") ? JsonNodes.asText(sel.path("ReadWriteType")) : "All";
-            Boolean includeManagement = sel.has("IncludeManagementEvents")
+            Boolean includeManagement = sel.hasNonNull("IncludeManagementEvents")
                     ? JsonNodes.asBoolean(sel.path("IncludeManagementEvents"), false) : null;
             List<String> excludeManagement = extractStringList(sel, "ExcludeManagementEventSources");
             List<DataResource> dataResources = new ArrayList<>();
