@@ -20,6 +20,7 @@ import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.UriPaths;
 import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
@@ -4052,7 +4053,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             return switch (condition.getField()) {
                 case "host-header" -> matchesHost(condition, normalizeHost(RequestHost.of(req)));
                 case "path-pattern" -> {
-                    String path = req.path();
+                    // "The rule evaluation is performed only after URI normalization occurs."
+                    // (rule-condition-types.html); the target still gets the path as it was sent.
+                    String path = UriPaths.normalized(req.path());
                     if (!condition.getPathPatternRegexValues().isEmpty()) {
                         yield matchesRegex(condition, path);
                     }

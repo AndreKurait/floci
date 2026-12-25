@@ -69,6 +69,22 @@ class ElbV2RuleConditionMatchIntegrationTest {
         assertEquals("none", ask("GET", "/Img/a.png"));
     }
 
+    // Catches: a path was compared as sent, so another spelling of it missed its rule or met another one.
+    @Test
+    void aPathIsComparedNormalized() throws Exception {
+        answer(1, "admin", RuleCondition.builder().field("path-pattern").values("/admin/*").build());
+        answer(2, "report", RuleCondition.builder().field("path-pattern").regexValues("/reports/[0-9]+").build());
+        answer(3, "public", RuleCondition.builder().field("path-pattern").values("/public/*").build());
+
+        assertEquals("admin", ask("GET", "/public/../admin/users"));
+        assertEquals("admin", ask("GET", "/public/%2E%2e/%61dmin/users?x=/public/"));
+        assertEquals("admin", ask("GET", "/./admin/users"));
+        assertEquals("report", ask("GET", "/admin/../reports/%31"));
+        assertEquals("public", ask("GET", "/public/a..b"));
+        assertEquals("public", ask("GET", "/public/%2e%2e%2Fadmin/users"), "an encoded slash ends no segment");
+        assertEquals("none", ask("GET", "/admin/.."));
+    }
+
     // Catches: of a header sent more than once only the first value was compared.
     @Test
     void everyValueOfAHeaderIsCompared() throws Exception {

@@ -428,6 +428,10 @@ no blank lines, and its comments start with `#` and hold no `-`.
   balancer's node. Only when Floci runs natively on a Docker Desktop host does the node's relay hide that client. There the
   condition matches every request with `0.0.0.0/0`, as the relay's clients are on IPv4, and none with any other block: a rule
   that allows a range doesn't apply, and one that blocks a range doesn't either.
+- A `path-pattern` condition is compared with the normalized path, as AWS evaluates rules
+  "[only after URI normalization occurs](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/rule-condition-types.html#path-conditions)".
+  AWS doesn't say which normalization. Floci's is that of RFC 3986: encoded letters, digits and `-._~` are decoded and dot
+  segments removed, while repeated slashes and `%2F` stay. The target gets the path as it was sent.
 - `CreateRule` and `ModifyRule` refuse a condition whose `Field` is missing or isn't one of Elastic Load Balancing's with
   `ValidationError`. A rule stored with one by an earlier version matches no request.
 - They also refuse a value that AWS doesn't take: a `source-ip` block without a prefix length, a host name without a dot, a
