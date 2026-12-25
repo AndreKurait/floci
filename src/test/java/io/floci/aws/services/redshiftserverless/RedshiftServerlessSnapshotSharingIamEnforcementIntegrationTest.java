@@ -6,6 +6,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -69,13 +70,15 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
 
     @BeforeEach
     void stubRuntime() {
-        when(runtime.generatePassword()).thenReturn("Generated123");
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
-        when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
-                .thenAnswer(invocation -> new TempCredential(invocation.getArgument(3), "temporary-password",
-                        Instant.now().plusSeconds(900), List.of()));
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
+            when(mock.generatePassword()).thenReturn("Generated123");
+            when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
+                    any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                    .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+            when(mock.issueCredential(any(), any(), any(), any(), anyInt()))
+                    .thenAnswer(invocation -> new TempCredential(invocation.getArgument(3), "temporary-password",
+                            Instant.now().plusSeconds(900), List.of()));
+        });
     }
 
     @Test

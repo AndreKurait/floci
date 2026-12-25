@@ -9,6 +9,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -93,10 +94,12 @@ class RedshiftDataSecretKeyIamIntegrationTest {
     void setUp() throws Exception {
         Driver.load();
         String url = "jdbc:h2:mem:" + UUID.randomUUID();
-        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        factory = StubbedMocks.installThrowing(RedshiftDataConnectionFactory.class,
+                mock -> when(mock.open(any())).thenAnswer(invocation -> JdbcConnections.open(url)));
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
+                mock -> when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
+                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                        .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
         RedshiftServerlessClient redshift = AwsTestClients.create(RedshiftServerlessClient.builder(), "test",
                 Region.US_EAST_1, endpoint);
         cleanup.register(redshift::close);

@@ -9,6 +9,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -156,10 +157,12 @@ class RedshiftServerlessCfnIntegrationTest {
 
     @BeforeEach
     void stubRuntime() {
-        when(runtime.generatePassword()).thenReturn("Generated123");
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
+            when(mock.generatePassword()).thenReturn("Generated123");
+            when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
+                    any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                    .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        });
     }
 
     @Test

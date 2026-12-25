@@ -33,4 +33,21 @@ public final class StubbedMocks {
         QuarkusMock.installMockForType(mock, type);
         return mock;
     }
+
+    /**
+     * As {@link #install}, for a mock whose stubbed methods declare a checked exception, such as
+     * {@code RedshiftDataConnectionFactory.open(...)}.
+     */
+    public static <T> T installThrowing(Class<T> type, ThrowingStubbing<T> stubbing) throws Exception {
+        T mock = Mockito.mock(type);
+        stubbing.stub(mock);
+        QuarkusMock.installMockForType(mock, type);
+        return mock;
+    }
+
+    /** Stubbing that may throw the checked exception a stubbed method declares. */
+    @FunctionalInterface
+    public interface ThrowingStubbing<T> {
+        void stub(T mock) throws Exception;
+    }
 }

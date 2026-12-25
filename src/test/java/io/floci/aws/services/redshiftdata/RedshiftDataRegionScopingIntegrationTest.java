@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.services.redshift.spectrum.SpectrumSession;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -46,11 +47,15 @@ class RedshiftDataRegionScopingIntegrationTest {
     }
 
     @BeforeEach
-    void setUp() throws SQLException {
-        when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
-                "arn:aws:redshift:us-east-1:000000000000:cluster:regional", "127.0.0.1", 5439, "dev", "admin", "x",
-                new SpectrumSession("000000000000", "000000000000:regional", "dev", List.of(), false)));
-        when(connectionFactory.open(any())).thenThrow(new SQLException("connection refused"));
+    void setUp() throws Exception {
+        resolver = StubbedMocks.install(RedshiftDataResourceResolver.class,
+                mock -> when(mock.resolve(any(), any(), any(), any())).thenReturn(
+                        new RedshiftDataResourceResolver.DatabaseTarget(
+                                "arn:aws:redshift:us-east-1:000000000000:cluster:regional", "127.0.0.1", 5439, "dev",
+                                "admin", "x", new SpectrumSession("000000000000", "000000000000:regional", "dev",
+                                        List.of(), false))));
+        connectionFactory = StubbedMocks.installThrowing(RedshiftDataConnectionFactory.class,
+                mock -> when(mock.open(any())).thenThrow(new SQLException("connection refused")));
     }
 
     @AfterEach

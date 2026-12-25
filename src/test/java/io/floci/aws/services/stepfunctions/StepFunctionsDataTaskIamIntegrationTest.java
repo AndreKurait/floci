@@ -11,6 +11,7 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StepFunctionsTestClient;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -100,12 +101,15 @@ class StepFunctionsDataTaskIamIntegrationTest {
 
     @BeforeEach
     void stubDataApis() {
-        when(rdsDataService.executeStatement(any(JsonNode.class), anyString(), any()))
-                .thenAnswer(call -> MAPPER.createObjectNode());
-        when(redshiftDataService.executeStatement(any(JsonNode.class), anyString(), any(Caller.class)))
-                .thenAnswer(call -> MAPPER.createObjectNode().put("Id", "statement"));
-        when(redshiftDataService.describeStatement(any(JsonNode.class)))
-                .thenAnswer(call -> MAPPER.createObjectNode().put("Id", "statement"));
+        rdsDataService = StubbedMocks.install(RdsDataService.class,
+                mock -> when(mock.executeStatement(any(JsonNode.class), anyString(), any()))
+                        .thenAnswer(call -> MAPPER.createObjectNode()));
+        redshiftDataService = StubbedMocks.install(RedshiftDataService.class, mock -> {
+            when(mock.executeStatement(any(JsonNode.class), anyString(), any(Caller.class)))
+                    .thenAnswer(call -> MAPPER.createObjectNode().put("Id", "statement"));
+            when(mock.describeStatement(any(JsonNode.class)))
+                    .thenAnswer(call -> MAPPER.createObjectNode().put("Id", "statement"));
+        });
     }
 
     static Stream<String> integrations() {

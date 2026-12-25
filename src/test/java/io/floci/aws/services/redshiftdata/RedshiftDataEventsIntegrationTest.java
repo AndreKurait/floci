@@ -6,6 +6,7 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -51,10 +52,13 @@ class RedshiftDataEventsIntegrationTest {
                 "detail", Map.of("statementName", List.of(name))));
         String queue = createRuleAndQueue(ACCOUNT, name, pattern);
         String otherQueue = createRuleAndQueue(OTHER_ACCOUNT, name, pattern);
-        when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
-                "arn:aws:redshift:us-east-1:" + ACCOUNT + ":cluster:analytics",
-                "localhost", 5439, "dev", "admin", "password"));
-        when(factory.open(any())).thenThrow(new SQLException("connection refused"));
+        resolver = StubbedMocks.install(RedshiftDataResourceResolver.class,
+                mock -> when(mock.resolve(any(), any(), any(), any())).thenReturn(
+                        new RedshiftDataResourceResolver.DatabaseTarget(
+                                "arn:aws:redshift:us-east-1:" + ACCOUNT + ":cluster:analytics",
+                                "localhost", 5439, "dev", "admin", "password")));
+        factory = StubbedMocks.installThrowing(RedshiftDataConnectionFactory.class,
+                mock -> when(mock.open(any())).thenThrow(new SQLException("connection refused")));
         try {
             String id = RequestScopes.callAs(ACCOUNT, REGION, () -> service.executeStatement(
                     mapper.createObjectNode().put("Sql", "SELECT 1").put("WithEvent", true)

@@ -3,6 +3,7 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -55,15 +56,19 @@ class RedshiftDataSessionIntegrationTest {
     void setup() throws Exception {
         Driver.load();
         String url = "jdbc:h2:mem:" + UUID.randomUUID();
-        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
-        when(resolver.resolve(any(), any(), any(), any())).thenAnswer(invocation -> {
-            JsonNode request = invocation.getArgument(0);
-            String region = invocation.getArgument(1);
-            boolean serverless = request.has("WorkgroupName");
-            String arn = AwsArnUtils.Arn.of(serverless ? "redshift-serverless" : "redshift", region,
-                    regions.getAccountId(), serverless ? "workgroup/12345678-1234-1234-1234-123456789012" : "cluster:warehouse").toString();
-            return new RedshiftDataResourceResolver.DatabaseTarget(arn, "localhost", 5439, "dev", "admin", "password");
-        });
+        factory = StubbedMocks.installThrowing(RedshiftDataConnectionFactory.class,
+                mock -> when(mock.open(any())).thenAnswer(invocation -> JdbcConnections.open(url)));
+        resolver = StubbedMocks.install(RedshiftDataResourceResolver.class,
+                mock -> when(mock.resolve(any(), any(), any(), any())).thenAnswer(invocation -> {
+                    JsonNode request = invocation.getArgument(0);
+                    String region = invocation.getArgument(1);
+                    boolean serverless = request.has("WorkgroupName");
+                    String arn = AwsArnUtils.Arn.of(serverless ? "redshift-serverless" : "redshift", region,
+                            regions.getAccountId(), serverless ? "workgroup/12345678-1234-1234-1234-123456789012"
+                                    : "cluster:warehouse").toString();
+                    return new RedshiftDataResourceResolver.DatabaseTarget(arn, "localhost", 5439, "dev", "admin",
+                            "password");
+                }));
         data = client("test", Region.US_EAST_1);
     }
 

@@ -3,6 +3,7 @@ package io.floci.aws.services.redshiftserverless;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -66,8 +67,12 @@ class RedshiftServerlessSecretRotationIntegrationTest {
         secrets = AwsTestClients.create(SecretsManagerClient.builder(), "test", Region.US_EAST_1, endpoint);
         cleanup.register(redshift::close);
         cleanup.register(secrets::close);
-        when(runtime.generatePassword()).thenReturn(INITIAL_PASSWORD, ROTATED_PASSWORD);
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, this::stubRuntime);
+    }
+
+    private void stubRuntime(RedshiftServerlessRuntime mock) {
+        when(mock.generatePassword()).thenReturn(INITIAL_PASSWORD, ROTATED_PASSWORD);
+        when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
                 any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
     }
@@ -107,12 +112,15 @@ class RedshiftServerlessSecretRotationIntegrationTest {
 
     @Test
     void aBackendFailureLeavesTheSecretAndTheBackendOnTheCurrentPassword() throws Exception {
+        // only the change to the rotated password fails, so the rollback to the current one can run
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
+            stubRuntime(mock);
+            doThrow(new IllegalStateException("backend refused the password")).when(mock).changeMasterPassword(
+                    anyString(), anyString(), anyString(), anyString(), anyString(), eq(INITIAL_PASSWORD),
+                    eq(ROTATED_PASSWORD));
+        });
         Namespace namespace = managedNamespaceWithWorkgroup(name());
         String secretArn = namespace.adminPasswordSecretArn();
-        // only the change to the rotated password fails, so the rollback to the current one can run
-        doThrow(new IllegalStateException("backend refused the password")).when(runtime).changeMasterPassword(
-                anyString(), anyString(), anyString(), anyString(), anyString(), eq(INITIAL_PASSWORD),
-                eq(ROTATED_PASSWORD));
 
         secrets.rotateSecret(request -> request.secretId(secretArn));
 
@@ -148,11 +156,14 @@ class RedshiftServerlessSecretRotationIntegrationTest {
 
     @Test
     void aFailedBackendRestoreKeepsTheRotatedPasswordOnTheNamespace() {
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
+            stubRuntime(mock);
+            doThrow(new IllegalStateException("restore failed")).when(mock).changeMasterPassword(
+                    anyString(), eq("us-east-1"), anyString(), eq("admin"), eq("dev"), eq(ROTATED_PASSWORD),
+                    eq(INITIAL_PASSWORD));
+        });
         String namespaceName = name();
         String secretArn = managedNamespaceWithWorkgroup(namespaceName).adminPasswordSecretArn();
-        doThrow(new IllegalStateException("restore failed")).when(runtime).changeMasterPassword(
-                anyString(), eq("us-east-1"), anyString(), eq("admin"), eq("dev"), eq(ROTATED_PASSWORD),
-                eq(INITIAL_PASSWORD));
 
         assertThrows(IllegalStateException.class, () -> service.rotate(secretArn, "us-east-1",
                 (changeBackend, rollbackBackend) -> {

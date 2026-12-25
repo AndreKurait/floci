@@ -14,6 +14,7 @@ import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.Route53ResolverRequests;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -4360,9 +4361,10 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void aDataApiRequestIsCheckedOnTheClusterOrWorkgroupItNames() {
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
+                mock -> when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
+                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                        .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
         String name = "res-wg-" + suffix();
         String arn = createWorkgroup(name);
         assertTrue(arn.startsWith(WORKGROUPS), arn);
@@ -4396,9 +4398,10 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void aRedshiftServerlessResourceTagConditionReadsTheTagsOfTheNamespaceAndTheWorkgroup() {
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
+                mock -> when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
+                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                        .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
         String tagged = "res-tag-rss-" + suffix();
         String other = "res-tag-rss-" + suffix();
         taggedWorkgroup(tagged, "data");
@@ -4424,12 +4427,14 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void redshiftServerlessCredentialsAreCheckedOnTheWorkgroupTheRequestNamesAlone() {
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
-        when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
-                .thenAnswer(invocation -> new TempCredential("admin", "temporary-password",
-                        Instant.now().plusSeconds(900), List.of()));
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
+            when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
+                    any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                    .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+            when(mock.issueCredential(any(), any(), any(), any(), anyInt()))
+                    .thenAnswer(invocation -> new TempCredential("admin", "temporary-password",
+                            Instant.now().plusSeconds(900), List.of()));
+        });
         String mine = "res-cred-rss-" + suffix();
         String other = "res-cred-rss-" + suffix();
         String arn = createWorkgroup(mine);

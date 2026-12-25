@@ -11,6 +11,7 @@ import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -221,9 +222,10 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
     @Test
     void roleAllowedOnItsOwnWorkgroup_reachesTheDataApiInAnotherAccount() {
         String other = "111111111111";
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
+                mock -> when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
+                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                        .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
         String name = uniqueName("sched-wg");
         try (IamClient otherIam = AwsTestClients.create(IamClient.builder(), other, Region.AWS_GLOBAL);
              RedshiftServerlessClient serverless =

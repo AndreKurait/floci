@@ -6,6 +6,7 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StepFunctionsTestClient;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -74,12 +75,17 @@ class RedshiftDataSessionIamEnforcementIntegrationTest {
     void setup() throws Exception {
         Driver.load();
         String url = "jdbc:h2:mem:" + UUID.randomUUID();
-        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
-        when(resolver.find(eq("workgroup"), eq(List.of("analytics")), eq("us-east-1"))).thenReturn(Optional.of(WORKGROUP));
-        when(resolver.resolve(any(), any(), any(), any())).thenAnswer(invocation -> {
-            JsonNode request = invocation.getArgument(0);
-            return new RedshiftDataResourceResolver.DatabaseTarget(request.has("WorkgroupName") ? WORKGROUP : CLUSTER,
-                    "localhost", 5439, "dev", "admin", "password");
+        factory = StubbedMocks.installThrowing(RedshiftDataConnectionFactory.class,
+                mock -> when(mock.open(any())).thenAnswer(invocation -> JdbcConnections.open(url)));
+        resolver = StubbedMocks.install(RedshiftDataResourceResolver.class, mock -> {
+            when(mock.find(eq("workgroup"), eq(List.of("analytics")), eq("us-east-1")))
+                    .thenReturn(Optional.of(WORKGROUP));
+            when(mock.resolve(any(), any(), any(), any())).thenAnswer(invocation -> {
+                JsonNode request = invocation.getArgument(0);
+                return new RedshiftDataResourceResolver.DatabaseTarget(
+                        request.has("WorkgroupName") ? WORKGROUP : CLUSTER, "localhost", 5439, "dev", "admin",
+                        "password");
+            });
         });
     }
 

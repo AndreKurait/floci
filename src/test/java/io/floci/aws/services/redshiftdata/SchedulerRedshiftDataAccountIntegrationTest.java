@@ -6,6 +6,7 @@ import io.floci.aws.services.redshift.spectrum.SpectrumSession;
 import io.floci.aws.services.scheduler.ScheduleInvoker;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.Target;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -47,13 +48,17 @@ class SchedulerRedshiftDataAccountIntegrationTest {
     RedshiftDataConnectionFactory connectionFactory;
 
     @BeforeEach
-    void setUp() throws SQLException {
+    void setUp() throws Exception {
         redshiftDataService.clear();
-        when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
-                "arn:aws:redshift:us-east-1:" + SCHEDULE_ACCOUNT + ":cluster:analytics",
-                "127.0.0.1", 5439, "dev", "admin", "x",
-                new SpectrumSession(SCHEDULE_ACCOUNT, SCHEDULE_ACCOUNT + ":analytics", "dev", List.of(), false)));
-        when(connectionFactory.open(any())).thenThrow(new SQLException("connection refused"));
+        resolver = StubbedMocks.install(RedshiftDataResourceResolver.class,
+                mock -> when(mock.resolve(any(), any(), any(), any())).thenReturn(
+                        new RedshiftDataResourceResolver.DatabaseTarget(
+                                "arn:aws:redshift:us-east-1:" + SCHEDULE_ACCOUNT + ":cluster:analytics",
+                                "127.0.0.1", 5439, "dev", "admin", "x",
+                                new SpectrumSession(SCHEDULE_ACCOUNT, SCHEDULE_ACCOUNT + ":analytics", "dev",
+                                        List.of(), false))));
+        connectionFactory = StubbedMocks.installThrowing(RedshiftDataConnectionFactory.class,
+                mock -> when(mock.open(any())).thenThrow(new SQLException("connection refused")));
     }
 
     @Test
