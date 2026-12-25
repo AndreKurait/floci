@@ -435,6 +435,19 @@ final class VpcRoutingCommands {
         rules.append("add rule inet floci_vpc_routes egress ").append(NATIVE_API_TRANSLATION).append(" counter drop\n");
     }
 
+    /**
+     * Drops what would go on through this namespace to {@code internal}, the private address that {@code table}
+     * translates its public one to. The namespace has that address, so nothing does, unless its VPC network was taken
+     * away while it still runs. Then a packet for the public address would leave by another network's default route,
+     * and on to the host's, with the address of the NAT gateway that sent it.
+     */
+    private static String keptInside(String table, String internal) {
+        return "add chain ip " + table + " forwarded { type filter hook forward priority filter; }\n"
+                + "flush chain ip " + table + " forwarded\n"
+                + (internal == null ? ""
+                        : "add rule ip " + table + " forwarded ip daddr " + internal + " counter drop\n");
+    }
+
     static String publicAddress(String publicAddress, String privateAddress, String publicDevice) {
         String external = VpcRouteSelection.ipv4(publicAddress);
         String internal = VpcRouteSelection.ipv4(privateAddress);
@@ -446,6 +459,7 @@ final class VpcRoutingCommands {
                 + "add chain ip floci_public_address outgoing { type nat hook postrouting priority srcnat; }\n"
                 + "flush chain ip floci_public_address incoming\n"
                 + "flush chain ip floci_public_address outgoing\n"
+                + keptInside("floci_public_address", internal)
                 + "add rule ip floci_public_address incoming iifname \"" + device + "\" ip daddr "
                 + external + " dnat to " + internal + "\n"
                 + "add rule ip floci_public_address outgoing oifname \"" + device + "\" ip saddr "
@@ -500,6 +514,8 @@ final class VpcRoutingCommands {
                 flush chain ip floci_instance_api incoming
                 flush chain ip floci_instance_api outgoing
                 """);
+        rules.append(keptInside("floci_instance_api",
+                publicAddress == null ? null : VpcRouteSelection.ipv4(privateAddress)));
         if (publicAddress != null) {
             String external = VpcRouteSelection.ipv4(publicAddress);
             String internal = VpcRouteSelection.ipv4(privateAddress);
