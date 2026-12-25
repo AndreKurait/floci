@@ -225,6 +225,33 @@ and deletion events produced by the operation.
 `ClientRequestToken` remains absent, including on legacy stored events. This
 support does not add token generation, request deduplication, or token expiry.
 
+## Stack operations and their events
+
+`CreateStack` and `UpdateStack` answer an `OperationId`, `DescribeStackEvents` gives the one each event
+belongs to, and `DescribeStacks` and `ListStacks` list the last create, update or delete and the
+rollbacks since as `LastOperations`. The rollback of a failed create or update is an operation of its own
+(`ROLLBACK`), and so are a `RollbackStack`, which answers its `OperationId` too, and each
+`ContinueUpdateRollback` (`CONTINUE_ROLLBACK`).
+
+[`DescribeEvents`](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_DescribeEvents.html)
+returns the events newest first, 100 at a time, with one `STACK_EVENT` where an operation starts and one
+where it ends:
+
+- `StackName` gives all operations of the stack, a deleted stack's by its stack ID.
+- `OperationId` gives that operation, alone or with its stack.
+- `ChangeSetName` gives the creation of that change set. A name needs `StackName` beside it, an ARN does not.
+- `Filters.FailedEvents` keeps the failures alone, so the resource that failed is found without reading the
+  rest.
+
+Differences from AWS:
+
+- `ResourceProperties` is left out.
+- The operations a stack ran before Floci kept them are not listed. `DescribeStackEvents` still has their
+  events.
+- A stack nested in another has operations of its own, and a resource import counts as `UPDATE_STACK`.
+- A `DeleteStack` that is canceled because another stack imports an export is a `DELETE_STACK` that failed.
+- A `RollbackStack` that deletes the stack, as there is no state to go back to, is a `DELETE_STACK`.
+
 ## IAM role description
 
 `AWS::IAM::Role` applies a change to `Description` to the existing role. An update that removes the
@@ -449,6 +476,7 @@ return, and the stack then ends in `UPDATE_ROLLBACK_FAILED`.
 | `DeleteChangeSet` | Delete a change set |
 | `ListChangeSets` | List change sets for a stack |
 | `DescribeStackEvents` | Get stack creation/update event history |
+| `DescribeEvents` | Get the events of a stack's operations, of one operation, or of the creation of one change set (see [Stack operations and their events](#stack-operations-and-their-events)) |
 | `DescribeStackResources` | Get all resources in a stack |
 | `ListStackResources` | List resource summaries |
 | `GetTemplate` | Retrieve a stack or change set's Original or Processed template body |

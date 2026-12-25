@@ -9,10 +9,12 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
+import io.floci.aws.services.cloudformation.model.OperationEvent;
 import io.floci.aws.services.cloudformation.model.ResourceToImport;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackInstance;
+import io.floci.aws.services.cloudformation.model.StackOperation;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
@@ -119,6 +121,7 @@ public class CloudFormationQueryHandler {
             case "DeleteChangeSet" -> deleteChangeSet(params, region);
             case "ListChangeSets" -> listChangeSets(params, region);
             case "DescribeStackEvents" -> describeStackEvents(params, region);
+            case "DescribeEvents" -> describeEvents(params, region);
             case "DescribeStackResources" -> describeStackResources(params, region);
             case "ListStackResources" -> listStackResources(params, region);
             case "GetTemplate" -> getTemplate(params, region);
@@ -211,6 +214,7 @@ public class CloudFormationQueryHandler {
                 .start("CreateStackResponse", CF_NS)
                 .start("CreateStackResult")
                 .elem("StackId", initial.getStackId())
+                .elem("OperationId", initial.getExecutionOperationId())
                 .end("CreateStackResult")
                 .raw(AwsQueryResponse.responseMetadata())
                 .end("CreateStackResponse")
@@ -265,6 +269,7 @@ public class CloudFormationQueryHandler {
                 .start("UpdateStackResponse", CF_NS)
                 .start("UpdateStackResult")
                 .elem("StackId", cs.getStackId())
+                .elem("OperationId", cs.getExecutionOperationId())
                 .end("UpdateStackResult")
                 .raw(AwsQueryResponse.responseMetadata())
                 .end("UpdateStackResponse")
@@ -294,9 +299,9 @@ public class CloudFormationQueryHandler {
     // ── RollbackStack ─────────────────────────────────────────────────────────
 
     private Response rollbackStack(MultivaluedMap<String, String> params, String region) {
-        String stackId;
+        CloudFormationService.ClaimedRollback rollback;
         try {
-            stackId = cfnService.rollbackStack(params.getFirst("StackName"),
+            rollback = cfnService.rollbackStack(params.getFirst("StackName"),
                     Boolean.parseBoolean(params.getFirst("RetainExceptOnCreate")), region, params.getFirst("RoleARN"),
                     params.getFirst("ClientRequestToken"), delegatedRoleBoundary());
         } catch (AwsException e) {
@@ -305,7 +310,8 @@ public class CloudFormationQueryHandler {
         String xml = new XmlBuilder()
                 .start("RollbackStackResponse", CF_NS)
                 .start("RollbackStackResult")
-                .elem("StackId", stackId)
+                .elem("StackId", rollback.stackId())
+                .elem("OperationId", rollback.operationId())
                 .end("RollbackStackResult")
                 .raw(AwsQueryResponse.responseMetadata())
                 .end("RollbackStackResponse")
@@ -582,6 +588,7 @@ public class CloudFormationQueryHandler {
                    .elem("StackId", e.getStackId())
                    .elem("StackName", e.getStackName())
                     .elem("ClientRequestToken", e.getClientRequestToken())
+                   .elem("OperationId", e.getOperationId())
                    .elem("LogicalResourceId", e.getLogicalResourceId())
                    .elem("PhysicalResourceId", cfnService.publicPhysicalId(e.getResourceType(), e.getPhysicalResourceId()))
                    .elem("ResourceType", e.getResourceType())
@@ -597,6 +604,68 @@ public class CloudFormationQueryHandler {
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
+    }
+
+    // ── DescribeEvents ────────────────────────────────────────────────────────
+
+    private Response describeEvents(MultivaluedMap<String, String> params, String region) {
+        StackOperations.Page page = cfnService.describeEvents(params.getFirst("StackName"),
+                params.getFirst("ChangeSetName"), params.getFirst("OperationId"),
+                Boolean.parseBoolean(params.getFirst("Filters.FailedEvents")), params.getFirst("NextToken"), region);
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeEventsResponse", CF_NS)
+                .start("DescribeEventsResult")
+                .start("OperationEvents");
+        for (OperationEvent row : page.events()) {
+            StackOperation operation = row.operation();
+            StackEvent event = row.progress();
+            xml.start("member")
+               .elem("EventId", row.eventId())
+               .elem("OperationId", operation.getOperationId())
+               .elem("Timestamp", ISO.format(row.timestamp()));
+            if (event == null) {
+                xml.elem("StackId", page.stackId())
+                   .elem("EventType", "STACK_EVENT")
+                   .elem("OperationType", operation.getOperationType())
+                   .elem("OperationStatus", row.end() ? operation.getStatus() : StackOperation.IN_PROGRESS)
+                   .elem("StartTime", ISO.format(operation.getStartTime()));
+                if (row.end()) {
+                    xml.elem("EndTime", ISO.format(operation.getEndTime()));
+                }
+            } else {
+                String physicalId = cfnService.publicPhysicalId(event.getResourceType(), event.getPhysicalResourceId());
+                xml.elem("StackId", event.getStackId())
+                   .elem("EventType", row.failure() ? "PROVISIONING_ERROR" : "PROGRESS")
+                   .elem("ClientRequestToken", event.getClientRequestToken())
+                   .elem("LogicalResourceId", event.getLogicalResourceId())
+                   .elem("PhysicalResourceId", physicalId == null ? "" : physicalId)
+                   .elem("ResourceType", event.getResourceType())
+                   .elem("ResourceStatus", event.getResourceStatus())
+                   .elem("ResourceStatusReason", event.getResourceStatusReason());
+            }
+            xml.end("member");
+        }
+        return Response.ok(xml.end("OperationEvents")
+                .elem("NextToken", page.nextToken())
+                .end("DescribeEventsResult")
+                .raw(AwsQueryResponse.responseMetadata())
+                .end("DescribeEventsResponse")
+                .build()).type("text/xml").build();
+    }
+
+    private static void lastOperations(XmlBuilder xml, Stack stack) {
+        List<StackOperation> latest = StackOperations.latest(stack);
+        if (latest.isEmpty()) {
+            return;
+        }
+        xml.start("LastOperations");
+        for (StackOperation operation : latest) {
+            xml.start("member")
+               .elem("OperationType", operation.getOperationType())
+               .elem("OperationId", operation.getOperationId())
+               .end("member");
+        }
+        xml.end("LastOperations");
     }
 
     // ── DescribeStackResources ────────────────────────────────────────────────
@@ -829,6 +898,7 @@ public class CloudFormationQueryHandler {
             if (s.getDeletionTime() != null) {
                 xml.elem("DeletionTime", ISO.format(s.getDeletionTime()));
             }
+            lastOperations(xml, s);
             xml.end("member");
         }
         xml.end("StackSummaries").end("ListStacksResult")
@@ -970,6 +1040,7 @@ public class CloudFormationQueryHandler {
                    .elem("Value", v)
                    .end("member"));
         xml.end("Tags");
+        lastOperations(xml, s);
         xml.end("member");
         return xml.build();
     }

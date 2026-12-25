@@ -89,6 +89,8 @@ public class Stack {
     private volatile Set<String> importedExports = Set.of();
     private Map<String, StackResource> resources = orderedMap();
     private List<StackEvent> events = new CopyOnWriteArrayList<>();
+    /** The stack's operations in the order they ran; one stored before they were kept has none of the earlier. */
+    private List<StackOperation> operations = new CopyOnWriteArrayList<>();
     private Map<String, ChangeSet> changeSets = orderedMap();
     private Map<String, String> tags = orderedMap();
     private boolean enableTerminationProtection = false;
@@ -239,6 +241,14 @@ public class Stack {
     /** The events in order; a copy-on-write list iterates a snapshot, so this is always consistent. */
     @JsonProperty("events")
     public List<StackEvent> eventsSnapshot() { return new ArrayList<>(events); }
+    @JsonIgnore
+    public List<StackOperation> getOperations() { return operations; }
+    @JsonProperty("operations")
+    public void setOperations(List<StackOperation> operations) {
+        this.operations = new CopyOnWriteArrayList<>(operations != null ? operations : List.of());
+    }
+    @JsonProperty("operations")
+    public List<StackOperation> operationsSnapshot() { return new ArrayList<>(operations); }
     @JsonIgnore
     public Map<String, ChangeSet> getChangeSets() { return changeSets; }
     @JsonProperty("changeSets")

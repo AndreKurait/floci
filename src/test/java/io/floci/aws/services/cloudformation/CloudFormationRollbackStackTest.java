@@ -275,7 +275,8 @@ class CloudFormationRollbackStackTest {
     }
 
     private String rollBack(Stack stack) {
-        assertEquals(stack.getStackId(), service.rollbackStack(STACK, false, REGION, null, null, "boundary"));
+        assertEquals(stack.getStackId(),
+                service.rollbackStack(STACK, false, REGION, null, null, "boundary").stackId());
         await().atMost(Duration.ofSeconds(10)).until(() -> !stack.getStatus().endsWith("_IN_PROGRESS"));
         assertEquals("User Initiated", stack.eventsSnapshot().stream()
                 .filter(event -> stack.getStackId().equals(event.getPhysicalResourceId()) && Set.of(

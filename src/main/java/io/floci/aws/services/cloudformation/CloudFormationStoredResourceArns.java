@@ -58,6 +58,10 @@ public class CloudFormationStoredResourceArns implements StoredResourceArns {
 
     @Override
     public List<String> through(String member, String value, String region) {
-        return "ChangeSetName".equals(member) ? stacks.changeSetStackArn(value, region).stream().toList() : List.of();
+        return switch (member) {
+            case "ChangeSetName" -> stacks.changeSetStackArn(value, region).stream().toList();
+            case "OperationId" -> stacks.operationStackArn(value, region).stream().toList();
+            default -> List.of();
+        };
     }
 }

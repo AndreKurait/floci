@@ -13,6 +13,8 @@ public class StackEvent {
     private String stackId;
     private String stackName;
     private String clientRequestToken;
+    /** The operation the event belongs to; null on one stored before operations were kept. */
+    private String operationId;
     private String logicalResourceId;
     private String physicalResourceId;
     private String resourceType;
@@ -28,6 +30,8 @@ public class StackEvent {
     public void setStackName(String stackName) { this.stackName = stackName; }
     public String getClientRequestToken() { return clientRequestToken; }
     public void setClientRequestToken(String clientRequestToken) { this.clientRequestToken = clientRequestToken; }
+    public String getOperationId() { return operationId; }
+    public void setOperationId(String operationId) { this.operationId = operationId; }
     public String getLogicalResourceId() { return logicalResourceId; }
     public void setLogicalResourceId(String logicalResourceId) { this.logicalResourceId = logicalResourceId; }
     public String getPhysicalResourceId() { return physicalResourceId; }

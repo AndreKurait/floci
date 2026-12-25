@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -37,9 +38,19 @@ public class ChangeSet {
     // AWS change sets carry no stack policy; this is the policy a CreateStack or UpdateStack
     // applies with its change set.
     private String stackPolicyBody;
+    /** CreateChangeSet's own operation; null on the change set a CreateStack or UpdateStack runs. */
+    private StackOperation creation;
+    /** The operation executing the change set began, for the answer of the CreateStack or UpdateStack it runs. */
+    private volatile String executionOperationId;
 
     public String getChangeSetId() { return changeSetId; }
     public void setChangeSetId(String changeSetId) { this.changeSetId = changeSetId; }
+    public StackOperation getCreation() { return creation; }
+    public void setCreation(StackOperation creation) { this.creation = creation; }
+    @JsonIgnore
+    public String getExecutionOperationId() { return executionOperationId; }
+    @JsonIgnore
+    public void setExecutionOperationId(String operationId) { this.executionOperationId = operationId; }
     public String getChangeSetName() { return changeSetName; }
     public void setChangeSetName(String changeSetName) { this.changeSetName = changeSetName; }
     public String getStackName() { return stackName; }
