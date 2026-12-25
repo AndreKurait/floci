@@ -1120,6 +1120,23 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(creates, IP_SET, UNTAGGED, Set.of("team")));
     }
 
+    /** The list of an application's tagging permissions has KMS's action too, which gives the application no tags. */
+    @Test
+    void theTagsOfAnEmrServerlessApplicationNeedItsOwnServicesAction() {
+        String type = "AWS::EMRServerless::Application";
+        String application = """
+                {"Name": "orders", "ReleaseLabel": "emr-7.0.0", "Type": "SPARK",
+                 "Tags": [{"Key": "team", "Value": "red"}]}""";
+        String creates = statement("Allow", "emr-serverless:CreateApplication") + ",";
+
+        AwsException refused = assertRefused(() -> create(creates + statement("Allow", "kms:TagResource"), type,
+                application, Set.of()));
+        assertTrue(refused.getMessage().contains("is not authorized to perform: emr-serverless:TagResource"),
+                refused.getMessage());
+        assertDoesNotThrow(() -> create(creates + statement("Allow", "emr-serverless:TagResource"), type,
+                application, Set.of()));
+    }
+
     /** A schema names the tags of each entry of the list, or of the first; the entries of another type are not its own. */
     @ParameterizedTest
     @CsvSource({"CapacityReservation, capacity-reservation", "ClientVpnEndpoint, client-vpn-endpoint"})

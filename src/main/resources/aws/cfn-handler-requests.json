@@ -17857,10 +17857,6 @@
             "members": {
               "resourceArn": "ApplicationId"
             }
-          },
-          {
-            "action": "kms:TagResource",
-            "call": "kms:TagResource"
           }
         ],
         "untag": [
@@ -17870,10 +17866,6 @@
             "members": {
               "resourceArn": "ApplicationId"
             }
-          },
-          {
-            "action": "kms:UntagResource",
-            "call": "kms:UntagResource"
           }
         ]
       }

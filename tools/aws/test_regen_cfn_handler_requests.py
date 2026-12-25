@@ -573,6 +573,20 @@ def test_what_a_page_says_takes_the_tags_away_does_so_too(monkeypatch):
     assert "untag" not in needs(handlers)[0]
 
 
+def test_a_change_of_tags_needs_the_action_of_the_types_own_service_where_that_is_listed(monkeypatch):
+    def tags(*listed):
+        return actions(needs({"create": ["test:CreateThing"], "update": listed},
+                             tagging={"property": "/properties/Tags", "permissions": list(listed)})[0])
+
+    both = tags("test:TagThing", "test:UntagThing", "key:TagResource", "key:UntagResource")
+
+    assert (both["tag"], both["untag"]) == (["test:TagThing"], ["test:UntagThing"])
+    assert tags("key:TagResource")["tag"] == ["key:TagResource"]
+    # What a page says takes the tags away stays beside it.
+    monkeypatch.setattr(r, "PAGES", {(THING, "untag"): {"needs": "test:PutThingTags"}})
+    assert tags("test:UntagThing", "key:UntagResource")["untag"] == ["test:UntagThing", "test:PutThingTags"]
+
+
 @pytest.mark.parametrize("properties, tags", [
     (("Tags",), "/properties/Tags"),
     (("TagSpecifications",), "/properties/TagSpecifications/*/Tags"),

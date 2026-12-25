@@ -2219,7 +2219,9 @@ class Needs:
                      property_name + LISTED if listed else property_name, ())
 
     def tagging(self, resource_type: str) -> dict[str, list[dict]]:
-        """What giving the type's tags needs, and taking them away."""
+        """What giving the type's tags needs, and taking them away: the actions listed of the type's own service, as for
+        its other requests (`needed`). An EMR Serverless application's list has `kms:TagResource` too, which acts on a
+        key and gives the application no tags."""
         entry = self.permissions[resource_type]
         tagging = entry.get("tagging", {})
         listed = tagging.get("permissions", []) if "property" in tagging else []
@@ -2236,6 +2238,9 @@ class Needs:
         for action in dict.fromkeys(self.tags[action.lower()] for action in listed if action.lower() in self.tags):
             kind = "untag" if action.split(":")[1].startswith(UNTAGGING) else "tag"
             found.setdefault(kind, []).append(self.request(resource_type, kind, action))
+        own = self.namespaces.get(service_of(resource_type), ())
+        found = {kind: [each for each in requests if each["action"].split(":")[0] in own] or requests
+                 for kind, requests in found.items()}
         said = PAGES.get((resource_type, "untag"), {}).get("needs")
         if said and listed:
             found.setdefault("untag", []).append(self.request(resource_type, "untag", said))
