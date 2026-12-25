@@ -154,6 +154,34 @@ class StepFunctionsComputeIntegrationTest {
         }
     }
 
+    /** A launch by a state machine is checked on the volumes it makes with the tags it gives them, and no others. */
+    @Test
+    void aLaunchIsCheckedOnEachResourceWithItsOwnTags() throws Exception {
+        try (Cloud cloud = new Cloud(ACCOUNT, "eu-west-2", "aws")) {
+            String volumes = "arn:aws:ec2:eu-west-2:" + ACCOUNT + ":volume/*";
+            cloud.iam.putRolePolicy(request -> request.roleName(cloud.name).policyName("tasks").policyDocument("""
+                    {"Version":"2012-10-17","Statement":[
+                     {"Effect":"Allow","Action":"ec2:RunInstances","NotResource":"%1$s"},
+                     {"Effect":"Allow","Action":"ec2:CreateTags","Resource":"*"},
+                     {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"%1$s",
+                      "Condition":{"StringEquals":{"aws:RequestTag/team":"red"}}}]}
+                    """.formatted(volumes)));
+            List<Map<String, String>> tags = List.of(Map.of("Key", "team", "Value", "red"));
+            Map<String, Object> instance = Map.of("ResourceType", "instance", "Tags", tags);
+            Map<String, Object> volume = Map.of("ResourceType", "volume", "Tags", tags);
+
+            JsonNode refused = cloud.task("ec2", "runInstances", Map.of("MinCount", 1, "MaxCount", 1, "ImageId",
+                    "ami-1234567890abcdef0", "TagSpecifications", List.of(instance)));
+            assertTrue(refused.path("Cause").asString("").contains("ec2:RunInstances on resource: " + volumes),
+                    refused.toString());
+            JsonNode launched = cloud.task("ec2", "runInstances", Map.of("MinCount", 1, "MaxCount", 1, "ImageId",
+                    "ami-1234567890abcdef0", "TagSpecifications", List.of(instance, volume)));
+            String id = launched.path("Instances").path(0).path("InstanceId").asString("");
+            assertFalse(id.isEmpty(), launched.toString());
+            cloud.instances.add(id);
+        }
+    }
+
     /** "All data that passes between Step Functions and integrated services is encrypted using [...] (TLS)." */
     @ParameterizedTest
     @CsvSource({"ec2,describeInstances,Reservations", "ssm,describeInstanceInformation,InstanceInformationList"})

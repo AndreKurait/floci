@@ -17,7 +17,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -73,6 +76,19 @@ class SentEc2RequestChecksTest {
         assertTrue(checks.containsKey("ec2:RunInstances " + ARNS + "network-interface/*"), checks.toString());
     }
 
+    /** An instance's tags are the instance's and a volume's the volume's; the network interface it makes has none. */
+    @Test
+    void aLaunchIsCheckedOnEachResourceWithItsOwnTags() {
+        Map<String, String> instance = Map.of("MinCount", "1", "MaxCount", "1", "ImageId", "ami-12345678",
+                "TagSpecification.1.ResourceType", "instance", "TagSpecification.1.Tag.1.Key", "team",
+                "TagSpecification.1.Tag.1.Value", "red");
+        Map<String, String> both = with(with(with(instance, "TagSpecification.2.ResourceType", "volume"),
+                "TagSpecification.2.Tag.1.Key", "team"), "TagSpecification.2.Tag.1.Value", "blue");
+
+        assertEquals(List.of("[red]", "[blue]", "null"), launchTags(both));
+        assertEquals(List.of("[red]", "null", "null"), launchTags(instance));
+    }
+
     @Test
     void aFleetsLaunchIsCheckedAsALaunchToo() {
         String config = "LaunchTemplateConfigs.1.";
@@ -115,6 +131,20 @@ class SentEc2RequestChecksTest {
         assertEquals(List.of(), passed("ec2:RunInstances", with(launch, "LaunchTemplate.Version", "1")));
         assertEquals(List.of(own), passed("ec2:RunInstances", with(launch, "IamInstanceProfile.Name", own)));
         assertEquals(List.of(), passed("ec2:CreateFleet", with(fleet, "Type", "instant")));
+    }
+
+    /** The tag team that a launch's instance, volume and network interface have in every check of it on them. */
+    private List<String> launchTags(Map<String, String> launch) {
+        Map<String, Set<String>> tags = new LinkedHashMap<>();
+        refusal("ec2:RunInstances", launch, (check, context) -> {
+            if ("ec2:RunInstances".equals(check.action())) {
+                tags.computeIfAbsent(check.resource(), resource -> new TreeSet<>())
+                        .add(String.valueOf(context.get("aws:RequestTag/team")));
+            }
+            return Optional.empty();
+        });
+        return Stream.of("instance/*", "volume/*", "network-interface/*")
+                .map(resource -> String.join(" ", tags.get(ARNS + resource))).toList();
     }
 
     private static Map<String, String> with(Map<String, String> request, String name, String value) {

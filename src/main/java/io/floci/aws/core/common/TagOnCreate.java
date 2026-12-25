@@ -1121,9 +1121,10 @@ final class TagOnCreate {
      * where none is of it, in the request's partition, Region and account. So EC2's {@code RunInstances} is checked on
      * the instance with the instance's tags and on the volume with the volume's, as the EC2 User Guide's policies
      * require each of its own ("The tag must be applied to both instances and volumes"), and a volume's tags never
-     * stand in for an instance's nor refuse it. A resource the create makes, among {@code created}, of a type no set
-     * names is checked with none of them, as it is made with none: a fleet's instances, where the request tags only
-     * the fleet. Every other resource is checked with each set, as are all of them for a request whose tags name no
+     * stand in for an instance's nor refuse it. A resource the request makes, among {@code created} or beside those
+     * ({@link RequestResources#madeBeside}), of a type no set names is checked with none of them, as it is made with
+     * none: a fleet's instances, where the request tags only the fleet, or a launch's volumes, where it tags only the
+     * instance. Every other resource is checked with each set, as are all of them for a request whose tags name no
      * resource type.
      */
     static List<OwnCheck> ownChecks(Tagging tagging, String operation, String partition, String region,
@@ -1159,8 +1160,10 @@ final class TagOnCreate {
             sets.forEach(set -> contexts.add(requestTagContext(tagging, tagging.ownTagKeys(), set)));
             checks.add(new OwnCheck(matching.isEmpty() ? List.of(arn) : matching, contexts));
         });
+        Set<String> made = new HashSet<>(created);
+        made.addAll(RequestResources.madeBeside(operation, resources, partition, region, accountId));
         List<String> untagged = resources.stream()
-                .filter(resource -> !typed.contains(resource) && created.contains(resource)).toList();
+                .filter(resource -> !typed.contains(resource) && made.contains(resource)).toList();
         if (!untagged.isEmpty()) {
             checks.add(new OwnCheck(untagged, List.of()));
         }

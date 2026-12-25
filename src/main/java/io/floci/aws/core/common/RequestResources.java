@@ -2098,6 +2098,23 @@ public final class RequestResources {
     }
 
     /**
+     * The ones of {@code resources}, those a request for {@code operation} is checked on, that it makes beside what
+     * {@link #created} gives, as its service says ({@link StoredResourceArns.Used#made}): the volume and the network
+     * interface of a launch. Each is the ARN of its type with its ID open, as nothing the request names is.
+     */
+    static List<String> madeBeside(String operation, List<String> resources, String partition, String region,
+                                   String accountId) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, RequestResourceMembers.ArnFormat> formats = formats(table, operation);
+        Set<String> open = table.operations().getOrDefault(operation, List.of()).stream()
+                .filter(RequestResourceMembers.Resource::used).map(resource -> formats.get(resource.types().getFirst()))
+                .filter(Objects::nonNull)
+                .map(format -> render(format.format(), Map.of(), partition, region, accountId))
+                .collect(Collectors.toSet());
+        return resources.stream().filter(open::contains).toList();
+    }
+
+    /**
      * Execution starts accept Step Functions Local's test-case suffix. The handler runs the state machine before
      * that suffix, so authorization and the execution ARN use that same identity. Other operations retain it.
      */

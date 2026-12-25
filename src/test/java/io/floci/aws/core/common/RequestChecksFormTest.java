@@ -95,11 +95,11 @@ class RequestChecksFormTest {
                 checks.stream().filter(check -> "ec2:CreateTags".equals(check.action())).toList());
         List<RequestChecks.Check> primary = checks.stream()
                 .filter(check -> "ec2:RunInstances".equals(check.action())).toList();
-        assertEquals(4, primary.size());
-        assertEquals(2, primary.stream().filter(check ->
-                List.of("instances").equals(check.context().get("aws:RequestTag/team"))).count());
-        assertEquals(2, primary.stream().filter(check ->
-                List.of("volumes").equals(check.context().get("aws:RequestTag/team"))).count());
+        // The instance and the volume with their own tags, and the image, which is there already, with each set.
+        assertEquals(List.of("image/ami-12345678 [instances]", "image/ami-12345678 [volumes]",
+                        "instance/* [instances]", "volume/* [volumes]"),
+                primary.stream().map(check -> check.resource().substring(check.resource().lastIndexOf(':') + 1) + " "
+                        + check.context().get("aws:RequestTag/team")).toList());
     }
 
     /** AWS's reference: UpdateTagsForResource itself grants nothing, {@code AddTags} and {@code RemoveTags} do. */

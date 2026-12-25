@@ -441,6 +441,27 @@ class IamTagOnCreateEnforcementIntegrationTest {
         refused(runInstances(user, "instance", "red", "volume", "blue").then(), "ec2:RunInstances");
     }
 
+    /**
+     * The EC2 User Guide's policy requiring a tag of a launch's instances and volumes: "The tag must be applied to
+     * both instances and volumes." So a launch that tags one of them alone is refused on the other.
+     */
+    @Test
+    void aLaunchHasToTagEachResourceItsPolicyWantsTagged() {
+        User user = user("tag-both");
+        String account = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":";
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":["
+                + "\"arn:aws:ec2:us-east-1::image/*\",\"" + account + "subnet/*\","
+                + "\"" + account + "network-interface/*\",\"" + account + "security-group/*\","
+                + "\"" + account + "key-pair/*\"]},"
+                + "{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":["
+                + "\"" + account + "volume/*\",\"" + account + "instance/*\"],"
+                + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"team\",\"webserver\"]}}},"
+                + createTagsFor("RunInstances"));
+        refused(runInstances(user, "instance", "blue").then(), "ec2:RunInstances");
+        refused(runInstances(user, "volume", "blue").then(), "ec2:RunInstances");
+        terminateLater(runInstances(user, "instance", "blue", "volume", "red"));
+    }
+
     /** The create's own action is checked with each resource's tags apart too. */
     @Test
     void theCreatesOwnActionIsCheckedWithEachResourcesTagsApart() {

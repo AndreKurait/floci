@@ -781,6 +781,18 @@ class TagOnCreateTest {
                         new TagOnCreate.OwnCheck(List.of(image), List.of(instanceTags, volumeTags))),
                 TagOnCreate.ownChecks(tagging, "ec2:RunInstances", "aws", "us-east-1", "123456789012",
                         List.of(image, instance), List.of(instance), List.of()));
+        // The volume and the network interface a launch makes have no tags where it gives them none.
+        Tagging instanceOnly = TagOnCreate.of("ec2:RunInstances", form("Action=RunInstances&ImageId=ami-1"
+                + "&TagSpecification.1.ResourceType=instance&TagSpecification.1.Tag.1.Key=team"
+                + "&TagSpecification.1.Tag.1.Value=blue")).orElseThrow();
+        String volume = "arn:aws:ec2:us-east-1:123456789012:volume/*";
+        String made = "arn:aws:ec2:us-east-1:123456789012:network-interface/*";
+        String existing = "arn:aws:ec2:us-east-1:123456789012:network-interface/eni-1";
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(instance), List.of(instanceTags)),
+                        new TagOnCreate.OwnCheck(List.of(made, volume), List.of()),
+                        new TagOnCreate.OwnCheck(List.of(image, existing), List.of(instanceTags))),
+                TagOnCreate.ownChecks(instanceOnly, "ec2:RunInstances", "aws", "us-east-1", "123456789012",
+                        List.of(image, instance, existing, made, volume), List.of(instance), List.of()));
         // A request whose tags name no resource type is checked with each set on every resource.
         Tagging queue = TagOnCreate.of("sqs:TagQueue", form("Action=TagQueue&QueueUrl=u&Tag.1.Key=team"
                 + "&Tag.1.Value=blue")).orElseThrow();

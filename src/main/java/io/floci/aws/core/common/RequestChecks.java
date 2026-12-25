@@ -9,6 +9,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -223,8 +224,10 @@ public final class RequestChecks {
             targets = RequestResources.checkedWith(operation, action).stream()
                     .map(checked -> new RequestResources.Target(checked, List.of("*"), null)).toList();
         }
-        Map<String, List<Map<String, List<String>>>> madeTags = tagging.filter(TagOnCreate.Tagging::requestTags)
-                .map(tags -> madeTags(tags, operation, body, partition, region, accountId, resources))
+        // As the filter, which gives a request checked by its parts the tags of the whole.
+        Map<String, List<Map<String, List<String>>>> ownTags = tagging.filter(TagOnCreate.Tagging::requestTags)
+                .filter(tags -> checkedApart.isEmpty() && !RequestResources.checkedByParts(operation))
+                .map(tags -> ownTags(tags, operation, body, form, partition, region, accountId, resources, stored))
                 .orElse(Map.of());
         Map<String, List<String>> memberConditions = form == null
                 ? IamConditionContextResolver.requestConditionsOfBody(operation, body, spelling, partition, region,
@@ -250,8 +253,13 @@ public final class RequestChecks {
             List<Map<String, List<String>>> tagContexts = IamConditionContextResolver.withSameResourceKeys(
                     checkedApart.getOrDefault(target.action(), ownAction ? contexts : List.of(Map.of())),
                     target.action(), partResources);
-            for (String resource : target.resources()) {
-                for (Map<String, List<String>> context : ownAction ? madeTags.getOrDefault(resource, tagContexts)
+            // A tag set of a type that none of the resources is of is checked on the ARN of its type.
+            Set<String> checkedOn = new LinkedHashSet<>(target.resources());
+            if (ownAction) {
+                checkedOn.addAll(ownTags.keySet());
+            }
+            for (String resource : checkedOn) {
+                for (Map<String, List<String>> context : ownAction ? ownTags.getOrDefault(resource, tagContexts)
                         : tagContexts) {
                     Map<String, List<String>> combined = new LinkedHashMap<>(requestContext);
                     combined.putAll(context);
@@ -635,22 +643,25 @@ public final class RequestChecks {
     }
 
     /**
-     * The tags a request gives each of its resources, as the filter checks its own action with them, where one it makes
-     * takes them as its own ({@link TagOnCreate.Tagging#madeTagKeys}); empty for any other request.
+     * The tags a request gives each resource its own action is checked on, as the filter checks the same request made
+     * directly with them ({@link TagOnCreate#ownChecks}): an instance's on the instance and a volume's on the volume,
+     * and none on what the request makes without any.
      */
-    private static Map<String, List<Map<String, List<String>>>> madeTags(
-            TagOnCreate.Tagging tagging, String operation, JsonNode body, String partition, String region,
-            String accountId, List<String> resources) {
-        if (tagging.madeTagKeys().isEmpty() || body == null) {
-            return Map.of();
+    private static Map<String, List<Map<String, List<String>>>> ownTags(
+            TagOnCreate.Tagging tagging, String operation, JsonNode body, Map<String, String> form, String partition,
+            String region, String accountId, List<String> resources, StoredResourceArns stored) {
+        List<String> created = form == null
+                ? RequestResources.created(operation, null, SentRequest.json(body), partition, region, accountId, stored)
+                : RequestResources.createdOfForm(operation, null, form, partition, region, accountId, stored);
+        List<Set<String>> entries = tagging.madeTagKeys().isEmpty() || form != null ? List.of()
+                : RequestResources.ofEntries(operation, SentRequest.json(body), partition, region, accountId, null);
+        Map<String, List<Map<String, List<String>>>> tags = new LinkedHashMap<>();
+        for (TagOnCreate.OwnCheck check : TagOnCreate.ownChecks(tagging, operation, partition, region, accountId,
+                resources, created, entries)) {
+            check.resources().forEach(resource -> tags.computeIfAbsent(resource, each -> new ArrayList<>())
+                    .addAll(check.requestTags().isEmpty() ? List.of(Map.of()) : check.requestTags()));
         }
-        Map<String, List<Map<String, List<String>>>> made = new HashMap<>();
-        TagOnCreate.ownChecks(tagging, operation, partition, region, accountId, resources,
-                RequestResources.created(operation, null, body, partition, region, accountId),
-                RequestResources.ofEntries(operation, SentRequest.json(body), partition, region, accountId, null))
-                .forEach(check -> check.resources().forEach(resource -> made.put(resource,
-                        check.requestTags().isEmpty() ? List.of(Map.of()) : check.requestTags())));
-        return made;
+        return tags;
     }
 
     /** {@code tagAction} for each of {@code sets}, on the resources each goes to. */

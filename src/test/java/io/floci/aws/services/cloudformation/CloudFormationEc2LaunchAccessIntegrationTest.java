@@ -173,6 +173,23 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
         CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", root.get("Authorization"));
     }
 
+    /** The volumes of a launch have no tags where only the instance has some, in a stack as in the direct request. */
+    @Test
+    void theTagsOfAnInstanceAreNotThoseOfItsVolumes() {
+        String launched = launch("\"LaunchTemplateId\":\"" + template + "\"", "1",
+                ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"}]");
+        String[] tag = {"TagSpecification.1.ResourceType", "instance", "TagSpecification.1.Tag.1.Key", "team",
+                "TagSpecification.1.Tag.1.Value", "red"};
+        Map<String, String> wanted = taggedOn("volume/*");
+        assertEquals("UnauthorizedOperation", direct(wanted, "1", tag));
+        assertCreateRefused(wanted, launched, RUN, arn("volume/*"));
+        deleteStack(root);
+
+        Map<String, String> met = taggedOn("instance/*");
+        assertEquals("DryRunOperation", direct(met, "1", tag));
+        deploy("CreateStack", met, launched, "CREATE_COMPLETE");
+    }
+
     /** An update that replaces the instance launches another one, from the version the template names by then. */
     @Test
     void aReplacementIsCheckedAsALaunch() {
@@ -202,19 +219,27 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
     }
 
     /** What EC2 answers a dry run of the same launch made directly. */
-    private String direct(Map<String, String> caller, String version) {
+    private String direct(Map<String, String> caller, String version, String... further) {
         String authorization = caller.get("Authorization").replace("/cloudformation/", "/ec2/");
         String[] launch = {"MinCount", "1", "MaxCount", "1", "DryRun", "true", "LaunchTemplate.LaunchTemplateId",
                 template};
         String[] versioned = version == null ? launch : Stream.concat(Stream.of(launch),
                 Stream.of("LaunchTemplate.Version", version)).toArray(String[]::new);
-        return EnforcementFixtures.query(port(), authorization, "RunInstances", versioned).extract().xmlPath()
+        return EnforcementFixtures.query(port(), authorization, "RunInstances", Stream.concat(Stream.of(versioned),
+                        Stream.of(further)).toArray(String[]::new)).extract().xmlPath()
                 .getString("Response.Errors.Error.Code");
     }
 
     /** The headers of a user who may launch anything from any template but for what {@code statements} say. */
     private Map<String, String> launcher(String... statements) {
         return caller(Stream.concat(Stream.of(STACKS_ONLY, allow(RUN)), Stream.of(statements)).toArray(String[]::new));
+    }
+
+    /** The headers of a user who may launch anything, but {@code resource} only with the tag team=red. */
+    private Map<String, String> taggedOn(String resource) {
+        return caller(STACKS_ONLY, allow("ec2:CreateTags"), "{\"Effect\":\"Allow\",\"Action\":\"" + RUN
+                + "\",\"NotResource\":\"" + arn(resource) + "\"}",
+                conditional("Allow", resource, "StringEquals", "aws:RequestTag/team", "red"));
     }
 
     private static String launch(String template, String version, String properties) {
