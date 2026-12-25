@@ -138,6 +138,7 @@ class ElbV2ForwardedHeadersIntegrationTest {
                             .putHeader("X-Seen-Multi", String.join("|", request.headers().getAll("X-Multi")))
                             .putHeader("X-Seen-Proto", String.valueOf(request.getHeader("X-Forwarded-Proto")))
                             .putHeader("X-Seen-Port", String.valueOf(request.getHeader("X-Forwarded-Port")))
+                            .putHeader("X-Seen-Under", String.valueOf(request.getHeader("X_Under")))
                             .end("ok");
                 }))
                 .listen(0, "127.0.0.1")
@@ -204,6 +205,21 @@ class ElbV2ForwardedHeadersIntegrationTest {
         String seen = send().getHeader("X-Seen-For");
 
         assertTrue(seen.matches("127\\.0\\.0\\.1:\\d+"), seen);
+    }
+
+    @Test
+    void anInvalidHeaderNameIsRoutedUnlessTheListenerDropsIt() {
+        startHttpListener();
+        assertEquals("seen", sendWithHeader("X_Under", "seen").getHeader("X-Seen-Under"));
+
+        setAttribute("routing.http.drop_invalid_header_fields.enabled", "true");
+
+        assertEquals("null", sendWithHeader("X_Under", "seen").getHeader("X-Seen-Under"));
+        assertEquals(200, send().statusCode());
+    }
+
+    private Response sendWithHeader(String name, String value) {
+        return given().baseUri("http://127.0.0.1").port(listenerPort).header(name, value).get("/headers");
     }
 
     @Test

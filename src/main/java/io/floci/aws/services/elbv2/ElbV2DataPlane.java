@@ -175,6 +175,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     static final long MAX_HTTP2_REQUESTS = 128;
     /** The error code of RFC 9113 for a stream that ends because its sender can't go on. */
     private static final long HTTP2_INTERNAL_ERROR = 0x2;
+    static final String DROP_INVALID_HEADERS_ATTRIBUTE = "routing.http.drop_invalid_header_fields.enabled";
+    private static final Pattern VALID_HEADER_NAME = Pattern.compile("[-A-Za-z0-9]+");
     private static final long DEFAULT_IDLE_TIMEOUT_SECONDS = 60;
     private static final int MAX_LAMBDA_BODY_BYTES = 1024 * 1024;
     static final int TCP_IDLE_TIMEOUT_SECONDS = 350;
@@ -2695,6 +2697,13 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 return;
             }
             ElbV2MutualTls.describe(req.headers(), listener.mutual(), tls);
+        }
+        if (Boolean.parseBoolean(
+                loadBalancerAttribute(listener.arn(), listener.region(), DROP_INVALID_HEADERS_ATTRIBUTE))) {
+            // Before any rule sees them: a header name outside [-A-Za-z0-9]+ is removed, not routed.
+            List<String> invalid = req.headers().names().stream()
+                    .filter(name -> !VALID_HEADER_NAME.matcher(name).matches()).toList();
+            invalid.forEach(req.headers()::remove);
         }
         ElbV2AccessLogEntry accessLog = accessLogEntry(req, listener, client);
         if (authentication != null && ElbV2Authentication.isCallback(req)) {
