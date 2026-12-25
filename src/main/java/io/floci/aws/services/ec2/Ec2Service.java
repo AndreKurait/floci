@@ -431,8 +431,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * while the network is removed, not their state, tags or a repeated deletion. Moves under the same monitor.
      */
     private final Map<String, VpcEndpoint> removingVpcEndpoints = new ConcurrentHashMap<>();
-    /** The addresses that an endpoint had before a change of it, by its ID, until the routes have followed. */
-    private final Map<String, List<String>> closingEndpointAddresses = new ConcurrentHashMap<>();
+    /** For each change of an endpoint, the addresses that it had before, until the routes have followed. */
+    private final Map<Object, Map.Entry<String, List<String>>> closingEndpointAddresses = new ConcurrentHashMap<>();
     private final StorageBackend<String, NatGateway> natGateways;
     private final StorageBackend<String, InstanceConnectEndpoint> instanceConnectEndpoints;
     private final StorageBackend<String, SpotInstanceRequest> spotInstanceRequests;
@@ -8398,8 +8398,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         VpcRouteSelection.interfaceEndpoints(region, vpcId, stored).values().forEach(endpoint ->
                 served.put(endpoint, new TreeSet<>(VpcRouteSelection.addresses(endpoint))));
         // What an endpoint gives up in a change of it, or with its deletion.
-        Stream.concat(stored.stream().map(endpoint -> Map.entry(endpoint,
-                                closingEndpointAddresses.getOrDefault(endpoint.getVpcEndpointId(), List.of()))),
+        Stream.concat(stored.stream().flatMap(endpoint -> closingEndpointAddresses.values().stream()
+                                .filter(closing -> closing.getKey().equals(endpoint.getVpcEndpointId()))
+                                .map(closing -> Map.entry(endpoint, closing.getValue()))),
                         Stream.of(deletingVpcEndpoints, removingVpcEndpoints).flatMap(gone -> gone.values().stream())
                                 .map(endpoint -> Map.entry(endpoint, VpcRouteSelection.addresses(endpoint))))
                 .filter(closing -> !closing.getValue().isEmpty() && vpcId.equals(closing.getKey().getVpcId())
@@ -13754,12 +13755,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Changes an endpoint and then its network. Until then its groups decide about the addresses that it had, too. */
     private VpcEndpoint changedOnNetwork(String region, String endpointId, Supplier<VpcEndpoint> change) {
-        List<String> before = VpcRouteSelection.addresses(getRequiredVpcEndpoint(region, endpointId));
-        closingEndpointAddresses.put(endpointId, before);
+        Object thisChange = new Object();
         try {
             VpcEndpoint changed;
             synchronized (attachmentTopologyLock(region)) {
                 synchronized (lockFor(key(region, endpointId))) {
+                    closingEndpointAddresses.put(thisChange, Map.entry(endpointId,
+                            VpcRouteSelection.addresses(getRequiredVpcEndpoint(region, endpointId))));
                     changed = change.get();
                 }
             }
@@ -13767,7 +13769,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             notifyGatewayEndpointChanged(changed);
             return changed;
         } finally {
-            closingEndpointAddresses.remove(endpointId, before);
+            closingEndpointAddresses.remove(thisChange);
         }
     }
 
