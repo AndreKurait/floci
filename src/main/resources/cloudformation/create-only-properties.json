@@ -2647,12 +2647,17 @@
   "AWS::SecretsManager::SecretTargetAttachment": [
     "SecretId"
   ],
+  "AWS::SecurityHub::ActionTarget": [
+    "Id"
+  ],
+  "AWS::SecurityHub::AutomationRule": [],
   "AWS::SecurityHub::ConfigurationPolicy": [],
   "AWS::SecurityHub::DelegatedAdmin": [
     "AdminAccountId"
   ],
   "AWS::SecurityHub::FindingAggregator": [],
   "AWS::SecurityHub::Hub": [],
+  "AWS::SecurityHub::Insight": [],
   "AWS::SecurityHub::OrganizationConfiguration": [],
   "AWS::SecurityHub::PolicyAssociation": [
     "TargetId",

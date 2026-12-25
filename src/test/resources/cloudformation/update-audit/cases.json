@@ -2077,6 +2077,24 @@
     "a": {"ResolverQueryLogConfigId": {"Ref": "One"}},
     "b": {"ResolverQueryLogConfigId": {"Ref": "Two"}}
   },
+  "HubAction": {
+    "type": "AWS::SecurityHub::ActionTarget",
+    "fixed": {"Id": "{S}"},
+    "a": {"Name": "a", "Description": "a"},
+    "b": {"Name": "b", "Description": "b"}
+  },
+  "SecurityHubAutomationRule": {
+    "type": "AWS::SecurityHub::AutomationRule",
+    "fixed": {"RuleName": "{S}"},
+    "a": {"RuleOrder": 1, "Description": "a", "Criteria": {"Title": [{"Comparison": "EQUALS", "Value": "a"}]}, "Actions": [{"Type": "FINDING_FIELDS_UPDATE", "FindingFieldsUpdate": {"Confidence": 1}}], "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"RuleOrder": 2, "Description": "b", "Criteria": {"Title": [{"Comparison": "EQUALS", "Value": "b"}], "CreatedAt": [{"DateRange": {"Unit": "DAYS", "Value": 5}}]}, "Actions": [{"Type": "FINDING_FIELDS_UPDATE", "FindingFieldsUpdate": {"Workflow": {"Status": "SUPPRESSED"}}}], "RuleStatus": "DISABLED", "IsTerminal": true, "Tags": {"kept": "1", "changed": "new", "added": "y"}},
+    "oneWay": true
+  },
+  "SecurityHubInsight": {
+    "type": "AWS::SecurityHub::Insight",
+    "a": {"Name": "a", "GroupByAttribute": "ResourceId", "Filters": {"Title": [{"Comparison": "EQUALS", "Value": "a"}]}},
+    "b": {"Name": "b", "GroupByAttribute": "SeverityLabel", "Filters": {"Title": [{"Comparison": "EQUALS", "Value": "b"}], "Criticality": [{"Gte": 50, "Lte": 95}]}}
+  },
   "GuardDutyFilter": {
     "type": "AWS::GuardDuty::Filter",
     "fixed": {"DetectorId": "@{Detector}", "Name": "f-{S}"},

@@ -36769,6 +36769,87 @@
         ]
       }
     },
+    "AWS::SecurityHub::ActionTarget": {
+      "identifier": [
+        "ActionTargetArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "securityhub:CreateActionTarget",
+            "call": "securityhub:CreateActionTarget"
+          }
+        ],
+        "update": [
+          {
+            "action": "securityhub:UpdateActionTarget",
+            "call": "securityhub:UpdateActionTarget",
+            "members": {
+              "ActionTargetArn": "ActionTargetArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "securityhub:DeleteActionTarget",
+            "call": "securityhub:DeleteActionTarget",
+            "members": {
+              "ActionTargetArn": "ActionTargetArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::SecurityHub::AutomationRule": {
+      "identifier": [
+        "RuleArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "securityhub:CreateAutomationRule",
+            "call": "securityhub:CreateAutomationRule",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "securityhub:BatchUpdateAutomationRules",
+            "call": "securityhub:BatchUpdateAutomationRules",
+            "members": {
+              "UpdateAutomationRulesRequestItems[].RuleArn": "RuleArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "securityhub:BatchDeleteAutomationRules",
+            "call": "securityhub:BatchDeleteAutomationRules",
+            "members": {
+              "AutomationRulesArns[]": "RuleArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "securityhub:TagResource",
+            "call": "securityhub:TagResource",
+            "members": {
+              "ResourceArn": "RuleArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "securityhub:UntagResource",
+            "call": "securityhub:UntagResource",
+            "members": {
+              "ResourceArn": "RuleArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::SecurityHub::ConfigurationPolicy": {
       "identifier": [
         "Arn"
@@ -36922,6 +37003,37 @@
             }
           ]
         }
+      }
+    },
+    "AWS::SecurityHub::Insight": {
+      "identifier": [
+        "InsightArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "securityhub:CreateInsight",
+            "call": "securityhub:CreateInsight"
+          }
+        ],
+        "update": [
+          {
+            "action": "securityhub:UpdateInsight",
+            "call": "securityhub:UpdateInsight",
+            "members": {
+              "InsightArn": "InsightArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "securityhub:DeleteInsight",
+            "call": "securityhub:DeleteInsight",
+            "members": {
+              "InsightArn": "InsightArn"
+            }
+          }
+        ]
       }
     },
     "AWS::SecurityHub::OrganizationConfiguration": {

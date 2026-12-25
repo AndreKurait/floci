@@ -868,6 +868,9 @@ public class CloudControlService {
             case "AWS::SES::CustomVerificationEmailTemplate" -> "TemplateName";
             case "AWS::SES::Tenant" -> "TenantName";
             case "AWS::SES::VdmAttributes" -> "VdmAttributesResourceId";
+            case "AWS::SecurityHub::ActionTarget" -> "ActionTargetArn";
+            case "AWS::SecurityHub::Insight" -> "InsightArn";
+            case "AWS::SecurityHub::AutomationRule" -> "RuleArn";
             case "AWS::SSO::Application" -> "ApplicationArn";
             case "AWS::SSO::InstanceAccessControlAttributeConfiguration" -> "InstanceArn";
             case "AWS::SSM::ResourcePolicy" -> "PolicyId";

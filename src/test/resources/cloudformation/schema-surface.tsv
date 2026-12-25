@@ -583,10 +583,13 @@ AWS::SecretsManager::ResourcePolicy	Id	BlockPublicPolicy,ResourcePolicy,SecretId
 AWS::SecretsManager::RotationSchedule	Id	ExternalSecretRotationMetadata,ExternalSecretRotationRoleArn,HostedRotationLambda,RotateImmediatelyOnUpdate,RotationLambdaARN,RotationRules,SecretId
 AWS::SecretsManager::Secret	Id	Description,GenerateSecretString,KmsKeyId,Name,ReplicaRegions,SecretString,Tags,Type
 AWS::SecretsManager::SecretTargetAttachment	Id	SecretId,TargetId,TargetType
+AWS::SecurityHub::ActionTarget	ActionTargetArn	Description,Id,Name
+AWS::SecurityHub::AutomationRule	CreatedAt,CreatedBy,RuleArn,UpdatedAt	Actions,Criteria,Description,IsTerminal,RuleName,RuleOrder,RuleStatus,Tags
 AWS::SecurityHub::ConfigurationPolicy	Arn,CreatedAt,Id,ServiceEnabled,UpdatedAt	ConfigurationPolicy,Description,Name,Tags
 AWS::SecurityHub::DelegatedAdmin	DelegatedAdminIdentifier,Status	AdminAccountId
 AWS::SecurityHub::FindingAggregator	FindingAggregationRegion,FindingAggregatorArn	RegionLinkingMode,Regions
 AWS::SecurityHub::Hub	ARN,SubscribedAt	AutoEnableControls,ControlFindingGenerator,EnableDefaultStandards,Tags
+AWS::SecurityHub::Insight	InsightArn	Filters,GroupByAttribute,Name
 AWS::SecurityHub::OrganizationConfiguration	MemberAccountLimitReached,OrganizationConfigurationIdentifier,Status,StatusMessage	AutoEnable,AutoEnableStandards,ConfigurationType
 AWS::SecurityHub::PolicyAssociation	AssociationIdentifier,AssociationStatus,AssociationStatusMessage,AssociationType,UpdatedAt	ConfigurationPolicyId,TargetId,TargetType
 AWS::SecurityHub::Standard	StandardsSubscriptionArn	DisabledStandardsControls,StandardsArn

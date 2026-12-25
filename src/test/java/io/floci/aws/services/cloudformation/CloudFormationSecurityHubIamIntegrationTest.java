@@ -28,7 +28,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** With IAM enforcement on, a stack changes Security Hub for an organization only for who may do so directly. */
+/** With IAM enforcement on, a stack changes Security Hub only for who may do so directly. */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class CloudFormationSecurityHubIamIntegrationTest {
@@ -83,6 +83,50 @@ class CloudFormationSecurityHubIamIntegrationTest {
         }
     }
 
+    @Test
+    void aRuleIsMadeAndChangedOnlyByWhoMayDoSoDirectly() {
+        String account = "555566668156";
+        String iam = auth(account, "iam");
+        String user = uniqueName("cfn-");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
+        try (CloudFormationClient owner =
+                        AwsTestClients.create(CloudFormationClient.builder(), account, Region.US_EAST_1);
+                CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
+                        credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String hub = uniqueName("hub-");
+            CfnStackWaits.createStack(owner, hub, SecurityHubStacks.only("Hub",
+                    "{\"Type\": \"AWS::SecurityHub::Hub\"}"), "CREATE_COMPLETE");
+
+            allow(iam, user);
+            assertRefused(owner, caller, rule("one"), "securityhub:CreateAutomationRule");
+            allow(iam, user, "securityhub:CreateAutomationRule");
+            String stack = create(caller, rule("one"));
+            String arn = owner.describeStackResources(request -> request.stackName(stack)).stackResources().getFirst()
+                    .physicalResourceId();
+
+            CfnStackWaits.updateStack(caller, stack, rule("two"), "UPDATE_ROLLBACK_COMPLETE");
+            assertReason(owner, stack, "securityhub:BatchUpdateAutomationRules");
+            allowOn(iam, user, "securityhub:BatchUpdateAutomationRules", arn + "x");
+            CfnStackWaits.updateStack(caller, stack, rule("two"), "UPDATE_ROLLBACK_COMPLETE");
+            allowOn(iam, user, "securityhub:BatchUpdateAutomationRules", arn);
+            CfnStackWaits.updateStack(caller, stack, rule("two"), "UPDATE_COMPLETE");
+
+            assertKept(owner, caller, stack, "securityhub:BatchDeleteAutomationRules");
+            allowOn(iam, user, "securityhub:BatchDeleteAutomationRules", arn);
+            CfnStackWaits.deleteStack(caller, stack);
+            CfnStackWaits.deleteStack(owner, hub);
+        }
+    }
+
+    private static String rule(String description) {
+        return SecurityHubStacks.only("Rule", """
+                {"Type": "AWS::SecurityHub::AutomationRule", "Properties": {
+                  "RuleName": "rule", "RuleOrder": 1, "Description": "%s",
+                  "Criteria": {"Title": [{"Comparison": "EQUALS", "Value": "none"}]},
+                  "Actions": [{"Type": "FINDING_FIELDS_UPDATE", "FindingFieldsUpdate": {"Confidence": 1}}]}}"""
+                .formatted(description));
+    }
+
     private static String create(CloudFormationClient caller, String template) {
         String stack = uniqueName("allowed-");
         CfnStackWaits.createStack(caller, stack, template, "CREATE_COMPLETE");
@@ -108,6 +152,11 @@ class CloudFormationSecurityHubIamIntegrationTest {
         EnforcementFixtures.putUserPolicy(RestAssured.port, iam, user, "stacks",
                 policyOf(Stream.concat(Stream.of("cloudformation:*"), Arrays.stream(actions))
                         .map(action -> statement("Allow", action, "*")).collect(Collectors.joining(","))));
+    }
+
+    private static void allowOn(String iam, String user, String action, String resource) {
+        EnforcementFixtures.putUserPolicy(RestAssured.port, iam, user, "stacks",
+                policyOf(statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", action, resource)));
     }
 
     private static void assertReason(CloudFormationClient stacks, String stack, String action) {

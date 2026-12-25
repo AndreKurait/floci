@@ -584,10 +584,13 @@ AWS::SecretsManager::ResourcePolicy	engine
 AWS::SecretsManager::RotationSchedule	engine
 AWS::SecretsManager::Secret	engine
 AWS::SecretsManager::SecretTargetAttachment	unchecked:not read yet
+AWS::SecurityHub::ActionTarget	engine
+AWS::SecurityHub::AutomationRule	engine
 AWS::SecurityHub::ConfigurationPolicy	engine
 AWS::SecurityHub::DelegatedAdmin	engine
 AWS::SecurityHub::FindingAggregator	engine
 AWS::SecurityHub::Hub	engine
+AWS::SecurityHub::Insight	engine
 AWS::SecurityHub::OrganizationConfiguration	engine
 AWS::SecurityHub::PolicyAssociation	engine
 AWS::SecurityHub::Standard	engine

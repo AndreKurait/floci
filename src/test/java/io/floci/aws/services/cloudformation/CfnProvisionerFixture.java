@@ -316,6 +316,7 @@ import io.floci.aws.services.cloudformation.provisioners.SecretRotationScheduleC
 import io.floci.aws.services.cloudformation.provisioners.SecretTargetAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecretsManagerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecurityHubCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SecurityHubResourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ServiceCatalogAssociationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ServiceCatalogCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ServiceCatalogConstraintCfnProvisioner;
@@ -512,6 +513,9 @@ import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.securityhub.SecurityHubAutomationRulesService;
+import io.floci.aws.services.securityhub.SecurityHubCustomActionsService;
+import io.floci.aws.services.securityhub.SecurityHubInsightsService;
 import io.floci.aws.services.securityhub.SecurityHubService;
 import io.floci.aws.services.servicecatalog.ServiceCatalogService;
 import io.floci.aws.services.ses.SesAccountService;
@@ -865,6 +869,10 @@ final class CfnProvisionerFixture {
             discovered.add(new DlmCfnProvisioner(mock(DlmService.class)));
             discovered.add(new SecurityHubCfnProvisioner(mock(SecurityHubService.class), mock(RegionResolver.class),
                     mock(CfnResourceAccess.class)));
+            discovered.add(new SecurityHubResourceCfnProvisioner(mock(SecurityHubService.class),
+                    mock(SecurityHubInsightsService.class), mock(SecurityHubCustomActionsService.class),
+                    mock(SecurityHubAutomationRulesService.class), mock(RegionResolver.class),
+                    mock(CfnOperationCaller.class)));
             discovered.add(new ApiGatewayVpcLinkCfnProvisioner(mock(ApiGatewayService.class)));
             discovered.add(new ApiGatewayV2ResponseCfnProvisioner(mock(ApiGatewayV2Service.class)));
             discovered.add(new ApiGatewayDocumentationCfnProvisioner(mock(ApiGatewayService.class)));

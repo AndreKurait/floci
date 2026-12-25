@@ -308,10 +308,13 @@
     "AWS::SageMaker::NotebookInstance": "AWS::SageMaker::NotebookInstance",
     "AWS::SageMaker::NotebookInstanceLifecycleConfig": "AWS::SageMaker::NotebookInstanceLifecycleConfig",
     "AWS::SageMaker::UserProfile": "AWS::SageMaker::UserProfile",
+    "AWS::SecurityHub::ActionTarget": "AWS::SecurityHub::ActionTarget",
+    "AWS::SecurityHub::AutomationRule": "AWS::SecurityHub::AutomationRule",
     "AWS::SecurityHub::ConfigurationPolicy": "AWS::SecurityHub::ConfigurationPolicy",
     "AWS::SecurityHub::DelegatedAdmin": "AWS::SecurityHub::DelegatedAdmin",
     "AWS::SecurityHub::FindingAggregator": "AWS::SecurityHub::FindingAggregator",
     "AWS::SecurityHub::Hub": "AWS::SecurityHub::Hub",
+    "AWS::SecurityHub::Insight": "AWS::SecurityHub::Insight",
     "AWS::SecurityHub::OrganizationConfiguration": "AWS::SecurityHub::OrganizationConfiguration",
     "AWS::SecurityHub::PolicyAssociation": "AWS::SecurityHub::PolicyAssociation",
     "AWS::SecurityHub::Standard": "AWS::SecurityHub::Standard",
@@ -33494,6 +33497,469 @@
       "maxLength": 32,
       "pattern": "[-0-9a-zA-Z]+"
     },
+    "AWS::SecurityHub::ActionTarget": {
+      "type": "structure",
+      "members": {
+        "ActionTargetArn": "String",
+        "Id": "AWS::SecurityHub::ActionTarget.Id",
+        "Name": "AWS::SecurityHub::ActionTarget.Name",
+        "Description": "AWS::SecurityHub::ActionTarget.Description"
+      },
+      "required": [
+        "Name",
+        "Description",
+        "Id"
+      ]
+    },
+    "AWS::SecurityHub::ActionTarget.Description": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "AWS::SecurityHub::ActionTarget.Id": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "AWS::SecurityHub::ActionTarget.Name": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "AWS::SecurityHub::AutomationRule": {
+      "type": "structure",
+      "members": {
+        "RuleArn": "AWS::SecurityHub::AutomationRule.RuleArn",
+        "RuleStatus": "String",
+        "RuleOrder": "Integer",
+        "Description": "AWS::SecurityHub::AutomationRule.Description",
+        "RuleName": "AWS::SecurityHub::AutomationRule.RuleName",
+        "CreatedAt": "AWS::SecurityHub::AutomationRule/ISO8601DateString",
+        "UpdatedAt": "AWS::SecurityHub::AutomationRule/ISO8601DateString",
+        "CreatedBy": "AWS::SecurityHub::AutomationRule.CreatedBy",
+        "IsTerminal": "Boolean",
+        "Actions": "AWS::SecurityHub::AutomationRule.Actions",
+        "Criteria": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters",
+        "Tags": "AWS::SecurityHub::AutomationRule/Tags"
+      },
+      "required": [
+        "RuleOrder",
+        "RuleName",
+        "Description",
+        "Criteria",
+        "Actions"
+      ]
+    },
+    "AWS::SecurityHub::AutomationRule.Actions": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/AutomationRulesAction",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::SecurityHub::AutomationRule.CreatedBy": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::SecurityHub::AutomationRule.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::SecurityHub::AutomationRule.RuleArn": {
+      "type": "string",
+      "pattern": "arn:aws\\S*:securityhub:\\S*"
+    },
+    "AWS::SecurityHub::AutomationRule.RuleName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesAction": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "FindingFieldsUpdate": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFieldsUpdate"
+      },
+      "required": [
+        "Type",
+        "FindingFieldsUpdate"
+      ]
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFieldsUpdate": {
+      "type": "structure",
+      "members": {
+        "Types": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFieldsUpdate.Types",
+        "Severity": "AWS::SecurityHub::AutomationRule/SeverityUpdate",
+        "Confidence": "AWS::SecurityHub::AutomationRule/int100",
+        "Criticality": "AWS::SecurityHub::AutomationRule/int100",
+        "UserDefinedFields": "AWS::SecurityHub::AutomationRule/map",
+        "VerificationState": "String",
+        "RelatedFindings": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFieldsUpdate.RelatedFindings",
+        "Note": "AWS::SecurityHub::AutomationRule/NoteUpdate",
+        "Workflow": "AWS::SecurityHub::AutomationRule/WorkflowUpdate"
+      }
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFieldsUpdate.RelatedFindings": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/RelatedFinding",
+      "minItems": 1,
+      "maxItems": 10
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFieldsUpdate.Types": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFieldsUpdate.Types[]",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFieldsUpdate.Types[]": {
+      "type": "string",
+      "pattern": "^([^/]+)(/[^/]+){0,2}$"
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters": {
+      "type": "structure",
+      "members": {
+        "ProductArn": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ProductArn",
+        "AwsAccountId": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.AwsAccountId",
+        "Id": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Id",
+        "GeneratorId": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.GeneratorId",
+        "Type": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Type",
+        "FirstObservedAt": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.FirstObservedAt",
+        "LastObservedAt": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.LastObservedAt",
+        "CreatedAt": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.CreatedAt",
+        "UpdatedAt": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.UpdatedAt",
+        "Confidence": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Confidence",
+        "Criticality": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Criticality",
+        "Title": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Title",
+        "Description": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Description",
+        "SourceUrl": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.SourceUrl",
+        "ProductName": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ProductName",
+        "CompanyName": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.CompanyName",
+        "SeverityLabel": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.SeverityLabel",
+        "ResourceType": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourceType",
+        "ResourceId": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourceId",
+        "ResourcePartition": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourcePartition",
+        "ResourceRegion": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourceRegion",
+        "ResourceTags": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourceTags",
+        "ResourceDetailsOther": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourceDetailsOther",
+        "ComplianceStatus": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ComplianceStatus",
+        "ComplianceSecurityControlId": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ComplianceSecurityControlId",
+        "ComplianceAssociatedStandardsId": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ComplianceAssociatedStandardsId",
+        "VerificationState": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.VerificationState",
+        "WorkflowStatus": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.WorkflowStatus",
+        "RecordState": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.RecordState",
+        "RelatedFindingsProductArn": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.RelatedFindingsProductArn",
+        "RelatedFindingsId": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.RelatedFindingsId",
+        "NoteText": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.NoteText",
+        "NoteUpdatedAt": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.NoteUpdatedAt",
+        "NoteUpdatedBy": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.NoteUpdatedBy",
+        "UserDefinedFields": "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.UserDefinedFields"
+      }
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.AwsAccountId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 100
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.CompanyName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ComplianceAssociatedStandardsId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ComplianceSecurityControlId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ComplianceStatus": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Confidence": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/NumberFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.CreatedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/DateFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Criticality": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/NumberFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Description": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.FirstObservedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/DateFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.GeneratorId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 100
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Id": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.LastObservedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/DateFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.NoteText": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.NoteUpdatedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/DateFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.NoteUpdatedBy": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ProductArn": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ProductName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.RecordState": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.RelatedFindingsId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.RelatedFindingsProductArn": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourceDetailsOther": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/MapFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourceId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 100
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourcePartition": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourceRegion": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourceTags": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/MapFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.ResourceType": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.SeverityLabel": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.SourceUrl": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Title": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 100
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.Type": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.UpdatedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/DateFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.UserDefinedFields": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/MapFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.VerificationState": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/AutomationRulesFindingFilters.WorkflowStatus": {
+      "type": "list",
+      "member": "AWS::SecurityHub::AutomationRule/StringFilter",
+      "maxItems": 20
+    },
+    "AWS::SecurityHub::AutomationRule/DateFilter": {
+      "type": "structure",
+      "members": {
+        "DateRange": "AWS::SecurityHub::AutomationRule/DateRange",
+        "End": "AWS::SecurityHub::AutomationRule/ISO8601DateString",
+        "Start": "AWS::SecurityHub::AutomationRule/ISO8601DateString"
+      }
+    },
+    "AWS::SecurityHub::AutomationRule/DateRange": {
+      "type": "structure",
+      "members": {
+        "Unit": "String",
+        "Value": "Double"
+      },
+      "required": [
+        "Unit",
+        "Value"
+      ]
+    },
+    "AWS::SecurityHub::AutomationRule/ISO8601DateString": {
+      "type": "string",
+      "pattern": "^(\\d\\d\\d\\d)-([0][1-9]|[1][0-2])-([0][1-9]|[1-2](\\d)|[3][0-1])[T](?:([0-1](\\d)|[2][0-3]):[0-5](\\d):[0-5](\\d)|23:59:60)(?:\\.(\\d)+)?([Z]|[+-](\\d\\d)(:?(\\d\\d))?)$"
+    },
+    "AWS::SecurityHub::AutomationRule/MapFilter": {
+      "type": "structure",
+      "members": {
+        "Comparison": "String",
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Comparison",
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SecurityHub::AutomationRule/NoteUpdate": {
+      "type": "structure",
+      "members": {
+        "Text": "AWS::SecurityHub::AutomationRule/NoteUpdate.Text",
+        "UpdatedBy": "AWS::SecurityHub::AutomationRule/arnOrId"
+      },
+      "required": [
+        "Text",
+        "UpdatedBy"
+      ]
+    },
+    "AWS::SecurityHub::AutomationRule/NoteUpdate.Text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::SecurityHub::AutomationRule/NumberFilter": {
+      "type": "structure",
+      "members": {
+        "Eq": "Double",
+        "Gte": "Double",
+        "Lte": "Double"
+      }
+    },
+    "AWS::SecurityHub::AutomationRule/RelatedFinding": {
+      "type": "structure",
+      "members": {
+        "ProductArn": "AWS::SecurityHub::AutomationRule/arn",
+        "Id": "AWS::SecurityHub::AutomationRule/arnOrId"
+      },
+      "required": [
+        "ProductArn",
+        "Id"
+      ]
+    },
+    "AWS::SecurityHub::AutomationRule/SeverityUpdate": {
+      "type": "structure",
+      "members": {
+        "Product": "Double",
+        "Label": "String",
+        "Normalized": "AWS::SecurityHub::AutomationRule/int100"
+      }
+    },
+    "AWS::SecurityHub::AutomationRule/StringFilter": {
+      "type": "structure",
+      "members": {
+        "Comparison": "AWS::SecurityHub::AutomationRule/StringFilterComparison",
+        "Value": "String"
+      },
+      "required": [
+        "Comparison",
+        "Value"
+      ]
+    },
+    "AWS::SecurityHub::AutomationRule/StringFilterComparison": {
+      "type": "string"
+    },
+    "AWS::SecurityHub::AutomationRule/Tags": {
+      "type": "map",
+      "value": "AWS::SecurityHub::AutomationRule/Tags.*"
+    },
+    "AWS::SecurityHub::AutomationRule/Tags.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::SecurityHub::AutomationRule/WorkflowUpdate": {
+      "type": "structure",
+      "members": {
+        "Status": "String"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::SecurityHub::AutomationRule/arn": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-iso-?[a-z]{0,2}):[A-Za-z0-9]{1,63}:[a-z]+-([a-z]{1,10}-)?[a-z]+-[0-9]+:([0-9]{12})?:.+$"
+    },
+    "AWS::SecurityHub::AutomationRule/arnOrId": {
+      "type": "json"
+    },
+    "AWS::SecurityHub::AutomationRule/int100": {
+      "type": "integer"
+    },
+    "AWS::SecurityHub::AutomationRule/map": {
+      "type": "map",
+      "value": "AWS::SecurityHub::AutomationRule/map.*"
+    },
+    "AWS::SecurityHub::AutomationRule/map.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
     "AWS::SecurityHub::ConfigurationPolicy": {
       "type": "structure",
       "members": {
@@ -33742,6 +34208,851 @@
       "type": "string",
       "minLength": 0,
       "maxLength": 256
+    },
+    "AWS::SecurityHub::Insight": {
+      "type": "structure",
+      "members": {
+        "InsightArn": "AWS::SecurityHub::Insight.InsightArn",
+        "Name": "AWS::SecurityHub::Insight.Name",
+        "Filters": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters",
+        "GroupByAttribute": "AWS::SecurityHub::Insight/NonEmptyString"
+      },
+      "required": [
+        "Filters",
+        "Name",
+        "GroupByAttribute"
+      ]
+    },
+    "AWS::SecurityHub::Insight.InsightArn": {
+      "type": "string",
+      "pattern": "arn:aws\\S*:securityhub:\\S*"
+    },
+    "AWS::SecurityHub::Insight.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters": {
+      "type": "structure",
+      "members": {
+        "ProductArn": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProductArn",
+        "AwsAccountId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.AwsAccountId",
+        "AwsAccountName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.AwsAccountName",
+        "Id": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Id",
+        "GeneratorId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.GeneratorId",
+        "Type": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Type",
+        "Region": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Region",
+        "FirstObservedAt": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FirstObservedAt",
+        "LastObservedAt": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.LastObservedAt",
+        "CreatedAt": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.CreatedAt",
+        "UpdatedAt": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.UpdatedAt",
+        "SeverityLabel": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.SeverityLabel",
+        "Confidence": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Confidence",
+        "Criticality": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Criticality",
+        "Title": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Title",
+        "Description": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Description",
+        "RecommendationText": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.RecommendationText",
+        "SourceUrl": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.SourceUrl",
+        "ProductFields": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProductFields",
+        "ProductName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProductName",
+        "CompanyName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.CompanyName",
+        "UserDefinedFields": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.UserDefinedFields",
+        "MalwareName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.MalwareName",
+        "MalwareType": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.MalwareType",
+        "MalwarePath": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.MalwarePath",
+        "MalwareState": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.MalwareState",
+        "NetworkDirection": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkDirection",
+        "NetworkProtocol": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkProtocol",
+        "NetworkSourceIpV4": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkSourceIpV4",
+        "NetworkSourceIpV6": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkSourceIpV6",
+        "NetworkSourcePort": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkSourcePort",
+        "NetworkSourceDomain": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkSourceDomain",
+        "NetworkSourceMac": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkSourceMac",
+        "NetworkDestinationIpV4": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkDestinationIpV4",
+        "NetworkDestinationIpV6": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkDestinationIpV6",
+        "NetworkDestinationPort": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkDestinationPort",
+        "NetworkDestinationDomain": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkDestinationDomain",
+        "ProcessName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessName",
+        "ProcessPath": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessPath",
+        "ProcessPid": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessPid",
+        "ProcessParentPid": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessParentPid",
+        "ProcessLaunchedAt": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessLaunchedAt",
+        "ProcessTerminatedAt": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessTerminatedAt",
+        "ThreatIntelIndicatorType": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorType",
+        "ThreatIntelIndicatorValue": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorValue",
+        "ThreatIntelIndicatorCategory": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorCategory",
+        "ThreatIntelIndicatorLastObservedAt": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorLastObservedAt",
+        "ThreatIntelIndicatorSource": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorSource",
+        "ThreatIntelIndicatorSourceUrl": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorSourceUrl",
+        "ResourceType": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceType",
+        "ResourceId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceId",
+        "ResourcePartition": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourcePartition",
+        "ResourceRegion": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceRegion",
+        "ResourceTags": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceTags",
+        "ResourceAwsEc2InstanceType": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceType",
+        "ResourceAwsEc2InstanceImageId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceImageId",
+        "ResourceAwsEc2InstanceIpV4Addresses": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceIpV4Addresses",
+        "ResourceAwsEc2InstanceIpV6Addresses": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceIpV6Addresses",
+        "ResourceAwsEc2InstanceKeyName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceKeyName",
+        "ResourceAwsEc2InstanceIamInstanceProfileArn": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceIamInstanceProfileArn",
+        "ResourceAwsEc2InstanceVpcId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceVpcId",
+        "ResourceAwsEc2InstanceSubnetId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceSubnetId",
+        "ResourceAwsEc2InstanceLaunchedAt": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceLaunchedAt",
+        "ResourceAwsS3BucketOwnerId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsS3BucketOwnerId",
+        "ResourceAwsS3BucketOwnerName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsS3BucketOwnerName",
+        "ResourceAwsIamAccessKeyStatus": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsIamAccessKeyStatus",
+        "ResourceAwsIamAccessKeyCreatedAt": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsIamAccessKeyCreatedAt",
+        "ResourceContainerName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceContainerName",
+        "ResourceContainerImageId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceContainerImageId",
+        "ResourceContainerImageName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceContainerImageName",
+        "ResourceContainerLaunchedAt": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceContainerLaunchedAt",
+        "ResourceDetailsOther": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceDetailsOther",
+        "ComplianceStatus": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ComplianceStatus",
+        "VerificationState": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.VerificationState",
+        "WorkflowState": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.WorkflowState",
+        "WorkflowStatus": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.WorkflowStatus",
+        "RecordState": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.RecordState",
+        "RelatedFindingsProductArn": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.RelatedFindingsProductArn",
+        "RelatedFindingsId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.RelatedFindingsId",
+        "ResourceApplicationArn": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceApplicationArn",
+        "ResourceApplicationName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceApplicationName",
+        "NoteText": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NoteText",
+        "NoteUpdatedAt": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NoteUpdatedAt",
+        "NoteUpdatedBy": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NoteUpdatedBy",
+        "Sample": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Sample",
+        "ComplianceAssociatedStandardsId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ComplianceAssociatedStandardsId",
+        "ComplianceSecurityControlId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ComplianceSecurityControlId",
+        "ComplianceSecurityControlParametersName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ComplianceSecurityControlParametersName",
+        "ComplianceSecurityControlParametersValue": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ComplianceSecurityControlParametersValue",
+        "FindingProviderFieldsConfidence": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsConfidence",
+        "FindingProviderFieldsCriticality": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsCriticality",
+        "FindingProviderFieldsRelatedFindingsId": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsRelatedFindingsId",
+        "FindingProviderFieldsRelatedFindingsProductArn": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsRelatedFindingsProductArn",
+        "FindingProviderFieldsSeverityLabel": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsSeverityLabel",
+        "FindingProviderFieldsSeverityOriginal": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsSeverityOriginal",
+        "FindingProviderFieldsTypes": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsTypes",
+        "ResourceAwsIamAccessKeyPrincipalName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsIamAccessKeyPrincipalName",
+        "ResourceAwsIamUserUserName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsIamUserUserName",
+        "VulnerabilitiesExploitAvailable": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.VulnerabilitiesExploitAvailable",
+        "VulnerabilitiesFixAvailable": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.VulnerabilitiesFixAvailable",
+        "Keyword": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Keyword",
+        "ResourceAwsIamAccessKeyUserName": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsIamAccessKeyUserName",
+        "SeverityNormalized": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.SeverityNormalized",
+        "SeverityProduct": "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.SeverityProduct"
+      }
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.AwsAccountId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.AwsAccountName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.CompanyName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ComplianceAssociatedStandardsId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ComplianceSecurityControlId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ComplianceSecurityControlParametersName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ComplianceSecurityControlParametersValue": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ComplianceStatus": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Confidence": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/NumberFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.CreatedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/DateFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Criticality": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/NumberFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Description": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsConfidence": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/NumberFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsCriticality": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/NumberFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsRelatedFindingsId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsRelatedFindingsProductArn": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsSeverityLabel": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsSeverityOriginal": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FindingProviderFieldsTypes": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.FirstObservedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/DateFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.GeneratorId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Id": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Keyword": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/KeywordFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.LastObservedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/DateFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.MalwareName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.MalwarePath": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.MalwareState": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.MalwareType": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkDestinationDomain": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkDestinationIpV4": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/IpFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkDestinationIpV6": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/IpFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkDestinationPort": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/NumberFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkDirection": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkProtocol": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkSourceDomain": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkSourceIpV4": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/IpFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkSourceIpV6": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/IpFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkSourceMac": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NetworkSourcePort": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/NumberFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NoteText": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NoteUpdatedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/DateFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.NoteUpdatedBy": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessLaunchedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/DateFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessParentPid": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/NumberFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessPath": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessPid": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/NumberFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProcessTerminatedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/DateFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProductArn": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProductFields": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/MapFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ProductName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.RecommendationText": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.RecordState": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Region": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.RelatedFindingsId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.RelatedFindingsProductArn": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceApplicationArn": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceApplicationName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceIamInstanceProfileArn": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceImageId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceIpV4Addresses": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/IpFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceIpV6Addresses": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/IpFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceKeyName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceLaunchedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/DateFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceSubnetId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceType": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsEc2InstanceVpcId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsIamAccessKeyCreatedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/DateFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsIamAccessKeyPrincipalName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsIamAccessKeyStatus": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsIamAccessKeyUserName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsIamUserUserName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsS3BucketOwnerId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceAwsS3BucketOwnerName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceContainerImageId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceContainerImageName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceContainerLaunchedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/DateFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceContainerName": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceDetailsOther": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/MapFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceId": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourcePartition": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceRegion": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceTags": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/MapFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ResourceType": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Sample": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/BooleanFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.SeverityLabel": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.SeverityNormalized": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/NumberFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.SeverityProduct": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/NumberFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.SourceUrl": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorCategory": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorLastObservedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/DateFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorSource": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorSourceUrl": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorType": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.ThreatIntelIndicatorValue": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Title": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.Type": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.UpdatedAt": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/DateFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.UserDefinedFields": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/MapFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.VerificationState": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.VulnerabilitiesExploitAvailable": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.VulnerabilitiesFixAvailable": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.WorkflowState": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/AwsSecurityFindingFilters.WorkflowStatus": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Insight/StringFilter",
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Insight/BooleanFilter": {
+      "type": "structure",
+      "members": {
+        "Value": "Boolean"
+      },
+      "required": [
+        "Value"
+      ]
+    },
+    "AWS::SecurityHub::Insight/DateFilter": {
+      "type": "structure",
+      "members": {
+        "DateRange": "AWS::SecurityHub::Insight/DateRange",
+        "End": "AWS::SecurityHub::Insight/ISO8601DateString",
+        "Start": "AWS::SecurityHub::Insight/ISO8601DateString"
+      }
+    },
+    "AWS::SecurityHub::Insight/DateRange": {
+      "type": "structure",
+      "members": {
+        "Unit": "String",
+        "Value": "Double"
+      },
+      "required": [
+        "Unit",
+        "Value"
+      ]
+    },
+    "AWS::SecurityHub::Insight/ISO8601DateString": {
+      "type": "string",
+      "pattern": "^([\\+-]?\\d{4}(?!\\d{2}))((-?)((0[1-9]|1[0-2])(\\3([12]\\d|0[1-9]|3[01]))?|W([0-4]\\d|5[0-2])(-?[1-7])?|(00[1-9]|0[1-9]\\d|[12]\\d{2}|3([0-5]\\d|6[1-6])))([tT]((([01]\\d|2[0-3])((:?)[0-5]\\d)?|24\\:?00)([\\.,]\\d+(?!:))?)?(\\17[0-5]\\d([\\.,]\\d+)?)?([zZ]|([\\+-])([01]\\d|2[0-3]):?([0-5]\\d)?)?)?)?$"
+    },
+    "AWS::SecurityHub::Insight/IpFilter": {
+      "type": "structure",
+      "members": {
+        "Cidr": "AWS::SecurityHub::Insight/NonEmptyString"
+      },
+      "required": [
+        "Cidr"
+      ]
+    },
+    "AWS::SecurityHub::Insight/KeywordFilter": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::SecurityHub::Insight/NonEmptyString"
+      },
+      "required": [
+        "Value"
+      ]
+    },
+    "AWS::SecurityHub::Insight/MapFilter": {
+      "type": "structure",
+      "members": {
+        "Comparison": "String",
+        "Key": "AWS::SecurityHub::Insight/NonEmptyString",
+        "Value": "AWS::SecurityHub::Insight/NonEmptyString"
+      },
+      "required": [
+        "Comparison",
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SecurityHub::Insight/NonEmptyString": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::SecurityHub::Insight/NumberFilter": {
+      "type": "structure",
+      "members": {
+        "Eq": "Double",
+        "Gte": "Double",
+        "Lte": "Double"
+      }
+    },
+    "AWS::SecurityHub::Insight/StringFilter": {
+      "type": "structure",
+      "members": {
+        "Comparison": "AWS::SecurityHub::Insight/StringFilterComparison",
+        "Value": "AWS::SecurityHub::Insight/NonEmptyString"
+      },
+      "required": [
+        "Comparison",
+        "Value"
+      ]
+    },
+    "AWS::SecurityHub::Insight/StringFilterComparison": {
+      "type": "string"
     },
     "AWS::SecurityHub::OrganizationConfiguration": {
       "type": "structure",
