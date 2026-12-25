@@ -565,7 +565,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                             listener.getListenerArn());
                 }
             }
-            if (addresses.serve(lb, AwsArnUtils.parse(loadBalancerArn).accountId(), region, forwards)) {
+            if (addresses.serve(lb, AwsArnUtils.parse(loadBalancerArn).accountId(), region, forwards,
+                    relaysHaveItsAddresses(lb))) {
                 persistRegion(loadBalancers, region);
             }
         }
@@ -889,7 +890,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         Runnable change = () -> {
             if (!addresses.isEmpty()) {
                 ElbV2MappedAddresses.give(ec2Service, lb, zones, addresses,
-                        loadBalancers.getOrDefault(region, Map.of()).values());
+                        loadBalancers.getOrDefault(region, Map.of()).values(),
+                        subnetId -> relaysHaveItsAddresses(lb) ? this.addresses.address(lb, subnetId)
+                                : Optional.empty());
             }
             lb.setAvailabilityZones(zones);
             publish.run();
@@ -899,6 +902,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         } else {
             ec2Service.runWithAddressesHeld(change);
         }
+    }
+
+    /**
+     * Whether the relays of the load balancer's nodes take the private addresses it was given. With VPC networks its
+     * network interfaces have them.
+     */
+    private boolean relaysHaveItsAddresses(LoadBalancer lb) {
+        return addresses != null && addresses.inVpc(lb) && (vpcNetworks == null || !vpcNetworks.needsNetwork(lb));
     }
 
     /** The association of an Elastic IP that a load balancer has in one of its subnets. */

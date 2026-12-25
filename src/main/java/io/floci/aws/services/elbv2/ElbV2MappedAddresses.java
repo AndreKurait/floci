@@ -13,9 +13,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -50,10 +52,12 @@ final class ElbV2MappedAddresses {
 
     /**
      * Gives the {@code zones} a load balancer is to have the {@code requested} addresses, or refuses all of them. One
-     * that the load balancer has already is not asked for again. Called with EC2's addresses held.
+     * that the load balancer has already is not asked for again, nor is the one that its node in a subnet is served at
+     * ({@code nodeAddress}). Called with EC2's addresses held.
      */
     static void give(Ec2Service ec2, LoadBalancer balancer, List<AvailabilityZone> zones,
-                     Map<String, SubnetAddresses> requested, Collection<LoadBalancer> balancers) {
+                     Map<String, SubnetAddresses> requested, Collection<LoadBalancer> balancers,
+                     Function<String, Optional<String>> nodeAddress) {
         // AWS answers this before it looks the address up, with a text that is not recorded.
         List<String> allocations = requested.values().stream().map(SubnetAddresses::allocationId)
                 .filter(Objects::nonNull).toList();
@@ -70,9 +74,11 @@ final class ElbV2MappedAddresses {
                 giveElasticIp(ec2, balancer, zone, addresses.allocationId());
             }
             if (addresses.privateIpv4Address() != null) {
+                String own = nodeAddress.apply(zone.getSubnetId()).filter(addresses.privateIpv4Address()::equals)
+                        .orElse(had.getPrivateIpv4Address());
                 zone.setPrivateIpv4Address(free(balancer, balancers, zone.getSubnetId(),
                         () -> ec2.requireFreePrivateIp(balancer.getRegion(), zone.getSubnetId(),
-                                addresses.privateIpv4Address(), had.getPrivateIpv4Address())));
+                                addresses.privateIpv4Address(), own)));
             }
             if (addresses.ipv6Address() != null) {
                 zone.setIpv6Address(free(balancer, balancers, zone.getSubnetId(),

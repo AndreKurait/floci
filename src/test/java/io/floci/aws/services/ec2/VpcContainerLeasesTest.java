@@ -102,6 +102,20 @@ class VpcContainerLeasesTest {
     }
 
     @Test
+    void theFirstPreferredAddressThatIsFreeIsTaken() {
+        when(ec2.reserveVpcPrivateIp(ACCOUNT, REGION, "subnet-1", "10.0.1.31")).thenReturn(false);
+        when(ec2.reserveVpcPrivateIp(ACCOUNT, REGION, "subnet-1", "10.0.1.32")).thenReturn(true);
+        when(ec2.attachContainerToVpc(ACCOUNT, REGION, "vpc-1", "subnet-1", "c1", "10.0.1.32"))
+                .thenReturn(Optional.of("vpc-net"));
+
+        assertEquals("10.0.1.32", leases.join(ACCOUNT, REGION, "vpc-1", "subnet-1", "c1", "r1",
+                List.of("10.0.1.31", "10.0.1.32", "10.0.1.33")).orElseThrow().address());
+
+        verify(ec2, never()).reserveVpcPrivateIp(ACCOUNT, REGION, "subnet-1", "10.0.1.33");
+        verify(ec2, never()).allocateVpcPrivateIp(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void aPreferredAddressSomethingElseHoldsGivesWayToTheNextFreeOne() {
         when(ec2.reserveVpcPrivateIp(ACCOUNT, REGION, "subnet-1", "10.0.1.31")).thenReturn(false);
         when(ec2.attachContainerToVpc(ACCOUNT, REGION, "vpc-1", "subnet-1", "c1", "10.0.1.20"))

@@ -623,9 +623,10 @@ return them in the `LoadBalancerAddresses` of the Availability Zone.
 - A `SetSubnets` that names a subnet of the load balancer without an address leaves the one it has.
 - The IPv6 address of a load balancer that is set to `ipv4` is not returned until it is `dualstack`
   again.
-- With [addresses in a VPC](#addresses-in-a-vpc), the node's interface has the private and the IPv6
-  address. The Elastic IP is only recorded: the load balancer's name does not resolve to it, as
-  [no host answers on one](ec2.md#elastic-ips).
+- With VPC networks and [security groups](#security-groups-and-privatelink) enforced, the node's network
+  interface has the private and the IPv6 address. With [addresses in a VPC](#addresses-in-a-vpc) alone,
+  the node serves at the private one. The Elastic IP is only recorded: the load balancer's name does not
+  resolve to it, as [no host answers on one](ec2.md#elastic-ips).
 
 `SourceNatIpv6Prefix` is not applied.
 
@@ -888,8 +889,10 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
 - Elastic Load Balancing "creates a load balancer node in each zone that you specify", and a load
   balancer "has one IP address per enabled Availability Zone" (Elastic Load Balancing user guides).
   Floci serves a node in each of the load balancer's subnets, at an address EC2 leases from that
-  subnet. A `SetSubnets` that leaves a subnet removes its node, and a node in a subnet the load
-  balancer keeps stays at its address.
+  subnet, or at the `PrivateIPv4Address` that a [subnet mapping](#static-addresses) gives it. The node
+  stays at a leased address where the VPC's Docker network cannot give that one, as when it has
+  another range than the VPC. A `SetSubnets` that leaves a subnet removes its node, and a node in a
+  subnet the load balancer keeps stays at its address unless the request gives it another.
 - A relay container at each address listens on every listener port of the load balancer and
   forwards each connection to a socket of that listener's own on Floci, at Floci's address on the
   Docker network the relay shares with it. The socket listens on a port Docker doesn't publish, so

@@ -88,7 +88,7 @@ public final class VpcContainerLeases {
      */
     public Optional<Lease> join(String accountId, String region, String expectedVpcId, String subnetId,
                                 String containerId, String name) {
-        return join(accountId, region, expectedVpcId, subnetId, containerId, name, null);
+        return join(accountId, region, expectedVpcId, subnetId, containerId, name, List.of());
     }
 
     /**
@@ -100,6 +100,13 @@ public final class VpcContainerLeases {
      */
     public Optional<Lease> join(String accountId, String region, String expectedVpcId, String subnetId,
                                 String containerId, String name, String preferredAddress) {
+        return join(accountId, region, expectedVpcId, subnetId, containerId, name,
+                preferredAddress == null ? List.of() : List.of(preferredAddress));
+    }
+
+    /** As above, at the first of {@code preferredAddresses} that can be had. */
+    public Optional<Lease> join(String accountId, String region, String expectedVpcId, String subnetId,
+                                String containerId, String name, List<String> preferredAddresses) {
         if (ec2 == null || subnetId == null) {
             return Optional.empty();
         }
@@ -114,9 +121,9 @@ public final class VpcContainerLeases {
                         expectedVpcId, subnetId, vpcId);
                 return;
             }
-            Optional<String> address = preferredAddress != null
-                    && ec2.reserveVpcPrivateIp(accountId, region, subnetId, preferredAddress)
-                    ? Optional.of(preferredAddress) : ec2.allocateVpcPrivateIp(accountId, region, subnetId);
+            Optional<String> address = preferredAddresses.stream()
+                    .filter(preferred -> ec2.reserveVpcPrivateIp(accountId, region, subnetId, preferred)).findFirst()
+                    .or(() -> ec2.allocateVpcPrivateIp(accountId, region, subnetId));
             if (address.isEmpty()) {
                 return;
             }

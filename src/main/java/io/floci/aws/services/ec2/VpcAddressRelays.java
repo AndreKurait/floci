@@ -24,6 +24,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -260,7 +261,12 @@ public final class VpcAddressRelays {
         }
     }
 
-    private record Served(Relay relay, String containerId, String address) {
+    /** {@code givenAddress} is the one the resource has of its own, null for none, whether or not the subnet had it. */
+    private record Served(Relay relay, String containerId, String address, String givenAddress) {
+
+        private boolean isAt(String given) {
+            return given == null || given.equals(address) || given.equals(givenAddress);
+        }
     }
 
     /** A subnet has no address to give a relay, nor any other relay until it gets one back. */
@@ -283,17 +289,28 @@ public final class VpcAddressRelays {
      *                               ({@link #address}) until a later stop or serve removes it
      */
     public String serve(Relay relay, String preferredAddress) {
+        return serve(relay, preferredAddress, null);
+    }
+
+    /**
+     * {@link #serve(Relay, String)} at {@code givenAddress}, the one the resource was given of its own, when the subnet
+     * has it to give. A relay at another address is replaced for it, once: where the VPC's network cannot give it, the
+     * endpoint keeps the address it has.
+     */
+    public String serve(Relay relay, String preferredAddress, String givenAddress) {
         synchronized (lock(relay.id())) {
-            return serveLocked(relay, preferredAddress);
+            return serveLocked(relay, preferredAddress, givenAddress);
         }
     }
 
-    private String serveLocked(Relay relay, String preferredAddress) {
+    private String serveLocked(Relay relay, String preferredAddress, String givenAddress) {
         Served current = served.get(relay.id());
-        if (current != null && current.relay().equals(relay) && running(current.containerId())) {
+        if (current != null && current.relay().equals(relay) && current.isAt(givenAddress)
+                && running(current.containerId())) {
             return current.address();
         }
-        String wanted = current != null ? current.address() : preferredAddress;
+        List<String> wanted = Stream.of(givenAddress, current != null ? current.address() : preferredAddress)
+                .filter(Objects::nonNull).distinct().toList();
         stopLocked(relay.id());
         // Docker refuses a second container under the name, so one it still has, however it came to be, goes.
         lifecycleManager.removeIfExistsStrict(containerName(relay.id()));
@@ -322,7 +339,7 @@ public final class VpcAddressRelays {
                 placements.put(placement);
                 started.put(created, placement);
             }).containerId();
-            served.put(relay.id(), new Served(relay, containerId, address.get()));
+            served.put(relay.id(), new Served(relay, containerId, address.get(), givenAddress));
             RelayLogs logs = relayLogs;
             if (logs != null) {
                 logs.follow(containerId, relay.name());
@@ -343,7 +360,7 @@ public final class VpcAddressRelays {
                     // Docker may run the relay all the same: it is stopped, so it forwards nothing, and tracked with
                     // its address until a later stop or serve removes it.
                     stopForwarding(joined);
-                    served.put(relay.id(), new Served(relay, joined, address.get()));
+                    served.put(relay.id(), new Served(relay, joined, address.get(), givenAddress));
                     e.addSuppressed(removal);
                 }
             }
@@ -556,7 +573,7 @@ public final class VpcAddressRelays {
                                     placement.relay().subnetId(), name, List.of(placement.address()),
                                     placement.relay().name())
                             .ifPresent(lease -> {
-                                served.put(id, new Served(placement.relay(), name, lease.address()));
+                                served.put(id, new Served(placement.relay(), name, lease.address(), null));
                                 // Its namespace holds the routes it had then, which may have changed since.
                                 routes.mayHoldRoutes(id, name);
                                 queueRoutes(id);

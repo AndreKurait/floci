@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.docker.DockerHostResolver;
@@ -11,6 +12,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.SubnetAddresses;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +28,7 @@ import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.allowPubli
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -286,6 +289,97 @@ class ElbV2AddressesInVpcTest {
         assertTrue(fixture.placements.all().stream()
                 .noneMatch(placement -> placement.relay().subnetId().equals("subnet-b")));
         assertFalse(fixture.leased.contains("10.0.1.21"));
+    }
+
+    @Test
+    void aNodeIsServedAtThePrivateAddressOfItsSubnetMapping() {
+        LoadBalancer lb = createWithPrivateAddress("10.0.1.50");
+        assertEquals(List.of("10.0.1.50", "10.0.1.20"), nodeAddresses(lb));
+        assertEquals(List.of("10.0.1.50", "10.0.1.20"), addresses.addresses(lb, null));
+
+        createListener(lb, "TCP", 443);
+        service.setSubnets(REGION, lb.getLoadBalancerArn(), SUBNETS);
+        assertEquals(List.of("10.0.1.50", "10.0.1.20"), addresses.addresses(lb, null));
+
+        service.setSubnets(REGION, lb.getLoadBalancerArn(), SUBNETS, privateAddress("10.0.1.51"), null);
+        assertEquals(List.of("10.0.1.51", "10.0.1.20"), nodeAddresses(lb));
+        assertEquals(List.of("10.0.1.51", "10.0.1.20"), addresses.addresses(lb, null));
+        assertEquals(Set.of("10.0.1.51", "10.0.1.20"), fixture.leased);
+        assertEquals(1, forwardsOf(lb, "subnet-a").size());
+    }
+
+    /** A node that an earlier version served elsewhere moves at the restart. */
+    @Test
+    void aRestartServesANodeAtThePrivateAddressOfItsSubnetMapping() {
+        LoadBalancer lb = createLoadBalancer("static", "network");
+        assertEquals(List.of("10.0.1.20", "10.0.1.21"), addresses.addresses(lb, null));
+        lb.getAvailabilityZones().getFirst().setPrivateIpv4Address("10.0.1.50");
+
+        service.restorePersistedRuntime();
+
+        assertEquals(List.of("10.0.1.50", "10.0.1.21"), addresses.addresses(lb, null));
+    }
+
+    /** As where the VPC's Docker network has another range than the VPC. The relay is not replaced each time. */
+    @Test
+    void aNodeWhosePrivateAddressTheNetworkCannotGiveKeepsTheOneItHas() {
+        when(ec2.reserveVpcPrivateIp(anyString(), anyString(), anyString(), eq("10.0.1.50"))).thenReturn(false);
+        LoadBalancer lb = createWithPrivateAddress("10.0.1.50");
+        assertEquals(List.of("10.0.1.20", "10.0.1.21"), addresses.addresses(lb, null));
+        List<String> relays = List.copyOf(fixture.present);
+
+        service.setSubnets(REGION, lb.getLoadBalancerArn(), SUBNETS);
+        assertEquals(relays, fixture.present);
+
+        createListener(lb, "TCP", 443);
+        assertEquals(List.of("10.0.1.20", "10.0.1.21"), addresses.addresses(lb, null));
+    }
+
+    /** A rollback takes the address from the load balancer, but its node stays there: the next update gets it again. */
+    @Test
+    void aLoadBalancerIsGivenTheAddressItsNodeHas() {
+        LoadBalancer lb = createWithPrivateAddress("10.0.1.50");
+        service.restoreSubnetSnapshot(REGION, lb.getLoadBalancerArn(), SUBNETS, Map.of());
+        assertNull(lb.getAvailabilityZones().getFirst().getPrivateIpv4Address());
+        assertEquals(List.of("10.0.1.50", "10.0.1.20"), addresses.addresses(lb, null));
+
+        service.setSubnets(REGION, lb.getLoadBalancerArn(), SUBNETS, privateAddress("10.0.1.50"), null);
+
+        assertEquals("10.0.1.50", lb.getAvailabilityZones().getFirst().getPrivateIpv4Address());
+        AwsException refusal = assertThrows(AwsException.class,
+                () -> service.setSubnets(REGION, lb.getLoadBalancerArn(), SUBNETS, privateAddress("10.0.1.20"), null));
+        assertEquals("ResourceInUse", refusal.getErrorCode());
+    }
+
+    @Test
+    void anAddressThatANetworkInterfaceHasIsNotTakenByARelay() {
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        when(networks.needsNetwork(any())).thenReturn(true);
+        service = serviceWithNetworks(networks);
+
+        LoadBalancer lb = createWithPrivateAddress("10.0.1.50");
+
+        assertEquals(List.of("10.0.1.20", "10.0.1.21"), addresses.addresses(lb, null));
+    }
+
+    private LoadBalancer createWithPrivateAddress(String address) {
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(0).run();
+            return null;
+        }).when(ec2).runWithAddressesHeld(any());
+        when(ec2.requireFreePrivateIp(eq(REGION), anyString(), anyString(), any())).thenAnswer(invocation -> {
+            String asked = invocation.getArgument(2);
+            if (fixture.leased.contains(asked) && !asked.equals(invocation.getArgument(3))) {
+                throw new AwsException("InvalidIPAddress.InUse", "Address " + asked + " is in use.", 400);
+            }
+            return asked;
+        });
+        return service.createLoadBalancer(REGION, "static", "internal", "network", "ipv4", SUBNETS, List.of(),
+                Map.of(), privateAddress(address));
+    }
+
+    private static Map<String, SubnetAddresses> privateAddress(String address) {
+        return Map.of("subnet-a", new SubnetAddresses(null, address, null));
     }
 
     @Test

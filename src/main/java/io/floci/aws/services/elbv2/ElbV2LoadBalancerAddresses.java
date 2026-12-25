@@ -227,9 +227,11 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
      * the subnet still has it. A node that cannot be served, as when its subnet has no address to give, is logged
      * and keeps no address, and the next change to the load balancer, or a restart, tries again.
      *
+     * @param atGivenAddresses whether a node is served at the private address its subnet mapping gives it, if any
      * @return whether a node's address changed, which the caller keeps
      */
-    boolean serve(LoadBalancer lb, String accountId, String region, List<VpcAddressRelays.Forward> forwards) {
+    boolean serve(LoadBalancer lb, String accountId, String region, List<VpcAddressRelays.Forward> forwards,
+                  boolean atGivenAddresses) {
         boolean changed = false;
         for (AvailabilityZone zone : lb.getAvailabilityZones()) {
             if (zone.getSubnetId() == null) {
@@ -240,7 +242,8 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
                     zone.getSubnetId(), forwards, relayTarget(),
                     "Load balancer " + lb.getLoadBalancerName() + " in " + zone.getZoneName());
             try {
-                String address = relays.serve(relay, zone.getNodeAddress());
+                String address = relays.serve(relay, zone.getNodeAddress(),
+                        atGivenAddresses ? zone.getPrivateIpv4Address() : null);
                 if (!address.equals(zone.getNodeAddress())) {
                     zone.setNodeAddress(address);
                     changed = true;
@@ -286,9 +289,14 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
         return lb.getAvailabilityZones().stream()
                 .filter(zone -> zone.getSubnetId() != null
                         && (zoneName == null || zoneName.equalsIgnoreCase(zone.getZoneName())))
-                .map(zone -> relays.address(relayId(lb.getLoadBalancerArn(), zone.getSubnetId())))
+                .map(zone -> address(lb, zone.getSubnetId()))
                 .flatMap(Optional::stream)
                 .toList();
+    }
+
+    /** The address the load balancer's node in {@code subnetId} is served at now. */
+    Optional<String> address(LoadBalancer lb, String subnetId) {
+        return relays.address(relayId(lb.getLoadBalancerArn(), subnetId));
     }
 
     /** The subnets {@code before} names that {@code after} does not. */
