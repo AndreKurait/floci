@@ -392,6 +392,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final Ec2ImageCatalog imageCatalog;
     private final Ec2InstanceTypeCatalog instanceTypeCatalog;
     private final Ec2GpuResolver gpuResolver;
+    private final Ec2HostMemory hostMemory;
     private final Ec2GpuDeviceHolds gpuDeviceHolds;
 
     // region::id → resource (persisted via StorageFactory so state survives a restart in
@@ -2034,6 +2035,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.imageCatalog = imageCatalog;
         this.instanceTypeCatalog = instanceTypeCatalog;
         this.gpuResolver = new Ec2GpuResolver(config, instanceTypeCatalog);
+        this.hostMemory = new Ec2HostMemory(config.services().ec2().mock() ? 0 : config.services().ec2().hostMemoryReserveMb(),
+                config.services().ec2().instanceMemoryMb(), instanceTypeCatalog, this::availableHostMemoryMb,
+                this::capacityReservationNow);
         this.vpcs = vpcs;
         this.dhcpOptions = dhcpOptions;
         this.subnets = subnets;
@@ -3115,6 +3119,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public void clear() {
         synchronized (capacityReservationLock) {
             capacityGroupInstanceIds.clear();
+            hostMemory.clear();
         }
         seededAccountRegions.clear();
         purgedAccounts.clear();
@@ -7586,6 +7591,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 synchronized (privateIpAllocationLock) {
                     int requested = !config.services().ec2().enforceVcpuQuotas() || spot || "host".equals(tenancy)
                             ? count : admittedInstanceCount(region, effectiveInstanceType, minCount, capacityMaxCount);
+                    // Only makes a batch smaller, never less than MinCount: acquireCapacity refuses what does not fit.
+                    if (hostMemory.enforced()) {
+                        Instance like = new Instance();
+                        like.setRegion(region);
+                        like.setOwnerId(callerAccountId());
+                        like.setInstanceType(effectiveInstanceType);
+                        like.setPlacement(instancePlacement(region, az, tenancy, hostId));
+                        like.setCapacityReservationPlatform(capacityReservationPlatform(region, imageId));
+                        requested = hostMemory.fitting(effectiveInstanceType, Math.max(minCount, 1), requested,
+                                allCapacityReservations(region).stream()
+                                        .filter(one -> matchesCapacityReservation(like, one))
+                                        .mapToInt(one -> hostMemory.places(one.getCapacityReservationId())).sum());
+                    }
                     // Chosen under this lock, which every launch holds until its instances are stored,
                     // so two launches cannot both take the same free device.
                     List<List<String>> gpuDevices = gpuResolver.reserve(effectiveInstanceType,
@@ -22075,6 +22093,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return clock.instant();
     }
 
+    long availableHostMemoryMb() {
+        return Ec2HostMemory.availableOnThisMachine();
+    }
+
+    /**
+     * An application may reserve what it is about to launch and not name the reservation at the launch. Such a launch uses
+     * a place of the oldest reservation of its account that it fits. Takes the instances with a place out of
+     * {@code unreserved} and adds their reservations to {@code used}.
+     */
+    private void useUnnamedPlaces(List<Instance> admitted, List<CapacityReservation> candidates, List<String> used,
+            Map<String, String> unreserved) {
+        for (Instance instance : admitted) {
+            if (unreserved.containsKey(instance.getInstanceId())) {
+                candidates.stream().filter(one -> hostMemory.places(one.getCapacityReservationId())
+                                > Collections.frequency(used, one.getCapacityReservationId())
+                                && one.getOwnerId().equals(instance.getOwnerId()) && matchesCapacityReservation(instance, one))
+                        .min(Comparator.comparing(CapacityReservation::getCreateDate)).ifPresent(one -> {
+                            used.add(one.getCapacityReservationId());
+                            unreserved.remove(instance.getInstanceId());
+                        });
+            }
+        }
+    }
+
     private void validateCapacityReservationSchedule(Instant start, Long duration, String delivery,
             Instant end, Instant now) {
         if (start == null) {
@@ -22304,13 +22346,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             List<CapacityReservation> candidates = allCapacityReservations(region).stream()
                     .map(CapacityReservation::new).toList();
             Map<String, CapacityReservation> changed = new LinkedHashMap<>();
+            Map<String, String> unreserved = new LinkedHashMap<>();
+            List<String> used = new ArrayList<>();
             for (Instance instance : admitted) {
+                if (dryRun || holdsCapacity(instance)) {
+                    unreserved.put(instance.getInstanceId(), instance.getInstanceType());
+                }
                 if ((!dryRun && !holdsCapacity(instance)) || instance.isSpot()
                         || "none".equals(instance.getCapacityReservationPreference())) {
                     continue;
                 }
                 if (candidates.stream().anyMatch(r -> r.getInstanceIds().contains(instance.getInstanceId())
                         && Objects.equals(instance.getOwnerId(), capacityMemberOwner(r, instance.getInstanceId())))) {
+                    unreserved.remove(instance.getInstanceId());
                     continue;
                 }
                 String target = instance.getCapacityReservationTarget();
@@ -22349,9 +22397,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 selected.getInstanceOwners().put(instance.getInstanceId(), instance.getOwnerId());
                 selected.setAvailableInstanceCount(selected.getAvailableInstanceCount() - 1);
                 changed.put(selected.getOwnerId() + "/" + key(region, selected.getCapacityReservationId()), selected);
+                unreserved.remove(instance.getInstanceId());
+                used.add(selected.getCapacityReservationId());
             }
+            useUnnamedPlaces(admitted, candidates, used, unreserved);
+            hostMemory.require(unreserved.values(), admitted.isEmpty() || admitted.getFirst().getPlacement() == null ? region
+                            : admitted.getFirst().getPlacement().getAvailabilityZone(),
+                    admitted.stream().filter(instance -> (dryRun || holdsCapacity(instance))
+                            && !unreserved.containsKey(instance.getInstanceId())).map(Instance::getInstanceType).toList(), used);
             if (!changed.isEmpty() && !dryRun) {
                 persistCapacityMembership(changed);
+            }
+            if (!dryRun) {
+                hostMemory.launched(admitted.stream().filter(this::holdsCapacity)
+                        .collect(Collectors.toMap(Instance::getInstanceId, Instance::getInstanceType, (first, same) -> first)), used);
             }
         }
     }
@@ -22568,6 +22627,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             reconcileCapacityMembership(region);
             Set<String> associated = new HashSet<>(capacityReservationAssociations(region).keySet());
             matchOpenCapacityInstances(region, reservation, associated);
+            if (startDate == null) {
+                hostMemory.require(Collections.nCopies(reservation.getAvailableInstanceCount(), instanceType),
+                        isSet(availabilityZone) ? availabilityZone : availabilityZoneId, List.of(), List.of());
+            }
             if (!reservation.getTags().isEmpty()) {
                 putTags(region, reservation.getCapacityReservationId(), new ArrayList<>(reservation.getTags()));
             }
@@ -22582,6 +22645,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             reservation.getCapacityReservationId());
                 }
                 throw failure;
+            }
+            if (startDate == null) {
+                hostMemory.reserved(reservation.getCapacityReservationId(), instanceType, reservation.getAvailableInstanceCount());
             }
             return new CapacityReservation(reservation);
         }
@@ -22676,14 +22742,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         || endDate != null && endDate.isBefore(reservation.getCommitmentEndDate()))) {
                 throw new AwsException("InvalidParameterValue", "The modification violates the capacity commitment.", 400);
             }
+            int more = 0;
             if (instanceCount != null) {
                 int delta = requirePositiveInstanceCount(instanceCount) - reservation.getTotalInstanceCount();
                 if (reservation.getAvailableInstanceCount() + delta < 0) {
                     throw new AwsException("InvalidParameterValue",
                             "The instance count cannot be less than the consumed capacity.", 400);
                 }
+                hostMemory.require(Collections.nCopies(Math.max(delta, 0), reservation.getInstanceType()),
+                        reservation.getAvailabilityZone(), List.of(), List.of());
                 reservation.setTotalInstanceCount(instanceCount);
                 reservation.setAvailableInstanceCount(reservation.getAvailableInstanceCount() + delta);
+                more = delta;
             }
             if (endDateType != null) {
                 reservation.setEndDateType(endDateType);
@@ -22703,6 +22773,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw dryRunOperation();
             }
             capacityReservations.put(key(region, capacityReservationId), reservation);
+            hostMemory.reserved(capacityReservationId, reservation.getInstanceType(), more);
             return reservation;
         }
     }
@@ -22723,6 +22794,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             reservation.getInstanceOwners().clear();
             reservation.setAvailableInstanceCount(0);
             capacityReservations.put(key(region, capacityReservationId), reservation);
+            hostMemory.cancelled(capacityReservationId);
         }
     }
 
