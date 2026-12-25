@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
+import io.floci.aws.services.cloudformation.CfnResolvedChanges;
 import io.floci.aws.services.cloudformation.CloudFormationExecutionScope;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
@@ -352,18 +353,34 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      * A copy of this context for a resource that is provisioned as one of {@code resourceType}, which its previous
      * template gives {@code priorProperties} and this one {@code properties}. What the update changes is what differs
      * between the values of those. The engine alone knows that an export or a dynamic reference moved under the same
-     * text, and says so of the resource's own properties: every value that is read from elsewhere then counts as changed.
+     * text, and says so of the resource's own properties: one that {@code properties} has as it is there is as it says,
+     * and any other that reads such a value then counts as changed.
      */
     ProvisionContext as(String resourceType, JsonNode priorProperties, JsonNode properties) {
         PropertyChanges own = PropertyChanges.between(resourceType, isUpdate(), priorProperties, properties,
                 values(priorProperties, priorEngine), values(properties, engine));
         if (changes != null && changes.byName().values().stream().anyMatch(change ->
                 change.kind() == PropertyChanges.Kind.CHANGED && Objects.equals(change.prior(), change.current()))) {
-            own = own.withMoved(change -> !change.current().equals(value(change.current(), engine)));
+            own = own.withMoved(change -> !statesUnchanged(change) && readsLookup(change.current()));
         }
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
                 priorProperties, own, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
                 passedRoles, handlerWork, updateReplacePolicy);
+    }
+
+    private boolean statesUnchanged(PropertyChanges.PropertyChange change) {
+        PropertyChanges.PropertyChange stated = changes.byName().get(change.name());
+        return stated != null && stated.kind() == PropertyChanges.Kind.UNCHANGED
+                && Objects.equals(stated.current(), change.current());
+    }
+
+    /** False for a value that cannot be resolved, which the provisioner fails on. */
+    private boolean readsLookup(JsonNode property) {
+        try {
+            return CfnResolvedChanges.readsLookup(property, engine);
+        } catch (RuntimeException unresolved) {
+            return false;
+        }
     }
 
     private static JsonNode values(JsonNode properties, CloudFormationTemplateEngine engine) {

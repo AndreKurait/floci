@@ -41,7 +41,7 @@ import java.util.TreeMap;
  * <p>A value that cannot be resolved now is left to the provisioner, which fails on it; one that only the
  * previous deployment cannot resolve reads as changed, since skipping is the unsafe direction.
  */
-final class CfnResolvedChanges {
+public final class CfnResolvedChanges {
 
     /** What the lookups of a resource resolved to when it was last given its values; see {@link #lookupValues}. */
     static final String LOOKUP_VALUES_ATTR = "__FlociLookupValues";
@@ -183,7 +183,7 @@ final class CfnResolvedChanges {
     }
 
     /** Whether the node reads an export, a stack output or a dynamic reference, which are read now and never stored. */
-    private static boolean readsLookup(JsonNode node, CloudFormationTemplateEngine engine) {
+    public static boolean readsLookup(JsonNode node, CloudFormationTemplateEngine engine) {
         return containsExternalLookup(node)
                 || CfnDynamicReferences.holdsDynamicReference(engine.resolveNodeWithoutDynamicReferences(node).toString());
     }

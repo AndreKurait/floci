@@ -108,6 +108,31 @@ class CloudFormationDynamoDbGlobalTableSettingsIntegrationTest {
         assertEquals("DISABLED", recovery());
     }
 
+    /** A parameter that changes says nothing of the settings that read another one. */
+    @Test
+    void aSettingThatReadsAParameterStaysWhereAnotherParameterChanges() {
+        String parameters = "{'Parameters':{'Expires':{'Type':'String','Default':'ttl'},'Recover':{'Type':'String',"
+                + "'Default':'true'},'Protect':{'Type':'String','Default':'%s'}},'Resources'";
+        String template = template(SETTINGS.formatted(INDEX)
+                + ",'TimeToLiveSpecification':{'AttributeName':{'Ref':'Expires'},'Enabled':true}", "")
+                .replace("\"DeletionProtectionEnabled\":true", "\"DeletionProtectionEnabled\":{\"Ref\":\"Protect\"}")
+                .replace("\"PointInTimeRecoveryEnabled\":true", "\"PointInTimeRecoveryEnabled\":{\"Ref\":\"Recover\"}");
+        stack.create(template.replace("{\"Resources\"", parameters.formatted("true").replace('\'', '"')));
+        assertEquals("ENABLED", recovery());
+        assertEquals("ENABLED", timeToLive());
+        dynamoDb().updateTimeToLive(request -> request.tableName(stack.name())
+                .timeToLiveSpecification(ttl -> ttl.attributeName("ttl").enabled(false)));
+        dynamoDb().updateContinuousBackups(request -> request.tableName(stack.name())
+                .pointInTimeRecoverySpecification(recovery -> recovery.pointInTimeRecoveryEnabled(false)));
+
+        stack.update(template.replace("{\"Resources\"", parameters.formatted("false").replace('\'', '"')),
+                "UPDATE_COMPLETE");
+
+        assertFalse(table().deletionProtectionEnabled());
+        assertEquals("DISABLED", timeToLive());
+        assertEquals("DISABLED", recovery());
+    }
+
     @Test
     void aProvisionedTableGetsTheReadCapacityAndAWriteCapacityWithinItsLimits() {
         stack.create(template(SCALED.formatted(2, 10, 7), ""));
@@ -181,6 +206,11 @@ class CloudFormationDynamoDbGlobalTableSettingsIntegrationTest {
     private Map<String, String> tags(TableDescription table) {
         return dynamoDb().listTagsOfResource(request -> request.resourceArn(table.tableArn())).tags().stream()
                 .collect(Collectors.toMap(Tag::key, Tag::value));
+    }
+
+    private String timeToLive() {
+        return dynamoDb().describeTimeToLive(request -> request.tableName(stack.name())).timeToLiveDescription()
+                .timeToLiveStatusAsString();
     }
 
     private String recovery() {
