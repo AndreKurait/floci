@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -114,6 +115,16 @@ public interface CfnResourceProvisioner {
     }
 
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
+
+    /**
+     * The identifier of the resource the account already has in the Region where a create is to make one with
+     * {@code properties}, for a type whose create refuses it then; empty when there is none or the name is not known
+     * yet. It is asked before a stack operation provisions anything, for the resources the operation adds. The default
+     * looks nothing up, which leaves the refusal to the create.
+     */
+    default Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return Optional.empty();
+    }
 
     /**
      * Whether the provisioner requires the right to every write for {@code resourceType} on its own, those of a delete
@@ -270,6 +281,22 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * Whether undoing the update of {@code resource} takes a value that its record may not hold, as a password, so
+     * that it has to come from the previous template.
+     */
+    default boolean undoTakesPreviousProperties(StackResource resource) {
+        return false;
+    }
+
+    /**
+     * {@link #rollbackUpdate(StackResource)} where {@link #undoTakesPreviousProperties} says so, with the properties
+     * the previous template gives the resource, for {@code ctx} to resolve.
+     */
+    default boolean rollbackUpdate(StackResource resource, JsonNode previousProperties, ProvisionContext ctx) {
+        return rollbackUpdate(resource);
+    }
+
+    /**
      * Puts back what the create of {@code resource} found and changed, as that create is rolled back. False, the
      * default, when the create found nothing there, so the resource is deleted.
      */
@@ -289,6 +316,15 @@ public interface CfnResourceProvisioner {
      * its {@code rollbackUpdate}, so the engine must not restore the previous resource over it.
      */
     default boolean retainsFailedUpdateState(StackResource resource) {
+        return false;
+    }
+
+    /**
+     * Whether an update that failed half way changed {@code resource} in place, and nothing here undoes it. The
+     * rollback of the stack then runs {@link #rollbackUpdate}, as for an update that succeeded, so the attempt has to
+     * carry what that takes.
+     */
+    default boolean leavesUndoToTheStack(StackResource resource) {
         return false;
     }
 

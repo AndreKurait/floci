@@ -272,7 +272,22 @@ default security group.
 default security group. `ModifyDBCluster` leaves the groups alone unless it names them.
 A CloudFormation update that drops `VpcSecurityGroupIds` the previous template declared puts the
 cluster back on its VPC's default security group, as AWS does; groups the stack never declared are left
-alone, and `DeletionProtection` and the two windows keep their stored values.
+alone. Of the other cluster settings, `BackupRetentionPeriod` goes to `1` with every change of a setting while the
+template leaves it out, one set outside the stack included. An update that drops `EnableCloudwatchLogsExports` turns
+off the log types the previous template named, and one that drops `ManageMasterUserPassword` ends the management of
+the password. A setting that the template leaves out otherwise keeps its stored value,
+`EnableIAMDatabaseAuthentication`, `DeletionProtection` and the two windows among them. An update sends
+`EnableIAMDatabaseAuthentication`, `MasterUserPassword`, the two windows, `ServerlessV2ScalingConfiguration` and
+`VpcSecurityGroupIds` only when the template changes them, so one changed outside the stack stays until then, also when
+the update fails and rolls back. The other settings that Floci changes in an update are sent every time when the
+template declares them, and go back to its value. `Port` and `EngineVersion` count for a create alone.
+When an update fails, the rollback puts back the cluster settings the previous template declared. Of the ones it
+left out, `BackupRetentionPeriod` goes to `1`, `EnableCloudwatchLogsExports` to what the cluster had, and
+`ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.
+Every other keeps the failed update's value, IAM database authentication and a master password among them. The
+source for updates and rollbacks is the public handler of AWS, archived since October 2025, which
+[sends nothing](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420)
+for most properties that a template leaves out.
 
 `CreateDBCluster` and `ModifyDBCluster` check each id in `VpcSecurityGroupIds` against EC2 the way
 they are checked for a DB instance (see [VPC security groups](#vpc-security-groups)): a group that does

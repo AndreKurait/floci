@@ -1069,8 +1069,8 @@ class RoleResourceAccessAuthorizerTest {
                 {"Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
                   {"Effect":"Deny","Action":"ecs:RunTask","Resource":"*",
                    "Condition":{"StringEquals":{"aws:RequestTag/team":"red"}}}]}""")));
-        when(conditionContext.jsonPartConditions(anyString(), eq("ecs:RunTask"), any(), anyString(), anyString()))
-                .thenReturn(Map.of("aws:RequestTag/team", List.of("red")));
+        when(conditionContext.jsonPartConditions(anyString(), eq("ecs:RunTask"), any(), any(), anyString(),
+                anyString())).thenReturn(Map.of("aws:RequestTag/team", List.of("red")));
         ObjectNode runTask = (ObjectNode) JacksonConfig.jsonMapper().readTree("""
                 {"cluster":"default","taskDefinition":"nightly:1"}""");
 
@@ -1276,8 +1276,8 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(transactionRefusal(), equalTo(Optional.empty()));
 
         verify(conditionContext, atLeastOnce()).jsonPartConditions(eq("dynamodb:PutItem"),
-                eq("dynamodb:TransactWriteItems"), any(), eq("us-east-1"), eq(ACCOUNT));
-        verify(conditionContext, never()).requestPartConditions(anyString(), anyString(), any(), anyString());
+                eq("dynamodb:TransactWriteItems"), any(), any(), eq("us-east-1"), eq(ACCOUNT));
+        verify(conditionContext, never()).requestPartConditions(anyString(), anyString(), any(), any(), anyString());
     }
 
     private static JsonNode putEvents(String first, String second) throws Exception {

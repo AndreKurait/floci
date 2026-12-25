@@ -1,21 +1,70 @@
 AgentCoreHarness	both	bedrock-agentcore-harnesses	the update and its rollback each give a harness its next version
 Alias	ab	lambda-aliases.description	taken away by an empty one, as an update does
+AppSyncGraphQLApi	both	appsync-apis	an empty list for none
 Authorizer	both	apigateway-authorizers.providerARNs	an empty list for none
-Database	both	not deployed	open: a changed DB instance is not rolled back
-DatabaseStorage	ab	not deployed	open: a changed DB instance is not rolled back
+BatchComputeEnvironment	ab	batch-compute-environments	UpdateComputeEnvironment takes no setting away
+BatchJobDefinition	both	batch-job-definitions	the version of the update stays
+BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.latestVersion	the update and its rollback each make a new version
+BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.versions	the update and its rollback each make a new version
+CodePipelinePipeline	ab	codepipeline-pipelines.transitions	the update and its rollback each make a new version
+CodePipelinePipeline	both	codepipeline-pipelines.declaration	the update and its rollback each make a new version
+CodePipelinePipeline	both	codepipeline-pipelines.version	the update and its rollback each make a new version
+Database	ab	rds-instances.autoMinorVersionUpgrade	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
+Database	ab	rds-instances.backupRetentionPeriod	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
+Database	ab	rds-instances.copyTagsToSnapshot	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
+Database	ab	rds-instances.iamDatabaseAuthenticationEnabled	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
+Database	ab	rds-instances.maxAllocatedStorage	as on AWS: its handler sets a dropped limit to the storage there is, which turns autoscaling off, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/UpdateHandler.java#L305-L320
+Database	ab	rds-instances.monitoringInterval	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
+Database	ab	rds-instances.monitoringRoleArn	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
+Database	ab	rds-instances.multiAz	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
+Database	ab	rds-instances.parameterGroupName	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
+Database	ab	rds-instances.preferredBackupWindow	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
+Database	ab	rds-instances.promotionTier	stays, as on AWS: its handler sends no tier when the previous template has none, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L489
+Database	ab	rds-instances.publiclyAccessible	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L458-L496
+DatabaseStorage	ab	rds-instances.allocatedStorage	stays, as on AWS: its handler sends neither the engine version nor the storage on a rollback, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L506-L514
+DatabaseStorage	ab	rds-instances.engineVersion	stays, as on AWS: its handler sends neither the engine version nor the storage on a rollback, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L506-L514
+ECSCapacityProvider	both	ecs-capacity-providers.updateStatus	the status names the last change
+EMRServerlessApplication	ab	emr-serverless-applications.autoStopConfiguration	UpdateApplication takes no setting away
+EMRServerlessApplication	ab	emr-serverless-applications.maximumCapacity	UpdateApplication takes no setting away
+EMRStudio	ab	emr-studios.description	taken away by an empty one, as an update does
+EMRStudio	ab	emr-studios.subnetIds	UpdateStudio takes no subnet away
 EksClusterOneWay	ab	eks-clusters.version	the version of a cluster is not lowered
 EndpointServicePayer	ab	ec2-vpc-endpoint-services.payerResponsibility	written out as the default a resource has that never named it
 Fleet	both	ec2-fleets	a fleet keeps an entry for each of its changes
 Group	ab	autoscaling-groups.capacityRebalance	written out as the default a resource has that never named it
-Group	both	autoscaling-groups.desiredCapacityType	written out as the default a resource has that never named it
 Group	ab	autoscaling-groups.maxInstanceLifetime	written out as the default a resource has that never named it
+Group	both	autoscaling-groups.desiredCapacityType	written out as the default a resource has that never named it
+GuardDutyMalwareProtectionPlan	both	guardduty-malware-protection-plans	an empty map for none
+IAMServerCertificate	both	iam-server-certificates.formerArns	Floci keeps the ARNs that a certificate had
+IoTPolicy	both	[iot-policies.versions[].document.Statement[].Action = iot:Connect, iot-policies.versions[].document.Statement[].Action = iot:Publish, iot-policies.versions[].document.Statement[].Effect = Allow, iot-policies.versions[].document.Statement[].Resource = *, iot-policies.versions[].document.Version = 2012-10-17]	the versions of the update and its rollback stay
+LambdaMicrovmImage	both	lambda-microvm-images.latestActiveImageVersion	the update and its rollback each make a new version
+LambdaMicrovmImage	both	lambda-microvm-images.state	the update and its rollback each make a new version
+LambdaMicrovmImage	both	lambda-microvm-images.versions	the update and its rollback each make a new version
+LambdaNetworkConnector	both	lambda-network-connectors.latestVersion	the update and its rollback each make a new version
+LambdaNetworkConnector	both	lambda-network-connectors.stateReason	the update and its rollback each make a new version
+LambdaNetworkConnector	both	lambda-network-connectors.versions	the update and its rollback each make a new version
+OrganizationsPolicy	ab	organizations-policies.description	taken away by an empty one, as an update does
 PrometheusWorkspace	both	aps-workspace-configurations.outOfOrderTimeWindowInSeconds	written out as the default a resource has that never named it
 PrometheusWorkspace	both	aps-workspace-configurations.ruleQueryOffsetInSeconds	written out as the default a resource has that never named it
+RDSDBCluster	ab	rds-clusters.iamDatabaseAuthenticationEnabled	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
+RDSDBCluster	ab	rds-clusters.preferredBackupWindow	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
+RDSDBCluster	ab	rds-clusters.preferredMaintenanceWindow	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
+RedshiftClusterParameterGroup	both	redshift-events	the events of the update and its rollback
+Route53HealthCheck	both	route53-health-checks.healthCheckVersion	the update and its rollback each make a new version
+SSMAssociation	both	ssm-associations.AssociationVersion	the update and its rollback each make a new version
+SSMAssociation	both	ssm-associations.Overview	the update and its rollback each make a new version
+SSMDocument	both	ssm-documents.Content	the version of the update stays, the default is the previous one
+SSMDocument	both	ssm-documents.DocumentVersion	the version of the update stays, the default is the previous one
+SSMDocument	both	ssm-documents.Versions	the version of the update stays, the default is the previous one
+SSOApplication	both	ssoadmin-application-update-overrides	what an update changed is kept apart from what the application was created with
+SSOInstance	both	ssoadmin-instance-update-states	what an update changed is kept apart from what the instance was created with
 Secret	both	secretsmanager-secrets	the version the update made stays as the previous one
+SecretsManagerSecretTargetAttachment	both	secretsmanager-secrets	the version of the update stays
+SecurityHubConfigurationPolicy	ab	securityhub-state	a description written out as null
 Stream	both	kinesis-streams	the shards that were split or merged stay until their records expire
 TableProtected	ab	dynamodb-tables.contributorInsights	written out as the default a resource has that never named it
 TableProtected	ab	dynamodb-tables.onDemandMaxReadRequestUnits	written out as the default a resource has that never named it
 TableProtected	ab	dynamodb-tables.onDemandMaxWriteRequestUnits	written out as the default a resource has that never named it
 TableProtected	ab	dynamodb-tables.tableClass	written out as the default a resource has that never named it
 TopicPolicy	both	sns-topics.Attributes.Policy	the topic's default policy, written out
-User	ba	not deployed	a password that was taken away is not kept, so it cannot come back
+VerifiedPermissionsPolicyStore	ab	verifiedpermissions-policy-stores.description	taken away by an empty one, as an update does

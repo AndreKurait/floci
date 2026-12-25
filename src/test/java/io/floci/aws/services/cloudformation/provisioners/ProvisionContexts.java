@@ -20,6 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -84,6 +86,27 @@ public final class ProvisionContexts {
         assertThrows(AwsException.class, () -> owner.provision(resource, props, asking(work, ctx)));
 
         verify(work, never()).mayUndo(any(), any());
+    }
+
+    /** An update that first finishes the rollback of an earlier one does not touch the resource where it may not. */
+    static void assertEarlierUndoIsAskedFor(CfnResourceProvisioner owner, StackResource resource, JsonNode props,
+                                            ProvisionContext ctx) {
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        AwsException refused = new AwsException("AccessDenied", "not authorized", 403);
+        doThrow(refused).when(work).finishUndo(same(resource), any(), any());
+
+        RuntimeException failure =
+                assertThrows(RuntimeException.class, () -> owner.provision(resource, props, asking(work, ctx)));
+
+        assertTrue(failure == refused || failure.getCause() == refused, failure.toString());
+        assertTrue(owner.retainsFailedUpdateState(resource));
+    }
+
+    /** {@code ctx} for the update after a failed one that was not undone; its former properties are those of both. */
+    static ProvisionContext afterAFailedUpdate(ProvisionContext ctx) {
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        when(work.writesAll()).thenReturn(true);
+        return asking(work, ctx);
     }
 
     private static ProvisionContext asking(CfnHandlerWork work, ProvisionContext ctx) {

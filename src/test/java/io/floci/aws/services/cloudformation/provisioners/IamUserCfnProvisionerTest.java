@@ -281,20 +281,25 @@ class IamUserCfnProvisionerTest {
     }
 
     @Test
-    void updatingUserNameRequiresReplacement() {
+    void anotherUserNameMakesANewUserAndLeavesTheOldOne() {
         StackResource r = resource();
         r.setPhysicalId("old-user");
+        r.getAttributes().putAll(Map.of("__FlociUserId", "AIDAold", "__FlociGroups", "old-group"));
+        when(iam.createUser("new-user", "/", null)).thenReturn(new IamUser("AIDAnew", "new-user", "/",
+                "arn:aws:iam::" + ACCOUNT_ID + ":user/new-user"));
 
-        AwsException failure = assertThrows(AwsException.class, () ->
-                provisioner.provision(r, props("""
-                        {
-                          "UserName": "new-user"
-                        }
-                        """), updateCtx("old-user")));
+        provisioner.provision(r, props("""
+                {
+                  "UserName": "new-user"
+                }
+                """), updateCtx("old-user"));
 
-        assertEquals("ValidationError", failure.getErrorCode());
-        assertTrue(failure.getMessage().contains("resource replacement"));
-        verify(iam, never()).createUser(any(), any(), any());
+        assertEquals("new-user", r.getPhysicalId());
+        assertEquals("AIDAnew", r.getAttributes().get("__FlociUserId"));
+        assertNull(r.getAttributes().get("__FlociGroups"));
+        assertNull(r.getAttributes().get(CfnRollback.IAM_USER_UPDATE_SNAPSHOT_ATTR));
+        verify(iam, never()).deleteUser(any());
+        verify(iam, never()).removeUserFromGroup(any(), any());
     }
 
     @Test
@@ -1625,6 +1630,7 @@ class IamUserCfnProvisionerTest {
         provisioner.provision(r, props("""
                 {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
                 """), updateCtx("my-user"));
+        assertFalse(provisioner.undoTakesPreviousProperties(r));
 
         assertTrue(provisioner.rollbackUpdate(r));
 
@@ -1647,42 +1653,6 @@ class IamUserCfnProvisionerTest {
     }
 
     @Test
-    void rollbackRestoresTheRestAndReportsThePasswordItCannotRestore() {
-        // Catches: a rollback that reports success while the update's new console password is still the user's,
-        // or one that gives up on the groups because the password cannot be put back.
-        StackResource r = adoptExistingUser(null);
-        IamUser existing = iam.getUser("my-user");
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
-        provisioner.provision(r, props("""
-                {"UserName": "my-user", "Groups": ["ops"], "LoginProfile": {"Password": "N3w$ecret!"}}
-                """), updateCtx("my-user"));
-        existing.getGroupNames().add("ops");
-
-        IllegalStateException failed = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
-
-        assertTrue(failed.getMessage().contains("console password of user my-user cannot be restored"));
-        verify(iam).removeUserFromGroup("ops", "my-user");
-        verify(iam, never()).deleteLoginProfile(any());
-        assertNotNull(r.getAttributes().get(SNAPSHOT));
-    }
-
-    @Test
-    void rollbackReportsTheLoginProfileTheTemplateDroppedAndCannotBeRestored() {
-        // Catches: a rollback that reports success after an update deleted the user's console password.
-        StackResource r = adoptExistingUser(null);
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", false));
-        provisioner.provision(r, props("""
-                {"UserName": "my-user"}
-                """), updateCtxFrom("my-user", """
-                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
-                """));
-
-        IllegalStateException failed = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
-
-        assertTrue(failed.getMessage().contains("console password of user my-user cannot be restored"));
-    }
-
-    @Test
     void rollbackSucceedsWhenTheLoginProfileTheTemplateDroppedWasAlreadyGone() {
         // Catches: a rollback that fails for a password that was never there to lose.
         StackResource r = adoptExistingUser(null);
@@ -1695,6 +1665,118 @@ class IamUserCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
     }
+
+    /** The update puts app-user into the group ops and gives it another password, or takes the one it had. */
+    @ParameterizedTest
+    @ValueSource(strings = {NEW_PASSWORD, ""})
+    void rollbackSendsThePasswordOfThePreviousTemplate(String after) {
+        // Catches: a rollback that reports success while the user has the update's password or none, and a record
+        // of the stack with a password in it.
+        StackResource r = updatedPassword(after);
+        String snapshot = r.getAttributes().get(SNAPSHOT);
+        assertFalse(snapshot.contains("0ld$ecret!") || snapshot.contains("N3w$ecret!"), snapshot);
+        assertTrue(owner.undoTakesPreviousProperties(r));
+
+        assertTrue(owner.rollbackUpdate(r, appUser(OLD_PASSWORD), ctx()));
+
+        LoginProfile profile = realIam.getLoginProfile("app-user");
+        assertEquals("0ld$ecret!", profile.getPassword());
+        assertTrue(profile.isPasswordResetRequired());
+        assertEquals(List.of(), realIam.getUser("app-user").getGroupNames());
+    }
+
+    @Test
+    void thePasswordWaitsUntilWhatTheUpdateAddedIsOff() {
+        // Catches: a rollback after which someone can sign in to a user that still has what the update added.
+        StackResource r = updatedPassword("");
+        failOnce().when(realIam).removeUserFromGroup("ops", "app-user");
+
+        assertThrows(AwsException.class, () -> owner.rollbackUpdate(r, appUser(OLD_PASSWORD), ctx()));
+        assertThrows(AwsException.class, () -> realIam.getLoginProfile("app-user"));
+
+        assertTrue(owner.rollbackUpdate(r, appUser(OLD_PASSWORD), ctx()));
+        assertEquals("0ld$ecret!", realIam.getLoginProfile("app-user").getPassword());
+    }
+
+    @Test
+    void aRetryAcceptsThePasswordItHasRestoredAlready() {
+        // Catches: a retry that takes the password of the first try for a change by someone else.
+        StackResource r = updatedPassword(NEW_PASSWORD + ", \"Path\": \"/after/\"");
+        failOnce().when(realIam).updateUser(eq("app-user"), eq("/"), any());
+
+        assertThrows(AwsException.class, () -> owner.rollbackUpdate(r, appUser(OLD_PASSWORD), ctx()));
+        assertEquals("0ld$ecret!", realIam.getLoginProfile("app-user").getPassword());
+
+        assertTrue(owner.rollbackUpdate(r, appUser(OLD_PASSWORD), ctx()));
+        assertEquals("/", realIam.getUser("app-user").getPath());
+    }
+
+    @Test
+    void aPasswordChangedSinceTheUpdateStays() {
+        StackResource r = updatedPassword(NEW_PASSWORD);
+        realIam.changePassword("app-user", "N3w$ecret!", "Th1rd$ecret!");
+
+        AwsException failed = assertThrows(AwsException.class,
+                () -> owner.rollbackUpdate(r, appUser(OLD_PASSWORD), ctx()));
+
+        assertEquals("ConcurrentModification", failed.getErrorCode());
+        assertPasswordStaysAndTheRestIsBack("Th1rd$ecret!", r);
+    }
+
+    /** The user had chosen its own, which no template has. */
+    @Test
+    void aPasswordThatNoTemplateHasIsReported() {
+        StackResource r = resource();
+        realIam.createGroup("ops", "/");
+        owner.provision(r, appUser(OLD_PASSWORD), ctx());
+        realIam.changePassword("app-user", "0ld$ecret!", "0wn$ecret!");
+        owner.provision(r, appUser("\"Groups\": [\"ops\"], " + OLD_PASSWORD), updateCtx("app-user"));
+
+        assertThrows(IllegalStateException.class, () -> owner.rollbackUpdate(r, appUser(OLD_PASSWORD), ctx()));
+
+        assertPasswordStaysAndTheRestIsBack("0ld$ecret!", r);
+    }
+
+    @Test
+    void withoutThePreviousTemplateThePasswordIsReported() {
+        // Catches: a rollback that reports success although nothing says which password the user had.
+        StackResource r = updatedPassword(NEW_PASSWORD);
+
+        assertThrows(IllegalStateException.class, () -> owner.rollbackUpdate(r));
+
+        assertPasswordStaysAndTheRestIsBack("N3w$ecret!", r);
+    }
+
+    /** As for a dynamic reference whose secret is gone. */
+    @Test
+    void aPreviousPasswordThatDoesNotResolveHoldsBackNothingElse() {
+        StackResource r = updatedPassword(NEW_PASSWORD);
+
+        AwsException failed = assertThrows(AwsException.class,
+                () -> owner.rollbackUpdate(r, appUser("\"LoginProfile\": {}"), ctx()));
+
+        assertEquals("ValidationError", failed.getErrorCode());
+        assertPasswordStaysAndTheRestIsBack("N3w$ecret!", r);
+    }
+
+    private void assertPasswordStaysAndTheRestIsBack(String password, StackResource r) {
+        assertEquals(password, realIam.getLoginProfile("app-user").getPassword());
+        assertEquals(List.of(), realIam.getUser("app-user").getGroupNames());
+        assertNotNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    private StackResource updatedPassword(String after) {
+        StackResource r = resource();
+        realIam.createGroup("ops", "/");
+        owner.provision(r, appUser(OLD_PASSWORD), ctx());
+        owner.provision(r, appUser("\"Groups\": [\"ops\"]" + (after.isEmpty() ? "" : ", " + after)),
+                updateCtxFrom("app-user", appUser(OLD_PASSWORD).toString()));
+        return r;
+    }
+
+    private static final String OLD_PASSWORD =
+            "\"LoginProfile\": {\"Password\": \"0ld$ecret!\", \"PasswordResetRequired\": true}";
+    private static final String NEW_PASSWORD = "\"LoginProfile\": {\"Password\": \"N3w$ecret!\"}";
 
     /** The update writes the tag under its old key, and fails before it removes that key. */
     @Test

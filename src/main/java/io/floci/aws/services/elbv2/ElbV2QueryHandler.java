@@ -387,15 +387,10 @@ public class ElbV2QueryHandler {
 
         Integer targetControlPort = parseIntOrNull(p.getFirst("TargetControlPort"));
 
-        TargetGroup tg = targetControlPort == null
-                ? service.createTargetGroup(region, name, protocol, protocolVersion, port, vpcId,
-                        targetType, hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                        healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"),
-                        ipAddressType, tags)
-                : service.createTargetGroup(region, name, protocol, protocolVersion, port, vpcId,
-                        targetType, hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                        healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"),
-                        ipAddressType, tags, targetControlPort);
+        TargetGroup tg = service.createTargetGroupRequest(region, name, protocol, protocolVersion, port, vpcId,
+                targetType, hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
+                healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"),
+                ipAddressType, tags, targetControlPort);
 
         String xml = new XmlBuilder()
                 .start("CreateTargetGroupResponse", AwsNamespaces.ELB_V2)

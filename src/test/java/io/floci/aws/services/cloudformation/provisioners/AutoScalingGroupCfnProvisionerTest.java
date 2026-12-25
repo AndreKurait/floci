@@ -967,6 +967,22 @@ class AutoScalingGroupCfnProvisionerTest {
     }
 
     @Test
+    void aRollbackThatFailsSaysWhyAndCanBeTriedAgain() {
+        when(autoScaling.describeAutoScalingGroups(eq(REGION), eq(List.of("my-asg"))))
+                .thenReturn(List.of(group("my-asg")));
+        StackResource r = resource(GROUP, "Asg", "my-asg");
+        provisioner.provision(r, mapper.createObjectNode().put("AutoScalingGroupName", "my-asg").put("MinSize", 3),
+                ctx("my-asg"));
+        doThrow(new AwsException("InternalFailure", "Not now", 500)).doNothing().when(autoScaling)
+                .disableMetricsCollection(REGION, "my-asg", List.of());
+
+        assertEquals("Not now", assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r)).getMessage());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertFalse(provisioner.rollbackUpdate(r));
+    }
+
+    @Test
     void rollbackUpdateClearsMembersTheGroupDidNotHaveBeforeTheUpdate() {
         // UpdateAutoScalingGroup has no clearing value for these three, so passing the snapshot's
         // null through it would leave what the failed update added.

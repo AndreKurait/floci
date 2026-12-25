@@ -97,6 +97,18 @@ class CodeBuildCfnProvisionerTest {
     }
 
     @Test
+    void aDeleteFailsUnlessTheProjectIsGoneAlready() throws Exception {
+        AwsException failure = new AwsException("InternalFailure", "try again", 500);
+        when(handler.handle(eq("DeleteProject"), any(), any(), any()))
+                .thenThrow(new AwsException("ResourceNotFoundException", "Project not found: installer", 400))
+                .thenThrow(failure);
+
+        provisioner.delete("AWS::CodeBuild::Project", "installer", "us-east-1");
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::CodeBuild::Project", "installer", "us-east-1")));
+    }
+
+    @Test
     void existingPhysicalIdRoutesToUpdateProject() throws Exception {
         when(handler.handle(eq("UpdateProject"), any(), any(), any()))
                 .thenReturn(Response.ok(mapper.createObjectNode()).build());

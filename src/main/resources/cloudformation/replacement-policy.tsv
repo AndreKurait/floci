@@ -11,22 +11,22 @@ AWS::AccessAnalyzer::Analyzer	engine
 AWS::AmazonMQ::Broker	engine
 AWS::AmazonMQ::Configuration	engine
 AWS::ApiGateway::Account	unchecked:not read yet
-AWS::ApiGateway::ApiKey	unchecked:not read yet
+AWS::ApiGateway::ApiKey	engine
 AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.
 AWS::ApiGateway::BasePathMapping	engine
 AWS::ApiGateway::Deployment	provisioner
 AWS::ApiGateway::DocumentationPart	engine
 AWS::ApiGateway::DocumentationVersion	engine
 AWS::ApiGateway::DomainName	engine
-AWS::ApiGateway::GatewayResponse	own:A changed RestApiId or ResponseType is refused, so no response is displaced.
+AWS::ApiGateway::GatewayResponse	engine
 AWS::ApiGateway::Method	provisioner
 AWS::ApiGateway::Model	provisioner
 AWS::ApiGateway::RequestValidator	provisioner
 AWS::ApiGateway::Resource	provisioner
 AWS::ApiGateway::RestApi	provisioner
 AWS::ApiGateway::Stage	own:Moving a stage to another REST API can keep its name. Cleanup also needs the prior REST API id.
-AWS::ApiGateway::UsagePlan	unchecked:not read yet
-AWS::ApiGateway::UsagePlanKey	unchecked:not read yet
+AWS::ApiGateway::UsagePlan	engine
+AWS::ApiGateway::UsagePlanKey	engine
 AWS::ApiGateway::VpcLink	engine
 AWS::ApiGatewayV2::Api	unchecked:not read yet
 AWS::ApiGatewayV2::ApiMapping	own:The mapping checks the new cleanup record before discarding displaced domain names.
@@ -62,14 +62,14 @@ AWS::Athena::PreparedStatement	engine
 AWS::Athena::WorkGroup	engine
 AWS::AutoScaling::AutoScalingGroup	own:Only an existing group is displaced, on a changed name or InstanceId.
 AWS::AutoScaling::LaunchConfiguration	own:Reusing a live configuration returns before recording, even if it has the same name as a prior dispatcher stub.
-AWS::AutoScaling::LifecycleHook	own:A changed hook name or group is refused, so no hook is displaced.
-AWS::AutoScaling::ScalingPolicy	unchecked:not read yet
+AWS::AutoScaling::LifecycleHook	engine
+AWS::AutoScaling::ScalingPolicy	engine
 AWS::AutoScaling::ScheduledAction	engine
 AWS::AutoScaling::WarmPool	engine
 AWS::BCMDataExports::Export	engine
 AWS::Backup::BackupPlan	engine
 AWS::Backup::BackupSelection	engine
-AWS::Backup::BackupVault	unchecked:not read yet
+AWS::Backup::BackupVault	engine
 AWS::Backup::Framework	engine
 AWS::Backup::LogicallyAirGappedBackupVault	engine
 AWS::Backup::ReportPlan	engine
@@ -127,7 +127,7 @@ AWS::CloudFront::PublicKey	engine
 AWS::CloudFront::RealtimeLogConfig	engine
 AWS::CloudFront::ResponseHeadersPolicy	engine
 AWS::CloudFront::VpcOrigin	engine
-AWS::CloudTrail::Trail	unchecked:not read yet
+AWS::CloudTrail::Trail	engine
 AWS::CloudWatch::Alarm	engine
 AWS::CloudWatch::AnomalyDetector	engine
 AWS::CloudWatch::CompositeAlarm	provisioner
@@ -197,7 +197,7 @@ AWS::DocDB::DBCluster	engine
 AWS::DocDB::DBClusterParameterGroup	engine
 AWS::DocDB::DBInstance	engine
 AWS::DocDB::DBSubnetGroup	engine
-AWS::DynamoDB::GlobalTable	own:Only the ordinary table arm sets the replacement flag.
+AWS::DynamoDB::GlobalTable	own:The create-only change decides replacement.
 AWS::DynamoDB::Table	own:The create-only change decides replacement.
 AWS::EC2::CapacityReservation	engine
 AWS::EC2::ClientVpnAuthorizationRule	engine
@@ -210,7 +210,7 @@ AWS::EC2::EC2Fleet	engine
 AWS::EC2::EIP	engine
 AWS::EC2::EIPAssociation	engine
 AWS::EC2::EgressOnlyInternetGateway	engine
-AWS::EC2::FlowLog	unchecked:not read yet
+AWS::EC2::FlowLog	engine
 AWS::EC2::GatewayRouteTableAssociation	own:Another route table moves the association, which gives it another ID; another gateway is recorded as a replacement.
 AWS::EC2::Host	engine
 AWS::EC2::IPAM	engine
@@ -223,7 +223,7 @@ AWS::EC2::InternetGateway	engine
 AWS::EC2::KeyPair	engine
 AWS::EC2::LaunchTemplate	engine
 AWS::EC2::NatGateway	engine
-AWS::EC2::NetworkAcl	unchecked:not read yet
+AWS::EC2::NetworkAcl	engine
 AWS::EC2::NetworkAclEntry	engine
 AWS::EC2::NetworkInterface	engine
 AWS::EC2::NetworkInterfaceAttachment	engine
@@ -240,7 +240,7 @@ AWS::EC2::SnapshotBlockPublicAccess	engine
 AWS::EC2::Subnet	engine
 AWS::EC2::SubnetCidrBlock	engine
 AWS::EC2::SubnetCidrReservation	engine
-AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
+AWS::EC2::SubnetNetworkAclAssociation	own:Another network ACL moves the association, which gives it another ID; another subnet is recorded as a replacement.
 AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::TransitGateway	engine
 AWS::EC2::TransitGatewayAttachment	engine
@@ -318,10 +318,10 @@ AWS::ElasticLoadBalancingV2::LoadBalancer	engine
 AWS::ElasticLoadBalancingV2::TargetGroup	engine
 AWS::ElasticLoadBalancingV2::TrustStore	engine
 AWS::ElasticLoadBalancingV2::TrustStoreRevocation	engine
-AWS::Events::ApiDestination	unchecked:not read yet
+AWS::Events::ApiDestination	engine
 AWS::Events::Archive	provisioner
-AWS::Events::Connection	unchecked:not read yet
-AWS::Events::EventBus	unchecked:not read yet
+AWS::Events::Connection	engine
+AWS::Events::EventBus	engine
 AWS::Events::EventBusPolicy	engine
 AWS::Events::Rule	own:Cleanup uses the bus-qualified identity and tracks adoption before applying target changes.
 AWS::EventsV2::EventBus	engine
@@ -367,12 +367,12 @@ AWS::IAM::InstanceProfile	provisioner
 AWS::IAM::ManagedPolicy	engine
 AWS::IAM::OIDCProvider	engine
 AWS::IAM::Policy	unchecked:not read yet
-AWS::IAM::Role	unchecked:not read yet
+AWS::IAM::Role	engine
 AWS::IAM::RolePolicy	engine
 AWS::IAM::SAMLProvider	engine
 AWS::IAM::ServerCertificate	engine
 AWS::IAM::ServiceLinkedRole	engine
-AWS::IAM::User	unchecked:not read yet
+AWS::IAM::User	engine
 AWS::IAM::UserPolicy	engine
 AWS::IAM::UserToGroupAddition	engine
 AWS::IdentityStore::Group	engine
@@ -410,7 +410,7 @@ AWS::LakeFormation::TagAssociation	engine
 AWS::Lambda::Alias	unchecked:not read yet
 AWS::Lambda::CodeSigningConfig	engine
 AWS::Lambda::EventInvokeConfig	engine
-AWS::Lambda::EventSourceMapping	unchecked:not read yet
+AWS::Lambda::EventSourceMapping	engine
 AWS::Lambda::Function	engine
 AWS::Lambda::LayerVersion	engine
 AWS::Lambda::LayerVersionPermission	engine
@@ -533,9 +533,9 @@ AWS::Route53Resolver::ResolverRule	engine
 AWS::Route53Resolver::ResolverRuleAssociation	engine
 AWS::S3::Bucket	own:Rollback preserves a bucket the account already owned.
 AWS::S3::BucketPolicy	engine
-AWS::S3Tables::Namespace	own:A change to a create-only name is refused, so the provisioner never replaces the resource.
+AWS::S3Tables::Namespace	engine
 AWS::S3Tables::Table	engine
-AWS::S3Tables::TableBucket	own:A change to a create-only name is refused, so the provisioner never replaces the resource.
+AWS::S3Tables::TableBucket	engine
 AWS::S3Tables::TableBucketPolicy	engine
 AWS::S3Tables::TablePolicy	engine
 AWS::S3Vectors::Index	engine
@@ -623,7 +623,7 @@ AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
 AWS::StepFunctions::StateMachineAlias	provisioner
 AWS::StepFunctions::StateMachineVersion	provisioner
-AWS::Transfer::Server	unchecked:not read yet
+AWS::Transfer::Server	own:Another Domain makes another server. One held by its ID gets its ARN in place.
 AWS::Transfer::User	provisioner
 AWS::VerifiedPermissions::IdentitySource	engine
 AWS::VerifiedPermissions::Policy	provisioner

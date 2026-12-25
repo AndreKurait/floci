@@ -713,7 +713,7 @@ class ContainerBuilderTest {
         String account = "111111111111";
         // Without anything to ask, as in a builder built outside CDI, its VPC is untold.
         assertEquals("untold", vpcLabel(fixture.builder.newContainer("alpine")
-                .inVpcOf(account, "us-east-1", null, List.of("subnet-x"))));
+                .inVpcOf(account, "us-east-1", null, List.of("subnet-x"), List.of())));
 
         @SuppressWarnings("unchecked")
         Instance<SubnetVpcs> vpcs = mock(Instance.class);
@@ -723,13 +723,16 @@ class ContainerBuilderTest {
         fixture.builder.subnetVpcs = vpcs;
 
         assertEquals("111111111111/us-east-1/vpc-x@4566", vpcLabel(fixture.builder.newContainer("alpine")
-                .inVpcOf(account, "us-east-1", null, List.of("subnet-x"))));
+                .inVpcOf(account, "us-east-1", null, List.of("subnet-x"), List.of())));
         assertEquals("untold", vpcLabel(fixture.builder.newContainer("alpine")
-                .inVpcOf(account, "us-east-1", null, List.of("subnet-gone"))));
+                .inVpcOf(account, "us-east-1", null, List.of("subnet-gone"), List.of("sg-1"))));
         assertEquals("none", vpcLabel(fixture.builder.newContainer("alpine")
-                .inVpcOf(account, "us-east-1", "", List.of())));
+                .inVpcOf(account, "us-east-1", "", List.of(), List.of("sg-1"))));
         assertEquals("none", vpcLabel(fixture.builder.newContainer("alpine")
-                .inVpcOf(account, "us-east-1", null, null)));
+                .inVpcOf(account, "us-east-1", null, null, null)));
+        assertEquals("111111111111/us-east-1/vpc-x/111111111111/sg-1,sg-2@4566", vpcLabel(fixture.builder
+                .newContainer("alpine").inVpcOf(account, "us-east-1", null, List.of("subnet-x"),
+                        List.of("sg-2", "sg-1"))));
     }
 
     private static String vpcLabel(ContainerBuilder.Builder builder) {

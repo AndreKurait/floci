@@ -2058,7 +2058,8 @@
       "lambda:CodeSigningConfigArn",
       "lambda:Layer",
       "lambda:SecurityGroupIds",
-      "lambda:SubnetIds"
+      "lambda:SubnetIds",
+      "lambda:VpcIds"
     ],
     "lambda:CreateFunctionUrlConfig": [
       "lambda:FunctionArn",
@@ -2119,7 +2120,8 @@
     "lambda:UpdateFunctionConfiguration": [
       "lambda:Layer",
       "lambda:SecurityGroupIds",
-      "lambda:SubnetIds"
+      "lambda:SubnetIds",
+      "lambda:VpcIds"
     ],
     "lambda:UpdateFunctionUrlConfig": [
       "lambda:FunctionArn",
@@ -5599,6 +5601,9 @@
     ],
     "lambda:SubnetIds": [
       "ArrayOfString"
+    ],
+    "lambda:VpcIds": [
+      "String"
     ],
     "memorydb:TLSEnabled": [
       "Bool"
@@ -23086,6 +23091,22 @@
   "presentMembers": {
     "secretsmanager:RotateSecret": {
       "secretsmanager:ModifyRotationRules": "RotationRules"
+    }
+  },
+  "vpcOf": {
+    "lambda:CreateFunction": {
+      "lambda:VpcIds": {
+        "subnets": "VpcConfig.SubnetIds",
+        "absent": "VpcConfig",
+        "stored": false
+      }
+    },
+    "lambda:UpdateFunctionConfiguration": {
+      "lambda:VpcIds": {
+        "subnets": "VpcConfig.SubnetIds",
+        "absent": "VpcConfig",
+        "stored": true
+      }
     }
   },
   "associatedKeys": {

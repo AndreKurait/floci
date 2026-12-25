@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for {@code AWS::AutoScaling::LifecycleHook}, backed by
@@ -36,16 +37,11 @@ public class AutoScalingLifecycleHookCfnProvisioner extends UntaggedCfnLifecycle
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        begin(r, ctx);
-        String existingName = r.getPhysicalId();
-        String hookName = ctx.resolveOptional(props, "LifecycleHookName");
-        if (hookName == null || hookName.isBlank()) {
-            // An unnamed hook keeps the name its first execution generated. Minting a fresh one on
-            // every update leaves the previous hook on the group with nothing referencing it.
-            hookName = existingName != null && !existingName.isBlank()
-                    ? existingName
-                    : ctx.generatePhysicalName(r.getLogicalId(), 255, false);
-        }
+        boolean stub = begin(r, ctx);
+        // LifecycleHookName and AutoScalingGroupName are both createOnly, so a change to either is a replacement.
+        NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "LifecycleHookName"),
+                r.getLogicalId(), 255, false, UnaryOperator.identity(), stub);
+        String hookName = change.name();
         Integer heartbeat = ctx.resolveOptionalInt(props, "HeartbeatTimeout");
         String defaultResult = ctx.resolveOptional(props, "DefaultResult");
         // PutLifecycleHook leaves what it does not get, so a dropped setting is sent with its default.
@@ -56,31 +52,26 @@ public class AutoScalingLifecycleHookCfnProvisioner extends UntaggedCfnLifecycle
             defaultResult = DEFAULT_RESULT;
         }
         String asgName = ctx.resolveOptional(props, "AutoScalingGroupName");
-        String existingAsg = r.getAttributes() == null ? null : r.getAttributes().get("AutoScalingGroupName");
-        // LifecycleHookName and AutoScalingGroupName are both createOnly, so a change to either is a
-        // replacement. Provisioning through it would put the new hook in place and overwrite the id
-        // that delete uses, leaving the previous hook on its group and still firing. Reported the
-        // same way EcsCapacityCfnProvisioner reports a changed Name.
-        requireUnchanged("LifecycleHookName", existingName, hookName);
-        requireUnchanged("AutoScalingGroupName", existingAsg, asgName);
         // PutLifecycleHook overwrites the hook of that name on the group, so a create refuses one the stack
         // did not make. A resource that already holds the name is the stack's own, and an unnamed hook gets a
         // fresh generated name.
-        boolean held = existingName != null && !existingName.isBlank();
+        boolean held = ctx.isUpdate() && !change.replaces();
         if (!held && asgName != null && !asgName.isBlank()
                 && !autoScalingService.describeLifecycleHooks(ctx.region(), asgName, List.of(hookName)).isEmpty()) {
             throw CfnExceptions.alreadyExists(TYPE, asgName + "|" + hookName);
+        }
+        if (!held) {
+            ctx.requireCreate(r, props);
         }
         // Recorded so delete can scope to the owning group: hook names are unique only within one.
         if (asgName != null && !asgName.isBlank()) {
             r.getAttributes().put("AutoScalingGroupName", asgName);
         }
-        String name = hookName;
         Integer timeout = heartbeat;
         String result = defaultResult;
         Runnable put = () -> autoScalingService.putLifecycleHook(ctx.region(),
                 asgName,
-                name,
+                hookName,
                 ctx.resolveOptional(props, "LifecycleTransition"),
                 ctx.resolveOptional(props, "NotificationTargetARN"),
                 ctx.resolveOptional(props, "RoleARN"),
@@ -125,15 +116,9 @@ public class AutoScalingLifecycleHookCfnProvisioner extends UntaggedCfnLifecycle
         return undoUpdate(resource);
     }
 
-    /** Rejects a change to a createOnly property rather than stranding the resource it names. */
-    private void requireUnchanged(String property, String existing, String requested) {
-        if (existing == null || existing.isBlank() || requested == null || requested.isBlank()) {
-            return;
-        }
-        if (!existing.equals(requested)) {
-            throw new AwsException("ValidationError",
-                    "Updating " + property + " requires resource replacement, which is not supported.", 400);
-        }
+    @Override
+    ReplacementCleanup.Deleter deleter(StackResource owner) {
+        return ReplacementCleanup.Deleter.ofResource(this::delete);
     }
 
     /**

@@ -148,6 +148,24 @@ class CloudFormationEc2InterfaceAddressAccessIntegrationTest extends CloudFormat
         assertEquals(List.of(), networkInterface(id).ipv6Addresses());
     }
 
+    /** An interface keeps its primary private address, so another one takes the right to make an interface. */
+    @Test
+    void anotherPrimaryAddressMakesAnInterfaceOnlyForWhoMayMakeOne() {
+        String primary = "\"PrivateIpAddresses\":[{\"PrivateIpAddress\":\"10.0.1.%s\",\"Primary\":true}]";
+        String id = made(primary.formatted(21));
+
+        deploy("UpdateStack", deployer(EVERYTHING, statement("Deny", "ec2:CreateNetworkInterface", "*")),
+                port(primary.formatted(22)), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: ec2:CreateNetworkInterface"));
+        assertEquals("10.0.1.21", networkInterface(id).privateIpAddress());
+
+        deploy("UpdateStack", deployer(allow("ec2:CreateNetworkInterface", "ec2:DeleteNetworkInterface",
+                "ec2:AssignPrivateIpAddresses")), port(primary.formatted(22)), "UPDATE_COMPLETE");
+        assertEquals(List.of("10.0.1.22"), ec2.describeNetworkInterfaces().networkInterfaces().stream()
+                .map(NetworkInterface::privateIpAddress).toList());
+    }
+
     /** Neither someone who may only give addresses nor one who may not take them takes them. */
     private void assertNotTaken(String properties, String unassign, String before, String id) {
         for (String[] rights : List.of(new String[] {allow(unassign.replace("Unassign", "Assign"))},

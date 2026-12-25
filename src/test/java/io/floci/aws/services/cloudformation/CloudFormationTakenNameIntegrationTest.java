@@ -11,6 +11,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigateway.model.GetStageResponse;
+import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.config.ConfigClient;
@@ -19,6 +22,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Subnet;
+import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetTypeEnum;
@@ -27,6 +31,8 @@ import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sns.model.Subscription;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
@@ -122,6 +128,23 @@ class CloudFormationTakenNameIntegrationTest {
                             String.valueOf(s3.getBucketVersioning(r -> r.bucket(name)).statusAsString())));
         } finally {
             s3.deleteBucket(r -> r.bucket(name));
+        }
+    }
+
+    @Test
+    void aClusterIsLeftAlone() {
+        String name = stack.name();
+        EcsClient ecs = stack.client(EcsClient.builder());
+        ecs.createCluster(r -> r.clusterName(name).tags(tag -> tag.key("team").value("outside")));
+        try {
+            assertLeftAlone("AWS::ECS::Cluster", "ClusterName", """
+                    "Tags": [{"Key": "team", "Value": "mine"}], "CapacityProviders": ["FARGATE"],
+                    "ClusterSettings": [{"Name": "containerInsights", "Value": "enabled"}]
+                    """, "Resource of type 'AWS::ECS::Cluster' with identifier '" + name + "' already exists.",
+                    () -> ecs.describeClusters(r -> r.clusters(name).includeWithStrings("TAGS", "SETTINGS"))
+                            .clusters());
+        } finally {
+            ecs.deleteCluster(r -> r.cluster(name));
         }
     }
 
@@ -227,6 +250,26 @@ class CloudFormationTakenNameIntegrationTest {
         return pipelines.handle(operation, JacksonConfig.jsonMapper().readTree(request), "us-east-1", "000000000000");
     }
 
+    /** SQS itself hands the queue back to a create that asks for the attributes it has. */
+    @ParameterizedTest
+    @ValueSource(ints = {30, 45})
+    void aQueueIsLeftAloneWhateverItsAttributes(int visibilityTimeout) {
+        String name = stack.name();
+        SqsClient sqs = stack.client(SqsClient.builder());
+        String url = sqs.createQueue(r -> r.queueName(name).tags(Map.of("team", "outside"))
+                .attributes(Map.of(QueueAttributeName.VISIBILITY_TIMEOUT, "30"))).queueUrl();
+        try {
+            assertLeftAlone("AWS::SQS::Queue", "QueueName", """
+                    "VisibilityTimeout": %d, "Tags": [{"Key": "team", "Value": "mine"}]
+                    """.formatted(visibilityTimeout), "Queue creation failed because the queue already exists",
+                    () -> List.of(sqs.listQueueTags(r -> r.queueUrl(url)).tags(),
+                            sqs.getQueueAttributes(r -> r.queueUrl(url).attributeNames(QueueAttributeName.ALL))
+                                    .attributes()));
+        } finally {
+            sqs.deleteQueue(r -> r.queueUrl(url));
+        }
+    }
+
     @Test
     void aRuleIsLeftAlone() {
         String name = stack.name();
@@ -295,6 +338,73 @@ class CloudFormationTakenNameIntegrationTest {
         }
     }
 
+    @Test
+    void aStageOfARestApiIsLeftAlone() {
+        String name = stack.name();
+        ApiGatewayClient api = stack.client(ApiGatewayClient.builder());
+        String id = restApiWithStage(api, name);
+        try {
+            String deployment = api.createDeployment(r -> r.restApiId(id)).id();
+
+            assertLeftAlone("AWS::ApiGateway::Stage", "StageName", """
+                    "RestApiId": "%s", "DeploymentId": "%s", "Variables": {"owner": "mine"}, "TracingEnabled": true
+                    """.formatted(id, deployment), "Resource of type 'AWS::ApiGateway::Stage' with identifier "
+                            + "'RestApiId: " + id + " StageName: " + name + "' already exists.",
+                    () -> api.getStage(r -> r.restApiId(id).stageName(name)).toString());
+        } finally {
+            api.deleteRestApi(r -> r.restApiId(id));
+        }
+    }
+
+    /** CreateDeployment moves a stage that exists, so a Deployment is not refused as a Stage is. */
+    @Test
+    void aStageADeploymentNamesIsMovedAndKeepsItsSettings() {
+        String name = stack.name();
+        ApiGatewayClient api = stack.client(ApiGatewayClient.builder());
+        String id = restApiWithStage(api, name);
+        try {
+            String deployment = output(CfnStackWaits.createStack(stack.client(CloudFormationClient.builder()),
+                    name + "-create", template("AWS::ApiGateway::Deployment", "StageName", name,
+                            "\"RestApiId\": \"" + id + "\""), "CREATE_COMPLETE"), "Ref");
+
+            GetStageResponse stage = api.getStage(r -> r.restApiId(id).stageName(name));
+            assertEquals(deployment, stage.deploymentId());
+            assertEquals(Map.of("owner", "outside"), stage.variables());
+        } finally {
+            api.deleteStage(r -> r.restApiId(id).stageName(name));
+            CfnStackWaits.deleteStack(name + "-create");
+            api.deleteRestApi(r -> r.restApiId(id));
+        }
+    }
+
+    private static String restApiWithStage(ApiGatewayClient api, String stage) {
+        String id = api.createRestApi(r -> r.name(stage)).id();
+        String root = api.getResources(r -> r.restApiId(id)).items().getFirst().id();
+        api.putMethod(r -> r.restApiId(id).resourceId(root).httpMethod("GET").authorizationType("NONE"));
+        api.putIntegration(r -> r.restApiId(id).resourceId(root).httpMethod("GET").type("MOCK"));
+        String deployment = api.createDeployment(r -> r.restApiId(id)).id();
+        api.createStage(r -> r.restApiId(id).stageName(stage).deploymentId(deployment)
+                .variables(Map.of("owner", "outside")));
+        return id;
+    }
+
+    @Test
+    void aStageOfAnHttpApiIsLeftAlone() {
+        String name = stack.name();
+        ApiGatewayV2Client api = stack.client(ApiGatewayV2Client.builder());
+        String id = api.createApi(r -> r.name(name).protocolType("HTTP")).apiId();
+        try {
+            api.createStage(r -> r.apiId(id).stageName(name).stageVariables(Map.of("owner", "outside")));
+
+            assertLeftAlone("AWS::ApiGatewayV2::Stage", "StageName", """
+                    "ApiId": "%s", "AutoDeploy": true, "StageVariables": {"owner": "mine"}
+                    """.formatted(id), "Stage already exists",
+                    () -> api.getStage(r -> r.apiId(id).stageName(name)).toString());
+        } finally {
+            api.deleteApi(r -> r.apiId(id));
+        }
+    }
+
     /**
      * @param nameProperty the property of {@code type} that takes the name
      * @param properties   the other properties of the resource
@@ -309,8 +419,8 @@ class CloudFormationTakenNameIntegrationTest {
         String renamed = taken + "-rename";
         Object before = outside.get();
         try {
-            CfnStackWaits.createStack(cloudFormation, created, template(type, nameProperty, taken, properties),
-                    "ROLLBACK_COMPLETE");
+            CfnStackWaits.createStackUnvalidated(cloudFormation, created,
+                    template(type, nameProperty, taken, properties), "ROLLBACK_COMPLETE");
             assertReason(created, reason);
             CfnStackWaits.deleteStack(created);
             assertEquals(before, outside.get(), "after the create");

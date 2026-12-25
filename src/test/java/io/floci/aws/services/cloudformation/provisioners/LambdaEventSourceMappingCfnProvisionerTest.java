@@ -50,6 +50,8 @@ class LambdaEventSourceMappingCfnProvisionerTest {
             "MaximumBatchingWindowInSeconds", "MaximumRetryAttempts", "MaximumRecordAgeInSeconds",
             "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig");
 
+    private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:";
+    private static final String STREAM = "arn:aws:kinesis:us-east-1:000000000000:stream/orders";
     private static final Caller CALLER = Caller.role("arn:aws:iam::000000000000:role/stack");
 
     private final LambdaService lambdaService = mock(LambdaService.class);
@@ -918,92 +920,96 @@ class LambdaEventSourceMappingCfnProvisionerTest {
     }
 
     @Test
-    void provisionRejectsUpdatingSelfManagedEventSource() {
-        StackResource r = new StackResource();
-        r.setResourceType("AWS::Lambda::EventSourceMapping");
-        r.setPhysicalId("existing-kafka-esm-uuid");
+    void anotherQueueMakesAnotherMappingAndTheOldOneIsDeletedOnceTheUpdateIsDone() {
+        StackResource updated = movedToAnotherQueue();
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.captor();
+        verify(lambdaService).createEventSourceMapping(eq("us-east-1"), request.capture(), any());
+        // Only what the template gives: an update's request also names what has to be cleared.
+        assertEquals(Map.of("FunctionName", "my-function", "EventSourceArn", QUEUE + "new", "Tags", Map.of("a", "b")),
+                request.getValue());
+        verify(lambdaService, never()).deleteEventSourceMapping(anyString());
 
-        EventSourceMapping existing = new EventSourceMapping();
-        existing.setUuid("existing-kafka-esm-uuid");
-        existing.setSelfManagedEventSource(Map.of(
-                "Endpoints", Map.of("KAFKA_BOOTSTRAP_SERVERS", List.of("localhost:9092"))
-        ));
-        when(lambdaService.getEventSourceMapping("existing-kafka-esm-uuid")).thenReturn(existing);
+        assertNull(provisioner.completeUpdate(updated).failureReason());
 
-        ObjectNode props = mapper.createObjectNode();
-        props.put("FunctionName", "my-kafka-function");
-        ObjectNode selfManaged = mapper.createObjectNode();
-        ObjectNode endpoints = mapper.createObjectNode();
-        endpoints.set("KAFKA_BOOTSTRAP_SERVERS", mapper.createArrayNode().add("localhost:9093"));
-        selfManaged.set("Endpoints", endpoints);
-        props.set("SelfManagedEventSource", selfManaged);
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, props, ctx(true, "existing-kafka-esm-uuid")));
-        assertEquals("ValidationError", ex.getErrorCode());
-        assertEquals("Updating SelfManagedEventSource requires resource replacement, which is not supported.", ex.getMessage());
+        verify(lambdaService).deleteEventSourceMapping("old-uuid");
+        verify(lambdaService, never()).deleteEventSourceMapping("new-uuid");
+        assertEquals("new-uuid", updated.getPhysicalId());
     }
 
     @Test
-    void provisionRejectsUpdatingEventSourceArn() {
-        StackResource r = new StackResource();
-        r.setResourceType("AWS::Lambda::EventSourceMapping");
-        r.setPhysicalId("existing-esm-uuid");
+    void aRollbackDeletesTheMappingOfTheOtherQueue() {
+        StackResource updated = movedToAnotherQueue();
 
-        EventSourceMapping existing = new EventSourceMapping();
-        existing.setUuid("existing-esm-uuid");
-        existing.setEventSourceArn("arn:aws:sqs:us-east-1:000000000000:old-queue");
-        when(lambdaService.getEventSourceMapping("existing-esm-uuid")).thenReturn(existing);
+        assertTrue(provisioner.rollbackUpdate(updated));
 
-        ObjectNode props = mapper.createObjectNode();
-        props.put("FunctionName", "my-function");
-        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:new-queue");
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, props, ctx(true, "existing-esm-uuid")));
-        assertEquals("ValidationError", ex.getErrorCode());
-        assertEquals("Updating EventSourceArn requires resource replacement, which is not supported.", ex.getMessage());
+        verify(lambdaService).deleteEventSourceMapping("new-uuid");
+        verify(lambdaService, never()).deleteEventSourceMapping("old-uuid");
+        assertEquals("old-uuid", updated.getPhysicalId());
+        assertEquals("old-uuid", updated.getAttributes().get("Id"));
+        assertEquals("old-arn", updated.getAttributes().get("EventSourceMappingArn"));
     }
 
-    @Test
-    void provisionRejectsUpdatingStartingPosition() {
-        StackResource r = new StackResource();
-        r.setResourceType("AWS::Lambda::EventSourceMapping");
-        r.setPhysicalId("existing-esm-uuid");
+    /** The mapping of the queue old, whose template gave a batch size and a key too, moved to the queue new. */
+    private StackResource movedToAnotherQueue() {
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setEventSourceArn(QUEUE + "old");
+        ObjectNode before = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("EventSourceArn", QUEUE + "old").put("BatchSize", 5)
+                .put("KmsKeyArn", "arn:aws:kms:us-east-1:000000000000:key/k");
+        ObjectNode after = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("EventSourceArn", QUEUE + "new");
+        after.putArray("Tags").addObject().put("Key", "a").put("Value", "b");
+        return replaced(existing, before, after);
+    }
 
-        EventSourceMapping existing = new EventSourceMapping();
-        existing.setUuid("existing-esm-uuid");
+    private StackResource replaced(EventSourceMapping existing, ObjectNode before, ObjectNode after) {
+        when(lambdaService.getEventSourceMapping("old-uuid")).thenReturn(existing);
+        when(lambdaService.createEventSourceMapping(anyString(), any(), any()))
+                .thenReturn(storedMapping("new-uuid", "us-east-1"));
+        StackResource r = new StackResource();
+        r.setLogicalId("Mapping");
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+        r.setPhysicalId("old-uuid");
+        r.setAttributes(new HashMap<>(Map.of("Id", "old-uuid", "EventSourceMappingArn", "old-arn")));
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r, after,
+                ProvisionContexts.standalone("old-uuid", before));
+        assertEquals("new-uuid", updated.getPhysicalId());
+        assertEquals("new-uuid", updated.getAttributes().get("Id"));
+        verify(lambdaService, never()).updateEventSourceMapping(anyString(), any(), any());
+        return updated;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"LATEST,", "AT_TIMESTAMP, 2000000", "TRIM_HORIZON, 1000000"})
+    void anotherStartingPositionMakesAnotherMapping(String position, String timestamp) {
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setEventSourceArn(STREAM);
         existing.setStartingPosition("TRIM_HORIZON");
-        when(lambdaService.getEventSourceMapping("existing-esm-uuid")).thenReturn(existing);
 
-        ObjectNode props = mapper.createObjectNode();
-        props.put("FunctionName", "my-function");
-        props.put("StartingPosition", "LATEST");
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, props, ctx(true, "existing-esm-uuid")));
-        assertEquals("ValidationError", ex.getErrorCode());
-        assertEquals("Updating StartingPosition requires resource replacement, which is not supported.", ex.getMessage());
+        replaced(existing, streamMapping("TRIM_HORIZON", null), streamMapping(position, timestamp));
     }
 
     @Test
-    void provisionRejectsUpdatingStartingPositionTimestamp() {
-        StackResource r = new StackResource();
-        r.setResourceType("AWS::Lambda::EventSourceMapping");
-        r.setPhysicalId("existing-esm-uuid");
+    void otherBrokersMakeAnotherMapping() {
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setSelfManagedEventSource(Map.of(
+                "Endpoints", Map.of("KAFKA_BOOTSTRAP_SERVERS", List.of("localhost:9092"))));
 
-        EventSourceMapping existing = new EventSourceMapping();
-        existing.setUuid("existing-esm-uuid");
-        existing.setStartingPositionTimestamp(1000000000L);
-        when(lambdaService.getEventSourceMapping("existing-esm-uuid")).thenReturn(existing);
+        replaced(existing, brokerMapping("localhost:9092"), brokerMapping("localhost:9093"));
+    }
 
-        ObjectNode props = mapper.createObjectNode();
-        props.put("FunctionName", "my-function");
-        props.put("StartingPositionTimestamp", "2000000");
+    private ObjectNode streamMapping(String position, String timestamp) {
+        ObjectNode props = mapper.createObjectNode().put("FunctionName", "my-function").put("EventSourceArn", STREAM)
+                .put("StartingPosition", position);
+        if (timestamp != null) {
+            props.put("StartingPositionTimestamp", timestamp);
+        }
+        return props;
+    }
 
-        AwsException ex = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, props, ctx(true, "existing-esm-uuid")));
-        assertEquals("ValidationError", ex.getErrorCode());
-        assertEquals("Updating StartingPositionTimestamp requires resource replacement, which is not supported.", ex.getMessage());
+    private ObjectNode brokerMapping(String broker) {
+        ObjectNode props = mapper.createObjectNode().put("FunctionName", "my-function");
+        props.putObject("SelfManagedEventSource").putObject("Endpoints").putArray("KafkaBootstrapServers").add(broker);
+        return props;
     }
 }

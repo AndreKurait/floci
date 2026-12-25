@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -26,6 +27,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -92,6 +94,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(TOPIC, SUBSCRIPTION, TOPIC_POLICY);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        String name = TOPIC.equals(resourceType) ? properties.text("TopicName") : null;
+        return name == null ? Optional.empty() : snsService.findTopicArn(name, region);
     }
 
     @Override
@@ -414,8 +422,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 topicName, attributes, Map.of(), ctx.region());
         Topic topic = creation.topic();
         boolean created = creation.created();
-        // CreateTopic answers with the topic that has the name. One this resource does not have stays as it is.
-        if (!created && !ctx.reusesPriorEntity(topic.getTopicArn())) {
+        // CreateTopic answers with the topic that has the name. One this resource does not have stays as it is,
+        // unless it is one the resource still has to delete.
+        boolean takenBack = !created && !ctx.reusesPriorEntity(topic.getTopicArn());
+        if (takenBack && !ReplacementCleanup.owes(r, topic.getTopicArn()::equals)) {
             throw new AwsException("AlreadyExists", "Topic creation failed because the topic already exists", 400);
         }
         if (ctx.isUpdate() && !created) {
@@ -430,7 +440,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             desired.putAll(attributes);
             // CloudFormation sets the archive policy only when the template changed it, so a policy
             // changed outside the stack stays while the update does something else.
-            if (ctx.leaves(TOPIC, props, "ArchivePolicy")) {
+            if (!takenBack && ctx.leaves(TOPIC, props, "ArchivePolicy")) {
                 desired.remove("ArchivePolicy");
             }
             if (fifo) {
@@ -461,6 +471,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
             if (dropped.contains("DisplayName")) {
                 desired.put("DisplayName", "");
+            }
+            if (takenBack) {
+                // The template the topic was made with may have set what this one does not name.
+                SNAPSHOT_ATTRIBUTES.stream().filter(name -> !attributes.containsKey(name)
+                        && topic.getAttributes().containsKey(name)).forEach(name -> desired.put(name, null));
+                desired.putIfAbsent("DisplayName", "");
             }
         }
         Map<String, String> liveTags = ctx.isUpdate() && !created
@@ -561,7 +577,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore, replaced);
+        ReplacementCleanup.record(r, ctx, attributesBefore, replaced, created);
     }
 
     private boolean restoreTopic(StackResource resource, String topicArn, String region,

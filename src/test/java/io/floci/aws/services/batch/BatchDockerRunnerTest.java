@@ -141,7 +141,7 @@ class BatchDockerRunnerTest {
         assertTrue(labels.getValue().containsKey(BatchDockerRunner.RUN_LABEL));
         // A job's JVMs trust Floci's CA as well.
         verify(builder).withJavaTrustStore();
-        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of());
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of(), List.of());
     }
 
     @ParameterizedTest
@@ -663,10 +663,10 @@ class BatchDockerRunnerTest {
                 mock(ContainerLogStreamer.class), batchConfig(), mock(ContainerDetector.class), regionResolver, ec2);
         runnerRef[0] = runner;
 
-        BatchRunResult result = runner.run(job(), 1, JobSubnet.in("subnet-a"));
+        BatchRunResult result = runner.run(job(), 1, JobSubnet.in("subnet-a", List.of("sg-1")));
 
         assertEquals(0, result.exitCode());
-        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-a"));
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-a"), List.of("sg-1"));
         // The job's command is the entrypoint, so the container is on the VPC network before it starts.
         InOrder order = inOrder(ec2, lifecycleManager);
         order.verify(ec2).attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-a", "container-id", "10.0.1.30");
@@ -689,9 +689,9 @@ class BatchDockerRunnerTest {
         runner.run(job(), 1, JobSubnet.UNKNOWN);
 
         verify(builder).inVpc(VpcNetworkOwner.UNKNOWN);
-        verify(builder, never()).inVpcOf(any(), any(), any(), any());
+        verify(builder, never()).inVpcOf(any(), any(), any(), any(), any());
         runner.run(job(), 1, JobSubnet.NONE);
-        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of());
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of(), List.of());
     }
 
     // Catches: a closed account's job runs on after the purge, another account's purge stops it, or a container of

@@ -796,7 +796,8 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
                 .map(stored -> {
                     NetworkConfiguration network = stored.getSession().getNetworkConfiguration();
                     return Told.of(subnetVpcs, named.accountId(), named.region(), null,
-                            network == null ? null : network.getSubnetIds());
+                            network == null ? null : network.getSubnetIds(),
+                            network == null ? null : network.getSecurityGroupIds());
                 }).or(() -> jobRuns.vpcOfContainer(containerId, labels)).orElse(Told.UNKNOWN));
     }
 }

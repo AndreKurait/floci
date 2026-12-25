@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.configservice.AwsConfigService;
 import io.floci.aws.services.configservice.ConfigRequestShapes;
@@ -21,6 +22,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
@@ -39,6 +41,11 @@ public class ConfigCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(CONFIG_RULE);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return properties.identifying(id -> !configService.describeConfigRules(region, id).isEmpty());
     }
 
     /** A stack saved when a create still took over a rule of the name can have two resources on one rule. */
@@ -69,8 +76,10 @@ public class ConfigCfnProvisioner implements CfnResourceProvisioner {
                 MAPPER.createObjectNode().set("ConfigRule", MAPPER.valueToTree(desired)));
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         boolean kept = name.equals(previousName);
-        // PutConfigRule writes over a rule that has the name, which then is not this resource's to change or delete.
-        if (!kept && ruleExists(ctx.region(), name)) {
+        boolean standing = !kept && ruleExists(ctx.region(), name);
+        // PutConfigRule writes over a rule that has the name, which then is not this resource's to change or delete,
+        // unless it is one the resource still has to delete.
+        if (standing && !ReplacementCleanup.owes(resource, name::equals)) {
             throw CfnExceptions.alreadyExists(CONFIG_RULE, name);
         }
         ConfigRule rule = configService.putConfigRule(ctx.region(), desired);
@@ -78,7 +87,7 @@ public class ConfigCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().put("Arn", rule.configRuleArn());
         resource.getAttributes().put("ConfigRuleId", rule.configRuleId());
         // The old rule, with its evaluations, is left to the cleanup once the update commits.
-        ReplacementCleanup.record(resource, ctx, attributesBefore, previousName != null && !kept);
+        ReplacementCleanup.record(resource, ctx, attributesBefore, previousName != null && !kept, !standing);
     }
 
     private boolean ruleExists(String region, String name) {

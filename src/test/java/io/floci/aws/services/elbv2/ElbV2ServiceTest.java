@@ -789,14 +789,14 @@ class ElbV2ServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"scheme", "type", "ipAddressType", "subnets", "securityGroups", "tags"})
+    @ValueSource(strings = {"scheme", "ipAddressType", "subnets", "securityGroups", "tags"})
     void aRequestChangingASettingOfAnExistingNameIsRefused(String changed) {
         service.createLoadBalancerRequest(REGION, "replayed", "internal", "application", "ipv4", ALB_SUBNETS,
                 List.of("sg-1"), Map.of("env", "dev"));
         AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
                 "replayed",
                 "scheme".equals(changed) ? "internet-facing" : "internal",
-                "type".equals(changed) ? "network" : "application",
+                "application",
                 "ipAddressType".equals(changed) ? "dualstack" : "ipv4",
                 "subnets".equals(changed) ? List.of("subnet-a") : ALB_SUBNETS,
                 "securityGroups".equals(changed) ? List.of("sg-2") : List.of("sg-1"),

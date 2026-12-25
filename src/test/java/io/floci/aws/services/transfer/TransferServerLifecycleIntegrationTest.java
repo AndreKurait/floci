@@ -146,6 +146,7 @@ class TransferServerLifecycleIntegrationTest {
                         "VpcId": "vpc-456",
                         "SecurityGroupIds": ["sg-a", "sg-b"]
                     },
+                    "IdentityProviderType": "AWS_LAMBDA",
                     "IdentityProviderDetails": {"Url": "https://other.example.com"}
                 }
                 """.formatted(serverId))
@@ -165,6 +166,7 @@ class TransferServerLifecycleIntegrationTest {
             .statusCode(200)
             .body("Server.EndpointDetails.VpcId", equalTo("vpc-456"))
             .body("Server.EndpointDetails.SecurityGroupIds", nullValue())
+            .body("Server.IdentityProviderType", equalTo("AWS_LAMBDA"))
             .body("Server.IdentityProviderDetails.Url", equalTo("https://other.example.com"));
 
         given()

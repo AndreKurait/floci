@@ -1488,6 +1488,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         if (deploymentId == null || deploymentId.isBlank()) {
             throw new AwsException("BadRequestException", "deploymentId is required", 400);
         }
+        if (stageStore.get(stageKey(region, apiId, stageName)).isPresent()) {
+            throw new AwsException("ConflictException", "Stage already exists", 409);
+        }
 
         Stage stage = new Stage();
         stage.setStageName(stageName);
@@ -2365,6 +2368,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     // ──────────────────────────── API Keys ────────────────────────────
 
     public ApiKey createApiKey(String region, Map<String, Object> request) {
+        synchronized (usagePlanLock) {
+            String value = (String) request.get("value");
+            if (value != null && !value.isBlank()
+                    && getApiKeys(region).stream().anyMatch(key -> value.equals(key.getValue()))) {
+                throw new AwsException("ConflictException", "API Key already exists", 409);
+            }
+            return storeApiKey(region, request);
+        }
+    }
+
+    private ApiKey storeApiKey(String region, Map<String, Object> request) {
         ApiKey apiKey = new ApiKey();
         apiKey.setName((String) request.get("name"));
         apiKey.setEnabled(Boolean.TRUE.equals(request.get("enabled")));
@@ -2467,7 +2481,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             if (!description.isEmpty()) {
                 request.put("description", description);
             }
-            ids.add(createApiKey(region, request).getId());
+            ids.add(storeApiKey(region, request).getId());
         }
         return new ImportApiKeysResult(ids, warnings);
     }
@@ -2838,6 +2852,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             String keyType = (String) request.get("keyType");
 
             ApiKey apiKey = getApiKey(region, keyId);
+            String key = usagePlanKeyPathKey(region, usagePlanId, keyId);
+            if (usagePlanKeyStore.get(key).isPresent()) {
+                throw new AwsException("ConflictException", "API Key is already subscribed to Usage Plan", 409);
+            }
 
             UsagePlanKey usagePlanKey = new UsagePlanKey();
             usagePlanKey.setId(apiKey.getId());
@@ -2845,7 +2863,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             usagePlanKey.setType(keyType);
             usagePlanKey.setValue(apiKey.getValue());
 
-            usagePlanKeyStore.put(usagePlanKeyPathKey(region, usagePlanId, keyId), usagePlanKey);
+            usagePlanKeyStore.put(key, usagePlanKey);
             LOG.infov("Created Usage Plan Key {0} for Usage Plan {1}", keyId, usagePlanId);
             return usagePlanKey;
         }

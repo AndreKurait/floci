@@ -139,6 +139,12 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
         forgetDisplacedDomainsOnceNothingIsOwed(resource);
     }
 
+    /** The settings of a domain are changed before its tags. */
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR);
+    }
+
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         return switch (resource.getResourceType()) {
@@ -163,21 +169,21 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Map<String, Object> request = domainRequest(domainName, props, tags, ctx);
 
+        // A snapshot describes the update in flight; one an earlier update left behind is stale.
+        r.getAttributes().remove(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR);
         CustomDomain existing = ctx.isUpdate() ? findDomain(ctx.priorPhysicalId(), ctx.region()) : null;
         CustomDomain provisioned;
         if (existing != null && inPlace) {
-            // Snapshotted before the first change, so a later resource failing the update can put the
-            // domain back. The service validates before it writes, so a template the API would refuse
-            // changes nothing.
-            r.getAttributes().put(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR,
-                    domainSnapshot(existing, ctx.region()));
+            // Taken before the first change, so a failure after it can put the domain back. The service validates
+            // before it writes, so a configuration it refuses changed nothing and leaves nothing to undo.
+            String snapshot = domainSnapshot(existing, ctx.region());
             provisioned = ctx.changesTagsAlone(r) ? existing
                     : apiGatewayService.replaceV2DomainConfiguration(ctx.region(), domainName, request);
+            r.getAttributes().put(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR, snapshot);
             if (!ctx.leavesTags(r)) {
                 reconcileTags(provisioned, tags, ctx.region());
             }
         } else {
-            r.getAttributes().remove(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR);
             provisioned = apiGatewayService.createV2DomainName(ctx.region(), request);
         }
         r.setPhysicalId(domainName);
@@ -248,7 +254,7 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
-        String rawSnapshot = resource.getAttributes().remove(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR);
+        String rawSnapshot = resource.getAttributes().get(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR);
         JsonNode snapshot = rawSnapshot == null ? null : readSnapshot(resource, rawSnapshot);
         if (snapshot == null) {
             return false;
@@ -267,6 +273,8 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
         Map<String, String> tags = new LinkedHashMap<>();
         snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         reconcileTags(restored, tags, region);
+        // Spent only once the restore succeeded, so a restore that throws can be tried again.
+        resource.getAttributes().remove(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
 

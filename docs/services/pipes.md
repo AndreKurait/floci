@@ -386,6 +386,10 @@ target input.
   12 digit `BucketOwner`, with an optional `OutputFormat` of `json`, `plain` or `w3c` and a `Prefix` of at most 256
   characters. Anything else is a `ValidationException`. An `UpdatePipe` that gives a `LogConfiguration` replaces the
   pipe's whole one, as on AWS; one that does not give it leaves it as it was.
+- A stack update that gives an `AWS::Pipes::Pipe` another `Name` or `Source`, or another starting position, topic,
+  queue, virtual host, consumer group or list of additional bootstrap servers in `SourceParameters`, replaces the pipe.
+  Both pipes run until the update is done; a rollback deletes the new one. A pipe with a `Name` needs another one then,
+  as on AWS.
 - An `AWS::Pipes::Pipe` that drops `KmsKeyIdentifier` from its template on a stack update sends the empty value that
   returns the pipe to the AWS owned key. One that drops `LogConfiguration` leaves the pipe's as it is, since no AWS
   page says how to remove it.

@@ -182,6 +182,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                             "CloudFormation undo " + resource.getLogicalId(), "NoSuchHostedZone");
                 } catch (RuntimeException cleanupFailure) {
                     failure.addSuppressed(cleanupFailure);
+                    ProvisionContext.report(ctx.progress(), name, "DELETE_FAILED", cleanupFailure.getMessage());
                 }
                 throw failure;
             }
@@ -937,11 +938,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                 reconcileHealthCheckTags(id, tags);
             } catch (RuntimeException failure) {
                 // The check this provision created is not yet the resource's, so nothing else removes it.
-                try {
-                    route53Service.deleteHealthCheck(id);
-                } catch (RuntimeException cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
+                CfnRollback.removeCreated(resource, ctx, id, failure, () -> route53Service.deleteHealthCheck(id));
                 throw failure;
             }
         }

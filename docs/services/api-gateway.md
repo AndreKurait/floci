@@ -345,6 +345,8 @@ with `Invalid ARN. ARN is not well formed <value>`.
 
 `UpdateStage` applies a patch whole or not at all, as AWS does: an operation it refuses leaves the stage as it was, the operations before it included. A method setting's throttling limit that is not a number is refused with `Invalid throttling setting`, and a cache TTL that is not an integer, or is above 3600, with `Invalid time-to-live setting, must be an integer no greater than 3600`.
 
+`CreateStage` refuses the name of a stage the API has already with `409` `ConflictException` and leaves that stage as it is. A stack's `AWS::ApiGateway::Stage` fails the same way, on a create and on a changed `StageName`, with `AlreadyExists`. A deployment is different: `CreateDeployment` with the `stageName` of an existing stage, and an `AWS::ApiGateway::Deployment` with its `StageName`, move the stage to the new deployment and leave the settings they don't name.
+
 A stage stores and returns a `clientCertificateId` and `canarySettings` (`percentTraffic` from 0 to 100, `deploymentId`, `stageVariableOverrides`, `useStageCache`), which `CreateStage` and `UpdateStage` accept. Floci has no client certificates, so the id is kept as given, and it does not split traffic to a canary: requests reach the stage's own deployment. A CloudFormation `AWS::ApiGateway::RestApi` applies `ApiKeySourceType`, `BinaryMediaTypes`, `DisableExecuteApiEndpoint`, `MinimumCompressionSize`, `Version` and `Tags` on create and update, and an `AWS::ApiGateway::Stage` applies `Variables`, `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion` and `Tags`. Once a stack has used `Tags`, an update leaves the resource with exactly the tags the template lists, and a stage's `Variables` the previous template declared and the new one drops are removed, while variables set outside the stack stay. A failed update puts the settings it changed back.
 
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
@@ -481,6 +483,10 @@ is absent, matching current AWS behavior, or explicitly set to `true`. The depre
 `generateDistinctId=false` behavior is retained for compatibility and uses the key value as its
 identifier. A caller-supplied `value` remains available only from create responses and reads that
 explicitly request values.
+
+`CreateApiKey` with the value of another key of the Region is refused with `ConflictException`
+("API Key already exists"), and `CreateUsagePlanKey` for a key the plan already has with
+"API Key is already subscribed to Usage Plan". An import takes a value that a key already has.
 
 #### Revocation
 
@@ -1699,9 +1705,10 @@ since SQS accepts it), and an SQS error is relayed in the same
 shape with its status. A call is checked before it is sent. With `credentialsArn` set to a role, the role must be one API Gateway can
 assume and be allowed `sqs:SendMessage` on the queue, and a role it cannot assume answers `500` with
 `{"message":"Internal Server Error"}`. Without one, the queue's resource policy must allow
-`apigateway.amazonaws.com` with `aws:SourceArn` set to the route's ARN, and a queue in another account needs that
+`apigateway.amazonaws.com` with `aws:SourceArn` set to the route's ARN, which names the request's method and the
+route's own path (`<api-id>/<stage>/GET/items/{id}`) or `$default`, and a queue in another account needs that
 policy in any case. A caller passed through (`arn:aws:iam::*:user/*`) on an `AWS_IAM` route is checked as that
-caller. A refused call answers `403` with `AccessDeniedException` and nothing is sent. With IAM enforcement off
+caller. A refused call answers `403` with SQS's `AccessDenied` and nothing is sent. With IAM enforcement off
 the call is sent without a check, as before.
 
 A Lambda proxy integration's response is read as AWS reads it (measured): a function that raises, a
@@ -1877,6 +1884,10 @@ listener relays the request unchanged and does not add a hop.
 `TagResource`, `UntagResource` and `GetTags` accept API, stage and VPC link ARNs
 (`arn:<partition>:apigateway:<region>::/vpclinks/<vpcLinkId>`). `UpdateVpcLink` changes only the
 name, as in the API model.
+
+`CreateStage` refuses the name of a stage the API has already, `$default` included, with `409`
+`ConflictException` and leaves that stage as it is. An `AWS::ApiGatewayV2::Stage` of that name fails the
+stack with the same message.
 
 `GetApis` pages with `MaxResults` and `NextToken`: a page holds at most `MaxResults` APIs and
 carries a `NextToken` unless it is the last. Without `MaxResults` every API comes back on one page.
@@ -2142,10 +2153,15 @@ their separate execution path. This check does not implement role assumption.
 WebSocket Lambda integrations (`AWS` and `AWS_PROXY`) without credentials check Lambda resource permissions when IAM enforcement is enabled. Grants must allow API Gateway for the qualified function and source API, stage, and selected route. Configured-role and caller-passthrough credentials retain their separate invocation behavior.
 
 HTTP API AWS/AWS_PROXY Lambda integrations without `credentialsArn` check Lambda
-resource policies when IAM enforcement is enabled. The check uses the API owner,
-stage, HTTP method and request path, the Lambda function region, and the exact
-qualified target passed to invocation. Missing permission returns HTTP 500 before
-invocation. Configured roles and caller passthrough retain their separate paths;
+resource policies when IAM enforcement is enabled. The source ARN names the function's
+Region, the API owner, the stage and the route: `<api-id>/<stage>/<VERB>/<path>`, where
+`<path>` is the route's own, such as `items/{id}`, so the grant `<api-id>/*/*/items/{id}`
+that the AWS CDK's `HttpLambdaIntegration` writes covers every item, and
+`<api-id>/<stage>/$default` for the `$default` route, as in the
+[grants of the developer guide](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-troubleshooting-lambda.html).
+`<VERB>` is the request's, also for an `ANY` route; this was not measured on AWS. The
+target is the exact qualified one passed to invocation. Missing permission returns HTTP
+500 before invocation. Configured roles and caller passthrough retain their separate paths;
 this check does not implement role assumption.
 
 ### REST Lambda caller passthrough

@@ -145,15 +145,15 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
             return ctx.leavesTags(r) ? serverlessService.getServerlessCache(name)
                     : serverlessService.replaceTags(name, ctx.resolveTags(props, "Tags"));
         } catch (RuntimeException failure) {
-            // The stack skips rollbackUpdate for the resource whose own update failed, and the tag step
-            // runs after the settings were saved, so the settings are put back here.
+            // The stack skips rollbackUpdate for the resource whose own update failed, unless that is left to it, and
+            // the tag step runs after the settings were saved, so the settings are put back here.
             if (!ctx.mayUndo(r)) {
                 throw failure;
             }
             try {
                 restoreSnapshot(r);
             } catch (RuntimeException restoreFailure) {
-                failure.addSuppressed(restoreFailure);
+                CfnRollback.leaveUndo(r, failure, restoreFailure);
             }
             throw failure;
         }

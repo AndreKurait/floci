@@ -21,6 +21,7 @@ import java.util.TreeMap;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -28,6 +29,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -284,17 +286,40 @@ class Ec2NetworkAclCfnProvisionerTest {
     }
 
     @Test
-    void changingVpcIdReportsAnUnsupportedReplacement() {
-        StackResource r = resource("AWS::EC2::NetworkAcl", "Acl");
-        r.setPhysicalId("acl-abc");
-        when(ec2.describeNetworkAcls("us-east-1", List.of("acl-abc"), Map.of()))
-                .thenReturn(List.of(acl("acl-abc", "vpc-123", false)));
-        ObjectNode props = mapper.createObjectNode().put("VpcId", "vpc-456");
+    void anotherVpcMakesAnotherAclAndTheOldOneIsDeletedOnceTheUpdateIsDone() {
+        StackResource r = movedToAnotherVpc();
+        assertEquals("acl-new", r.getPhysicalId());
+        assertEquals("acl-new", r.getAttributes().get("Id"));
+        verify(ec2, never()).deleteNetworkAcl(any(), any());
 
-        // VpcId is createOnly. Reusing silently would leave the ACL on the original VPC.
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
-        assertEquals("ValidationError", e.getErrorCode());
-        verify(ec2, never()).createNetworkAcl(any(), any());
+        assertNull(provisioner.completeUpdate(r).failureReason());
+
+        verify(ec2).deleteNetworkAcl("us-east-1", "acl-abc");
+        verify(ec2, never()).deleteNetworkAcl("us-east-1", "acl-new");
+        assertEquals("acl-new", r.getPhysicalId());
+    }
+
+    @Test
+    void aRollbackDeletesTheAclOfTheOtherVpcAndNamesThePriorOneAgain() {
+        StackResource r = movedToAnotherVpc();
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ec2).deleteNetworkAcl("us-east-1", "acl-new");
+        verify(ec2, never()).deleteNetworkAcl("us-east-1", "acl-abc");
+        assertEquals("acl-abc", r.getPhysicalId());
+        assertEquals("acl-abc", r.getAttributes().get("Id"));
+        assertEquals("[\"old\"]", r.getAttributes().get(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR));
+    }
+
+    /** The stack's {@code acl-abc} of vpc-123, tagged with the key {@code old}, updated to vpc-456. */
+    private StackResource movedToAnotherVpc() {
+        StackResource r = reusedAclWithTags(Map.of("old", "gone"));
+        r.getAttributes().put("Id", "acl-abc");
+        r.getAttributes().put(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR, "[\"old\"]");
+        when(ec2.createNetworkAcl("us-east-1", "vpc-456")).thenReturn(acl("acl-new", "vpc-456", false));
+        return ProvisionContexts.provisionUpdate(provisioner, r,
+                mapper.createObjectNode().put("VpcId", "vpc-456"), updateCtx("acl-abc", "old"));
     }
 
     /** A create whose properties resolve as written, which the tag properties need. */
@@ -440,16 +465,17 @@ class Ec2NetworkAclCfnProvisionerTest {
         when(ec2.describeNetworkAcls("us-east-1", List.of("acl-gone"), Map.of())).thenReturn(List.of());
         when(ec2.createNetworkAcl("us-east-1", "vpc-123")).thenReturn(acl("acl-new", "vpc-123", false));
 
-        provisioner.provision(r, propsWithTeamTag(), updateCtx("acl-gone", "old"));
-        assertEquals("acl-new", r.getPhysicalId());
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r, propsWithTeamTag(),
+                updateCtx("acl-gone", "old"));
+        assertEquals("acl-new", updated.getPhysicalId());
 
-        assertTrue(provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(updated));
 
         verify(ec2).deleteNetworkAcl("us-east-1", "acl-new");
-        assertEquals("acl-gone", r.getPhysicalId());
-        assertEquals("acl-gone", r.getAttributes().get("Id"));
-        assertEquals("[\"old\"]", r.getAttributes().get(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR));
-        assertFalse(r.getAttributes().containsKey(CfnRollback.NETWORK_ACL_UPDATE_SNAPSHOT_ATTR));
+        assertEquals("acl-gone", updated.getPhysicalId());
+        assertEquals("acl-gone", updated.getAttributes().get("Id"));
+        assertEquals("[\"old\"]", updated.getAttributes().get(Ec2NetworkAclCfnProvisioner.TAG_KEYS_ATTR));
+        assertFalse(updated.getAttributes().containsKey(CfnRollback.NETWORK_ACL_UPDATE_SNAPSHOT_ATTR));
     }
 
     @Test
@@ -588,6 +614,38 @@ class Ec2NetworkAclCfnProvisionerTest {
         verify(ec2, never()).replaceNetworkAclAssociation(eq("us-east-1"), eq("aclassoc-1"), any());
         assertEquals("aclassoc-1", r.getPhysicalId());
         assertEquals("aclassoc-1", r.getAttributes().get("AssociationId"));
+    }
+
+    @Test
+    void anAssociationPointedAtAnotherSubnetPutsTheFormerSubnetOnTheDefaultAclAtTheEndOfTheUpdate() {
+        NetworkAcl aclA = acl("acl-a", "vpc-123", false, assoc("aclassoc-1", "acl-a", "subnet-1"));
+        NetworkAcl standard = acl("acl-default", "vpc-123", true, assoc("aclassoc-9", "acl-default", "subnet-2"));
+        when(ec2.describeNetworkAcls("us-east-1", List.of(), Map.of())).thenReturn(List.of(aclA, standard));
+        when(ec2.describeNetworkAcls("us-east-1", List.of(),
+                Map.of("association.network-acl-association-id", List.of("aclassoc-1")))).thenReturn(List.of(aclA));
+        when(ec2.describeNetworkAcls("us-east-1", List.of(),
+                Map.of("vpc-id", List.of("vpc-123"), "default", List.of("true")))).thenReturn(List.of(standard));
+        when(ec2.replaceNetworkAclAssociation("us-east-1", "aclassoc-9", "acl-a"))
+                .thenReturn(assoc("aclassoc-10", "acl-a", "subnet-2"));
+        StackResource r = namedAssociation("aclassoc-1");
+        provisioner.provision(r, association("subnet-2", "acl-a"), updateCtx("aclassoc-1"));
+        verify(ec2, never()).replaceNetworkAclAssociation(eq("us-east-1"), eq("aclassoc-1"), any());
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+
+        verify(ec2).replaceNetworkAclAssociation("us-east-1", "aclassoc-1", "acl-default");
+        assertEquals("aclassoc-10", r.getPhysicalId());
+    }
+
+    @Test
+    void anAssociationMovedToAnotherAclLeavesNothingToCleanUp() {
+        StackResource r = subnetMovedOntoANewAcl();
+        clearInvocations(ec2);
+
+        provisioner.completeUpdate(r);
+
+        verify(ec2, never()).replaceNetworkAclAssociation(any(), any(), any());
+        assertEquals("aclassoc-2", r.getPhysicalId());
     }
 
     @Test

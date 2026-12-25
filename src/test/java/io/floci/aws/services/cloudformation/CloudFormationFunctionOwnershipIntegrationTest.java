@@ -139,7 +139,7 @@ class CloudFormationFunctionOwnershipIntegrationTest {
     }
 
     private List<StackEvent> assertConflict(CloudFormationClient cfn, String name, String template) {
-        cfn.createStack(r -> r.stackName(name).templateBody(template));
+        cfn.createStack(r -> r.stackName(name).templateBody(template).disableValidation(true));
         try {
             CfnStackWaits.awaitStatus(cfn, name, "ROLLBACK_COMPLETE");
             List<StackEvent> events = cfn.describeStackEvents(r -> r.stackName(name)).stackEvents();

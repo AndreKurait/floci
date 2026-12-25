@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Change;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
@@ -115,16 +116,41 @@ class CloudFormationEc2NetworkInterfaceIntegrationTest {
         CfnStackWaits.updateStack(cfn, stackName, template(counted(2), ""), "UPDATE_COMPLETE");
         assertEquals(more.subList(0, 3), ipv4(networkInterface(id)));
 
-        CfnStackWaits.updateStack(cfn, stackName, template("\"PrivateIpAddresses\":["
-                + "{\"PrivateIpAddress\":\"10.0.1.30\",\"Primary\":true}]", ""), "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(CfnStackWaits.failedResourceReason(stackName), containsString("primary private IPv4 address"));
+        String listed = "\"PrivateIpAddresses\":[{\"PrivateIpAddress\":\"10.0.1.40\",\"Primary\":true},"
+                + "{\"PrivateIpAddress\":\"10.0.1.41\",\"Primary\":false}]";
+        CfnStackWaits.updateStack(cfn, stackName, template(listed, CfnStackWaits.failingResourceAfter("Port")),
+                "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(more.subList(0, 3), ipv4(networkInterface(id)));
-
-        String replacement = CfnStackWaits.output(CfnStackWaits.updateStack(cfn, stackName, template(
-                "\"PrivateIpAddress\":\"10.0.1.30\"", ""), "UPDATE_COMPLETE"), "Id");
-        assertNotEquals(id, replacement);
-        assertEquals("10.0.1.30", networkInterface(replacement).privateIpAddress());
+        assertEquals(1, interfacesOf(networkInterface(id).subnetId()));
+        assertEquals("Conditional", replacement(template(listed, "")));
+        String second = CfnStackWaits.output(CfnStackWaits.updateStack(cfn, stackName, template(listed, ""),
+                "UPDATE_COMPLETE"), "Id");
+        assertNotEquals(id, second);
+        assertEquals(List.of("10.0.1.40", "10.0.1.41"), ipv4(networkInterface(second)));
         assertThrows(Ec2Exception.class, () -> networkInterface(id));
+        assertEquals("True", replacement(template(listed.replace("1.40", "1.42"), "")));
+        assertEquals("False", replacement(template(listed.replace("1.41", "1.43"), "")));
+
+        String third = CfnStackWaits.output(CfnStackWaits.updateStack(cfn, stackName, template(
+                "\"PrivateIpAddress\":\"10.0.1.30\"", ""), "UPDATE_COMPLETE"), "Id");
+        assertNotEquals(second, third);
+        assertEquals("10.0.1.30", networkInterface(third).privateIpAddress());
+        assertThrows(Ec2Exception.class, () -> networkInterface(second));
+    }
+
+    private int interfacesOf(String subnetId) {
+        return ec2.describeNetworkInterfaces(request -> request.filters(filter -> filter.name("subnet-id")
+                .values(subnetId))).networkInterfaces().size();
+    }
+
+    /** What a change set to {@code template} says of the interface. */
+    private String replacement(String template) {
+        String id = cfn.createChangeSet(request -> request.stackName(stackName)
+                .changeSetName("preview-" + UUID.randomUUID()).templateBody(template)).id();
+        cfn.waiter().waitUntilChangeSetCreateComplete(request -> request.changeSetName(id));
+        return cfn.describeChangeSet(request -> request.changeSetName(id)).changes().stream()
+                .map(Change::resourceChange).filter(change -> "Port".equals(change.logicalResourceId()))
+                .findFirst().orElseThrow().replacementAsString();
     }
 
     @Test
@@ -179,11 +205,13 @@ class CloudFormationEc2NetworkInterfaceIntegrationTest {
         assertEquals(List.of(true, false), held.stream().map(NetworkInterfaceIpv6Address::isPrimaryIpv6).toList());
         assertEquals(held.getFirst().ipv6Address(), CfnStackWaits.output(changed, "PrimaryIpv6"));
 
-        CfnStackWaits.updateStack(cfn, stackName, template(enabled.replace("true", "false"), ""),
-                "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(CfnStackWaits.failedResourceReason(stackName), containsString("cannot be disabled"));
         CfnStackWaits.updateStack(cfn, stackName, template("\"Description\":\"plain\"", ""), "UPDATE_COMPLETE");
         assertEquals(held.toString(), networkInterface(id).ipv6Addresses().toString());
+        String without = CfnStackWaits.output(CfnStackWaits.updateStack(cfn, stackName,
+                template(enabled.replace("true", "false"), ""), "UPDATE_COMPLETE"), "Id");
+        assertNotEquals(id, without);
+        assertEquals(List.of(false, false), networkInterface(without).ipv6Addresses().stream()
+                .map(NetworkInterfaceIpv6Address::isPrimaryIpv6).toList());
 
         CfnStackWaits.deleteStack(cfn, stackName);
         Stack made = CfnStackWaits.createStack(cfn, stackName, template(enabled, "").replace("\"Outputs\": {",

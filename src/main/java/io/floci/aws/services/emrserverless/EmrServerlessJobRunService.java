@@ -2443,7 +2443,8 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
                 .map(stored -> {
                     NetworkConfiguration network = stored.getJobRun().getNetworkConfiguration();
                     return Told.of(subnetVpcs, named.accountId(), named.region(), null,
-                            network == null ? null : network.getSubnetIds());
+                            network == null ? null : network.getSubnetIds(),
+                            network == null ? null : network.getSecurityGroupIds());
                 }));
     }
 }

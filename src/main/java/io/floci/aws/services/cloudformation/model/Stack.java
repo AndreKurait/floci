@@ -89,6 +89,8 @@ public class Stack {
     private volatile Set<String> importedExports = Set.of();
     private Map<String, StackResource> resources = orderedMap();
     private List<StackEvent> events = new CopyOnWriteArrayList<>();
+    /** The stack's operations in the order they ran; one stored before they were kept has none of the earlier. */
+    private List<StackOperation> operations = new CopyOnWriteArrayList<>();
     private Map<String, ChangeSet> changeSets = orderedMap();
     private Map<String, String> tags = orderedMap();
     private boolean enableTerminationProtection = false;
@@ -105,6 +107,16 @@ public class Stack {
      */
     private StackUpdateSnapshot updateRollbackSnapshot;
     private List<String> updateRollbackResourceIds;
+    /**
+     * Set when an update fails and is not undone, and kept until one succeeds: the template each resource is deployed
+     * from, which is not that of the failed update for the resources it did not reach.
+     */
+    private String deployedTemplateBody;
+    /**
+     * What a RollbackStack goes back to: the state from before the first of the updates that failed and were not
+     * undone, kept as long as {@code deployedTemplateBody}. Absent where the stack's create failed, which has none.
+     */
+    private StackUpdateSnapshot lastStableState;
     /**
      * The {@code RetainResources} of the last DeleteStack that started a delete. A DeleteStack
      * repeated while that delete runs must name the same list, in the same order.
@@ -230,6 +242,14 @@ public class Stack {
     @JsonProperty("events")
     public List<StackEvent> eventsSnapshot() { return new ArrayList<>(events); }
     @JsonIgnore
+    public List<StackOperation> getOperations() { return operations; }
+    @JsonProperty("operations")
+    public void setOperations(List<StackOperation> operations) {
+        this.operations = new CopyOnWriteArrayList<>(operations != null ? operations : List.of());
+    }
+    @JsonProperty("operations")
+    public List<StackOperation> operationsSnapshot() { return new ArrayList<>(operations); }
+    @JsonIgnore
     public Map<String, ChangeSet> getChangeSets() { return changeSets; }
     @JsonProperty("changeSets")
     public void setChangeSets(Map<String, ChangeSet> changeSets) { this.changeSets = orderedMap(changeSets); }
@@ -299,6 +319,12 @@ public class Stack {
     public void setUpdateRollbackSnapshot(StackUpdateSnapshot updateRollbackSnapshot) { this.updateRollbackSnapshot = updateRollbackSnapshot; }
     public List<String> getUpdateRollbackResourceIds() { return updateRollbackResourceIds; }
     public void setUpdateRollbackResourceIds(List<String> updateRollbackResourceIds) { this.updateRollbackResourceIds = updateRollbackResourceIds; }
+    public String getDeployedTemplateBody() { return deployedTemplateBody; }
+    public void setDeployedTemplateBody(String deployedTemplateBody) {
+        this.deployedTemplateBody = deployedTemplateBody;
+    }
+    public StackUpdateSnapshot getLastStableState() { return lastStableState; }
+    public void setLastStableState(StackUpdateSnapshot lastStableState) { this.lastStableState = lastStableState; }
     public List<String> getRetainResources() { return retainResources; }
     public void setRetainResources(List<String> retainResources) { this.retainResources = retainResources; }
 }

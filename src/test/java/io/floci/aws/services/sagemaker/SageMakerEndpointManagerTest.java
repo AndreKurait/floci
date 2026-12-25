@@ -146,7 +146,8 @@ class SageMakerEndpointManagerTest {
         assertTrue(published.await(5, TimeUnit.SECONDS));
         verify(specBuilder).withLabels(argThat(labels -> "sagemaker".equals(labels.get("io.floci.service"))
                 && "labelled".equals(labels.get("io.floci.resource-id"))));
-        verify(specBuilder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1", "subnet-2"));
+        verify(specBuilder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1", "subnet-2"),
+                List.of("sg-1"));
         String name = SageMakerEndpointManager.containerName(config, "000000000000", "us-east-1", "labelled");
         verify(lifecycleManager).removeIfExists(name);
         verify(specBuilder).withName(name);

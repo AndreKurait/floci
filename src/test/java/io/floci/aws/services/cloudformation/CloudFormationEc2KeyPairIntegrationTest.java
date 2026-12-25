@@ -325,7 +325,8 @@ class CloudFormationEc2KeyPairIntegrationTest {
         String outsideId = ec2("CreateKeyPair").formParam("KeyName", name).post("/")
                 .then().statusCode(200).extract().xmlPath().getString("CreateKeyPairResponse.keyPairId");
         try {
-            deploy("CreateStack", stack, template(Key.named(name), false));
+            cfn("CreateStack", stack).formParam("TemplateBody", template(Key.named(name), false))
+                    .formParam("DisableValidation", "true").post("/").then().statusCode(200);
             assertStatus(stack, "ROLLBACK_COMPLETE");
 
             assertEquals("The keypair '" + name + "' already exists", CfnStackWaits.failedResourceReason(stack));

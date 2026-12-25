@@ -904,6 +904,12 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         return pageOfList(listTopics(region), Topic::getTopicArn, nextToken, "topics");
     }
 
+    /** The ARN of the topic the account has in the Region under {@code name}. */
+    public Optional<String> findTopicArn(String name, String region) {
+        String topicArn = regionResolver.buildArn("sns", region, name);
+        return topicExists(topicArn, region) ? Optional.of(topicArn) : Optional.empty();
+    }
+
     public boolean topicExists(String topicArn, String region) {
         return findTopic(topicArn, region).isPresent();
     }

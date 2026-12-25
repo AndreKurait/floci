@@ -22,6 +22,8 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.core.docker.DockerHostResolver;
@@ -113,6 +115,25 @@ class SecurityGroupFirewallManagerTest {
         assertFalse(manager.hasVpcRoutes("172.18.0.9"));
         manager.unregister("eni-a");
         assertFalse(manager.hasVpcRoutes("172.18.0.2"), "its address may be another container's now");
+    }
+
+    // Catches: a workload known by the groups of the one that had its address before, or by those of another VPC.
+    @Test
+    void anAdmittedWorkloadIsKnownByItsGroupsWhileItHoldsItsAddress() {
+        SecurityGroupFirewallManager manager = dnsManager(mock(DockerClient.class));
+        SecurityGroup web = new SecurityGroup();
+        web.setGroupId("sg-web");
+        manager.register(new SecurityGroupNftCompiler.Endpoint("111111111111", "us-east-1", "vpc-a", "eni-a",
+                "10.0.1.10", "172.18.0.2", Set.of("sg-web"), List.of(web)), "helper-a", Map.of());
+        VpcNetworkOwner sharedVpc = new VpcNetworkOwner("222222222222", "us-east-1", "vpc-a");
+
+        assertEquals(Optional.of(new SecurityGroupPolicy.Peer("10.0.1.10", "111111111111", "vpc-a", Set.of("sg-web"))),
+                manager.peerAt("172.18.0.2", sharedVpc));
+        assertEquals(Optional.empty(), manager.peerAt("172.18.0.2",
+                new VpcNetworkOwner("111111111111", "us-east-1", "vpc-b")));
+        assertEquals(Optional.empty(), manager.peerAt("172.18.0.3", sharedVpc));
+        manager.unregister("eni-a");
+        assertEquals(Optional.empty(), manager.peerAt("172.18.0.2", sharedVpc));
     }
 
     @Test

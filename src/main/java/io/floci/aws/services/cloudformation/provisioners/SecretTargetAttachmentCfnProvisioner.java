@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbCluster;
@@ -9,6 +10,7 @@ import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -49,6 +51,11 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
 
     private static final String SECRET_TARGET_MANAGED_KEYS_ATTR = "__FlociSecretTargetManagedKeys";
     private static final String SECRET_TARGET_OWNER_ATTR = "__FlociSecretTargetOwner";
+    /**
+     * The secrets that a failed move to another one could not give their connection data back, each with the version
+     * that has it. It names versions and has none of their values.
+     */
+    private static final String SECRET_TARGET_UNDO_ATTR = "__FlociSecretTargetUndo";
     private static final List<String> SECRET_TARGET_CONNECTION_KEYS = List.of(
             "engine", "host", "port", "dbname", "dbInstanceIdentifier", "dbClusterIdentifier");
 
@@ -99,6 +106,44 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
                         + "its managed fields.", 400);
     }
 
+    /** Undoes what a failed move to another secret could not undo itself. Any other update is written again. */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        JsonNode undo = CfnRollback.updateSnapshot(resource, SECRET_TARGET_UNDO_ATTR);
+        if (undo == null) {
+            return CfnResourceProvisioner.super.rollbackUpdate(resource);
+        }
+        String region = CfnRollback.snapshotText(undo, "region");
+        String owner = CfnRollback.snapshotText(undo, "owner");
+        String newSecret = CfnRollback.snapshotText(undo, "newSecret");
+        undo.path("versions").properties().forEach(version -> {
+            String secretArn = version.getKey();
+            boolean gone = secretArn.equals(newSecret) && canonicalExistingSecretArn(secretArn, null, region) == null;
+            if (!gone && secretsManagerService.canManageTargetAttachment(secretArn, owner, region)) {
+                restoreConnection(secretArn, JsonNodes.asText(version.getValue(), null), region);
+            }
+        });
+        secretsManagerService.releaseTargetAttachment(newSecret, owner, region);
+        resource.getAttributes().remove(SECRET_TARGET_UNDO_ATTR);
+        return true;
+    }
+
+    /** Gives a secret the connection data back that one of its versions has, and leaves the rest of it as it is now. */
+    private void restoreConnection(String secretArn, String versionId, String region) {
+        SecretTargetValue current = readSecretJsonObject(secretArn, null, region);
+        ObjectNode former = readSecretJsonObject(secretArn, versionId, region).json();
+        ObjectNode restored = current.json().deepCopy();
+        SECRET_TARGET_CONNECTION_KEYS.forEach(key -> {
+            restored.remove(key);
+            if (former.has(key)) {
+                restored.set(key, former.get(key));
+            }
+        });
+        if (!restored.equals(current.json())) {
+            secretsManagerService.putSecretValue(secretArn, restored.toString(), null, null, region, null);
+        }
+    }
+
     private static void requireSupported(String resourceType) {
         if (!TYPE.equals(resourceType)) {
             throw new IllegalStateException(
@@ -125,33 +170,30 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
         String previousSecretArn = canonicalExistingSecretArn(previousSecretId, secretArn, region);
         boolean replacingSecret = previousSecretArn != null && !previousSecretArn.equals(secretArn);
         boolean claimCreated = false;
-        boolean wroteNewSecret = false;
-        boolean detachedPreviousSecret = false;
-        ObjectNode currentSecretJson = null;
-        SecretTargetMutation previousDetach = null;
+        List<SecretTargetMutation> written = new ArrayList<>();
+        r.getAttributes().remove(SECRET_TARGET_UNDO_ATTR);
 
         try {
             claimCreated = secretsManagerService.claimTargetAttachment(
                     secretArn, attachmentOwner, region);
 
-            currentSecretJson = readSecretJsonObject(secretArn, region);
-            ObjectNode desiredSecretJson = currentSecretJson.deepCopy();
+            SecretTargetValue current = readSecretJsonObject(secretArn, null, region);
+            ObjectNode desiredSecretJson = current.json().deepCopy();
             SECRET_TARGET_CONNECTION_KEYS.forEach(desiredSecretJson::remove);
 
             List<String> managedKeys = new ArrayList<>();
             addSecretTargetConnection(desiredSecretJson, managedKeys, connection);
 
-            if (replacingSecret) {
-                previousDetach = prepareSecretTargetDetach(previousSecretArn, previousManagedKeys, region);
-            }
-            if (!desiredSecretJson.equals(currentSecretJson)) {
-                secretsManagerService.putSecretValue(
-                        secretArn, desiredSecretJson.toString(), null, null, region, null);
-                wroteNewSecret = true;
+            SecretTargetMutation previousDetach = replacingSecret
+                    ? prepareSecretTargetDetach(previousSecretArn, previousManagedKeys, region) : null;
+            if (!desiredSecretJson.equals(current.json())) {
+                SecretTargetMutation attach = new SecretTargetMutation(secretArn, current, desiredSecretJson);
+                putSecretTargetMutation(attach, region);
+                written.add(attach);
             }
             if (previousDetach != null) {
                 putSecretTargetMutation(previousDetach, region);
-                detachedPreviousSecret = true;
+                written.add(previousDetach);
             }
             if (replacingSecret) {
                 secretsManagerService.releaseTargetAttachment(
@@ -164,24 +206,25 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
             r.getAttributes().put(SECRET_TARGET_OWNER_ATTR, attachmentOwner);
             r.getAttributes().put(SECRET_TARGET_MANAGED_KEYS_ATTR, String.join(",", managedKeys));
         } catch (RuntimeException failure) {
-            if (detachedPreviousSecret && previousDetach != null) {
-                ObjectNode previousValue = previousDetach.originalValue();
-                attemptSecretTargetCleanup(failure, "restore previous secret " + previousSecretArn,
-                        () -> secretsManagerService.putSecretValue(
-                                previousSecretArn, previousValue.toString(),
-                                null, null, region, null));
-            }
-            if (wroteNewSecret && currentSecretJson != null) {
-                ObjectNode originalValue = currentSecretJson;
-                attemptSecretTargetCleanup(failure, "restore new secret " + secretArn,
-                        () -> secretsManagerService.putSecretValue(
-                                secretArn, originalValue.toString(),
-                                null, null, region, null));
+            ObjectNode undo = objectMapper.createObjectNode().put("region", region).put("owner", attachmentOwner)
+                    .put("newSecret", secretArn);
+            ObjectNode versions = undo.putObject("versions");
+            boolean undone = true;
+            for (SecretTargetMutation mutation : written.reversed()) {
+                String secret = mutation.secretId();
+                boolean restored = attemptUndo(r, failure, () -> secretsManagerService.putSecretValue(
+                        secret, mutation.original().json().toString(), null, null, region, null));
+                if (!restored) {
+                    versions.put(secret, mutation.original().versionId());
+                }
+                undone &= restored;
             }
             if (claimCreated) {
-                attemptSecretTargetCleanup(failure, "release target attachment claim for " + secretArn,
-                        () -> secretsManagerService.releaseTargetAttachment(
-                                secretArn, attachmentOwner, region));
+                undone &= attemptUndo(r, failure,
+                        () -> secretsManagerService.releaseTargetAttachment(secretArn, attachmentOwner, region));
+            }
+            if (!undone) {
+                r.getAttributes().put(SECRET_TARGET_UNDO_ATTR, undo.toString());
             }
             throw failure;
         }
@@ -224,15 +267,15 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
         return value;
     }
 
-    private ObjectNode readSecretJsonObject(String secretId, String region) {
-        return tryReadSecretJsonObject(secretId, region)
+    private SecretTargetValue readSecretJsonObject(String secretId, String versionId, String region) {
+        return tryReadSecretJsonObject(secretId, versionId, region)
                 .orElseThrow(SecretTargetAttachmentCfnProvisioner::invalidSecretTargetValue);
     }
 
-    private Optional<ObjectNode> tryReadSecretJsonObject(String secretId, String region) {
-        String secretString = secretsManagerService
-                .getSecretValue(secretId, null, null, region)
-                .getSecretString();
+    /** The version of the secret, or its current one without {@code versionId}; empty where it is no JSON object. */
+    private Optional<SecretTargetValue> tryReadSecretJsonObject(String secretId, String versionId, String region) {
+        SecretVersion version = secretsManagerService.getSecretValue(secretId, versionId, null, region);
+        String secretString = version.getSecretString();
         if (secretString == null) {
             return Optional.empty();
         }
@@ -241,7 +284,7 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
             if (parsed == null || !parsed.isObject()) {
                 return Optional.empty();
             }
-            return Optional.of(((ObjectNode) parsed).deepCopy());
+            return Optional.of(new SecretTargetValue(version.getVersionId(), ((ObjectNode) parsed).deepCopy()));
         } catch (JacksonException e) {
             return Optional.empty();
         }
@@ -364,7 +407,10 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
                                           String identifierKey, String identifier) {
     }
 
-    private record SecretTargetMutation(String secretId, ObjectNode originalValue, ObjectNode value) {
+    private record SecretTargetValue(String versionId, ObjectNode json) {
+    }
+
+    private record SecretTargetMutation(String secretId, SecretTargetValue original, ObjectNode value) {
     }
 
     private static void putSecretTargetField(ObjectNode secretJson, List<String> managedKeys,
@@ -412,19 +458,19 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
                                                            String managedKeysAttribute,
                                                            String region) {
         try {
-            Optional<ObjectNode> parsedSecret = tryReadSecretJsonObject(secretId, region);
+            Optional<SecretTargetValue> parsedSecret = tryReadSecretJsonObject(secretId, null, region);
             if (parsedSecret.isEmpty()) {
                 LOG.debugv("SecretTargetAttachment current secret value is no longer a JSON object;"
                         + " treating as already detached: {0}", secretId);
                 return null;
             }
-            ObjectNode currentSecretJson = parsedSecret.get();
-            ObjectNode detachedSecretJson = currentSecretJson.deepCopy();
+            SecretTargetValue current = parsedSecret.get();
+            ObjectNode detachedSecretJson = current.json().deepCopy();
             List<String> managedKeys = managedSecretTargetKeys(managedKeysAttribute);
             managedKeys.forEach(detachedSecretJson::remove);
-            return detachedSecretJson.equals(currentSecretJson)
+            return detachedSecretJson.equals(current.json())
                     ? null
-                    : new SecretTargetMutation(secretId, currentSecretJson, detachedSecretJson);
+                    : new SecretTargetMutation(secretId, current, detachedSecretJson);
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
@@ -439,15 +485,13 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
                 mutation.secretId(), mutation.value().toString(), null, null, region, null);
     }
 
-    private void attemptSecretTargetCleanup(RuntimeException primaryFailure,
-                                            String description,
-                                            Runnable cleanup) {
+    private static boolean attemptUndo(StackResource r, RuntimeException failure, Runnable undo) {
         try {
-            cleanup.run();
-        } catch (RuntimeException cleanupFailure) {
-            primaryFailure.addSuppressed(cleanupFailure);
-            LOG.warnv("SecretTargetAttachment rollback cleanup failed while attempting to {0}: {1}",
-                    description, cleanupFailure.getMessage());
+            undo.run();
+            return true;
+        } catch (RuntimeException undoFailure) {
+            CfnRollback.leaveUndo(r, failure, undoFailure);
+            return false;
         }
     }
 

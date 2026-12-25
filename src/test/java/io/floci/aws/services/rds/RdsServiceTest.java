@@ -4208,6 +4208,28 @@ class RdsServiceTest {
         assertEquals(5432, restored.getEndpoint().port());
     }
 
+    /** A rollback leaves the engine version, so the option group of the version before it does not fit any more. */
+    @ParameterizedTest
+    @CsvSource({"gone, , DBParameterGroupNotFound", ", gone, OptionGroupNotFoundFault",
+            ", of-15, InvalidParameterCombination"})
+    void restoringAGroupThatIsGoneOrOfAnotherEngineVersionIsRefusedAndChangesNothing(
+            String parameterGroup, String optionGroup, String code) {
+        createScalingInstance("restored-groups", "postgres", "16.3", 20);
+        DbInstanceStoredSettings before = DbInstanceStoredSettings.of(rdsService.getDbInstance("restored-groups"));
+        DbInstance wanted = new DbInstance();
+        before.restoreTo(wanted);
+        wanted.setBackupRetentionPeriod(9);
+        rdsService.createOptionGroup("of-15", "postgres", "15", "for 15");
+        wanted.setParameterGroupName(parameterGroup);
+        wanted.setOptionGroupName(optionGroup);
+
+        assertEquals(code, assertThrows(AwsException.class, () ->
+                rdsService.restoreDbInstanceSettings("us-east-1", "restored-groups",
+                        DbInstanceStoredSettings.of(wanted))).getErrorCode());
+
+        assertEquals(before, DbInstanceStoredSettings.of(rdsService.getDbInstance("restored-groups")));
+    }
+
     private void createScalingInstance(String id, String engine, String engineVersion, int storage) {
         String dbName = engine.startsWith("sqlserver") ? null : "dbname";
         rdsService.createDbInstance(id, engine, engineVersion,

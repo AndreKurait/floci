@@ -101,6 +101,19 @@ class ReplacementCleanupTest {
         verifyNoMoreInteractions(kms, flowLogs, ec2);
     }
 
+    // Catches: an entity of another type with the same name, which this resource never made, taken over as its own.
+    @Test
+    void onlyAnEntityOfItsOwnTypeIsTheResourcesToTakeBack() {
+        StackResource r = resource("orders");
+        assertFalse(ReplacementCleanup.owes(r, "orders-2"::equals));
+        ReplacementCleanup.recordOrphan(r, "orders-2", r.getResourceType(), "us-east-1");
+        ReplacementCleanup.recordOrphan(r, "orders-3", "AWS::S3::Bucket", "us-east-1");
+
+        assertTrue(ReplacementCleanup.owes(r, "orders-2"::equals));
+        assertFalse(ReplacementCleanup.owes(r, "orders-3"::equals));
+        assertFalse(ReplacementCleanup.owes(r, "orders"::equals));
+    }
+
     @Test
     void anOrphanIsNeverRetained() {
         StackResource r = resource("subnet-prior");
@@ -293,6 +306,26 @@ class ReplacementCleanupTest {
         ReplacementCleanup.complete(previous, (type, id, region) -> owed.add(id));
         assertEquals(List.of("subnet-old-orphan", "subnet-replacement"), owed);
         assertFalse(ReplacementCleanup.hasReplacement(previous));
+    }
+
+    /** The failed update never got as far as recording what it replaced, so nothing else names the replacement. */
+    @Test
+    void mergingHasTheContinuedRollbackDeleteTheReplacementOfTheFailedUpdate() {
+        StackResource attempted = resource("subnet-2");
+        ReplacementCleanup.recordOrphan(attempted, "subnet-2", "AWS::EC2::Subnet", "us-east-1",
+                Map.of("VpcId", "vpc-new"));
+        ReplacementCleanup.retryOrphan(attempted, "subnet-2");
+        StackResource previous = resource("subnet-1");
+
+        ReplacementCleanup.mergeDisplaced(previous, attempted);
+
+        assertEquals("subnet-2", ReplacementCleanup.rollbackDeletes(previous));
+        assertEquals(Map.of("VpcId", "vpc-new"), ReplacementCleanup.owedAttributes(previous, "subnet-2"));
+        List<String> deleted = new ArrayList<>();
+        assertTrue(ReplacementCleanup.rollback(previous, (type, id, region) -> deleted.add(id)));
+        assertEquals(List.of("subnet-2"), deleted);
+        assertEquals("subnet-1", previous.getPhysicalId());
+        assertFalse(ReplacementCleanup.retriesDelete(previous));
     }
 
     @Test

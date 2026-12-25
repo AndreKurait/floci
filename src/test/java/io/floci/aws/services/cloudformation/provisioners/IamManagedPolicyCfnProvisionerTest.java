@@ -16,6 +16,8 @@ import io.floci.aws.services.iam.model.PolicyVersion;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 
@@ -225,8 +227,9 @@ class IamManagedPolicyCfnProvisionerTest {
     }
 
     /** The engine restores the previous resource after a failed update and keeps only the merged tracking. */
-    @Test
-    void newPolicyAFailedUpdateCannotRemoveIsDeletedByTheNextCleanup() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void newPolicyAFailedUpdateCannotRemoveIsDeletedByTheNextOperation(boolean continuesTheRollback) throws Exception {
         String newArn = "arn:aws:iam::000000000000:policy/renamed-policy";
         IamPolicy policy = mock(IamPolicy.class);
         when(policy.getArn()).thenReturn(newArn);
@@ -252,8 +255,12 @@ class IamManagedPolicyCfnProvisionerTest {
         provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
 
         assertEquals(newArn, provisioner.updateCleanupPhysicalId(previous));
-        assertTrue(provisioner.completeUpdate(previous).complete());
-        provisioner.clearUpdate(previous);
+        if (continuesTheRollback) {
+            assertTrue(provisioner.rollbackUpdate(previous));
+        } else {
+            assertTrue(provisioner.completeUpdate(previous).complete());
+            provisioner.clearUpdate(previous);
+        }
 
         verify(iam, times(2)).detachRolePolicy("new-role", newArn);
         verify(iam, times(2)).deletePolicy(newArn);

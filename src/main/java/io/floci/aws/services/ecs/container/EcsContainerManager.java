@@ -3081,14 +3081,31 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * with no role, or with enforcement off. Called before anything of the task is issued or started.
      */
     private void requireRoleAssumable(EcsTask task, String roleArn, String kind) {
+        if (decidesTrust(roleArn)) {
+            roleTrust.requireAssumable(task, roleArn,
+                    AwsArnUtils.accountOrDefault(task.getTaskArn(), regionResolver.getAccountId()), kind);
+        }
+    }
+
+    /**
+     * Refuses {@code task} as RunTask does, before it exists, when Amazon ECS could not assume {@code roleArn}, its
+     * execution role or its task role, for it. Nothing is refused for a task with no role, or with enforcement off.
+     */
+    public void requireAssumable(EcsTask task, String roleArn) {
+        if (decidesTrust(roleArn)) {
+            roleTrust.requireAssumable(task, roleArn);
+        }
+    }
+
+    /** Whether the trust of a task's {@code roleArn} decides: not without a role, or with IAM enforcement off. */
+    private boolean decidesTrust(String roleArn) {
         if (roleArn == null || roleArn.isBlank() || !config.services().iam().enforcementEnabled()) {
-            return;
+            return false;
         }
         if (roleTrust == null) {
             throw new AwsException("ResourceInitializationError", "The role-trust authorizer is unavailable.", 400);
         }
-        roleTrust.requireAssumable(task, roleArn,
-                AwsArnUtils.accountOrDefault(task.getTaskArn(), regionResolver.getAccountId()), kind);
+        return true;
     }
 
     /**

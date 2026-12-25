@@ -68,6 +68,7 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
         switch (r.getResourceType()) {
             case USAGE_PLAN -> provisionUsagePlan(r, props, ctx);
             case USAGE_PLAN_KEY -> provisionUsagePlanKey(r, props, ctx);
@@ -102,9 +103,6 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
 
         ctx.requireCreate(r, props);
         recordPlan(r, apiGatewayService.createUsagePlan(ctx.region(), request));
-        if (ctx.isUpdate()) {
-            CfnRollback.recordCreatedByUpdate(r, ctx, CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
-        }
     }
 
     private void updateUsagePlan(StackResource r, UsagePlan existing, JsonNode props, ProvisionContext ctx) {
@@ -292,29 +290,20 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
                     "KeyType of a usage plan key must be " + API_KEY_TYPE + ".", 400);
         }
 
-        String[] prior = ctx.isUpdate() ? splitKeyId(ctx.priorPhysicalId()) : null;
-        if (prior != null) {
-            // KeyId is createOnly and nothing legitimate changes it, so it is checked whether or not
-            // the plan is still there. UsagePlanId is different: deleteUsagePlan leaves associations
-            // behind and a plan recreated after an out-of-band delete has a new id, so a changed
-            // plan id is a move only while the plan it moved off still exists.
-            rejectIfChanged("KeyId", prior[0], keyId);
-            UsagePlanKey existing = findUsagePlan(ctx.region(), prior[1]) == null
-                    ? null
-                    : findUsagePlanKey(ctx.region(), prior[1], prior[0]);
-            if (existing != null) {
-                rejectIfChanged("UsagePlanId", prior[1], usagePlanId);
-                rejectIfChanged("KeyType", existing.getType(), keyType);
-                recordKey(r, prior[0], prior[1]);
-                return;
-            }
+        // Every property is createOnly, and the id is made of the two that can change: another one is a
+        // new association, and the engine deletes the one it replaces once the stack update is done.
+        String id = keyId + KEY_ID_SEPARATOR + usagePlanId;
+        if (ctx.isUpdate() && id.equals(ctx.priorPhysicalId())
+                && findUsagePlanKey(ctx.region(), usagePlanId, keyId) != null) {
+            recordKey(r, id);
+            return;
         }
         Map<String, Object> request = new HashMap<>();
         request.put("keyId", keyId);
         request.put("keyType", keyType);
         ctx.requireCreate(r, props);
         apiGatewayService.createUsagePlanKey(ctx.region(), usagePlanId, request);
-        recordKey(r, keyId, usagePlanId);
+        recordKey(r, id);
     }
 
     private UsagePlanKey findUsagePlanKey(String region, String usagePlanId, String keyId) {
@@ -331,8 +320,7 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     }
 
     /** AWS reports a usage plan key as {@code <keyId>:<usagePlanId>}; that is also what delete needs. */
-    private static void recordKey(StackResource r, String keyId, String usagePlanId) {
-        String id = keyId + KEY_ID_SEPARATOR + usagePlanId;
+    private static void recordKey(StackResource r, String id) {
         r.setPhysicalId(id);
         r.getAttributes().put("Id", id);
     }
@@ -350,13 +338,6 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     }
 
     // ──────────────────────────── shared ────────────────────────────
-
-    private static void rejectIfChanged(String property, String existing, String requested) {
-        if (!Objects.equals(blankToNull(existing), blankToNull(requested))) {
-            throw new AwsException("ValidationError",
-                    "Updating " + property + " requires resource replacement, which is not supported.", 400);
-        }
-    }
 
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
@@ -389,34 +370,29 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
-        return UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::delete);
     }
 
     /**
      * Undoes a usage plan update from the snapshot on the resource, and is also the in-place undo
-     * {@code updateUsagePlan} hands to {@link CfnRollback#guarded}. A plan the update created is
-     * removed by {@link CfnRollback#undoCreatedByUpdate}. Otherwise the name, description, stages,
+     * {@code updateUsagePlan} hands to {@link CfnRollback#guarded}. A plan or key association the
+     * update created is deleted and the resource names the one from before. Otherwise the name, description, stages,
      * throttle, quota and tags are put back with one restore, which runs under the service's patch
      * lock and is written whether or not the plan already matches the snapshot: a comparison read
      * outside that lock could mix two revisions of the plan. With no snapshot on the resource the
-     * update changed nothing, since every mutating call is preceded by the snapshot or followed by
-     * the creation record, so there is nothing to undo. A plan deleted since the update fails the
-     * rollback with NotFoundException, and the stack reports the rollback as failed. A usage plan
-     * key keeps the default, which answers false.
+     * update changed nothing, since every mutating call is preceded by the snapshot, so there is
+     * nothing to undo. A plan deleted since the update fails the rollback with NotFoundException,
+     * and the stack reports the rollback as failed.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (!USAGE_PLAN.equals(resource.getResourceType())) {
-            return false;
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
         }
         // The snapshot is spent only once the restore succeeded: a restore that throws leaves it in
         // place for the next attempt instead of reporting a rollback that never happened.
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
         if (snapshot == null) {
-            return true;
-        }
-        if (CfnRollback.undoCreatedByUpdate(resource, snapshot, CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR, "Id",
-                (createdId, region) -> delete(USAGE_PLAN, createdId, region))) {
             return true;
         }
         String region = JsonNodes.asText(snapshot.path("region"));

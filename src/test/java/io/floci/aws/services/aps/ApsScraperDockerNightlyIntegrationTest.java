@@ -80,15 +80,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * which the API server refuses each time, so its failed scrapes reach the scraper's log group as AMP's
  * {@code COLLECTOR} events. Deleting the scraper removes its collector. A scraper of such a cluster writing to the
  * CloudWatch dataset runs AWS's OpenTelemetry collector instead, whose samples CloudWatch's PromQL answers under their
- * scraped names. A scraper of a VPC source with a managed Kafka or OpenSearch exporter is refused at CreateScraper while
- * collectors run on their VPC network alone, as its exporter would reach the MSK cluster's Redpanda broker or the
- * OpenSearch domain's node only over Floci's shared network. The cases that run kafka_exporter and
- * elasticsearch_exporter beside their collector, and write the guide's consumer group and {@code opensearch_} metrics
- * or stay ACTIVE while the Security plugin of a domain with fine-grained access control refuses the exporter's unsigned
- * reads, are kept, disabled, for when the brokers and the domains join their VPC's network. One scraping an open
- * monitoring cluster's brokers at their addresses in their subnets writes each broker's node exporter metrics. It pulls
- * k3s, Cortex, Prometheus, the collector, kafka_exporter, Redpanda, the node exporter, socat, elasticsearch_exporter
- * and OpenSearch, so it runs with the nightly checks.
+ * scraped names. One of a VPC source with a managed OpenSearch exporter runs elasticsearch_exporter beside its
+ * collector, which reads the domain at its own host on the VPC's network, and writes the guide's {@code opensearch_}
+ * metrics, or stays ACTIVE while the Security plugin of a domain with fine-grained access control refuses the
+ * exporter's unsigned reads. One with a managed Kafka exporter is refused at CreateScraper while collectors run on
+ * their VPC network alone, as its exporter would reach the MSK cluster's Redpanda broker only over Floci's shared
+ * network; the case that runs kafka_exporter beside its collector, and writes the guide's consumer group metrics, is
+ * kept, disabled, for when the brokers join their VPC's network. One scraping an open monitoring cluster's brokers at
+ * their addresses in their subnets writes each broker's node exporter metrics. It pulls k3s, Cortex, Prometheus, the
+ * collector, kafka_exporter, Redpanda, the node exporter, socat, elasticsearch_exporter and OpenSearch, so it runs
+ * with the nightly checks.
  */
 @QuarkusTest
 @TestProfile(EksVpcNetworksProfile.class)
@@ -318,7 +319,6 @@ class ApsScraperDockerNightlyIntegrationTest {
     /**
      * The scraper the case below runs, refused at CreateScraper while collectors run on their VPC network alone: its
      * cluster meets every prerequisite, so the refusal is Floci's alone, and no scraper, collector or exporter is made.
-     * One with an OpenSearch exporter is refused the same way.
      */
     @Test
     void aScraperOfAVpcSourceWithAManagedExporterIsRefusedWhileCollectorsRunOnTheirVpcNetworkAlone() {
@@ -365,16 +365,6 @@ class ApsScraperDockerNightlyIntegrationTest {
                         .destination(d -> d.ampConfiguration(a -> a.workspaceArn(workspaceArn)))));
 
                 assertEquals(ScraperCollectorManager.KAFKA_EXPORTER_REFUSED, refused.awsErrorDetails().errorMessage());
-                ValidationException openSearchRefused = assertThrows(ValidationException.class, () -> amp.createScraper(
-                        r -> r.alias(alias)
-                                .scrapeConfiguration(c -> c.configurationBlob(
-                                        SdkBytes.fromUtf8String(OPENSEARCH_CONFIGURATION)))
-                                .source(s -> s.vpcConfiguration(v -> v.subnetIds(subnetId).securityGroupIds(groupId)))
-                                .exporters(e -> e.openSearchConfiguration(o -> o.domainArn(
-                                        "arn:aws:es:" + REGION + ":" + ACCOUNT + ":domain/logs-" + suffix)))
-                                .destination(d -> d.ampConfiguration(a -> a.workspaceArn(workspaceArn)))));
-                assertEquals(ScraperCollectorManager.OPENSEARCH_EXPORTER_REFUSED,
-                        openSearchRefused.awsErrorDetails().errorMessage());
                 assertThat(amp.listScrapers(r -> r.filters(Map.of("alias", List.of(alias)))).scrapers(), empty());
             } finally {
                 for (Runnable step : cleanup.reversed()) {
@@ -622,14 +612,9 @@ class ApsScraperDockerNightlyIntegrationTest {
         }
     }
 
-    // #11829's case, kept as it was for when OpenSearch domains are on their VPC's network: until then CreateScraper
-    // refuses the scraper, which the refusal case above asserts.
-    @Disabled("Floci refuses a managed OpenSearch exporter while collectors run on their VPC network alone "
-            + "(ScraperCollectorManager.OPENSEARCH_EXPORTER_REFUSED); "
-            + "aScraperOfAVpcSourceWithAManagedExporterIsRefusedWhileCollectorsRunOnTheirVpcNetworkAlone asserts it.")
     @Test
     void aScraperOfAVpcSourceWritesTheOpenSearchExportersMetricsUnderTheGuidesNames() {
-        withAnOpenSearchScraper("10.185", domain -> { }, workspaceId -> {
+        withAnOpenSearchScraper("10.188", domain -> { }, workspaceId -> {
             await("the exporter's samples in the workspace").atMost(Duration.ofMinutes(2))
                     .pollInterval(Duration.ofSeconds(5))
                     .untilAsserted(() -> assertThat(up(workspaceId, ManagedExporter.Kind.OPENSEARCH.job()),
@@ -643,10 +628,6 @@ class ApsScraperDockerNightlyIntegrationTest {
         });
     }
 
-    // #12220's case, kept as it was for the same reason.
-    @Disabled("Floci refuses a managed OpenSearch exporter while collectors run on their VPC network alone "
-            + "(ScraperCollectorManager.OPENSEARCH_EXPORTER_REFUSED); "
-            + "aScraperOfAVpcSourceWithAManagedExporterIsRefusedWhileCollectorsRunOnTheirVpcNetworkAlone asserts it.")
     @Test
     void aScraperOfADomainWithFineGrainedAccessControlStaysActiveWhileItsUnsignedReadsAreRefused() {
         withAnOpenSearchScraper("10.186", domain -> domain.advancedSecurityOptions(options -> options.enabled(true)

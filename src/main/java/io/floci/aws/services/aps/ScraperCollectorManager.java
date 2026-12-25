@@ -1,6 +1,5 @@
 package io.floci.aws.services.aps;
 
-import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
@@ -25,10 +24,13 @@ import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.FlociOwnership;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.ec2.WorkloadSecurityGroups;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
@@ -43,6 +45,7 @@ import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.RedpandaManager;
 import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.aws.services.opensearch.OpenSearchDomainClients;
 import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.core.docker.ContainerTeardown;
@@ -63,6 +66,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -122,21 +126,25 @@ import java.util.regex.Pattern;
  *
  * <p>A scraper of a VPC source, "VPC-based sources that support DNS-based service discovery" in the model's words,
  * runs the same collector in a subnet of the VPC, without the in-cluster parts: its configuration names what it scrapes.
- * A scraper with a {@link ManagedExporter} would also run it in the collector's network namespace, which the
- * configuration's job of its name scrapes: a {@link KafkaExporter} against the MSK cluster's broker, or an
- * {@link OpenSearchExporter} against the node of the OpenSearch domain resolved when the scraper was created or last
- * updated. While neither the brokers nor the domains' nodes are on their VPC's network, it is refused
- * ({@link #exporterRefused}).
+ * A scraper with a {@link ManagedExporter} also runs it in the collector's network namespace, which the configuration's
+ * job of its name scrapes: an {@link OpenSearchExporter} against the OpenSearch domain resolved when the scraper was
+ * created or last updated, at the domain's own host, which Floci serves on the VPC's network. Each of its requests is
+ * decided there: whether the scraper resolved that domain and the domain's security groups admit the collector
+ * ({@link #mayReach}), then the domain's access policy, as any unsigned request's. A {@link KafkaExporter} would read
+ * the MSK cluster's broker; while no broker is on its VPC's network, it is refused ({@link #exporterRefused}).
  *
  * <p>A collector is up once it loaded its configuration; one it refuses gives its error as the reason.
  */
 @ApplicationScoped
 public class ScraperCollectorManager
-        implements ScraperCollectors, ContainerTeardown, VpcDependencyProvider, DnsClientVpcSource, AccountPurgeable {
+        implements ScraperCollectors, ContainerTeardown, VpcDependencyProvider, DnsClientVpcSource,
+        OpenSearchDomainClients, WorkloadSecurityGroups, AccountPurgeable {
 
     private static final String SERVICE = "aps";
     static final String COMPONENT = "aps-scraper";
     static final String API_SERVER_HOST = "kubernetes.default.svc";
+    /** Docker's name of the host, which {@link ContainerReachableEndpoint} gives where it knows no address of it. */
+    private static final String DOCKER_HOST_NAME = "host.docker.internal";
     static final String SERVICE_ACCOUNT = "var/run/secrets/kubernetes.io/serviceaccount";
     static final String CONFIG_FILE = "etc/floci/scraper.yml";
     static final String AWS_CONFIG_FILE = "etc/floci/aws-config";
@@ -153,13 +161,6 @@ public class ScraperCollectorManager
      * points it at the broker's listener on MSK's own network, not at the brokers' addresses in their VPC.
      */
     static final String KAFKA_EXPORTER_REFUSED = "Floci does not run the managed Kafka exporter.";
-    /**
-     * Why one with a managed OpenSearch exporter is refused too: the exporter reaches its domain's node only over
-     * Floci's shared network, which no collector is on.
-     */
-    static final String OPENSEARCH_EXPORTER_REFUSED = "Floci runs a scraper with a managed OpenSearch exporter only"
-            + " once Amazon OpenSearch Service domains are on their VPC's network; collectors run on their VPC network"
-            + " alone.";
     static final String NOT_A_MAPPING = "The scrape configuration is not a YAML mapping.";
     static final String UNREADABLE = "The scrape configuration is not YAML that can be read.";
     /** The only files a scrape job may read: the cluster's service account token and CA, which Floci copies in. */
@@ -236,6 +237,13 @@ public class ScraperCollectorManager
      * by the address each holds on its VPC's network: from its start until Docker is known to have removed it.
      */
     private final Map<String, Confined> dnsConfined = new ConcurrentHashMap<>();
+    /**
+     * The collectors whose exporter reads an OpenSearch domain, by the address each holds on its VPC's network, which
+     * its exporter shares: from before either starts until Docker is known to have removed the collector.
+     */
+    private final Map<String, DomainReader> domainReaders = new ConcurrentHashMap<>();
+    /** What a domain refused a scraper's exporter for, logged once each: the scraper's ARN and the reason. */
+    private final Set<String> loggedRefusals = ConcurrentHashMap.newKeySet();
     /**
      * Whether the collectors an earlier Floci left are known gone. Until they are, a stop of a scraper a collector may
      * run for also removes the scraper's container by its name, so a delete waits for one that outlived a crash.
@@ -327,10 +335,10 @@ public class ScraperCollectorManager
             admitted = generation;
         }
         ManagedExporter exporter = ManagedExporter.of(scraper.getExporters());
-        if (exporter != null) {
-            // Before anything is looked up, minted or made: the exporter would reach what it collects from only over
-            // Floci's shared network, which no collector is on. CreateScraper and UpdateScraper refuse it too.
-            return Optional.of(exporterRefused(exporter.kind()));
+        Optional<String> notRun = exporter == null ? Optional.empty() : exporterRefused(exporter.kind());
+        if (notRun.isPresent()) {
+            // Before anything is looked up, minted or made. CreateScraper and UpdateScraper refuse it too.
+            return notRun;
         }
         JsonNode scraperSource = JSON.readTree(scraper.getSource());
         JsonNode network = scraperSource.path("eksConfiguration");
@@ -478,8 +486,8 @@ public class ScraperCollectorManager
         // networks here: start refuses a discovery by DNS where it does not.
         String resolverAddress = cluster == null && discoversByDns(scraper)
                 ? withResolverOnItsVpcNetwork(collector, subnetIds, spec) : null;
-        // Null while start refuses a managed exporter (exporterRefused): its path stays for what it collects from on
-        // the VPC.
+        String domainAddress = run != null && run.domainHost() != null
+                ? withDomainHost(collector, subnetIds, run.domainHost(), flociJoinsNetworks, spec) : null;
         if (run != null && run.broker() != null && !resolvesContainerNames(
                 containerBuilder.resolveDockerNetwork(config.docker().network()).orElse(null))) {
             // Docker's default bridge resolves no container names, so the exporter, which shares this container's
@@ -503,6 +511,14 @@ public class ScraperCollectorManager
             if (resolverAddress != null && !resolverAddress.equals(placement.flociAddress())) {
                 throw new OffItsVpcNetwork("The collector joined a Docker network other than the one Floci serves its"
                         + " DNS names on, so it is not started.");
+            }
+            if (domainAddress != null && !domainAddress.equals(placement.flociAddress())) {
+                throw new OffItsVpcNetwork("The collector joined a Docker network other than the one Floci serves its"
+                        + " OpenSearch domain on, so it is not started.");
+            }
+            if (run != null && run.domainHost() != null) {
+                // Before its exporter starts, so no request of it is taken for another client's.
+                readsDomain(collector, id, scraper, subnetIds);
             }
             if (resolverAddress != null) {
                 // Before the collector starts, so no query of it is answered otherwise than as its VPC's MSK names.
@@ -584,12 +600,7 @@ public class ScraperCollectorManager
      */
     private String withResolverOnItsVpcNetwork(Collector collector, List<String> subnetIds,
                                                ContainerBuilder.Builder spec) {
-        String address = vpcOfSubnets(collector.accountId, collector.region, subnetIds)
-                .flatMap(vpcId -> ec2.ensureVpcNetwork(collector.accountId, collector.region, vpcId))
-                .flatMap(networks::flociAddressOn)
-                .orElseThrow(() -> new OffItsVpcNetwork("Floci has no address on its VPC's Docker network to serve"
-                        + " the DNS names of the scrape configuration at, as with isolated VPC address spaces, so the"
-                        + " collector is not started."));
+        String address = flociOnItsVpcNetwork(collector, subnetIds, "the DNS names of the scrape configuration");
         try {
             spec.withResolverOnLocalAddress(address);
         } catch (IllegalStateException e) {
@@ -597,6 +608,128 @@ public class ScraperCollectorManager
                     + " network, so the collector is not started: " + e.getMessage());
         }
         return address;
+    }
+
+    /** Floci's address, to serve {@code what} at, on the Docker network of the collector's VPC, made now if missing. */
+    private String flociOnItsVpcNetwork(Collector collector, List<String> subnetIds, String what) {
+        return vpcOfSubnets(collector.accountId, collector.region, subnetIds)
+                .flatMap(vpcId -> ec2.ensureVpcNetwork(collector.accountId, collector.region, vpcId))
+                .flatMap(networks::flociAddressOn)
+                .orElseThrow(() -> new OffItsVpcNetwork("Floci has no address on its VPC's Docker network to serve "
+                        + what + " at, as with isolated VPC address spaces, so the collector is not started."));
+    }
+
+    /**
+     * Has the collector's hosts file, which its exporter shares with its network namespace, name the OpenSearch
+     * domain's {@code host} at Floci, which serves it: at Floci's address on the VPC's network, or, with Floci native
+     * or on host networking, at the Docker host, where the collector reaches Floci too.
+     *
+     * @return Floci's address on that network, which the collector must be found on; null at the Docker host
+     */
+    private String withDomainHost(Collector collector, List<String> subnetIds, String host,
+                                  boolean flociJoinsNetworks, ContainerBuilder.Builder spec) {
+        if (flociJoinsNetworks) {
+            String address = flociOnItsVpcNetwork(collector, subnetIds, "its OpenSearch domain");
+            spec.withExtraHost(host, address);
+            return address;
+        }
+        String dockerHost = URI.create(floci.baseUrl(false)).getHost();
+        spec.withExtraHost(host, DOCKER_HOST_NAME.equals(dockerHost) ? "host-gateway"
+                : dockerHost.replaceAll("[\\[\\]]", ""));
+        return null;
+    }
+
+    /**
+     * Records the collector in container {@code containerId} as a reader of its exporter's OpenSearch domain, by the
+     * address it holds in its VPC, until its container is gone.
+     *
+     * @throws NoAddress when the container holds no address in a subnet of its VPC, which it must have joined
+     */
+    private void readsDomain(Collector collector, String containerId, Scraper scraper, List<String> subnetIds) {
+        VpcContainerLeases.Lease lease = vpcLeases.lease(containerId).orElseThrow(() -> new NoAddress(subnetIds));
+        JsonNode source = JSON.readTree(scraper.getSource());
+        JsonNode network = source.path("eksConfiguration").isObject() ? source.path("eksConfiguration")
+                : source.path("vpcConfiguration");
+        domainReaders.put(lease.address(), new DomainReader(containerId, collector.scraperId, collector.scraperArn,
+                collector.exporter.configuration().path("domainArn").asString(), collector.openSearchDomainCreatedAt,
+                lease.accountId(), lease.vpcId(), Set.copyOf(strings(network.path("securityGroupIds")))));
+    }
+
+    /** The collector at {@code address} whose exporter reads {@code domainArn}, or null for none. */
+    private DomainReader domainReader(String domainArn, String address) {
+        DomainReader reader = domainReader(address);
+        return reader == null || !reader.domainArn().equals(domainArn) ? null : reader;
+    }
+
+    /** The collector at {@code address} whose exporter reads a domain, or null for none. */
+    private DomainReader domainReader(String address) {
+        DomainReader reader = domainReaders.get(address);
+        if (reader == null) {
+            return null;
+        }
+        if (vpcLeases.lease(reader.containerId()).map(VpcContainerLeases.Lease::address).filter(address::equals)
+                .isEmpty()) {
+            // Docker no longer has the collector, and its address is free for another container, which is no collector.
+            domainReaders.remove(address, reader);
+            return null;
+        }
+        return reader;
+    }
+
+    @Override
+    public boolean holds(String domainArn, String address) {
+        return domainReader(domainArn, address) != null;
+    }
+
+    /**
+     * Whether the exporter of the collector at {@code address} may reach {@code domain} now: the domain is still the
+     * one the scraper resolved. Where security groups are enforced, the domain's decide on the collector as on any
+     * workload ({@link #peerAt}), which the guide asks for: "Security groups that allow the managed collector to reach
+     * your OpenSearch Service domain endpoint over HTTPS (port 443)". The domain's access policy decides after both,
+     * on the request itself.
+     */
+    @Override
+    public boolean mayReach(Domain domain, String address) {
+        DomainReader reader = domainReader(domain.getArn(), address);
+        if (reader == null) {
+            return false;
+        }
+        if (domain.getCreatedAt() == null || !domain.getCreatedAt().equals(reader.domainCreatedAt())) {
+            logRefusal(reader, "it was created again since the scraper resolved it, which UpdateScraper does anew");
+            return false;
+        }
+        return true;
+    }
+
+    /** A collector whose exporter reads a domain, which the domain's security groups admit or not as any workload. */
+    @Override
+    public Optional<SecurityGroupPolicy.Peer> peerAt(String address, VpcNetworkOwner vpc) {
+        return Optional.ofNullable(domainReader(address)).filter(reader -> reader.vpcId().equals(vpc.vpcId()))
+                .map(reader -> new SecurityGroupPolicy.Peer(address, reader.accountId(), reader.vpcId(),
+                        reader.groupIds()));
+    }
+
+    @Override
+    public void refused(Domain domain, String address, int status) {
+        DomainReader reader = domainReader(domain.getArn(), address);
+        if (reader != null) {
+            logRefusal(reader, status == 401
+                    ? "it answers the exporter 401, as fine-grained access control does a request without credentials"
+                    : "it answers the exporter 403, as a domain does whose access policy does not allow everyone"
+                            + " es:ESHttpGet");
+        }
+    }
+
+    /** Logs why the scraper's exporter collects nothing, once for the scraper and the reason, not at each scrape. */
+    private void logRefusal(DomainReader reader, String why) {
+        if (loggedRefusals.add(refusalPrefix(reader.scraperArn()) + why)) {
+            LOG.warnv("AMP scraper {0} collects no metrics from OpenSearch domain {1}: {2}", reader.scraperId(),
+                    reader.domainArn(), why);
+        }
+    }
+
+    private static String refusalPrefix(String scraperArn) {
+        return scraperArn + " ";
     }
 
     /**
@@ -649,10 +782,14 @@ public class ScraperCollectorManager
         dnsConfined.put(lease.address(), new Confined(containerId, lease.accountId(), lease.region(), lease.vpcId()));
     }
 
-    /** Ends {@link #confineDns} for the container once its VPC address is given back: Docker no longer has it. */
-    private void releaseDnsConfinement(String containerId) {
+    /**
+     * Ends {@link #confineDns} and {@link #readsDomain} for the container once its VPC address is given back: Docker no
+     * longer has it.
+     */
+    private void forgetItsAddress(String containerId) {
         if (containerId != null && vpcLeases.lease(containerId).isEmpty()) {
             dnsConfined.values().removeIf(confined -> confined.containerId().equals(containerId));
+            domainReaders.values().removeIf(reader -> reader.containerId().equals(containerId));
         }
     }
 
@@ -751,10 +888,10 @@ public class ScraperCollectorManager
     /**
      * How a scraper's exporter runs against what it collects from as that runs now: the broker of the scraper's Kafka
      * cluster, as far as the cluster's policy lets the scraper's service-linked role, {@code serviceRoleArn}, read it
-     * ({@link #kafkaAccess}), or the node of the OpenSearch domain the scraper resolved, created at
-     * {@code openSearchDomainCreatedAt}. Empty while there is none to reach or the policy lets it read nothing. While
-     * the broker cannot list what the policy is decided on, the run stays {@code current}, the one running against that
-     * broker, or none, so a listing that fails once does not stop an exporter that runs.
+     * ({@link #kafkaAccess}), or the host of the OpenSearch domain the scraper resolved, created at
+     * {@code openSearchDomainCreatedAt}, while it runs a node. Empty while there is none to reach or the policy lets it
+     * read nothing. While the broker cannot list what the policy is decided on, the run stays {@code current}, the one
+     * running against that broker, or none, so a listing that fails once does not stop an exporter that runs.
      */
     private Optional<ExporterRun> exporterRun(String accountId, String region, String serviceRoleArn,
                                               ManagedExporter exporter, Instant openSearchDomainCreatedAt,
@@ -776,10 +913,11 @@ public class ScraperCollectorManager
                     }));
             case OPENSEARCH -> openSearch.findDomainForAccount(accountId, configuration.path("domainArn").asString())
                     .filter(domain -> !domain.isDeleted() && domain.getCreatedAt() != null
-                            && domain.getCreatedAt().equals(openSearchDomainCreatedAt))
-                    .flatMap(this::nodeAddress)
-                    .map(address -> new ExporterRun(config.services().aps().opensearchExporterImage(),
-                            OpenSearchExporter.command(address), null, Map.of()));
+                            && domain.getCreatedAt().equals(openSearchDomainCreatedAt)
+                            && domain.getContainerId() != null)
+                    .map(openSearch::servedHost)
+                    .map(host -> new ExporterRun(config.services().aps().opensearchExporterImage(),
+                            OpenSearchExporter.command(host, floci.port()), null, Map.of(), host));
         };
     }
 
@@ -810,22 +948,6 @@ public class ScraperCollectorManager
         Map<String, String> kept = new LinkedHashMap<>();
         access.keptByLabel().forEach((label, names) -> kept.put(label, KafkaExporter.anyOf(new TreeSet<>(names))));
         return kept;
-    }
-
-    /** The address of the domain's node on Floci's network; empty while it runs no container. */
-    private Optional<String> nodeAddress(Domain domain) {
-        if (domain.getContainerId() == null) {
-            return Optional.empty();
-        }
-        String address;
-        try {
-            address = lifecycleManager.resolveContainerNetworkIp(domain.getContainerId(),
-                    containerBuilder.resolveDockerNetwork(config.docker().network()).orElse(null));
-        } catch (NotFoundException expected) {
-            // Its container was removed, as by a Docker reset: no node runs until the domain starts one again.
-            return Optional.empty();
-        }
-        return address == null || address.isBlank() ? Optional.empty() : Optional.of(address);
     }
 
     /**
@@ -881,11 +1003,11 @@ public class ScraperCollectorManager
         return "127.0.0.1" + kind.target().substring(kind.target().indexOf(':'));
     }
 
-    /** Why a scraper with a managed exporter of {@code kind} is refused. */
-    static String exporterRefused(ManagedExporter.Kind kind) {
+    /** Why a scraper with a managed exporter of {@code kind} is refused; empty for one Floci runs. */
+    static Optional<String> exporterRefused(ManagedExporter.Kind kind) {
         return switch (kind) {
-            case KAFKA -> KAFKA_EXPORTER_REFUSED;
-            case OPENSEARCH -> OPENSEARCH_EXPORTER_REFUSED;
+            case KAFKA -> Optional.of(KAFKA_EXPORTER_REFUSED);
+            case OPENSEARCH -> Optional.empty();
         };
     }
 
@@ -1183,6 +1305,7 @@ public class ScraperCollectorManager
 
     @Override
     public void stop(String accountId, String region, Scraper scraper) {
+        loggedRefusals.removeIf(logged -> logged.startsWith(refusalPrefix(scraper.getArn())));
         Collector collector = running.remove(scraper.getArn());
         if (collector != null) {
             discard(collector);
@@ -1211,7 +1334,7 @@ public class ScraperCollectorManager
         lifecycleManager.stopAndRemoveStrict(left.containerId(), left.logFollow());
         unremoved.remove(scraperArn, left);
         vpcLeases.releaseIfGone(left.containerId());
-        releaseDnsConfinement(left.containerId());
+        forgetItsAddress(left.containerId());
         endpoint.release(left.endpointOwner());
     }
 
@@ -1355,7 +1478,7 @@ public class ScraperCollectorManager
                         collector.endpointOwner, exporterGone ? null : collector.exporterContainerId);
             }
             vpcLeases.releaseIfGone(collector.containerId);
-            releaseDnsConfinement(collector.containerId);
+            forgetItsAddress(collector.containerId);
         } else if (collector.logFollow != null) {
             close(collector.logFollow);
         }
@@ -1452,6 +1575,7 @@ public class ScraperCollectorManager
             purgedAccounts.clear();
         }
         accountsWithCollectors.clear();
+        loggedRefusals.clear();
         ContainerTeardowns.stopContainers(List.copyOf(running.keySet()), arn -> {
             Collector collector = running.remove(arn);
             if (collector != null) {
@@ -2365,13 +2489,20 @@ public class ScraperCollectorManager
 
     /**
      * How a collector's managed exporter runs: its image and arguments, the Kafka broker it reads, which the collector
-     * names in its hosts file where Docker resolves no container names, or null, and the metrics the collector keeps,
+     * names in its hosts file where Docker resolves no container names, or null, the metrics the collector keeps,
      * by the label naming what the resource's policy allows and a regex of those values, which its configuration is
-     * written with; none when nothing was decided. Equal while what it collects from runs where it did and the policy
-     * lets it read the same.
+     * written with, none when nothing was decided, and the host of the OpenSearch domain it reads, which the
+     * collector's hosts file names, or null. Equal while what it collects from runs where it did and the policy lets it
+     * read the same.
      */
     record ExporterRun(String image, List<String> command, RedpandaManager.SiblingBroker broker,
-                       Map<String, String> kept) {
+                       Map<String, String> kept, String domainHost) {
+
+        /** The run of an exporter that reads no OpenSearch domain. */
+        ExporterRun(String image, List<String> command, RedpandaManager.SiblingBroker broker,
+                    Map<String, String> kept) {
+            this(image, command, broker, kept, null);
+        }
     }
 
     /**
@@ -2405,6 +2536,14 @@ public class ScraperCollectorManager
 
     /** A collector whose DNS queries are answered the MSK names of its own VPC alone, and where that VPC is. */
     private record Confined(String containerId, String accountId, String region, String vpcId) {
+    }
+
+    /**
+     * A collector whose exporter reads an OpenSearch domain, the one created at {@code domainCreatedAt}, and what the
+     * domain's security groups see of it: its account, its VPC and its own groups.
+     */
+    private record DomainReader(String containerId, String scraperId, String scraperArn, String domainArn,
+                                Instant domainCreatedAt, String accountId, String vpcId, Set<String> groupIds) {
     }
 
     /** A static target a job of the configuration names, as written. */

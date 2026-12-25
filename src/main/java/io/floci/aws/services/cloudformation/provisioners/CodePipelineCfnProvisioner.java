@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codepipeline.CodePipelineResourceType;
 import io.floci.aws.services.codepipeline.CodePipelineService;
@@ -21,6 +22,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -61,6 +63,14 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                 WEBHOOK);
     }
 
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return PIPELINE.equals(resourceType)
+                ? properties.identifying(id -> codePipelineService.handle("GetPipeline", mapper.createObjectNode()
+                        .put("name", id.getFirst()), region, regionResolver.getAccountId()) != null)
+                : Optional.empty();
+    }
+
     /** A custom action type's id is its own {@code category|Custom|provider|version}, which names no parent. */
     @Override
     public boolean idPrefixCanNameParent(String resourceType) {
@@ -84,28 +94,24 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /** Each of the three requests succeeds for one that is gone already. */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         String account = regionResolver.getAccountId();
-        try {
-            switch (resourceType) {
-                case PIPELINE -> codePipelineService.handle("DeletePipeline",
-                        mapper.createObjectNode().put("name", physicalId), region, account);
-                case "AWS::CodePipeline::CustomActionType" -> {
-                    String[] parts = physicalId.split("\\|");
-                    codePipelineService.handle("DeleteCustomActionType", mapper.createObjectNode()
-                                    .put("category", parts[0])
-                                    .put("provider", parts.length > 2 ? parts[2] : "")
-                                    .put("version", parts.length > 3 ? parts[3] : "1"),
-                            region, account);
-                }
-                case WEBHOOK -> codePipelineService.handle("DeleteWebhook",
-                        mapper.createObjectNode().put("name", physicalId), region, account);
-                default -> { }
+        switch (resourceType) {
+            case PIPELINE -> codePipelineService.handle("DeletePipeline",
+                    mapper.createObjectNode().put("name", physicalId), region, account);
+            case "AWS::CodePipeline::CustomActionType" -> {
+                String[] parts = physicalId.split("\\|");
+                codePipelineService.handle("DeleteCustomActionType", mapper.createObjectNode()
+                                .put("category", parts[0])
+                                .put("provider", parts.length > 2 ? parts[2] : "")
+                                .put("version", parts.length > 3 ? parts[3] : "1"),
+                        region, account);
             }
-        } catch (AwsException e) {
-            LOG.debugv("CodePipeline CFN delete of {0} {1} tolerated: {2}",
-                    resourceType, physicalId, e.getMessage());
+            case WEBHOOK -> codePipelineService.handle("DeleteWebhook",
+                    mapper.createObjectNode().put("name", physicalId), region, account);
+            default -> { }
         }
     }
 
@@ -188,7 +194,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                     // forever after this one legacy update.
                     candidateStages.addAll(declaredStages);
                 }
-                if (ctx.restoresPrevious()) {
+                if (ctx.restoresPrevious() || ctx.writesAll()) {
                     // The record above is the one from before the failed update, so the stages that update
                     // closed are not in it.
                     candidateStages.addAll(stagesTheFailedUpdateClosed(ctx, declaredStages, live));
@@ -240,12 +246,8 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                 // reconciliation then failed. CloudFormation reverts this resource to its previous
                 // physicalId on a failed update, so the half-provisioned pipeline must be torn down
                 // now, or a corrected retry hits PipelineNameInUseException on the same name.
-                try {
-                    codePipelineService.handle("DeletePipeline",
-                            mapper.createObjectNode().put("name", name), ctx.region(), ctx.accountId());
-                } catch (RuntimeException cleanupFailure) {
-                    e.addSuppressed(cleanupFailure);
-                }
+                CfnRollback.removeCreated(r, ctx, name, e, () -> codePipelineService.handle("DeletePipeline",
+                        mapper.createObjectNode().put("name", name), ctx.region(), ctx.accountId()));
             }
             throw e;
         }
@@ -329,14 +331,15 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The declared stages that the failed update closed itself, for the replay of a rollback. The template
+     * The declared stages that the failed update closed itself, for the replay of a rollback and for the update
+     * after one that was not undone. The template
      * the update started from lists them, but the resource's own record is the one from before that update
      * and does not name them. A stage the failed template lists is the update's own only when it is closed
      * now with the reason that template gave it: one an operator had closed before keeps the operator's
      * reason (the update leaves it alone), and one whose state cannot be read or does not match stays
      * closed. The failed template is read with the engine of the deployment that applied it, so a list or
-     * a stage name written with {@code Fn::If} or {@code Ref} is seen. A rollback that continues has no
-     * failed template, and opens none.
+     * a stage name written with {@code Fn::If} or {@code Ref} is seen. A rollback that continues opens
+     * none where the stack does not know what the failed update declared.
      */
     private static Set<String> stagesTheFailedUpdateClosed(ProvisionContext ctx, Set<String> declared,
                                                            Map<String, LiveTransition> live) {
@@ -398,8 +401,10 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         ctx.requireCreate(r, props);
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         boolean kept = update && name.equals(previousPhysicalId);
-        // PutWebhook writes over a webhook that has the name, which then is not this resource's to change or delete.
-        if (!kept && webhookExists(name, ctx)) {
+        boolean standing = !kept && webhookExists(name, ctx);
+        // PutWebhook writes over a webhook that has the name, which then is not this resource's to change or delete,
+        // unless it is one the resource still has to delete.
+        if (standing && !ReplacementCleanup.owes(r, name::equals)) {
             throw CfnExceptions.alreadyExists(WEBHOOK, name);
         }
         JsonNode response = codePipelineService.handle("PutWebhook",
@@ -411,7 +416,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(name);
         r.getAttributes().put("Url", JsonNodes.asText(response.path("webhook").path("url"), ""));
         // Name is this resource's identity, so a rename leaves the webhook under the old name to the cleanup.
-        ReplacementCleanup.record(r, ctx, attributesBefore, update && !kept);
+        ReplacementCleanup.record(r, ctx, attributesBefore, update && !kept, !standing);
     }
 
     private boolean webhookExists(String name, ProvisionContext ctx) {

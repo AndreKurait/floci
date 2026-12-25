@@ -45,6 +45,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -313,16 +314,17 @@ class DockerGlueScriptRunnerTest {
 
         runner.run(runWithConnections(List.of("public", "orders")), progress);
 
-        verify(spec).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"));
+        verify(spec).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"), Set.of("sg-of-subnet-1"));
         verify(glueService).getConnection("orders", true);
         runner.run(request(Duration.ZERO), progress);
-        verify(spec).inVpcOf("000000000000", "us-east-1", null, List.of());
+        verify(spec).inVpcOf("000000000000", "us-east-1", null, List.of(), Set.of());
     }
 
     private static Connection connection(String subnetId) {
         Connection connection = new Connection();
         PhysicalConnectionRequirements placement = new PhysicalConnectionRequirements();
         placement.setSubnetId(subnetId);
+        placement.setSecurityGroupIdList(List.of("sg-of-" + subnetId));
         connection.setPhysicalConnectionRequirements(placement);
         return connection;
     }

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonDocuments;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -613,10 +614,26 @@ public class S3VectorsService implements StoredResourceArns {
 
     private void validateTagKey(String key, String path) {
         validateTagString(key, path, 1, 128);
-        if (key.regionMatches(true, 0, "aws:", 0, 4)) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.Violations.QUOTED
-                    .constraint(path, key, "Member must not start with aws:"));
+        reservedTagKeyViolation(key, path).ifPresent(violation -> {
+            throw SmithyValidationErrors.validationException(violation);
+        });
+    }
+
+    /**
+     * The refusal this service's own check gives a reserved tag key of an operation, for {@link ReservedTagKeys}: the
+     * Smithy violation at the path the operation names its keys by, {@code tagKeys} for an untag, {@code tags.key} else.
+     */
+    public static Optional<AwsException> reservedTagKeyRefusal(String operation, String key, String resourceType) {
+        String path = operation.endsWith(":UntagResource") ? "tagKeys" : "tags.key";
+        return reservedTagKeyViolation(key, path).map(SmithyValidationErrors::validationException);
+    }
+
+    private static Optional<String> reservedTagKeyViolation(String key, String path) {
+        if (!ReservedTagKeys.isReserved(key)) {
+            return Optional.empty();
         }
+        return Optional.of(SmithyValidationErrors.Violations.QUOTED
+                .constraint(path, key, "Member must not start with aws:"));
     }
 
     private void validateTagString(String value, String path, int minLength, int maxLength) {

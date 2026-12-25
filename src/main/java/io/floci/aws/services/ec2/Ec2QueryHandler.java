@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsPartition;
@@ -1042,11 +1041,7 @@ public class Ec2QueryHandler {
             }
         }
         if (tags.stream().anyMatch(tag -> Ec2Service.isAwsTagKey(tag.getKey()))) {
-            String code = switch (ArnResourcePrefix.forStem(Ec2ResourceType.values(), resourceType)) {
-                case VPC, SUBNET, SECURITY_GROUP_RULE, SPOT_INSTANCES_REQUEST -> "InvalidParameter";
-                case null, default -> "InvalidParameterValue";
-            };
-            throw new AwsException(code, "Tag keys starting with 'aws:' are reserved for internal use", 400);
+            throw Ec2Service.tagSpecificationRefusal(resourceType);
         }
         Ec2Service.validateNewResourceTags(tags);
         return tags;
@@ -2280,8 +2275,8 @@ public class Ec2QueryHandler {
         if (p.containsKey("MaxResults") && maxResults == 0) {
             throw new AwsException("InvalidMaxResults", "MaxResults must be between 5 and 1000", 400);
         }
-        PaginatedResult<DhcpOptions> result = service.describeDhcpOptions(region, getList(p, "DhcpOptionsId"),
-                getFiltersList(p), maxResults, p.getFirst("NextToken"));
+        PaginatedResult<DhcpOptions> result = service.describeDhcpOptionsWithOwners(region,
+                getList(p, "DhcpOptionsId"), getFiltersList(p), maxResults, p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeDhcpOptionsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -4498,7 +4493,7 @@ public class Ec2QueryHandler {
         List<String> groupIds = getList(p, "GroupId");
         List<String> groupNames = getList(p, "GroupName");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<SecurityGroup> sgs = service.describeSecurityGroups(region, groupIds, groupNames, filters);
+        List<SecurityGroup> sgs = service.describeSecurityGroupsWithParticipants(region, groupIds, groupNames, filters);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeSecurityGroupsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -5494,7 +5489,7 @@ public class Ec2QueryHandler {
         checkDryRun(p);
         List<String> ids = getList(p, "InternetGatewayId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<InternetGateway> igws = service.describeInternetGateways(region, ids, filters);
+        List<InternetGateway> igws = service.describeInternetGatewaysWithOwners(region, ids, filters);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInternetGatewaysResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -5542,7 +5537,7 @@ public class Ec2QueryHandler {
         List<String> ids = getList(p, "RouteTableId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         checkDryRun(p);
-        List<RouteTable> rts = service.describeRouteTables(region, ids, filters);
+        List<RouteTable> rts = service.describeRouteTablesWithOwners(region, ids, filters);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeRouteTablesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -5796,7 +5791,7 @@ public class Ec2QueryHandler {
         List<String> ids = getList(p, "NetworkAclId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         checkDryRun(p);
-        List<NetworkAcl> acls = service.describeNetworkAcls(region, ids, filters);
+        List<NetworkAcl> acls = service.describeNetworkAclsWithOwners(region, ids, filters);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeNetworkAclsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -6693,7 +6688,8 @@ public class Ec2QueryHandler {
 
         String nextToken = p.getFirst("NextToken");
 
-        NetworkInterfaceListResult result = service.describeNetworkInterfaces(region, ids, filters, maxResults, nextToken);
+        NetworkInterfaceListResult result = service.describeNetworkInterfacesWithParticipants(region, ids, filters,
+                maxResults, nextToken);
         List<NetworkInterface> nis = result.networkInterfaces();
 
         XmlBuilder xml = new XmlBuilder()
@@ -8238,10 +8234,8 @@ public class Ec2QueryHandler {
                 if (key == null) {
                     break;
                 }
-                if (key.startsWith("aws:")) {
-                    throw new AwsException("InvalidTagKey.Malformed",
-                            "The tag key ‘" + key + "’ is not valid. "
-                                    + "Tag keys starting with 'aws:' are reserved for internal use.", 400);
+                if (Ec2Service.isAwsTagKey(key)) {
+                    throw Ec2Service.launchTemplateTagKeyRefusal(key);
                 }
                 tagList.add(creationTag(key, p.getFirst(base + ".Tag." + j + ".Value")));
             }

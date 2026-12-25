@@ -99,6 +99,12 @@ class CfnReplacementIntegrationTest {
     /** The two topics the SNS subscription rows point at. */
     private static final String SNS_TOPICS = json("'TopicA': {'Type': 'AWS::SNS::Topic'}, 'TopicB': {'Type': 'AWS::SNS::Topic'}");
 
+    private static final String PIPE_TO_QUEUE_A = "'Target': {'Fn::GetAtt': ['QueueA', 'Arn']},"
+            + " 'RoleArn': 'arn:aws:iam::000000000000:role/repl-pipe', 'DesiredState': 'STOPPED'";
+
+    private static final String JOB_QUEUE =
+            "'Priority': 1, 'ComputeEnvironmentOrder': [{'Order': 1, 'ComputeEnvironment': {'Ref': 'Compute'}}]";
+
     /** The cluster names a subnet group whose own name comes from a parameter that changes in the update. */
     private static final Row SUBNET_GROUP_REPLACED = createOnlyRow("ElastiCache cluster in a replaced subnet group",
             json(vpcAndSubnet("10.73")
@@ -116,6 +122,15 @@ class CfnReplacementIntegrationTest {
             + " \"Properties\": {\"RoleArn\": \"arn:aws:iam::000000000000:role/repl-eks\"}}";
     private static final String EKS_NODEGROUP = "\"ClusterName\": {\"Ref\": \"Cluster\"},"
             + " \"Subnets\": [\"subnet-aaaa1111\"], ";
+    private static final String TRUST = "'AssumeRolePolicyDocument': {'Version': '2012-10-17', 'Statement': []}";
+    private static final String API_KEY = "'AuthorizationType': 'API_KEY', 'AuthParameters': {'ApiKeyAuthParameters':"
+            + " {'ApiKeyName': 'x-key', 'ApiKeyValue': 'value'}}";
+    private static final String API_DESTINATION = "'ConnectionArn': {'Fn::GetAtt': ['Connection', 'Arn']},"
+            + " 'HttpMethod': 'POST', 'InvocationEndpoint': 'https://example.com/orders'";
+    private static final String REST_API = json("'Api': {'Type': 'AWS::ApiGateway::RestApi', 'Properties':"
+            + " {'Name': 'repl-api'}}");
+    private static final String USAGE_PLAN_AND_KEYS = json("'Plan': {'Type': 'AWS::ApiGateway::UsagePlan'},"
+            + " 'KeyA': {'Type': 'AWS::ApiGateway::ApiKey'}, 'KeyB': {'Type': 'AWS::ApiGateway::ApiKey'}");
     private static final String SQS_TYPE = "AWS::SQS::Queue";
     private static final String S3_TYPE = "AWS::S3::Bucket";
     private static final String DDB_KEYS = "\"BillingMode\": \"PAY_PER_REQUEST\","
@@ -255,6 +270,25 @@ class CfnReplacementIntegrationTest {
                                 + " {'Version': '2012-10-17', 'Statement': []}}}"), "", "AWS::IAM::InstanceProfile",
                         json("'InstanceProfileName': 'repl-iam-profile-named', 'Roles': [{'Ref': 'Role'}]"),
                         json("'Roles': [{'Ref': 'Role'}]"), "True", false, null),
+                createOnlyRow("IAM role Path", "", "", "AWS::IAM::Role", json(TRUST + ", 'Path': '/@V@/'"),
+                        json(TRUST + ", 'Path': '/@V@/'"), "True", false, null),
+                createOnlyRow("IAM role explicit RoleName removed", "", "", "AWS::IAM::Role",
+                        json(TRUST + ", 'RoleName': 'repl-iam-role-named'"), json(TRUST), "True", false, null),
+                createOnlyRow("IAM user UserName", "", "", "AWS::IAM::User", json("'UserName': 'repl-iam-user-@V@'"),
+                        json("'UserName': 'repl-iam-user-@V@'"), "True", false, null),
+                createOnlyRow("IAM user Path", "", "", "AWS::IAM::User", json("'Path': '/@V@/'"),
+                        json("'Path': '/@V@/'"), "False", false, null),
+                createOnlyRow("event bus Name", "", "", "AWS::Events::EventBus", json("'Name': 'repl-event-bus-@V@'"),
+                        json("'Name': 'repl-event-bus-@V@'"), "True", false, null),
+                createOnlyRow("EventBridge connection Name", "", "", "AWS::Events::Connection",
+                        json(API_KEY + ", 'Name': 'repl-connection-@V@'"),
+                        json(API_KEY + ", 'Name': 'repl-connection-@V@'"), "True", false, null),
+                createOnlyRow("EventBridge connection explicit Name removed", "", "", "AWS::Events::Connection",
+                        json(API_KEY + ", 'Name': 'repl-connection-named'"), json(API_KEY), "True", false, null),
+                createOnlyRow("API destination Name",
+                        json("'Connection': {'Type': 'AWS::Events::Connection', 'Properties': {" + API_KEY + "}}"), "",
+                        "AWS::Events::ApiDestination", json(API_DESTINATION + ", 'Name': 'repl-destination-@V@'"),
+                        json(API_DESTINATION + ", 'Name': 'repl-destination-@V@'"), "True", false, null),
                 new Row("log group given a Properties block that sets its name",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\"}}}",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\","
@@ -316,6 +350,57 @@ class CfnReplacementIntegrationTest {
                                 + " \"Endpoint\": \"arn:aws:sqs:us-east-1:000000000000:repl-sub\"",
                         "\"TopicArn\": {\"Ref\": \"TopicB\"}, \"Protocol\": \"sqs\","
                                 + " \"Endpoint\": \"arn:aws:sqs:us-east-1:000000000000:repl-sub\"",
+                        "True", false, null),
+                createOnlyRow("backup vault BackupVaultName", "", "", "AWS::Backup::BackupVault",
+                        json("'BackupVaultName': 'repl-vault-@V@'"), json("'BackupVaultName': 'repl-vault-@V@'"),
+                        "True", false, null),
+                createOnlyRow("pipe Source",
+                        json("'QueueA': {'Type': 'AWS::SQS::Queue'}, 'QueueB': {'Type': 'AWS::SQS::Queue'}"), "",
+                        "AWS::Pipes::Pipe", json("'Source': {'Fn::GetAtt': ['QueueA', 'Arn']}, " + PIPE_TO_QUEUE_A),
+                        json("'Source': {'Fn::GetAtt': ['QueueB', 'Arn']}, " + PIPE_TO_QUEUE_A), "True", false, null),
+                createOnlyRow("network ACL VpcId",
+                        json("'VpcA': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.72.0.0/16'}},"
+                                + " 'VpcB': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.73.0.0/16'}}"),
+                        "", "AWS::EC2::NetworkAcl", json("'VpcId': {'Ref': 'VpcA'}"), json("'VpcId': {'Ref': 'VpcB'}"),
+                        "True", false, null),
+                createOnlyRow("target group VpcId",
+                        json("'VpcA': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.75.0.0/16'}},"
+                                + " 'VpcB': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.76.0.0/16'}}"),
+                        "", "AWS::ElasticLoadBalancingV2::TargetGroup",
+                        json("'Protocol': 'HTTP', 'Port': 80, 'VpcId': {'Ref': 'VpcA'}"),
+                        json("'Protocol': 'HTTP', 'Port': 80, 'VpcId': {'Ref': 'VpcB'}"), "True", false, null),
+                createOnlyRow("Batch job queue JobQueueType",
+                        json("'Compute': {'Type': 'AWS::Batch::ComputeEnvironment', 'Properties': {'Type': 'UNMANAGED'}}"),
+                        "", "AWS::Batch::JobQueue", json("'JobQueueType': 'ECS', " + JOB_QUEUE),
+                        json("'JobQueueType': 'EKS', " + JOB_QUEUE), "True", false, null),
+                createOnlyRow("trail TrailName", "", "", "AWS::CloudTrail::Trail",
+                        json("'TrailName': 'repl-trail-@V@', 'S3BucketName': 'repl-trail-logs'"),
+                        json("'TrailName': 'repl-trail-@V@', 'S3BucketName': 'repl-trail-logs'"), "True", false, null),
+                createOnlyRow("flow log TrafficType",
+                        json("'Vpc': {'Type': 'AWS::EC2::VPC', 'Properties': {'CidrBlock': '10.74.0.0/16'}}"), "",
+                        "AWS::EC2::FlowLog", json("'ResourceId': {'Ref': 'Vpc'}, 'ResourceType': 'VPC',"
+                                + " 'LogGroupName': 'repl-flows', 'TrafficType': 'ALL'"),
+                        json("'ResourceId': {'Ref': 'Vpc'}, 'ResourceType': 'VPC',"
+                                + " 'LogGroupName': 'repl-flows', 'TrafficType': 'REJECT'"), "True", false, null),
+                createOnlyRow("table bucket TableBucketName", "", "", "AWS::S3Tables::TableBucket",
+                        json("'TableBucketName': 'repl-tables-@V@'"), json("'TableBucketName': 'repl-tables-@V@'"),
+                        "True", false, null),
+                createOnlyRow("table namespace Namespace",
+                        json("'Tables': {'Type': 'AWS::S3Tables::TableBucket', 'Properties':"
+                                + " {'TableBucketName': 'repl-tables'}}"), "", "AWS::S3Tables::Namespace",
+                        json("'TableBucketARN': {'Ref': 'Tables'}, 'Namespace': 'ns_@V@'"),
+                        json("'TableBucketARN': {'Ref': 'Tables'}, 'Namespace': 'ns_@V@'"), "True", false, null),
+                createOnlyRow("API key Name", "", "", "AWS::ApiGateway::ApiKey",
+                        json("'Name': 'repl-key-@V@'"), json("'Name': 'repl-key-@V@'"), "True", false, null),
+                createOnlyRow("API key Description", "", "", "AWS::ApiGateway::ApiKey",
+                        json("'Name': 'repl-key', 'Description': '@V@'"),
+                        json("'Name': 'repl-key', 'Description': '@V@'"), "False", false, null),
+                createOnlyRow("gateway response ResponseType", REST_API, "", "AWS::ApiGateway::GatewayResponse",
+                        json("'RestApiId': {'Ref': 'Api'}, 'ResponseType': 'UNAUTHORIZED'"),
+                        json("'RestApiId': {'Ref': 'Api'}, 'ResponseType': 'ACCESS_DENIED'"), "True", false, null),
+                createOnlyRow("usage plan key KeyId", USAGE_PLAN_AND_KEYS, "", "AWS::ApiGateway::UsagePlanKey",
+                        json("'UsagePlanId': {'Ref': 'Plan'}, 'KeyId': {'Ref': 'KeyA'}, 'KeyType': 'API_KEY'"),
+                        json("'UsagePlanId': {'Ref': 'Plan'}, 'KeyId': {'Ref': 'KeyB'}, 'KeyType': 'API_KEY'"),
                         "True", false, null),
                 createOnlyRow("EKS cluster Tags", "", "", "AWS::EKS::Cluster",
                         EKS_CLUSTER + "\"Tags\": [{\"Key\": \"team\", \"Value\": \"@V@\"}]",

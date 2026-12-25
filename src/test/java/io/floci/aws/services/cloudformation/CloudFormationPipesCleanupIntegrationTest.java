@@ -9,6 +9,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -578,6 +580,58 @@ class CloudFormationPipesCleanupIntegrationTest {
                   }
                 }
                 """.formatted(pipeName, failingResource);
+    }
+
+    /** Source is create-only, so a pipe of another source is another pipe. */
+    @Test
+    void anotherSourceReplacesThePipeAndAFailedUpdateKeepsIt() {
+        String stackName = "pipe-source-" + Long.toString(System.nanoTime(), 36);
+        createStack(stackName, unnamedPipe("a", ""));
+        List<String> old = pipesReading(stackName, "a");
+        assertEquals(1, old.size());
+
+        updateStack(stackName, unnamedPipe("b", CfnStackWaits.failingResourceAfter("MyPipe")));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(old, pipesReading(stackName, "a"));
+        assertEquals(List.of(), pipesReading(stackName, "b"));
+
+        updateStack(stackName, unnamedPipe("b", ""));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+        assertEquals(List.of(), pipesReading(stackName, "a"));
+        assertEquals(1, pipesReading(stackName, "b").size());
+
+        deleteStack(stackName);
+        assertEquals(List.of(), pipesReading(stackName, "b"));
+    }
+
+    private static String unnamedPipe(String source, String moreResources) {
+        return """
+                {
+                  "Resources": {
+                    "MyPipe": {
+                      "Type": "AWS::Pipes::Pipe",
+                      "Properties": {
+                        "Source": "arn:aws:sqs:us-east-1:000000000000:pipe-source-%s",
+                        "Target": "arn:aws:sqs:us-east-1:000000000000:pipe-source-target",
+                        "RoleArn": "arn:aws:iam::000000000000:role/pipe-source-role",
+                        "DesiredState": "STOPPED"
+                      }
+                    }%s
+                  }
+                }
+                """.formatted(source, moreResources);
+    }
+
+    /** The names of the stack's pipes that read the queue {@code pipe-source-<source>}. */
+    private static List<String> pipesReading(String stackName, String source) {
+        return given()
+            .queryParam("NamePrefix", stackName)
+            .queryParam("SourcePrefix", "arn:aws:sqs:us-east-1:000000000000:pipe-source-" + source)
+        .when()
+            .get("/v1/pipes")
+        .then()
+            .statusCode(200)
+            .extract().jsonPath().getList("Pipes.Name", String.class);
     }
 
     private static void createStack(String stackName, String templateBody) {

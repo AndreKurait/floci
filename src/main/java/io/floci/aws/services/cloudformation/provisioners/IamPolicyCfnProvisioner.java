@@ -728,9 +728,12 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         } catch (RuntimeException failure) {
             Collections.reverse(detachedRoles);
             for (String roleName : detachedRoles) {
-                CfnRollback.attemptIamCleanup(failure,
-                        "reattach legacy policy " + policyArn + " to role " + roleName,
-                        () -> iam.attachRolePolicy(roleName, policyArn));
+                String undo = "reattach legacy policy " + policyArn + " to role " + roleName;
+                if (!CfnRollback.attemptIamCleanup(failure, undo, () -> iam.attachRolePolicy(roleName, policyArn))) {
+                    Throwable[] undoFailures = failure.getSuppressed();
+                    resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "Could not " + undo
+                            + " after a failed update: " + undoFailures[undoFailures.length - 1].getMessage());
+                }
             }
             throw failure;
         }

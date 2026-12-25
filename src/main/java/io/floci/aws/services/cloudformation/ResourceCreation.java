@@ -15,7 +15,8 @@ import java.util.function.Supplier;
 /**
  * One run over the resources a stack creates. As on AWS, each starts once every resource it depends on is created, so
  * resources independent of each other are created at the same time, here at most {@code limit} at once. Once one fails,
- * or {@code stop} says so, no other starts, and the run ends when those already started have.
+ * or {@code stop} says so, no other starts, and the run ends when those already started have. With
+ * {@link #failingAlone}, a failure stops only what depends on the resource.
  *
  * <p>A resource that only waits for a signal, a wait condition or one with a {@code CreationPolicy}, does not count
  * against the limit while it waits: what sends its signal may be a resource that has yet to start. Nor does one that
@@ -59,6 +60,7 @@ public final class ResourceCreation<R> {
     private boolean stopped;
     private boolean interrupted;
     private volatile boolean anyFailed;
+    private boolean failingAlone;
     private Throwable abort;
 
     /**
@@ -87,6 +89,16 @@ public final class ResourceCreation<R> {
             unmet.remove(id);
             waiting.put(id, unmet);
         }
+    }
+
+    /**
+     * Has the run go on after a failure with what does not depend on the resource, where {@code alone}: with the
+     * rollback disabled, "A failure in one path doesn't affect other provisioning paths"
+     * (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html).
+     */
+    ResourceCreation<R> failingAlone(boolean alone) {
+        failingAlone = alone;
+        return this;
     }
 
     /**
@@ -134,7 +146,7 @@ public final class ResourceCreation<R> {
         return waiting.isEmpty();
     }
 
-    /** Whether a resource has failed, so one still being created is cancelled. */
+    /** Whether a resource has failed and ended the run with that, so one still being created is cancelled. */
     boolean anyFailed() {
         return anyFailed;
     }
@@ -270,8 +282,11 @@ public final class ResourceCreation<R> {
     private void fail(R failure) {
         boolean first;
         synchronized (this) {
-            first = failed.isEmpty();
             failed.add(failure);
+            if (failingAlone) {
+                return;
+            }
+            first = !anyFailed;
             stopped = true;
             anyFailed = true;
         }

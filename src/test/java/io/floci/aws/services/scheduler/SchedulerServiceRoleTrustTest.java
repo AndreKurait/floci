@@ -172,6 +172,24 @@ class SchedulerServiceRoleTrustTest {
         assertEquals(ROLE, service.getSchedule("legacy", null, REGION).getTarget().getRoleArn());
     }
 
+    // Catches: a stack that can neither pause nor put back a schedule made when a role of another account was taken.
+    @Test
+    void theUpdateTheStackUsesPutsAStoredScheduleWithARoleOfAnotherAccountBack() throws Exception {
+        String foreign = "arn:aws:iam::111122223333:role/run";
+        SchedulerService service = serviceEnforcing(true);
+        schedules.put("schedule:" + REGION + ":default:legacy", JacksonConfig.jsonMapper().readValue("""
+                {"name":"legacy","groupName":"default","state":"DISABLED","target":{"arn":"arn:t","roleArn":"%s"},
+                 "arn":"arn:aws:scheduler:us-east-1:000000000000:schedule/default/legacy"}
+                """.formatted(foreign), Schedule.class));
+        ScheduleRequest request = request("legacy", null, "rate(1 hour)", foreign);
+
+        assertEquals("Cross-account pass role is not allowed.", assertThrows(AwsException.class,
+                () -> service.updateSchedule(request, REGION)).getMessage());
+
+        service.updateScheduleWithoutRoleCheck(request, REGION);
+        assertEquals("rate(1 hour)", service.getSchedule("legacy", null, REGION).getScheduleExpression());
+    }
+
     @Test
     void theUpdateTheStackUsesToPutAScheduleBackDoesNotAskAboutARoleThatLostItsTrust() {
         SchedulerService service = serviceEnforcing(true);

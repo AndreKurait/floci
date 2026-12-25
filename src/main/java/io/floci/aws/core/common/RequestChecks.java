@@ -72,10 +72,20 @@ public final class RequestChecks {
         }
     }
 
-    /** Reads request condition keys for a check, with the element an operation authorizes separately, if any. */
-    @FunctionalInterface
+    /**
+     * Reads the request condition keys a check takes from state the request table does not hold: the context of a
+     * part, and the keys of a request's VPC configuration. Both methods are abstract, so a caller giving a reader gives
+     * the VPC keys too.
+     */
     public interface ContextReader {
         Map<String, List<String>> read(String action, JsonNode part);
+
+        /**
+         * The VPC keys (lambda:VpcIds) of a JSON request for {@code action}: the VPC its subnets are in, or, where it
+         * names no VPC configuration, the stored VPC of the function the {@code resources} name. Empty when it has
+         * none.
+         */
+        Map<String, List<String>> vpcOf(String action, JsonNode body, List<String> resources);
     }
 
     private RequestChecks() {
@@ -247,11 +257,15 @@ public final class RequestChecks {
         for (RequestResources.Target target : targets) {
             Map<String, List<String>> requestContext = new LinkedHashMap<>(isDynamoDbPart(operation, target.element())
                     ? Map.of() : memberConditions);
-            requestContext.putAll(partConditions(operation, target.action(), target.element(), region));
+            requestContext.putAll(partConditions(operation, target.action(), target.element(), body, region));
             Map<String, List<String>> resolved = conditionKeys == null ? null
                     : conditionKeys.read(target.action(), target.element());
             if (resolved != null) {
                 requestContext.putAll(resolved);
+            }
+            // The VPC keys of a JSON request, read from its subnets, or the stored function's VPC where it names none.
+            if (conditionKeys != null && body != null && target.element() == null) {
+                requestContext.putAll(conditionKeys.vpcOf(target.action(), body, target.resources()));
             }
             // As the filter gives them to a direct request: the request's tags go to the operation's own
             // action, not to another action a part of it is checked as, and a part taking a key of whether
@@ -447,10 +461,10 @@ public final class RequestChecks {
     }
 
     private static Map<String, List<String>> partConditions(String operation, String action, JsonNode part,
-                                                            String region) {
+                                                            JsonNode request, String region) {
         return isDynamoDbPart(operation, part)
                 ? DynamoDbConditionKeys.partConditionKeys(action, operation.substring(operation.indexOf(':') + 1),
-                        part, ignored -> null, region) : Map.of();
+                        part, request, ignored -> null, region) : Map.of();
     }
 
     private static boolean isDynamoDbPart(String operation, JsonNode part) {

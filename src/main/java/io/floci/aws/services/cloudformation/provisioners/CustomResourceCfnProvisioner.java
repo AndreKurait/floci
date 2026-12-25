@@ -231,23 +231,24 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         return new AllowedProvider(serviceToken, region);
     }
 
-    /** @throws AwsException when the handler may not be sent the Delete; one it fails is only logged */
+    /**
+     * Sends the Delete. "If a FAILED response or no response is returned, the operation fails"
+     * (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html), as also for a
+     * function that is gone.
+     *
+     * @throws AwsException when the handler may not be sent the Delete, fails it or does not answer it
+     */
     private void deleteWith(StackResource r, ObjectNode resourceProperties, String region) {
         String serviceToken = r.getAttributes().get(CR_SERVICE_TOKEN_ATTR);
         if (serviceToken == null || serviceToken.isBlank()) {
             LOG.debugv("Custom resource {0} has no stored ServiceToken; skipping Delete", r.getLogicalId());
             return;
         }
-        AllowedProvider provider = allowed(serviceToken, region);
         try {
-            JsonNode response = invokeDelete(provider, r, r.getPhysicalId(), resourceProperties);
-            if (!"SUCCESS".equals(JsonNodes.asText(response.path("Status"), "FAILED"))) {
-                LOG.warnv("Custom resource {0} Delete reported FAILED: {1}",
-                        r.getLogicalId(), JsonNodes.asText(response.path("Reason"), "(no reason given)"));
-            }
-        } catch (Exception e) {
-            // Best-effort, consistent with the rest of the delete path.
-            LOG.debugv("Custom resource {0} Delete invocation failed: {1}", r.getLogicalId(), e.getMessage());
+            requireSuccess(invokeDelete(allowed(serviceToken, region), r, r.getPhysicalId(), resourceProperties));
+        } catch (AwsException failure) {
+            // The 404 of a function or topic that is gone would tell the stack that the resource is.
+            throw new AwsException("CustomResourceFailed", failure.getMessage(), 400);
         }
     }
 
@@ -382,14 +383,14 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Sends the id a rollback displaces its Delete. CloudFormation does so once the stack is rolled back, so one that
-     * may not be sent is reported and fails nothing.
+     * may not be sent, or that the handler does not do, is reported and fails nothing.
      */
     private void deleteDisplaced(StackResource resource, ObjectNode properties, String region,
                                  Consumer<StackEvent> progress) {
         try {
             deleteWith(resource, properties, region);
-        } catch (AwsException refused) {
-            ProvisionContext.report(progress, resource.getPhysicalId(), "DELETE_FAILED", refused.getMessage());
+        } catch (AwsException failure) {
+            ProvisionContext.report(progress, resource.getPhysicalId(), "DELETE_FAILED", failure.getMessage());
         }
     }
 

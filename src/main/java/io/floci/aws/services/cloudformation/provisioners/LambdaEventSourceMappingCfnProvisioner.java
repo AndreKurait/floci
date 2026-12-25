@@ -21,7 +21,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * CloudFormation provisioning for {@code AWS::Lambda::EventSourceMapping}.
+ * CloudFormation provisioning for {@code AWS::Lambda::EventSourceMapping}. Another event source or starting position
+ * makes another mapping, and the old one is deleted once the stack update is done.
  */
 @ApplicationScoped
 public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle {
@@ -31,7 +32,8 @@ public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle
     // Options that update in place: omitting one from an UpdateStack template clears it.
     private static final List<String> CLEARABLE_OPTIONS = List.of(
             "MaximumBatchingWindowInSeconds", "MaximumRetryAttempts", "MaximumRecordAgeInSeconds",
-            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig");
+            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig",
+            "SourceAccessConfigurations");
 
     // Structures an update leaves as they are for a null, and removes or sets back to their defaults for an empty one.
     private static final List<String> EMPTIED_STRUCTURES =
@@ -116,9 +118,6 @@ public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle
         String kmsKeyArn = ctx.resolveOptional(props, "KmsKeyArn");
         if (kmsKeyArn != null && !kmsKeyArn.isEmpty()) {
             req.put("KMSKeyArn", kmsKeyArn);
-        } else if (ctx.previouslyDeclared("KmsKeyArn")) {
-            // An empty one takes the filter criteria off their key.
-            req.put("KMSKeyArn", "");
         }
 
         String startingPosition = ctx.resolveOptional(props, "StartingPosition");
@@ -164,64 +163,12 @@ public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle
             if (resolvedAccess != null && !resolvedAccess.isNull()) {
                 req.put("SourceAccessConfigurations", MAPPER.convertValue(resolvedAccess, List.class));
             }
-        } else if (ctx.isUpdate()) {
-            req.put("SourceAccessConfigurations", null);
         }
 
-        if (ctx.isUpdate()) {
-            for (String name : CLEARABLE_OPTIONS) {
-                req.putIfAbsent(name, null);
-            }
-        }
-        if (ctx.previouslyDeclared("ParallelizationFactor")) {
-            // Lambda leaves the factor as it is for a null, so a dropped one is set back to its default.
-            req.putIfAbsent("ParallelizationFactor", 1);
-        }
-        if (ctx.previouslyDeclared("TumblingWindowInSeconds")) {
-            // Likewise; 0 is no tumbling window.
-            req.putIfAbsent("TumblingWindowInSeconds", 0);
-        }
-        for (String name : EMPTIED_STRUCTURES) {
-            if (ctx.previouslyDeclared(name)) {
-                req.putIfAbsent(name, Map.of());
-            }
-        }
-        for (String name : KAFKA_CONFIGS) {
-            if (ctx.previouslyDeclared(name)) {
-                emptyDroppedSchemaRegistry(req, name);
-            }
-        }
-        if (ctx.previouslyDeclared("BatchSize")) {
-            // A null batch size keeps the current one, so a dropped one is set back to the default of the
-            // source type: 10 for SQS and 100 for the others (CreateEventSourceMapping, BatchSize).
-            req.putIfAbsent("BatchSize", LambdaService.defaultEventSourceBatchSize(eventSourceArn));
-        }
-        if (ctx.previouslyDeclared("Enabled")) {
-            // A dropped Enabled leaves the mapping as it was; its default is true (CreateEventSourceMapping).
-            req.putIfAbsent("Enabled", true);
-        }
-
-        if (ctx.isUpdate() && ctx.priorPhysicalId() != null) {
-            String uuid = ctx.priorPhysicalId();
-            EventSourceMapping existing = findExisting(uuid);
-            if (existing != null) {
-                rejectIfChanged("EventSourceArn", existing.getEventSourceArn(), (String) req.get("EventSourceArn"));
-                rejectIfChanged("StartingPosition", existing.getStartingPosition(), (String) req.get("StartingPosition"));
-
-                Long existingTs = existing.getStartingPositionTimestamp();
-                Long requestedTs = req.get("StartingPositionTimestamp") instanceof Number num
-                        ? Math.round(num.doubleValue() * 1000.0)
-                        : null;
-                if (!Objects.equals(existingTs, requestedTs)) {
-                    throw new AwsException("ValidationError",
-                            "Updating StartingPositionTimestamp requires resource replacement, which is not supported.", 400);
-                }
-
-                if (!Objects.equals(existing.getSelfManagedEventSource(), req.get("SelfManagedEventSource"))) {
-                    throw new AwsException("ValidationError",
-                            "Updating SelfManagedEventSource requires resource replacement, which is not supported.", 400);
-                }
-            }
+        String uuid = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
+        EventSourceMapping existing = uuid == null ? null : findExisting(uuid);
+        if (uuid != null && (existing == null || readsDeclaredSource(existing, req))) {
+            nameDropped(req, ctx);
             r.setPhysicalId(uuid);
             change(r, ctx, () -> {
                 EventSourceMapping updated = existing != null && ctx.changesTagsAlone(r) ? existing
@@ -245,6 +192,65 @@ public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle
             r.getAttributes().put("Id", esm.getUuid());
             r.getAttributes().put("EventSourceMappingArn", esmArn);
         }
+    }
+
+    /**
+     * Completes the request of an update of the mapping that stays: what the template no longer gives has to be named,
+     * for UpdateEventSourceMapping leaves what a request does not name as it is.
+     */
+    private static void nameDropped(Map<String, Object> req, ProvisionContext ctx) {
+        for (String name : CLEARABLE_OPTIONS) {
+            req.putIfAbsent(name, null);
+        }
+        if (ctx.previouslyDeclared("KmsKeyArn")) {
+            // An empty one takes the filter criteria off their key.
+            req.putIfAbsent("KMSKeyArn", "");
+        }
+        if (ctx.previouslyDeclared("ParallelizationFactor")) {
+            // Lambda leaves the factor as it is for a null, so a dropped one is set back to its default.
+            req.putIfAbsent("ParallelizationFactor", 1);
+        }
+        if (ctx.previouslyDeclared("TumblingWindowInSeconds")) {
+            // Likewise; 0 is no tumbling window.
+            req.putIfAbsent("TumblingWindowInSeconds", 0);
+        }
+        for (String name : EMPTIED_STRUCTURES) {
+            if (ctx.previouslyDeclared(name)) {
+                req.putIfAbsent(name, Map.of());
+            }
+        }
+        for (String name : KAFKA_CONFIGS) {
+            if (ctx.previouslyDeclared(name)) {
+                emptyDroppedSchemaRegistry(req, name);
+            }
+        }
+        if (ctx.previouslyDeclared("BatchSize")) {
+            // A null batch size keeps the current one, so a dropped one is set back to the default of the
+            // source type: 10 for SQS and 100 for the others (CreateEventSourceMapping, BatchSize).
+            req.putIfAbsent("BatchSize", LambdaService.defaultEventSourceBatchSize((String) req.get("EventSourceArn")));
+        }
+        if (ctx.previouslyDeclared("Enabled")) {
+            // A dropped Enabled leaves the mapping as it was; its default is true (CreateEventSourceMapping).
+            req.putIfAbsent("Enabled", true);
+        }
+    }
+
+    /**
+     * Whether the stored mapping reads the source the template describes, from the position it gives. These are the
+     * create-only properties, so another one needs another mapping.
+     */
+    private static boolean readsDeclaredSource(EventSourceMapping existing, Map<String, Object> req) {
+        Long position = req.get("StartingPositionTimestamp") instanceof Number seconds
+                ? Math.round(seconds.doubleValue() * 1000.0) : null;
+        return isSame(existing.getEventSourceArn(), (String) req.get("EventSourceArn"))
+                && isSame(existing.getStartingPosition(), (String) req.get("StartingPosition"))
+                && Objects.equals(existing.getStartingPositionTimestamp(), position)
+                && Objects.equals(existing.getSelfManagedEventSource(), req.get("SelfManagedEventSource"));
+    }
+
+    private static boolean isSame(String existing, String requested) {
+        return Objects.equals(existing == null || existing.isBlank() ? null : existing,
+                requested == null || requested.isBlank() ? null : requested);
     }
 
     /**
@@ -368,16 +374,6 @@ public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle
             }
             throw e;
         }
-    }
-
-    private void rejectIfChanged(String property, String existing, String requested) {
-        String a = existing == null || existing.isBlank() ? null : existing;
-        String b = requested == null || requested.isBlank() ? null : requested;
-        if (Objects.equals(a, b)) {
-            return;
-        }
-        throw new AwsException("ValidationError",
-                "Updating " + property + " requires resource replacement, which is not supported.", 400);
     }
 
     @Override

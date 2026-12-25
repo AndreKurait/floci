@@ -880,6 +880,18 @@ before a fractional-second `EndTime` remains included.
 `GetMetricData` returns the `Timestamps` and `Values` of each result newest first, or oldest
 first when `ScanBy` is `TimestampAscending`.
 
+`MaxDatapoints` limits the datapoints of one `GetMetricData` page, counted over all its queries
+together. The default is 100,800. AWS documents neither an error for other values nor how a page is
+divided over the queries, so these are Floci's choices:
+
+- A `MaxDatapoints` below 1 or above 100,800 is read as the default.
+- A page takes the datapoints of all queries in time order, in the direction of `ScanBy`. The first
+  page lists every query, a later one only the queries it has datapoints of.
+- A result is `PartialData` while datapoints of it are left for a later page, and `Complete` on the
+  page that ends it.
+- `NextToken` continues the same queries, time range and `ScanBy`, with any `MaxDatapoints`. A token
+  from another request is refused with `InvalidNextToken`.
+
 The OTLP HTTP metrics endpoint accepts `POST /v1/metrics` with `application/json` or
 `application/x-protobuf`, optionally gzip-compressed. Requests are stored separately from classic
 CloudWatch metrics, retaining their OTLP resource, scope and metric data. The uncompressed request
@@ -1788,8 +1800,8 @@ Invalid updates preserve the existing alarm. Other functions, `METRICS()`, searc
 and other service-quota metric bindings remain unsupported. Expressions have bounded
 syntax size and depth. Each generated series (`FILL` or `SERVICE_QUOTA`) is limited to 100800
 points, and the series a request's expressions compute (arithmetic, functions of arrays, `FILL` and
-`SERVICE_QUOTA` results) to 1008000 points in total; AWS paginates larger `GetMetricData` results, while Floci
-refuses them.
+`SERVICE_QUOTA` results) to 1008000 points in total. Floci computes all of them before it takes a page of
+`GetMetricData`, and refuses a request above that; AWS pages it.
 `SetAlarmState` remains available for manual transitions and holds its state for up to 60 seconds, as described above.
 
 ### Anomaly detectors {#anomaly-detectors}

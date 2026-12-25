@@ -1816,6 +1816,24 @@ class ApiGatewayRestApiCfnProvisionerTest {
         verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
     }
 
+    // Catches: a new deployment that made the stage of its StageName again, without its variables, logs and tags.
+    @Test
+    void aNewDeploymentMovesAStageTheApiHasAlreadyAndKeepsItsSettings() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-2", null, 0L));
+        Stage serving = servingStage("dep-1", "before");
+        serving.setVariables(Map.of("color", "blue"));
+
+        provisioner.provision(resource("AWS::ApiGateway::Deployment", "Dep"), props("""
+                {"RestApiId": "api-1", "StageName": "prod"}
+                """), ctx());
+
+        assertEquals("dep-2", serving.getDeploymentId());
+        assertEquals("before", serving.getDescription());
+        assertEquals(Map.of("color", "blue"), serving.getVariables());
+        verify(api, never()).createStage(any(), any(), anyMap());
+    }
+
     @Test
     void deploymentCanarySettingsMakeTheDeploymentACanaryOnTheExistingStage() throws Exception {
         // Red before the provisioner read the property: the deployment replaced the stage's own.

@@ -11,6 +11,8 @@ import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -20,10 +22,12 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -57,6 +61,8 @@ class PipesCfnProvisionerTest {
     private static final String NEW_TARGET_QUEUE_ARN = "arn:aws:sqs:us-east-1:000000000000:new-target-queue";
     private static final String KEY_ARN =
             "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String OTHER_QUEUE_ARN = "arn:aws:sqs:us-east-1:000000000000:other-queue";
+    private static final String STREAM_ARN = "arn:aws:kinesis:us-east-1:000000000000:stream/orders";
     private static final String LOG_GROUP_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:/pipes/orders";
     private static final String ENRICHMENT_ARN =
             "arn:aws:lambda:us-east-1:000000000000:function:example-enrichment";
@@ -312,17 +318,86 @@ class PipesCfnProvisionerTest {
 
     /** Source is create-only on AWS::Pipes::Pipe, which is why updatePipe takes no source. */
     @Test
-    void aChangedSourceIsRefusedAsReplacementWorthy() {
+    void anotherSourceMakesAnotherPipeAndTheOldOneIsDeletedOnceTheUpdateIsDone() {
+        String before = unnamed(SOURCE_QUEUE_ARN, "{}");
+        String old = provision(before, null).getPhysicalId();
+
+        StackResource updated = update(old, before, unnamed(OTHER_QUEUE_ARN, "{}"));
+        assertNotEquals(old, updated.getPhysicalId());
+        assertEquals(OTHER_QUEUE_ARN, pipesOnFile.get(updated.getPhysicalId()).getSource());
+        assertEquals(SOURCE_QUEUE_ARN, pipesOnFile.get(old).getSource());
+
+        assertTrue(provisioner.completeUpdate(updated).complete());
+
+        assertEquals(Set.of(updated.getPhysicalId()), pipesOnFile.keySet());
+    }
+
+    @Test
+    void aRollbackDeletesThePipeOfTheOtherSource() {
+        String before = unnamed(SOURCE_QUEUE_ARN, "{}");
+        String old = provision(before, null).getPhysicalId();
+        StackResource updated = update(old, before, unnamed(OTHER_QUEUE_ARN, "{}"));
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        assertEquals(old, updated.getPhysicalId());
+        assertEquals(Set.of(old), pipesOnFile.keySet());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"LATEST, 5, true", "TRIM_HORIZON, 9, false"})
+    void onlyASourceParameterOfTheCreateMakesAnotherPipe(String position, int batchSize, boolean another) {
+        String parameters = "{\"KinesisStreamParameters\": {\"StartingPosition\": \"%s\", \"BatchSize\": %d}}";
+        String before = unnamed(STREAM_ARN, parameters.formatted("TRIM_HORIZON", 5));
+        String old = provision(before, null).getPhysicalId();
+
+        String now = update(old, before, unnamed(STREAM_ARN, parameters.formatted(position, batchSize)))
+                .getPhysicalId();
+
+        assertEquals(another, !old.equals(now));
+        assertEquals(position, pipesOnFile.get(now).getSourceParameters().path("KinesisStreamParameters")
+                .path("StartingPosition").asString());
+    }
+
+    @Test
+    void anotherSourceUnderAGivenNameIsRefused() {
+        String before = pipeTemplate("MyPipe", SOURCE_QUEUE_ARN, TARGET_QUEUE_ARN);
+        provision(before, null);
+
+        AwsException refusal = assertThrows(AwsException.class,
+                () -> update("MyPipe", before, pipeTemplate("MyPipe", OTHER_QUEUE_ARN, TARGET_QUEUE_ARN)));
+
+        assertEquals("CloudFormation cannot update a stack when a custom-named resource requires replacing. "
+                + "Rename MyPipe and update the stack again.", refusal.getMessage());
+        assertEquals(SOURCE_QUEUE_ARN, pipesOnFile.get("MyPipe").getSource());
+    }
+
+    private static String unnamed(String source, String sourceParameters) {
+        return """
+                {"Source": "%s", "SourceParameters": %s, "Target": "%s", "RoleArn": "%s"}
+                """.formatted(source, sourceParameters, TARGET_QUEUE_ARN, ROLE_ARN);
+    }
+
+    /** The resource after an update of the pipe {@code physicalId} from one template's properties to another's. */
+    private StackResource update(String physicalId, String before, String after) {
+        StackResource r = stackResource(physicalId);
+        provisioner.provision(r, props(after), new ProvisionContext(engine, REGION, ACCOUNT_ID, "TestStack",
+                physicalId, event -> { }, props(before)));
+        return r;
+    }
+
+    @Test
+    void anotherSourceThanTheOneAnUnknownTemplateGaveIsRefused() {
         StackResource created = provision(
                 pipeTemplate("MyPipe", SOURCE_QUEUE_ARN, TARGET_QUEUE_ARN), null);
 
         AwsException refusal = assertThrows(AwsException.class, () -> provision(
-                pipeTemplate("MyPipe", "arn:aws:sqs:us-east-1:000000000000:other-queue", TARGET_QUEUE_ARN),
+                pipeTemplate("MyPipe", OTHER_QUEUE_ARN, TARGET_QUEUE_ARN),
                 created.getPhysicalId()));
 
         assertEquals("ValidationError", refusal.getErrorCode());
-        assertEquals("Updating Source requires resource replacement, which is not supported.",
-                refusal.getMessage());
+        assertEquals("CloudFormation cannot update a stack when a custom-named resource requires replacing. "
+                + "Rename MyPipe and update the stack again.", refusal.getMessage());
         assertEquals(400, refusal.getHttpStatus());
         verify(pipes, never()).updatePipe(anyString(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), anyString());

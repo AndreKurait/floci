@@ -32,6 +32,7 @@ import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.core.common.docker.TransientDockerFailure;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.ClosedDevices;
 import io.floci.aws.services.ec2.net.NamespaceDevices;
@@ -99,7 +100,7 @@ import java.util.stream.Stream;
 /** Owns the protected namespace and the Floci-only nftables table for each managed ENI. */
 @ApplicationScoped
 public class SecurityGroupFirewallManager
-        implements ContainerTeardown, DnsClientVpcSource, Resettable, AccountPurgeable {
+        implements ContainerTeardown, DnsClientVpcSource, WorkloadSecurityGroups, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(SecurityGroupFirewallManager.class);
     private static final int MIN_NAMESPACE_SETUP_TIMEOUT_SECONDS = 10;
@@ -254,6 +255,16 @@ public class SecurityGroupFirewallManager
             return Optional.empty();
         }
         return Optional.of(type == 1 ? DnsAnswer.records(List.of(connection.address()), 5) : DnsAnswer.noData());
+    }
+
+    /** A workload in a protected namespace, by an address of the namespace's that Floci sees its connections from. */
+    @Override
+    public Optional<SecurityGroupPolicy.Peer> peerAt(String address, VpcNetworkOwner vpc) {
+        DnsOrigin origin = address == null ? null : dnsOrigins.get(address);
+        ProtectedEndpoint current = origin == null ? null : endpoints.get(origin.eniId());
+        // A VPC shared with the workload's account is its owner's, so the VPC's ID alone tells it.
+        return current == null || current.dnsOrigin() != origin || !origin.vpc().vpcId().equals(vpc.vpcId())
+                ? Optional.empty() : Optional.of(current.endpoint().peer());
     }
 
     /** VPC routing programs the namespaces admitted here and no others. */

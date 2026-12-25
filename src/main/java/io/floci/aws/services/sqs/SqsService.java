@@ -1201,6 +1201,11 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
+    /** Whether the caller's account has a queue of that name in the Region. */
+    public boolean hasQueue(String queueName, String region) {
+        return queueExists(buildQueueUrl(region, regionResolver.getAccountId(), queueName), region);
+    }
+
     public boolean queueExists(String queueUrl, String region) {
         return getQueueByUrl(regionKey(region, queueUrl), queueUrl).isPresent();
     }

@@ -6774,10 +6774,10 @@ id and no session name as its `aws:userid`.
 
 Transactions check each item as `PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, or
 `ConditionCheckItem` before executing the request. Each item uses its own table, leading key
-and requested attributes. `dynamodb:EnclosingOperation` identifies `TransactWriteItems` or
-`TransactGetItems`; write items expose `ReturnValuesOnConditionCheckFailure` as
-`dynamodb:ReturnValues` only when the request supplies a non-null value. An omitted value leaves
-the condition key absent. Transaction API names alone do not grant item access.
+and requested attributes, with the keys [DynamoDB's page](dynamodb.md#iam-transaction-and-statement-keys)
+describes: `dynamodb:EnclosingOperation` identifies `TransactWriteItems` or `TransactGetItems`, and
+write items give `ReturnValuesOnConditionCheckFailure` as `dynamodb:ReturnValues`, `NONE` when the
+request leaves it out. Transaction API names alone do not grant item access.
 Transaction reads derive selection and requested attributes from the transaction `Get` shape:
 `ProjectionExpression`, its attribute-name aliases, and the key. Ignored `GetItem` fields such as
 `AttributesToGet` cannot satisfy a projected-read policy on `TransactGetItems`.

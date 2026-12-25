@@ -274,9 +274,17 @@ no blank lines, and its comments start with `#` and hold no `-`.
   static addresses, security groups and tags return the existing load balancer without resetting its listeners
   or attributes. Omitted defaults and reordered subnet, security-group and tag collections
   describe the same configuration. A name used with different settings returns
-  `DuplicateLoadBalancerName`.
+  `DuplicateLoadBalancerName`. A load balancer of another type is separate: an Application and a
+  Network Load Balancer can have the same name.
+- `CreateTargetGroup` with the name and settings of a target group returns that one, with or
+  without its tags. Other settings return `DuplicateTargetGroupName`.
 - A stack resource whose `Name` a load balancer or target group outside of it has fails with
   `DuplicateLoadBalancerName` or `DuplicateTargetGroupName`, whatever the settings, and leaves that one as it is.
+- A stack update that changes the `Scheme`, `Type` or `Name` of a load balancer, or the `Port`,
+  `Protocol`, `ProtocolVersion`, `VpcId`, `TargetType`, `IpAddressType` or `Name` of a target group,
+  makes another one, moves the stack's listeners to it and then deletes the old one. When the
+  template keeps the `Name`, the update fails with the "same name" message instead, except for
+  another `Type`.
 - `DescribeLoadBalancers`, `DescribeTargetGroups`, `DescribeListeners` and `DescribeRules` split
   results by `PageSize` (1 to 400) and resume from `Marker`, answering a `NextMarker` while more
   remain. Without `PageSize` they return every match. `DescribeAccountLimits` and
@@ -345,7 +353,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
 - Load balancers return `active` after their required backend namespaces are ready.
   Native ALBs remain `provisioning` during preparation. Failed preparation attempts clean up
   their owned resources; a cleanup failure retains the failed balancer and ENI identities for deletion.
-- `CreateLoadBalancer` is idempotent, as AWS documents it: repeating the call with the same name, type, scheme, IP address type, subnets, [static addresses](#static-addresses), security groups and tags returns the existing load balancer, and changing any of them returns `DuplicateLoadBalancerName` with the message `A load balancer with the same name '<name>' exists, but with different settings`.
+- `CreateLoadBalancer` is idempotent, as AWS documents it: repeating the call with the same name, type, scheme, IP address type, subnets, [static addresses](#static-addresses), security groups and tags returns the existing load balancer, and changing any of them but the type returns `DuplicateLoadBalancerName` with the message `A load balancer with the same name '<name>' exists, but with different settings`.
 - `CreateLoadBalancer` takes `Subnets` or `SubnetMappings`; specifying both is rejected with `ValidationError`. Application Load Balancers use the regional zone policy described below: by default, two distinct ordinary AZs are required in every region. Empty subnet requests remain invalid. Requests below the minimum return `ValidationError`: `At least two subnets in two different Availability Zones must be specified` (or `At least one subnet must be specified` when single-zone operation is enabled). Subnet-count checks precede lookup, and rejected requests create no load balancer. CloudFormation uses the same service validation; an update that keeps the balancer and omits subnets preserves its current subnets.
 - `SetSubnets` uses the same regional policy for `Subnets` and `SubnetMappings`. Specifying both, an empty request, or a request below the effective AZ minimum is rejected before mutation. Repeated zones return `InvalidConfigurationRequest`: `A load balancer cannot be attached to multiple subnets in the same Availability Zone`. With no subnets, NLB and GWLB return `ValidationError`: `At least one subnet must be specified`. AWS does not document the one-subnet ALB update error; Floci uses the create error and order. Each selected subnet must belong to the load balancer's VPC. Network Load Balancers may use one subnet. The AWS requirement that a Gateway Load Balancer retain every existing subnet is not currently enforced.
 - `DescribeProvisionedCapacity` is a Floci Query extension, using version `2015-12-01`

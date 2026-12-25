@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -37,9 +39,24 @@ public class ChangeSet {
     // AWS change sets carry no stack policy; this is the policy a CreateStack or UpdateStack
     // applies with its change set.
     private String stackPolicyBody;
+    /** CreateChangeSet's own operation; null on the change set a CreateStack or UpdateStack runs. */
+    private StackOperation creation;
+    /** Whether the request left the validation before the operation out. */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean disableValidation;
+    /** The operation executing the change set began, for the answer of the CreateStack or UpdateStack it runs. */
+    private volatile String executionOperationId;
 
     public String getChangeSetId() { return changeSetId; }
     public void setChangeSetId(String changeSetId) { this.changeSetId = changeSetId; }
+    public StackOperation getCreation() { return creation; }
+    public void setCreation(StackOperation creation) { this.creation = creation; }
+    public boolean isDisableValidation() { return disableValidation; }
+    public void setDisableValidation(boolean disableValidation) { this.disableValidation = disableValidation; }
+    @JsonIgnore
+    public String getExecutionOperationId() { return executionOperationId; }
+    @JsonIgnore
+    public void setExecutionOperationId(String operationId) { this.executionOperationId = operationId; }
     public String getChangeSetName() { return changeSetName; }
     public void setChangeSetName(String changeSetName) { this.changeSetName = changeSetName; }
     public String getStackName() { return stackName; }

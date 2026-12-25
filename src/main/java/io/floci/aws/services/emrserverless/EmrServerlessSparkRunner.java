@@ -103,6 +103,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // Where a run's secret, which its master, workers and driver share, comes from.
     private static final SecureRandom SECRETS = new SecureRandom();
     private static final String SPARK_SUBMIT = "/usr/lib/spark/bin/spark-submit";
+    // The Docker network mode of a container in another's network namespace, the other's id or name following.
+    private static final String CONTAINER_NETWORK_PREFIX = "container:";
     private static final String HIVE = "/usr/bin/hive";
     // hive's option for a setting, and its single-dash form.
     private static final String HIVECONF_OPTION = "--hiveconf";
@@ -674,6 +676,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         Closeable logHandle = null;
         SparkExecutors executors = null;
         SparkExecutors.Capacity capacity = null;
+        // The id of the container of the primary node it runs on, where it runs on one.
+        String primaryNode = null;
         try {
             // A cancel before the run was in launches had nothing to stop, so it is read here.
             if (purgedAccounts.contains(job.accountId()) || progress.cancelled()) {
@@ -689,12 +693,15 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             // The deployment that started the driver, which removeLeftoverDrivers() goes by.
             labels.putAll(FlociOwnership.labels(config));
             // A step on its cluster's YARN, whose executors run on the primary node, reaches Floci at Floci's address on
-            // the cluster's network, which its container joins too, and its executors get its AWS environment.
+            // the cluster's network, which its container joins too, and its executors get its AWS environment. A run on
+            // the primary node, and its driver too, reaches it as the node does, with the node's resolver.
             boolean onYarn = onYarn(job);
-            String endpoint = onYarn ? job.storage().flociEndpoint() : awsEnv.flociEndpoint();
+            String endpoint = onPrimaryNode(job) ? job.storage().primaryNode().flociEndpoint()
+                    : onYarn ? job.storage().flociEndpoint() : awsEnv.flociEndpoint();
             // The Data Catalog's client, given an endpoint, signs for the Region in its name, whatever aws.region says.
             String catalogEndpoint = onYarn ? endpoint : awsEnv.flociEndpoint("glue", job.region());
-            // Its cluster's relay answers its instance metadata where it gave the driver an address on its network.
+            // Its cluster's relay answers its instance metadata where it gave the driver an address on its network, or
+            // the primary node it runs on one of the node's own.
             LaunchedContainerAwsEnv.Launch awsLaunch = LaunchedContainerAwsEnv.Launch.of("EMR Serverless")
                     .withMetadataServed(job.storage() != null && job.storage().metadataAddress() != null);
             List<String> executorEnvironment = onYarn
@@ -702,8 +709,10 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                             awsLaunch)
                     : List.of();
             List<Archive> archives = archives(job);
-            List<String> awsEnvironment = awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), credentials,
-                    job.accountId(), awsLaunch);
+            List<String> awsEnvironment = onPrimaryNode(job)
+                    ? awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint, credentials, job.accountId(),
+                            awsLaunch)
+                    : awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), credentials, job.accountId(), awsLaunch);
             // Pulled, when it is not the driver's, before the driver starts rather than while it waits for executors.
             String executorImage = job.executors() != null ? executorImage(job, progress) : null;
             String secret = job.executors() != null ? newSecret() : null;
@@ -760,8 +769,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                         .withNamedVolume(job.storage().mnt(), "/mnt")
                         .withNamedVolume(job.storage().metricsCollector(), Storage.METRICS_COLLECTOR)
                         .withEnv(INSTANCE_ROLE_VARIABLE, "MASTER");
-                // The primary node's name leads to its HDFS, as the cluster's DNS resolves it.
-                if (job.storage().hdfsHost() != null) {
+                // The primary node's name leads to its HDFS, as the cluster's DNS resolves it; on the node, the hosts
+                // file the node's containers share has it already.
+                if (job.storage().hdfsHost() != null && !onPrimaryNode(job)) {
                     container.withExtraHost(job.storage().hdfsHost(), job.storage().hdfsAddress());
                 }
             }
@@ -794,8 +804,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     container.withEnv(HADOOP_ENV_VARIABLE, hadoopEnvFile(job));
                 }
             }
-            if (job.listenPort() > 0) {
-                // Reached through Floci alone, so published on the host's loopback interface only.
+            if (job.listenPort() > 0 && !onPrimaryNode(job)) {
+                // Reached through Floci alone, so published on the host's loopback interface only; on the primary
+                // node, the node publishes it (ClusterStorage.Yarn#serverPorts).
                 container.withLoopbackPortBinding(job.listenPort(), 0);
             }
             if (servesDriverUi(job)) {
@@ -810,10 +821,24 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     container.withNamedVolume(volume, EmrServerlessHistories.EVENT_LOGS);
                 }
             }
+            // The primary node's container by its id, which one started again in its place does not have; one that has
+            // stopped already stops the run, as awaitEnd does, so that it starts again with the node in its place.
+            if (onPrimaryNode(job)) {
+                primaryNode = runningContainer(job.storage().primaryNode().container());
+                if (primaryNode == null) {
+                    return primaryNodeStopped(job);
+                }
+            }
+            if (primaryNode != null) {
+                // In the node's network namespace, whose network, names and published ports it shares, so it takes
+                // none of its own, which Docker refuses there.
+                container.withNetworkMode(CONTAINER_NETWORK_PREFIX + primaryNode);
+            } else {
+                container.withDockerNetwork(Optional.ofNullable(job.dockerNetwork()))
+                        .withHostDockerInternalOnLinux()
+                        .withEmbeddedDns();
+            }
             ContainerSpec spec = container
-                    .withDockerNetwork(Optional.ofNullable(job.dockerNetwork()))
-                    .withHostDockerInternalOnLinux()
-                    .withEmbeddedDns()
                     .withLogRotation()
                     .withLabels(labels)
                     .withJavaTrustStore()
@@ -826,10 +851,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             // the driver at the name its container has on it.
             // With an address there, the cluster's instance metadata relay answers it as the cluster's primary node; a
             // cluster that runs no HDFS still has that network, for its metadata.
-            if (onYarn) {
+            // On the primary node it is on the node's networks already.
+            if (onYarn && !onPrimaryNode(job)) {
                 lifecycleManager.ensureConnected(containerId, job.storage().hdfsNetwork(), driverHost(job),
                         job.storage().metadataAddress());
-            } else if (job.storage() != null && job.storage().hdfsNetwork() != null) {
+            } else if (!onPrimaryNode(job) && job.storage() != null && job.storage().hdfsNetwork() != null) {
                 lifecycleManager.connectToNetwork(containerId, job.storage().hdfsNetwork(),
                         job.storage().metadataAddress());
             }
@@ -851,7 +877,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             progress.started();
             if (job.listenPort() > 0) {
-                ContainerLifecycleManager.EndpointInfo listening = info.getEndpoint(job.listenPort());
+                // On the primary node, at the node's own binding of the port, preferring its address on its cluster's
+                // network.
+                ContainerLifecycleManager.EndpointInfo listening = primaryNode != null
+                        ? lifecycleManager.resolveEndpoint(primaryNode, job.listenPort(), job.storage().hdfsNetwork())
+                        : info.getEndpoint(job.listenPort());
                 progress.listening(listening.host(), listening.port());
             }
             if (job.executors() != null) {
@@ -862,7 +892,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                                 awsEnvironment, labels),
                         capacity, System::nanoTime);
             }
-            Outcome outcome = awaitEnd(containerId, job, launch, progress, executors);
+            Outcome outcome = awaitEnd(containerId, job, launch, progress, executors, primaryNode);
             writeLogs(job, credentials.orElse(null), progress.logRole(), launch);
             return outcome;
         } catch (InterruptedException e) {
@@ -873,6 +903,10 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             if (launch.stopRequested()) {
                 // A reset removed the driver while it was being watched.
                 return Outcome.halted();
+            }
+            if (stopped(primaryNode)) {
+                // Its primary node stopped as it started, which Docker then refused to start it in.
+                return primaryNodeStopped(job);
             }
             LOG.warnv(e, "Spark run {0} of {1} could not run", job.runId(), job.service());
             return Outcome.couldNotStart(e.getMessage());
@@ -1213,7 +1247,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
 
     // Whether a container on the network has an address of its own, rather than the host's or another container's.
     private static boolean ownNetwork(String network) {
-        return !"host".equals(network) && (network == null || !network.startsWith("container:"));
+        return !"host".equals(network) && (network == null || !network.startsWith(CONTAINER_NETWORK_PREFIX));
     }
 
     private static String newSecret() {
@@ -2061,9 +2095,41 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return onYarn(job) ? "yarn" : "local[*]";
     }
 
-    // The name a step's container has on its cluster's network, which a client-mode driver is reached at.
+    // The name a step's container has on its cluster's network, which a client-mode driver is reached at: on the
+    // primary node, the node's own.
     static String driverHost(Job job) {
-        return driverHost(job.runId());
+        return onPrimaryNode(job) ? job.storage().hdfsHost() : driverHost(job.runId());
+    }
+
+    // The id of the container of that id or name while it runs; null where it has stopped or gone.
+    private String runningContainer(String container) {
+        try {
+            InspectContainerResponse inspected = lifecycleManager.getDockerClient().inspectContainerCmd(container)
+                    .exec();
+            return inspected.getState() != null && Boolean.TRUE.equals(inspected.getState().getRunning())
+                    ? inspected.getId() : null;
+        } catch (NotFoundException e) {
+            return null;
+        }
+    }
+
+    // Whether the primary node a run runs on, the container primaryNode, null for none, has stopped.
+    private boolean stopped(String primaryNode) {
+        return primaryNode != null && lifecycleManager.probeContainer(primaryNode) == ContainerLiveness.NOT_RUNNING;
+    }
+
+    // A run whose primary node has stopped ends as stopped, not of itself: it starts again with the node in its place.
+    private static Outcome primaryNodeStopped(Job job) {
+        LOG.infov("Run {0} of {1} stops, as the primary node it runs on has stopped", job.runId(), job.service());
+        return Outcome.halted();
+    }
+
+    /**
+     * Whether a job runs on its cluster's primary node, in the network namespace of the node's container ({@link
+     * Job#primaryNode}): one that asks to, on a cluster whose primary node has a namespace of its own.
+     */
+    static boolean onPrimaryNode(Job job) {
+        return job.primaryNode() && job.storage() != null && job.storage().primaryNode() != null;
     }
 
     /**
@@ -2185,9 +2251,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      * exit by itself, as a STREAMING run's does not, and run() then removes the driver: one a run started
      * while a reset's teardown was passing is stopped once the reset has removed its run. Each look at the
      * container is one short control-plane call, so a run holds no Docker connection while its driver runs.
+     * A run on its cluster's primary node, the container {@code primaryNode} (else null), ends with the node, which
+     * has taken its network with it, as stopped, whether or not its driver has exited by then.
      */
     private Outcome awaitEnd(String containerId, Job job, ContainerLaunches.Launch launch, Progress progress,
-                             SparkExecutors executors) throws InterruptedException {
+                             SparkExecutors executors, String primaryNode) throws InterruptedException {
         Instant deadline = job.timeout().isZero() ? null : clock.instant().plus(job.timeout());
         while (!launch.stopRequested() && !progress.cancelled()) {
             if (interrupts.remove(job.runId())) {
@@ -2202,8 +2270,15 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 if (launch.stopRequested()) {
                     return Outcome.halted();
                 }
+                // One that exited as its node stopped, which took its network with it, did not end of itself.
+                if (stopped(primaryNode)) {
+                    return primaryNodeStopped(job);
+                }
                 Long exitCode = state.getExitCodeLong();
                 return Outcome.exitedWith(exitCode != null ? exitCode.intValue() : -1);
+            }
+            if (stopped(primaryNode)) {
+                return primaryNodeStopped(job);
             }
             if (deadline != null && !clock.instant().isBefore(deadline)) {
                 LOG.infov("Spark run {0} of {1} passed its execution timeout of {2}", job.runId(), job.service(),

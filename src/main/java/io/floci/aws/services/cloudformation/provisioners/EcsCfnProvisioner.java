@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ecs.EcsJsonHandler;
@@ -35,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
@@ -86,6 +88,12 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(CLUSTER, TASK_DEFINITION, SERVICE);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return CLUSTER.equals(resourceType)
+                ? properties.identifying(id -> !ecsService.describeClusters(id, region).isEmpty()) : Optional.empty();
     }
 
     @Override
@@ -236,8 +244,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * The cluster name is create-only and the physical id, so a cluster that stays unnamed keeps
      * the name its first execution generated. Removing an explicit name replaces the cluster under
      * a freshly generated name. createCluster is idempotent, which is what makes an unchanged update
-     * a no-op here. A new cluster is created with its declared {@code ClusterSettings}; an existing
-     * one has them applied when they differ, and an in-place update snapshots the prior ones for
+     * a no-op here; a new cluster is refused a name that is taken. A new cluster is created with its
+     * declared {@code ClusterSettings}; an existing one has them applied when they differ, and an in-place update snapshots the prior ones for
      * its rollback. Settings the previous template declared and this one drops are cleared, as a
      * cluster created without them holds none; settings nobody declared stay.
      */
@@ -258,12 +266,14 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
-        // A new cluster takes its settings at creation, so no later call can fail and leave it
-        // behind; an existing one (this resource's own on an update, or one the idempotent create
-        // returned) has them applied below.
+        // A new cluster takes its settings at creation; an existing one has them applied below.
         Map<String, String> tags = declaredTags(props, ctx);
-        if (!inPlace || ecsService.describeClusters(List.of(clusterName), ctx.region()).isEmpty()) {
+        boolean missing = ecsService.describeClusters(List.of(clusterName), ctx.region()).isEmpty();
+        if (!inPlace || missing) {
             ctx.requireCreate(r, props);
+        }
+        if (!inPlace && !missing) {
+            throw CfnExceptions.alreadyExists(CLUSTER, clusterName);
         }
         EcsCluster cluster = ecsService.createCluster(clusterName, tags.isEmpty() ? null : tags, settings,
                 ctx.region());
@@ -285,9 +295,6 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 snapshot.set("settings", MAPPER.valueToTree(prior));
                 r.getAttributes().put(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR, snapshot.toString());
             }
-            // Before the id is set: a cluster the idempotent create returned for a resource this
-            // update adds was not created by the stack, and a failed update deletes an added
-            // resource that carries an id. An update of this resource's own cluster keeps its id.
             try {
                 ecsService.updateClusterSettings(clusterName, dropsSettings ? null : settings, ctx.region());
             } catch (RuntimeException failure) {
@@ -297,20 +304,16 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 throw failure;
             }
         }
-        try {
-            applyClusterMembers(cluster, inPlace, props, ctx);
-            if (inPlace) {
-                MovedTags.moveAll(r, props, ctx, cluster.getClusterArn(), this::tagCalls);
-            } else {
-                applyTags(cluster.getClusterArn(), cluster.getTags(), tags, false);
-            }
-        } catch (RuntimeException failure) {
-            if (inPlace) {
-                restoreInPlace(r, ctx, failure, () -> restoreCluster(r));
-            }
-            throw failure;
-        }
         r.setPhysicalId(cluster.getClusterName());
+        CfnRollback.guarded(r, ctx, !inPlace, () -> ecsService.deleteCluster(clusterName, ctx.region()),
+                () -> restoreCluster(r), () -> {
+                    applyClusterMembers(cluster, inPlace, props, ctx);
+                    if (inPlace) {
+                        MovedTags.moveAll(r, props, ctx, cluster.getClusterArn(), this::tagCalls);
+                    } else {
+                        applyTags(cluster.getClusterArn(), cluster.getTags(), tags, false);
+                    }
+                });
         r.getAttributes().put("Arn", cluster.getClusterArn());
     }
 
@@ -319,8 +322,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * its {@code Configuration} and {@code ServiceConnectDefaults}, and its capacity providers with their
      * default strategy. A cluster the stack updates in place also loses the capacity providers and default
      * strategy the template no longer declares, which is how AWS clears them. UpdateCluster cannot
-     * put back a missing configuration, so a dropped one stays. A cluster the idempotent create
-     * returned, which the stack did not make, only gets what the template declares.
+     * put back a missing configuration, so a dropped one stays.
      */
     private void applyClusterMembers(EcsCluster cluster, boolean inPlace, JsonNode props, ProvisionContext ctx) {
         String clusterName = cluster.getClusterName();
@@ -388,13 +390,12 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Puts back the settings an existing cluster had before a settings call that failed, which may
-     * have changed them before failing. For this resource's own cluster the engine restores the
-     * resource it held before the attempt, which never carried the snapshot, so the rollback walker
-     * would skip {@link #rollbackUpdate}; a cluster the stack found rather than created is not
-     * restored by anything else. A restore that fails too is recorded as a rollback failure, which
-     * ends an update in UPDATE_ROLLBACK_FAILED for the resource's own cluster, and is attached to
-     * the original failure. The restore repeats the call that just failed, so it can come back
-     * with that very exception, which cannot be suppressed under itself.
+     * have changed them before failing. The engine restores the resource it held before the
+     * attempt, which never carried the snapshot, so the rollback walker would skip
+     * {@link #rollbackUpdate}. A restore that fails too is recorded as a rollback failure, which
+     * ends an update in UPDATE_ROLLBACK_FAILED, and is attached to the original failure. The restore
+     * repeats the call that just failed, so it can come back with that very exception, which cannot
+     * be suppressed under itself.
      */
     private void unwindSettings(StackResource r, String clusterName, List<ClusterSetting> prior, String region,
                                 RuntimeException failure) {
@@ -404,8 +405,6 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         } catch (RuntimeException unwindFailure) {
             String reason = "Could not restore the settings of ECS cluster " + clusterName + ": "
                     + unwindFailure.getMessage();
-            // ponytail: a cluster the stack found has no id here, so the engine drops the resource
-            // and nothing retries this; carrying it would need engine-side tracking for added resources.
             LOG.warnv("{0}", reason);
             r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
             if (unwindFailure != failure) {
@@ -741,24 +740,12 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             ecsService.awaitServiceStable(svc);
         } catch (RuntimeException failure) {
             if (ctx.isUpdate()) {
-                unwindReplacement(r, ctx.region(), failure);
+                CfnRollback.removeCreated(r, ctx, r.getPhysicalId(), failure,
+                        () -> deleteService(r.getPhysicalId(), ctx.region()));
             }
             throw failure;
         }
         r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
-    }
-
-    private void unwindReplacement(StackResource r, String region, RuntimeException failure) {
-        try {
-            deleteService(r.getPhysicalId(), region);
-            r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
-        } catch (RuntimeException cleanupFailure) {
-            failure.addSuppressed(cleanupFailure);
-            String reason = "Could not remove " + r.getPhysicalId() + ", the replacement created for "
-                    + r.getLogicalId() + " by a failed update: " + cleanupFailure.getMessage();
-            LOG.warnv("{0}", reason);
-            r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
-        }
     }
 
     /** The cluster name a template value addresses: a name, an ARN's last segment, or the default. */

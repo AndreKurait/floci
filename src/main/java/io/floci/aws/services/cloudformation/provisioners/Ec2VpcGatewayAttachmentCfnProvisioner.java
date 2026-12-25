@@ -37,6 +37,9 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
     private static final String DETACH_OWED = "true";
     private static final String DETACH_DONE = "false";
 
+    /** The region of the resource's own pair, where a failed update detached it and could not attach it again. */
+    private static final String REATTACH_ATTR = "__FlociGatewayReattach";
+
     private final Ec2Service ec2Service;
     private final Ec2VpnGatewayService vpnGateways;
 
@@ -73,8 +76,12 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
         }
         String physicalId = hasIgw ? IGW_KIND + "|" + vpcId + "|" + igwId : VGW_KIND + "|" + vpcId + "|" + vgwId;
         String prior = r.getPhysicalId();
+        boolean reattaches = r.getAttributes().remove(REATTACH_ATTR) != null;
         if (physicalId.equals(prior)) {
             // Unchanged on update — re-attaching would duplicate the attachment.
+            if (reattaches) {
+                attachAgain(physicalId, ctx.region());
+            }
             ReplacementCleanup.record(r, ctx, attributesBefore);
             return;
         }
@@ -90,11 +97,13 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
         if (isPair(prior)) {
             ctx.requireDelete(r);
         }
-        detachAttachment(prior, ctx.region());
+        boolean detached = detachAttachment(prior, ctx.region());
         try {
             attachPair(physicalId, ctx.region());
         } catch (RuntimeException e) {
-            reattachAttachment(prior, ctx.region());
+            if (detached) {
+                reattach(r, ctx.region(), e);
+            }
             throw e;
         }
         r.setPhysicalId(physicalId);
@@ -113,9 +122,17 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
      * still owed: it is when that detach failed, and not when it went through and attaching the prior pair
      * failed, so a pair someone attached since is not taken from them. A retry whose note says the detach
      * went through does not detach again.
+     *
+     * <p>Where the update attached nothing, its own pair is what it could not attach again ({@link #reattach}).
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        String detachedIn = resource.getAttributes().get(REATTACH_ATTR);
+        if (detachedIn != null) {
+            attachAgain(resource.getPhysicalId(), detachedIn);
+            resource.getAttributes().remove(REATTACH_ATTR);
+            return true;
+        }
         AtomicReference<String> attempted = new AtomicReference<>();
         AtomicBoolean detachFailed = new AtomicBoolean();
         try {
@@ -162,12 +179,25 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
         detachAttachment(physicalId, region);
     }
 
-    /** Best-effort restore of the pair encoded in a physical id after a failed update. */
-    private void reattachAttachment(String physicalId, String region) {
+    /** Attaches the pair again that the failed update detached, or has the rollback of the stack do so. */
+    private void reattach(StackResource resource, String region, RuntimeException failure) {
         try {
+            attachPair(resource.getPhysicalId(), region);
+        } catch (RuntimeException undoFailure) {
+            resource.getAttributes().put(REATTACH_ATTR, region);
+            CfnRollback.leaveUndo(resource, failure, undoFailure);
+        }
+    }
+
+    /** Attaches a pair unless someone did so since it was detached. */
+    private void attachAgain(String physicalId, String region) {
+        String[] parts = physicalId.split("\\|", 3);
+        boolean attached = IGW_KIND.equals(parts[0])
+                && ec2Service.describeInternetGateways(region, List.of(parts[2]), Map.of()).stream()
+                        .flatMap(gateway -> gateway.getAttachments().stream())
+                        .anyMatch(attachment -> parts[1].equals(attachment.getVpcId()));
+        if (!attached) {
             attachPair(physicalId, region);
-        } catch (Exception e) {
-            LOG.warnv(e, "Could not restore VPC gateway attachment {0} after a failed update", physicalId);
         }
     }
 
@@ -206,15 +236,21 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
                 "InvalidVpnGatewayAttachment.NotFound", "InvalidVpnGatewayID.NotFound");
     }
 
-    /** Detaches the pair encoded in a physical id, ignoring ids this provisioner did not write. */
-    private void detachAttachment(String physicalId, String region) {
+    /**
+     * Detaches the pair encoded in a physical id, ignoring ids this provisioner did not write.
+     *
+     * @return whether it did
+     */
+    private boolean detachAttachment(String physicalId, String region) {
         if (!isPair(physicalId)) {
-            return;
+            return false;
         }
         try {
             detachPair(physicalId, region);
+            return true;
         } catch (Exception e) {
             LOG.debugv("Could not detach VPC gateway attachment {0}: {1}", physicalId, e.getMessage());
+            return false;
         }
     }
 

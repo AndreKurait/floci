@@ -688,7 +688,7 @@ public class CloudFormationTemplateEngine {
         Map<String, String> vars = new HashMap<>();
         if (sub.isString()) {
             template = sub.stringValue(null);
-        } else if (sub.isArray() && sub.size() == 2) {
+        } else if (sub.isArray() && sub.size() == 2 && sub.get(0).isString()) {
             template = sub.get(0).stringValue(null);
             JsonNode varMap = sub.get(1);
             if (varMap.isObject()) {

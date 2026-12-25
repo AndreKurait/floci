@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codebuild.CodeBuildJsonHandler;
 import io.floci.aws.services.codebuild.CodeBuildResourceType;
@@ -59,6 +60,11 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(PROJECT);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return properties.identifying(id -> project(id.getFirst(), region).isPresent());
     }
 
     @Override
@@ -149,7 +155,10 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
             handle("DeleteProject", mapper.createObjectNode().put("name", physicalId),
                     region, regionResolver.getAccountId());
         } catch (AwsException e) {
-            LOG.debugv("CodeBuild CFN delete of {0} tolerated: {1}", physicalId, e.getMessage());
+            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            LOG.debugv("CodeBuild project {0} is gone already: {1}", physicalId, e.getMessage());
         }
     }
 

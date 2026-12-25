@@ -802,7 +802,7 @@ class FlinkContainerManagerTest {
                 "io.floci.account", "000000000000",
                 "io.floci.region", "us-east-1",
                 ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)));
-        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"));
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"), List.of("sg-1"));
     }
 
     @Test

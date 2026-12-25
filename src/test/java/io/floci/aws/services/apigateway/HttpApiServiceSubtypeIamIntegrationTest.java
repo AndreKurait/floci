@@ -11,6 +11,8 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
@@ -57,6 +59,7 @@ class HttpApiServiceSubtypeIamIntegrationTest {
         Response response = invoke(apiId, "{\"msg\":\"denied\"}");
 
         assertEquals(403, response.statusCode(), response.asString());
+        assertEquals("AccessDenied", response.jsonPath().getString("Error.Code"), response.asString());
         assertEquals(0L, messages(ACCOUNT, queue));
     }
 
@@ -90,17 +93,33 @@ class HttpApiServiceSubtypeIamIntegrationTest {
         String queue = "sqs-foreign-policy-" + suffix();
         String queueUrl = createQueue(FOREIGN, queue);
         String apiId = api("AWS_PROXY", "SQS-SendMessage", null, "NONE", sendParameters(queueUrl));
-        String sourceArn = "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/test/POST/send";
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"Service\":\"apigateway.amazonaws.com\"},\"Action\":\"sqs:SendMessage\","
-                + "\"Resource\":\"" + queueArn(FOREIGN, queue) + "\",\"Condition\":{\"ArnLike\":{\"aws:SourceArn\":\""
-                + sourceArn + "\"}}}]}";
-        RequestScopes.runAs(FOREIGN, REGION, () -> sqs.setQueueAttributes(queueUrl, Map.of("Policy", policy), REGION));
+        allowApiGateway(queue, queueUrl, apiId + "/test/POST/send");
 
         Response response = invoke(apiId, "{\"msg\":\"policy\"}");
 
         assertEquals(200, response.statusCode(), response.asString());
         assertEquals(1L, messages(FOREIGN, queue));
+    }
+
+    /** The source ARN names the route, not the path of the request: {@code /send} is what every case here requests. */
+    @ParameterizedTest
+    @CsvSource({
+            "$default,     $default,      200",
+            "$default,     POST/send,     403",
+            "POST /{name}, POST/{name},   200",
+            "POST /{name}, POST/send,     403",
+            "ANY /{name},  POST/{name},   200",
+            "ANY /{name},  ANY/{name},    403"})
+    void aQueuePolicyGrantsTheRouteARequestMatched(String routeKey, String granted, int status) throws Exception {
+        String queue = "sqs-route-arn-" + suffix();
+        String queueUrl = createQueue(FOREIGN, queue);
+        String apiId = api("AWS_PROXY", "SQS-SendMessage", null, "NONE", sendParameters(queueUrl), routeKey);
+        allowApiGateway(queue, queueUrl, apiId + "/test/" + granted);
+
+        Response response = invoke(apiId, "{\"msg\":\"route\"}");
+
+        assertEquals(status, response.statusCode(), response.asString());
+        assertEquals(status == 200 ? 1L : 0L, messages(FOREIGN, queue));
     }
 
     @Test
@@ -125,8 +144,22 @@ class HttpApiServiceSubtypeIamIntegrationTest {
         }
     }
 
+    /** Lets API Gateway send to a queue of the other account for the route {@code source} names. */
+    private void allowApiGateway(String queue, String queueUrl, String source) {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"Service\":\"apigateway.amazonaws.com\"},\"Action\":\"sqs:SendMessage\","
+                + "\"Resource\":\"" + queueArn(FOREIGN, queue) + "\",\"Condition\":{\"ArnLike\":{\"aws:SourceArn\":\""
+                + "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + source + "\"}}}]}";
+        RequestScopes.runAs(FOREIGN, REGION, () -> sqs.setQueueAttributes(queueUrl, Map.of("Policy", policy), REGION));
+    }
+
     private String api(String type, String subtype, String credentials, String authorizationType,
                        Map<String, String> parameters) {
+        return api(type, subtype, credentials, authorizationType, parameters, "POST /send");
+    }
+
+    private String api(String type, String subtype, String credentials, String authorizationType,
+                       Map<String, String> parameters, String routeKey) {
         try (ApiGatewayV2Client api = client()) {
             String apiId = api.createApi(r -> r.name("svc-" + suffix()).protocolType("HTTP")).apiId();
             CreateIntegrationResponse integration = api.createIntegration(r -> {
@@ -136,7 +169,7 @@ class HttpApiServiceSubtypeIamIntegrationTest {
                 }
                 r.requestParameters(parameters);
             });
-            api.createRoute(r -> r.apiId(apiId).routeKey("POST /send").authorizationType(authorizationType)
+            api.createRoute(r -> r.apiId(apiId).routeKey(routeKey).authorizationType(authorizationType)
                     .target("integrations/" + integration.integrationId()));
             api.createStage(r -> r.apiId(apiId).stageName("test").autoDeploy(true));
             return apiId;

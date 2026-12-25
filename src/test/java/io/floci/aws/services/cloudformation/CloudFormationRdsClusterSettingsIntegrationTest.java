@@ -1,10 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.rds.RdsClient;
@@ -20,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The backup retention period, tag copying, CloudWatch Logs exports and Performance Insights members of
  * {@code AWS::RDS::DBCluster}, read back through {@code DescribeDBClusters}: a created cluster has them, an
- * update changes them in place, a template that leaves one out leaves it as it is, and a failed update
- * puts back the ones the previous template declared.
+ * update changes them in place, one that drops a setting sends what AWS's handler does, and a failed update
+ * puts back the ones the previous template declared, and of the others what AWS's handler does.
  */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
@@ -29,6 +31,9 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-rds-cluster-settings");
+
+    @Inject
+    RdsService rdsService;
 
     @Test
     void aClusterTakesItsSettingsFromTheTemplateAndFollowsThemInPlace() {
@@ -54,21 +59,94 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
     }
 
     @Test
-    void aTemplateThatLeavesTheSettingsOutLeavesThemAsTheyAreAndAnEmptyExportListClearsTheExports() {
+    void aTemplateThatDropsTheSettingsEndsTheRetentionPeriodAndItsLogTypesAndLeavesTheOthers() {
         String clusterId = output(stack.create(template(settings(7, true, "[\"postgresql\"]", 31), false)),
                 "ClusterId");
+        stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
+                .cloudwatchLogsExportConfiguration(logs -> logs.enableLogTypes("upgrade")));
 
         stack.update(template("", false), "UPDATE_COMPLETE");
         DBCluster left = describe(clusterId);
-        assertEquals(7, left.backupRetentionPeriod());
+        assertEquals(1, left.backupRetentionPeriod());
         assertTrue(left.copyTagsToSnapshot());
-        assertEquals(List.of("postgresql"), left.enabledCloudwatchLogsExports());
+        assertEquals(List.of("upgrade"), left.enabledCloudwatchLogsExports());
         assertEquals(31, left.performanceInsightsRetentionPeriod());
 
         stack.update(template(", \"EnableCloudwatchLogsExports\": []", false), "UPDATE_COMPLETE");
-        DBCluster cleared = describe(clusterId);
-        assertTrue(cleared.enabledCloudwatchLogsExports().isEmpty());
-        assertEquals(7, cleared.backupRetentionPeriod());
+        assertTrue(describe(clusterId).enabledCloudwatchLogsExports().isEmpty());
+    }
+
+    @Test
+    void aRetentionPeriodThatNoTemplateDeclaredGoesToTheDefaultInAnUpdate() {
+        String clusterId = output(stack.create(template("", false)), "ClusterId");
+        stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
+                .backupRetentionPeriod(5));
+
+        stack.update(template(", \"CopyTagsToSnapshot\": true", false), "UPDATE_COMPLETE");
+
+        assertTrue(describe(clusterId).copyTagsToSnapshot());
+        assertEquals(1, describe(clusterId).backupRetentionPeriod());
+    }
+
+    @Test
+    void anUpdateChangesIamSignInOnlyWhenItsTemplateDeclaresIt() {
+        String iam = ", \"EnableIAMDatabaseAuthentication\": ";
+        String clusterId = output(stack.create(template(iam + true, false)), "ClusterId");
+
+        stack.update(template(", \"CopyTagsToSnapshot\": true", false), "UPDATE_COMPLETE");
+        assertTrue(describe(clusterId).copyTagsToSnapshot());
+        assertTrue(describe(clusterId).iamDatabaseAuthenticationEnabled());
+
+        stack.update(template(iam + false, false), "UPDATE_COMPLETE");
+        assertFalse(describe(clusterId).iamDatabaseAuthenticationEnabled());
+
+        // Turned on outside the stack, it stays, too.
+        stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
+                .enableIAMDatabaseAuthentication(true));
+        stack.update(template(", \"CopyTagsToSnapshot\": false", false), "UPDATE_COMPLETE");
+        assertFalse(describe(clusterId).copyTagsToSnapshot());
+        assertTrue(describe(clusterId).iamDatabaseAuthenticationEnabled());
+    }
+
+    @Test
+    void aSettingChangedOutsideTheStackStaysUntilTheTemplateChangesIt() {
+        String declared = """
+                , "EnableIAMDatabaseAuthentication": false, "PreferredBackupWindow": "03:00-04:00",
+                  "PreferredMaintenanceWindow": "mon:05:00-mon:06:00", "CopyTagsToSnapshot": true,
+                  "ServerlessV2ScalingConfiguration": {"MinCapacity": 1, "MaxCapacity": 2},
+                  "BackupRetentionPeriod": """;
+        String clusterId = output(stack.create(template(declared + 3, false)), "ClusterId");
+        stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
+                .enableIAMDatabaseAuthentication(true).masterUserPassword("outside-Pw-1").copyTagsToSnapshot(false)
+                .preferredBackupWindow("07:00-08:00").preferredMaintenanceWindow("tue:09:00-tue:10:00")
+                .serverlessV2ScalingConfiguration(scaling -> scaling.minCapacity(2.0).maxCapacity(4.0)));
+
+        stack.update(template(declared + 5, true), "UPDATE_ROLLBACK_COMPLETE");
+        assertChangedOutside(clusterId, 3);
+        stack.update(template(declared + 5, false), "UPDATE_COMPLETE");
+        assertChangedOutside(clusterId, 5);
+
+        stack.update(template((declared + 5).replace("03:00-04:00", "01:00-02:00")
+                .replace("\"MaxCapacity\": 2", "\"MaxCapacity\": 3"), false), "UPDATE_COMPLETE");
+        DBCluster changed = describe(clusterId);
+        assertEquals("01:00-02:00", changed.preferredBackupWindow());
+        assertEquals("tue:09:00-tue:10:00", changed.preferredMaintenanceWindow());
+        assertEquals(1.0, changed.serverlessV2ScalingConfiguration().minCapacity());
+        assertEquals(3.0, changed.serverlessV2ScalingConfiguration().maxCapacity());
+        assertTrue(changed.iamDatabaseAuthenticationEnabled());
+    }
+
+    /** What was changed outside the stack is there, but for the copying of tags, which every update sends. */
+    private void assertChangedOutside(String clusterId, int retention) {
+        DBCluster cluster = describe(clusterId);
+        assertEquals(retention, cluster.backupRetentionPeriod());
+        assertTrue(cluster.copyTagsToSnapshot());
+        assertTrue(cluster.iamDatabaseAuthenticationEnabled());
+        assertEquals("07:00-08:00", cluster.preferredBackupWindow());
+        assertEquals("tue:09:00-tue:10:00", cluster.preferredMaintenanceWindow());
+        assertEquals(2.0, cluster.serverlessV2ScalingConfiguration().minCapacity());
+        assertEquals(4.0, cluster.serverlessV2ScalingConfiguration().maxCapacity());
+        assertEquals("outside-Pw-1", rdsService.getDbCluster(clusterId).getMasterPassword());
     }
 
     @Test
@@ -84,6 +162,31 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
         assertTrue(restored.copyTagsToSnapshot());
         assertEquals(List.of("postgresql"), restored.enabledCloudwatchLogsExports());
         assertEquals(31, restored.performanceInsightsRetentionPeriod());
+    }
+
+    @Test
+    void aFailedUpdatePutsBackTheRetentionPeriodAndLogTypesAlsoWhenThePreviousTemplateLeftThemOut() {
+        String clusterId = output(stack.create(template("", false)), "ClusterId");
+        assertEquals(1, describe(clusterId).backupRetentionPeriod());
+
+        String failing = template(settings(14, true, "[\"postgresql\"]", 62)
+                + ", \"EnableIAMDatabaseAuthentication\": true, \"PreferredBackupWindow\": \"07:00-08:00\"", true);
+        stack.update(failing, "UPDATE_ROLLBACK_COMPLETE");
+
+        DBCluster restored = describe(clusterId);
+        assertEquals(1, restored.backupRetentionPeriod());
+        assertTrue(restored.enabledCloudwatchLogsExports().isEmpty());
+        // CloudFormation sends nothing for these, so they stay as the failed update set them.
+        assertTrue(restored.copyTagsToSnapshot());
+        assertEquals(62, restored.performanceInsightsRetentionPeriod());
+        assertTrue(restored.iamDatabaseAuthenticationEnabled());
+        assertEquals("07:00-08:00", restored.preferredBackupWindow());
+
+        // Every request for a template that leaves the period out has the default, whatever was set outside the stack.
+        stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
+                .backupRetentionPeriod(5));
+        stack.update(failing, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(1, describe(clusterId).backupRetentionPeriod());
     }
 
     @Test

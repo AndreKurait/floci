@@ -2,15 +2,14 @@
 
 
 AWS::ApiGateway::Account	update not yet on the engine's changes (#6606)
-AWS::ApiGateway::ApiKey	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::BasePathMapping	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ApiGateway::Deployment	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::DomainName	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ApiGateway::GatewayResponse	update not yet on the engine's changes (#6606)
+AWS::ApiGateway::GatewayResponse	compares the physical ID, which holds both create-only properties
 AWS::ApiGateway::Method	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::Resource	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::UsagePlan	update not yet on the engine's changes (#6606)
-AWS::ApiGateway::UsagePlanKey	update not yet on the engine's changes (#6606)
+AWS::ApiGateway::UsagePlanKey	compares the physical ID, which names both sides; another one is a new association
 AWS::ApiGatewayV2::Api	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::ApiMapping	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::VpcLink	update not yet on the engine's changes (#6606)
@@ -22,10 +21,7 @@ AWS::AppConfig::HostedConfigurationVersion	compares persisted resolved propertie
 AWS::AppSync::GraphQLSchema	wholesale request builder: the whole property node goes to the service
 AWS::ApplicationAutoScaling::ScalableTarget	update not yet on the engine's changes (#6606)
 AWS::ApplicationAutoScaling::ScalingPolicy	update not yet on the engine's changes (#6606)
-AWS::AutoScaling::LifecycleHook	update not yet on the engine's changes (#6606)
-AWS::AutoScaling::ScalingPolicy	update not yet on the engine's changes (#6606)
 AWS::Batch::JobDefinition	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::Batch::JobQueue	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::BedrockAgentCore::Memory	update not yet on the engine's changes (#6606)
 AWS::BedrockAgentCore::RuntimeEndpoint	update not yet on the engine's changes (#6606)
 AWS::CDK::Metadata	update not yet on the engine's changes (#6606)
@@ -58,13 +54,12 @@ AWS::Cognito::UserPoolResourceServer	update not yet on the engine's changes (#66
 AWS::Cognito::UserPoolUser	update not yet on the engine's changes (#6606)
 AWS::Config::ConfigRule	update not yet on the engine's changes (#6606)
 AWS::DSQL::Cluster	update not yet on the engine's changes (#6606)
-AWS::DynamoDB::GlobalTable	update not yet on the engine's changes (#6606)
 AWS::EC2::DHCPOptions	compares native DHCP configuration; reconciles tags and records replacement cleanup locally
-AWS::EC2::FlowLog	update not yet on the engine's changes (#6606)
+AWS::EC2::FlowLog	compares every create-only property with the stored flow log
 AWS::EC2::GatewayRouteTableAssociation	compares the gateway and the route table that the association links
 AWS::EC2::KeyPair	update not yet on the engine's changes (#6606)
 AWS::EC2::LaunchTemplate	update not yet on the engine's changes (#6606)
-AWS::EC2::NetworkAcl	update not yet on the engine's changes (#6606)
+AWS::EC2::NetworkAcl	compares VpcId, the only create-only property, with the stored network ACL's
 AWS::EC2::NetworkAclEntry	update not yet on the engine's changes (#6606)
 AWS::EC2::Route	update not yet on the engine's changes (#6606)
 AWS::EC2::SecurityGroup	update not yet on the engine's changes (#6606)
@@ -90,10 +85,6 @@ AWS::ElasticLoadBalancing::LoadBalancer	compares scheme and prior property prese
 AWS::ElasticLoadBalancingV2::Listener	update not yet on the engine's changes (#6606)
 AWS::ElasticLoadBalancingV2::ListenerCertificate	update not yet on the engine's changes (#6606)
 AWS::ElasticLoadBalancingV2::ListenerRule	update not yet on the engine's changes (#6606)
-AWS::ElasticLoadBalancingV2::LoadBalancer	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ElasticLoadBalancingV2::TargetGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::Events::ApiDestination	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::Events::EventBus	update not yet on the engine's changes (#6606)
 AWS::Events::EventBusPolicy	update not yet on the engine's changes (#6606)
 AWS::Events::Rule	update not yet on the engine's changes (#6606)
 AWS::EventsV2::EventBus	wholesale request builder: the whole property node goes to the service
@@ -102,14 +93,13 @@ AWS::EventsV2::Subscriber	wholesale request builder: the whole property node goe
 AWS::GuardDuty::MalwareProtectionPlan	update not yet on the engine's changes (#6606)
 AWS::IAM::AccessKey	update not yet on the engine's changes (#6606)
 AWS::IAM::Policy	update not yet on the engine's changes (#6606)
-AWS::IAM::User	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::IAM::UserToGroupAddition	compares the recorded and live memberships; no create-only property, so every update reconciles in place
 AWS::IoT::DomainConfiguration	wholesale request builder: the whole property node goes to the service
 AWS::KMS::Alias	update not yet on the engine's changes (#6606)
 AWS::Kinesis::Stream	update not yet on the engine's changes (#6606)
 AWS::Lambda::CodeSigningConfig	update not yet on the engine's changes (#6606)
 AWS::Lambda::EventInvokeConfig	update not yet on the engine's changes (#6606)
-AWS::Lambda::EventSourceMapping	update not yet on the engine's changes (#6606)
+AWS::Lambda::EventSourceMapping	compares every create-only property with the stored mapping
 AWS::Lambda::LayerVersion	update not yet on the engine's changes (#6606)
 AWS::Lambda::MicrovmImage	update not yet on the engine's changes (#6606)
 AWS::Lambda::NetworkConnector	update not yet on the engine's changes (#6606)
@@ -123,7 +113,6 @@ AWS::Lambda::WebFunctionRevision	wholesale request builder: the whole property n
 AWS::Logs::LogStream	update not yet on the engine's changes (#6606)
 AWS::Logs::MetricFilter	update not yet on the engine's changes (#6606)
 AWS::Logs::SubscriptionFilter	compares group/name identity and tracks owned mutations; replacement deletes the old filter before creation
-AWS::Pipes::Pipe	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::RDS::DBCluster	update not yet on the engine's changes (#6606)
 AWS::RDS::DBClusterParameterGroup	update not yet on the engine's changes (#6606)
 AWS::RDS::DBInstance	update not yet on the engine's changes (#6606)
@@ -137,8 +126,8 @@ AWS::Route53::HealthCheck	update not yet on the engine's changes (#6606)
 AWS::Route53::RecordSet	update not yet on the engine's changes (#6606)
 AWS::Route53::RecordSetGroup	update not yet on the engine's changes (#6606)
 AWS::S3::BucketPolicy	update not yet on the engine's changes (#6606)
-AWS::S3Tables::Namespace	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::S3Tables::TableBucket	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
+AWS::S3Tables::Namespace	compares the physical ID, which holds both create-only properties
+AWS::S3Tables::TableBucket	compares the name in the physical ID, the only create-only property
 AWS::S3Vectors::Index	update not yet on the engine's changes (#6606)
 AWS::S3Vectors::VectorBucket	update not yet on the engine's changes (#6606)
 AWS::SES::ConfigurationSetEventDestination	update not yet on the engine's changes (#6606)
@@ -163,7 +152,6 @@ AWS::Signer::SigningProfile	update not yet on the engine's changes (#6606)
 AWS::StepFunctions::StateMachine	update not yet on the engine's changes (#6606)
 AWS::StepFunctions::StateMachineAlias	compares the alias name; updates description and routing in place or creates a replacement with cleanup
 AWS::StepFunctions::StateMachineVersion	publishes a version; every property is create-only, so a change publishes a new version and displaces the old one with cleanup
-AWS::Transfer::Server	update not yet on the engine's changes (#6606)
 AWS::Transfer::User	update not yet on the engine's changes (#6606)
 AWS::WAFv2::IPSet	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::WAFv2::WebACL	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work

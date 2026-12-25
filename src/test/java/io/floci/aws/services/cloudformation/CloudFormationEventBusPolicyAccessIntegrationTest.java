@@ -113,9 +113,36 @@ class CloudFormationEventBusPolicyAccessIntegrationTest extends CloudFormationEn
         assertThat(policy(), not(containsString("Renamed")));
     }
 
+    @Test
+    void aBusChangesItsOwnPolicyOnlyForACallerWhoMayPutAndRemoveIt() {
+        String own = "own-" + suffix;
+        String given = "\"Name\":\"" + own + "\"";
+        String policy = given + """
+                ,"Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "events:PutEvents",
+                    "Principal": {"AWS": "%s"}, "Resource": "*"}]}""".formatted(FIRST);
+        deploy("CreateStack", root, resource("AWS::Events::EventBus", policy), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("events:UpdateEventBus")),
+                resource("AWS::Events::EventBus", policy.replace(FIRST, SECOND)), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(PUT));
+        assertThat(policy(own), containsString(FIRST));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("events:UpdateEventBus")),
+                resource("AWS::Events::EventBus", given), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(policy(own), containsString(FIRST));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(PUT)),
+                resource("AWS::Events::EventBus", policy.replace(FIRST, SECOND)), "UPDATE_COMPLETE");
+        assertThat(policy(own), containsString(SECOND));
+    }
+
     /** The policy of the bus, empty when it has none. */
     private String policy() {
-        String policy = events.describeEventBus(request -> request.name(bus)).policy();
+        return policy(bus);
+    }
+
+    private String policy(String name) {
+        String policy = events.describeEventBus(request -> request.name(name)).policy();
         return policy == null ? "" : policy;
     }
 

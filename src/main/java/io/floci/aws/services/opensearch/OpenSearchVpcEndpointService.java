@@ -45,6 +45,8 @@ public class OpenSearchVpcEndpointService {
     static final String ENDPOINT_NOT_FOUND_MESSAGE = "Endpoint does not exist";
     private static final String ID_PATTERN = "^aos-[a-zA-Z0-9]*$";
     private static final Pattern ID = Pattern.compile(ID_PATTERN);
+    /** The port a domain takes requests on, which its security groups open, whichever of Floci's ports they come to. */
+    private static final int HTTPS_PORT = 443;
     private static final int ID_MIN = 5;
     private static final int ID_MAX = 256;
 
@@ -197,8 +199,8 @@ public class OpenSearchVpcEndpointService {
     }
 
     /**
-     * The VPCs the domain is reached in: a VPC domain's own and that of each VPC endpoint to it, whichever account
-     * made it. Null for a public domain, which any VPC reaches.
+     * The VPCs the domain is reached in, each behind the security groups that decide there: a VPC domain's own and that
+     * of each VPC endpoint to it, whichever account made it. Null for a public domain, which any VPC reaches.
      */
     public VpcResource vpcOf(String domainArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(domainArn);
@@ -210,18 +212,24 @@ public class OpenSearchVpcEndpointService {
         if (domain.getVpcOptions() == null) {
             return null;
         }
-        VpcResource vpc = in(arn.accountId(), arn.region(), domain.getVpcOptions());
+        VpcResource vpc = in(domainArn, arn.accountId(), arn.region(), domain.getVpcOptions());
         for (AccountAwareStorageBackend.AccountEntry<OpenSearchVpcEndpoint> endpoint
                 : endpoints.scanAllAccountEntries(key -> key.startsWith(arn.region() + "::"))) {
             if (domainArn.equals(endpoint.value().getDomainArn())) {
-                vpc = vpc.and(in(endpoint.accountId(), arn.region(), endpoint.value().getVpcOptions()));
+                vpc = vpc.and(in("VPC endpoint " + endpoint.value().getVpcEndpointId() + " to " + domainArn,
+                        endpoint.accountId(), arn.region(), endpoint.value().getVpcOptions()));
             }
         }
         return vpc;
     }
 
-    private VpcResource in(String accountId, String region, VpcOptions options) {
-        return vpcResources.in(accountId, region, options.getVpcId(), options.getSubnetIds());
+    /**
+     * One without security groups of its own has its VPC's default one: "If you do not provide a security group ID,
+     * OpenSearch Service uses the default security group for the VPC" (API Reference, VPCOptions).
+     */
+    private VpcResource in(String resource, String accountId, String region, VpcOptions options) {
+        return vpcResources.in(accountId, region, options.getVpcId(), options.getSubnetIds()).behind(
+                new VpcResource.Ingress(resource, accountId, options.getSecurityGroupIds(), HTTPS_PORT));
     }
 
     /** The address a client reaches the endpoint's domain at, which in Floci is the domain's own. */

@@ -753,51 +753,38 @@ class ApsScraperServiceTest {
         assertTrue(collectors.started.isEmpty());
     }
 
-    // Catches: an OpenSearch exporter accepted while collectors run on their VPC network alone, where it has no way to
-    // its domain's node, whichever request names it. No scraper with the exporter is made and no collector starts.
+    // Catches: an OpenSearch exporter still refused at either request, or refused for what its domain answers, which
+    // the guide documents no check of: a scraper takes one at both, and its collector starts with it.
     @Test
-    void anOpenSearchExporterIsRefusedWhileCollectorsRunOnTheirVpcNetworkAlone() {
+    void anOpenSearchExporterIsTakenAtCreateAndAtUpdate() {
         ObjectNode withoutExporter = openSearchRequest(OPENSEARCH_CONFIGURATION);
         ObjectNode addition = JSON.createObjectNode();
         addition.set("exporters", withoutExporter.remove("exporters"));
-        String scraperId = service.createScraper(REGION, withoutExporter).getScraperId();
 
-        AwsException created = assertThrows(AwsException.class,
-                () -> service.createScraper(REGION, openSearchRequest(OPENSEARCH_CONFIGURATION)));
-        AwsException updated = assertThrows(AwsException.class,
-                () -> service.updateScraper(REGION, scraperId, addition));
+        String created = service.createScraper(REGION, openSearchRequest(OPENSEARCH_CONFIGURATION)).getScraperId();
+        String updated = service.createScraper(REGION, withoutExporter).getScraperId();
+        service.updateScraper(REGION, updated, addition);
 
-        for (AwsException refused : List.of(created, updated)) {
-            assertEquals("ValidationException", refused.getErrorCode());
-            assertEquals(ScraperCollectorManager.OPENSEARCH_EXPORTER_REFUSED, refused.getMessage());
-            assertEquals("OTHER", refused.getExtendedData().get("reason"));
+        for (String scraperId : List.of(created, updated)) {
+            Scraper scraper = service.describeScraper(REGION, scraperId);
+            assertEquals("ACTIVE", scraper.getStatus());
+            assertEquals(ManagedExporter.Kind.OPENSEARCH, ManagedExporter.of(scraper.getExporters()).kind());
         }
-        assertEquals(1, service.listScrapers(REGION, Map.of(), null, null).items().size());
-        assertNull(service.describeScraper(REGION, scraperId).getExporters());
-        assertEquals(List.of(scraperId), collectors.started);
+        assertEquals(List.of(created, updated, updated), collectors.started);
     }
 
     // Catches: an update that keeps the domain resolved before it, so a recreated domain is never collected from,
-    // where the guide says to "update the existing one with UpdateScraper to collect from it". Re-pointed: the scraper
-    // is one an earlier Floci stored with the exporter, and one an update may keep only by its removal.
+    // where the guide says to "update the existing one with UpdateScraper to collect from it".
     @Test
     void anUpdateForgetsTheOpenSearchDomainResolvedBeforeIt() {
-        ObjectNode request = openSearchRequest(OPENSEARCH_CONFIGURATION);
-        String exporters = JSON.writeValueAsString(request.remove("exporters"));
-        String scraperId = service.createScraper(REGION, request).getScraperId();
+        String scraperId = service.createScraper(REGION, openSearchRequest(OPENSEARCH_CONFIGURATION)).getScraperId();
         String key = ApsScraperStore.key(REGION, scraperId);
         Scraper stored = store.scrapers().get(key).orElseThrow();
-        stored.setExporters(exporters);
         stored.setOpenSearchDomainCreatedAt(Instant.EPOCH.plusSeconds(1));
         store.scrapers().put(key, stored);
-        ObjectNode removal = JSON.createObjectNode();
-        removal.putArray("exporters");
 
-        AwsException kept = assertThrows(AwsException.class, () -> service.updateScraper(REGION, scraperId,
-                JSON.createObjectNode().put("alias", "renamed")));
-        service.updateScraper(REGION, scraperId, removal);
+        service.updateScraper(REGION, scraperId, JSON.createObjectNode().put("alias", "renamed"));
 
-        assertEquals(ScraperCollectorManager.OPENSEARCH_EXPORTER_REFUSED, kept.getMessage());
         assertNull(service.describeScraper(REGION, scraperId).getOpenSearchDomainCreatedAt());
     }
 

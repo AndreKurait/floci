@@ -10,6 +10,8 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -347,18 +349,33 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
         assertEquals("key-1:plan-1", r.getAttributes().get("Id"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"plan-1, key-2", "plan-2, key-1"})
+    void anotherKeyOrPlanIsANewAssociationAndTheOldOneGoesOnceTheUpdateIsDone(String planId, String keyId) {
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, resource(PLAN_KEY, "PlanKey", "key-1:plan-1"),
+                keyProps(planId, keyId, "API_KEY"),
+                ProvisionContexts.standalone("key-1:plan-1", keyProps("plan-1", "key-1", "API_KEY")));
+
+        assertEquals(keyId + ":" + planId, r.getPhysicalId());
+        assertEquals(keyId + ":" + planId, r.getAttributes().get("Id"));
+        verify(apiGateway).createUsagePlanKey(REGION, planId, Map.of("keyId", keyId, "keyType", "API_KEY"));
+        verify(apiGateway, never()).deleteUsagePlanKey(any(), any(), any());
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(apiGateway).deleteUsagePlanKey(REGION, "plan-1", "key-1");
+    }
+
     @Test
-    void aChangedKeyOrPlanIsRefusedAsReplacementWorthy() {
-        when(apiGateway.getUsagePlan(REGION, "plan-1")).thenReturn(plan("plan-1", "gold", null, Map.of()));
-        when(apiGateway.getUsagePlanKey(REGION, "plan-1", "key-1"))
-                .thenReturn(new UsagePlanKey("key-1", "my-key", "API_KEY", "value"));
+    void theRollbackOfAnotherAssociationTakesOnlyThatOneAway() {
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, resource(PLAN_KEY, "PlanKey", "key-1:plan-1"),
+                keyProps("plan-1", "key-2", "API_KEY"),
+                ProvisionContexts.standalone("key-1:plan-1", keyProps("plan-1", "key-1", "API_KEY")));
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
-                resource(PLAN_KEY, "PlanKey", "key-1:plan-1"), keyProps("plan-1", "key-2", "API_KEY"), ctx("key-1:plan-1")));
+        assertTrue(provisioner.rollbackUpdate(r));
 
-        assertEquals("ValidationError", e.getErrorCode());
-        assertTrue(e.getMessage().contains("KeyId"), e.getMessage());
-        verify(apiGateway, never()).createUsagePlanKey(any(), any(), anyMap());
+        assertEquals("key-1:plan-1", r.getPhysicalId());
+        verify(apiGateway).deleteUsagePlanKey(REGION, "plan-1", "key-2");
+        verify(apiGateway, never()).deleteUsagePlanKey(REGION, "plan-1", "key-1");
     }
 
     @Test
@@ -385,22 +402,9 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
 
         provisioner.provision(r, keyProps("plan-new", "key-1", "API_KEY"), ctx("key-1:plan-old"));
 
-        // The stale association under the deleted plan is not consulted, so the new plan id is not a rename.
         verify(apiGateway, never()).getUsagePlanKey(any(), any(), any());
         verify(apiGateway).createUsagePlanKey(eq(REGION), eq("plan-new"), anyMap());
         assertEquals("key-1:plan-new", r.getPhysicalId());
-    }
-
-    @Test
-    void aChangedKeyIsRefusedEvenWhileRecoveringADeletedPlan() {
-        when(apiGateway.getUsagePlan(REGION, "plan-old")).thenThrow(NOT_FOUND);
-
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
-                resource(PLAN_KEY, "PlanKey", "key-1:plan-old"), keyProps("plan-new", "key-2", "API_KEY"),
-                ctx("key-1:plan-old")));
-
-        assertTrue(e.getMessage().contains("KeyId"), e.getMessage());
-        verify(apiGateway, never()).createUsagePlanKey(any(), any(), anyMap());
     }
 
     @Test
@@ -672,9 +676,10 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
     void aFailedStackUpdateDeletesThePlanItCreatedInPlaceOfOneDeletedOutOfBand() {
         when(apiGateway.getUsagePlan(REGION, "gone")).thenThrow(NOT_FOUND);
         when(apiGateway.createUsagePlan(eq(REGION), anyMap())).thenReturn(plan("plan-2", "gold", null, Map.of()));
-        StackResource r = resource(PLAN, "Plan", "gone");
-        r.getAttributes().put("Id", "gone");
-        provisioner.provision(r, planProps("gold", null, null), ctx("gone"));
+        StackResource gone = resource(PLAN, "Plan", "gone");
+        gone.getAttributes().put("Id", "gone");
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, gone, planProps("gold", null, null),
+                ProvisionContexts.standalone("gone", planProps("gold", null, null)));
         assertEquals("plan-2", r.getPhysicalId());
 
         assertTrue(provisioner.rollbackUpdate(r));

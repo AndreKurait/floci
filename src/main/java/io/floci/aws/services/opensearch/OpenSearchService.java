@@ -576,6 +576,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                 : endpoint.replaceFirst("(?i)^https?://", "");
     }
 
+    /** The host in AWS's form Floci serves the domain at on its own ports, whatever {@code Endpoint} it reports. */
+    public String servedHost(Domain domain) {
+        return OpenSearchDomainHost.of(domain);
+    }
+
     /**
      * The domain a request's host names, in any account. An id Floci gave leads to its own domain only. An address
      * copied from AWS, whose id no one can know beforehand, leads to the domain Floci serves in its place: the only

@@ -339,7 +339,8 @@ class CloudFormationCloudWatchDashboardIntegrationTest {
         String taken = "ops-taken-" + suffix;
         putDashboard(taken, "{\"widgets\":[{\"type\":\"text\",\"properties\":{\"markdown\":\"theirs\"}}]}");
         try {
-            cloudFormation(stack, "CreateStack", TEMPLATE.formatted("", ""), Map.of("Name", taken));
+            request(stack, "CreateStack", TEMPLATE.formatted("", ""), Map.of("Name", taken))
+                .formParam("DisableValidation", "true").when().post("/").then().statusCode(200);
             describeStacks(stack, "ROLLBACK_COMPLETE");
 
             // Catches: a stack create that replaces a dashboard that existed before it and deletes it when the
@@ -436,6 +437,11 @@ class CloudFormationCloudWatchDashboardIntegrationTest {
 
     private static void cloudFormation(String stack, String action, String templateBody,
                                        Map<String, String> parameters) {
+        request(stack, action, templateBody, parameters).when().post("/").then().statusCode(200);
+    }
+
+    private static RequestSpecification request(String stack, String action, String templateBody,
+                                                Map<String, String> parameters) {
         RequestSpecification request = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
@@ -450,7 +456,7 @@ class CloudFormationCloudWatchDashboardIntegrationTest {
             request.formParam("Parameters.member." + index + ".ParameterValue", parameter.getValue());
             index++;
         }
-        request.when().post("/").then().statusCode(200);
+        return request;
     }
 
     private static String describeStacks(String stack, String expectedStatus) {

@@ -1,0 +1,9 @@
+AWS::CloudFront::DistributionTenant	cloudfront-distribution-tenants.customizations = null	an empty object for none, which the API answers alike
+AWS::CloudFront::DistributionTenant	cloudfront-distribution-tenants.customizations.certificateArn = null	an empty object for none, which the API answers alike
+AWS::CloudFront::DistributionTenant	cloudfront-distribution-tenants.customizations.geoLocations = null	an empty object for none, which the API answers alike
+AWS::CloudFront::DistributionTenant	cloudfront-distribution-tenants.customizations.geoRestrictionType = null	an empty object for none, which the API answers alike
+AWS::CloudFront::DistributionTenant	cloudfront-distribution-tenants.customizations.webAclAction = null	an empty object for none, which the API answers alike
+AWS::CloudFront::DistributionTenant	cloudfront-distribution-tenants.customizations.webAclArn = null	an empty object for none, which the API answers alike
+AWS::EC2::LaunchTemplate	ec2-launch-templates >>	each change makes a new version, which stays, https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/manage-launch-template-versions.html
+AWS::ECS::TaskDefinition	ecs-task-definitions	a revision that is replaced stays as INACTIVE, https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deregister-task-definition-v2.html
+AWS::SES::ContactList	ses-contact-lists.Topics[].SubscriptionManagement = ENABLED	the default, which an update writes out, https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_Topic.html

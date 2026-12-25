@@ -1,0 +1,65 @@
+{
+  "GatewayResponse": {
+    "type": "AWS::ApiGateway::GatewayResponse",
+    "extra": {"Own": {"Type": "AWS::ApiGateway::RestApi", "Properties": {"Name": "{S}"}}},
+    "fixed": {"RestApiId": {"Ref": "Own"}, "ResponseType": "DEFAULT_4XX"},
+    "a": {"ResponseTemplates": {"application/json": "one"}},
+    "b": {"ResponseTemplates": {"application/json": "two", "text/plain": "two"}, "ResponseParameters": {"gatewayresponse.header.Access-Control-Allow-Origin": "'*'"}, "StatusCode": "418"}
+  },
+  "CachePolicy": {
+    "type": "AWS::CloudFront::CachePolicy",
+    "a": {"CachePolicyConfig": {"Name": "{S}", "DefaultTTL": 30, "MinTTL": 0, "MaxTTL": 300, "ParametersInCacheKeyAndForwardedToOrigin": {"EnableAcceptEncodingGzip": false, "CookiesConfig": {"CookieBehavior": "none"}, "HeadersConfig": {"HeaderBehavior": "none"}, "QueryStringsConfig": {"QueryStringBehavior": "none"}}}},
+    "b": {"CachePolicyConfig": {"Name": "{S}", "Comment": "added", "DefaultTTL": 60, "MinTTL": 1, "MaxTTL": 600, "ParametersInCacheKeyAndForwardedToOrigin": {"EnableAcceptEncodingGzip": true, "CookiesConfig": {"CookieBehavior": "all"}, "HeadersConfig": {"HeaderBehavior": "none"}, "QueryStringsConfig": {"QueryStringBehavior": "all"}}}}
+  },
+  "KeyGroup": {
+    "type": "AWS::CloudFront::KeyGroup",
+    "extra": {"Own": {"Type": "AWS::CloudFront::PublicKey", "Properties": {"PublicKeyConfig": {"Name": "{S}", "CallerReference": "{S}", "EncodedKey": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtPINCE+SWDStHthVbH3EANZmV0Sd\nUk8h257ywg6Q5zz7ker4BZdT4wI2bO+f8qxqDVl7UWnUPZs5oe6pbf/5aw==\n-----END PUBLIC KEY-----\n"}}}},
+    "a": {"KeyGroupConfig": {"Name": "{S}-one", "Items": [{"Ref": "Own"}]}},
+    "b": {"KeyGroupConfig": {"Name": "{S}-two", "Items": [{"Ref": "Own"}], "Comment": "added"}}
+  },
+  "OriginAccessControl": {
+    "type": "AWS::CloudFront::OriginAccessControl",
+    "a": {"OriginAccessControlConfig": {"Name": "{S}-one", "SigningProtocol": "sigv4", "OriginAccessControlOriginType": "s3", "SigningBehavior": "always"}},
+    "b": {"OriginAccessControlConfig": {"Name": "{S}-two", "Description": "added", "SigningProtocol": "sigv4", "OriginAccessControlOriginType": "lambda", "SigningBehavior": "never"}}
+  },
+  "OriginRequestPolicy": {
+    "type": "AWS::CloudFront::OriginRequestPolicy",
+    "a": {"OriginRequestPolicyConfig": {"Name": "{S}", "HeadersConfig": {"HeaderBehavior": "none"}, "QueryStringsConfig": {"QueryStringBehavior": "none"}, "CookiesConfig": {"CookieBehavior": "none"}}},
+    "b": {"OriginRequestPolicyConfig": {"Name": "{S}", "Comment": "added", "HeadersConfig": {"HeaderBehavior": "none"}, "QueryStringsConfig": {"QueryStringBehavior": "all"}, "CookiesConfig": {"CookieBehavior": "all"}}}
+  },
+  "PublicKey": {
+    "type": "AWS::CloudFront::PublicKey",
+    "a": {"PublicKeyConfig": {"Name": "{S}", "CallerReference": "{S}", "EncodedKey": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtPINCE+SWDStHthVbH3EANZmV0Sd\nUk8h257ywg6Q5zz7ker4BZdT4wI2bO+f8qxqDVl7UWnUPZs5oe6pbf/5aw==\n-----END PUBLIC KEY-----\n"}},
+    "b": {"PublicKeyConfig": {"Name": "{S}", "Comment": "added", "CallerReference": "{S}", "EncodedKey": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtPINCE+SWDStHthVbH3EANZmV0Sd\nUk8h257ywg6Q5zz7ker4BZdT4wI2bO+f8qxqDVl7UWnUPZs5oe6pbf/5aw==\n-----END PUBLIC KEY-----\n"}}
+  },
+  "ResponseHeadersPolicy": {
+    "type": "AWS::CloudFront::ResponseHeadersPolicy",
+    "a": {"ResponseHeadersPolicyConfig": {"Name": "{S}", "SecurityHeadersConfig": {"ContentTypeOptions": {"Override": true}}}},
+    "b": {"ResponseHeadersPolicyConfig": {"Name": "{S}", "Comment": "added", "SecurityHeadersConfig": {"ContentTypeOptions": {"Override": false}, "FrameOptions": {"FrameOption": "DENY", "Override": true}}}}
+  },
+  "ConfigRule": {
+    "type": "AWS::Config::ConfigRule",
+    "fixed": {"ConfigRuleName": "{S}"},
+    "a": {"Source": {"Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED"}},
+    "b": {"Source": {"Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED"}, "Description": "added", "InputParameters": {"isMfaDeleteEnabled": "false"}, "Scope": {"ComplianceResourceTypes": ["AWS::S3::Bucket"]}}
+  },
+  "NetworkAclEntry": {
+    "type": "AWS::EC2::NetworkAclEntry",
+    "extra": {"Own": {"Type": "AWS::EC2::NetworkAcl", "Properties": {"VpcId": "@{Vpc}"}}},
+    "fixed": {"NetworkAclId": {"Ref": "Own"}, "RuleNumber": 100},
+    "a": {"Protocol": -1, "RuleAction": "deny", "CidrBlock": "10.0.1.0/24"},
+    "b": {"Protocol": 6, "RuleAction": "allow", "CidrBlock": "10.0.2.0/24", "PortRange": {"From": 443, "To": 443}}
+  },
+  "IotThing": {
+    "type": "AWS::IoT::Thing",
+    "a": {"AttributePayload": {"Attributes": {"Serial": "one"}}},
+    "b": {"AttributePayload": {"Attributes": {"Serial": "two", "Location": "lab"}}}
+  },
+  "FunctionPermission": {
+    "type": "AWS::Lambda::Permission",
+    "extra": {"Own": {"Type": "AWS::Lambda::Function", "Properties": {"Runtime": "python3.13", "Handler": "index.handler", "Role": "@{RoleAArn}", "Code": {"ZipFile": "def handler(event, context): return 1"}}}},
+    "fixed": {"FunctionName": {"Ref": "Own"}, "Action": "lambda:InvokeFunction"},
+    "a": {"Principal": "s3.amazonaws.com", "SourceArn": "@{BucketAArn}"},
+    "b": {"Principal": "sns.amazonaws.com"}
+  }
+}
