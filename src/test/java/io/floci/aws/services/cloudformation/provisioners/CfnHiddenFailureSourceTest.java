@@ -47,8 +47,11 @@ class CfnHiddenFailureSourceTest {
     private static final Path PROVISIONERS = Path.of("src/main/java/io/floci/aws/services/cloudformation/provisioners");
     private static final Path KNOWN = Path.of("src/test/resources/cloudformation/hidden-failures.tsv");
 
-    /** What tells the stack: the rollback tries the undo again and reports it, or a cleanup deletes what is left. */
-    private static final Set<String> TELLS = Set.of("leaveUndo", "oweUndo", "couldNotUndo", "undoFailed",
+    /**
+     * What tells the stack: the rollback tries the undo again and reports it, a cleanup deletes what is left, or an
+     * event names what stays.
+     */
+    private static final Set<String> TELLS = Set.of("leaveUndo", "oweUndo", "couldNotUndo", "undoFailed", "report",
             "recordOrphan", "UPDATE_ROLLBACK_FAILURE_ATTR", "ROLLBACK_OWNED_ATTR");
 
     /** Thrown for a text that is no number or JSON, and never for a request. */
@@ -83,6 +86,7 @@ class CfnHiddenFailureSourceTest {
     @ValueSource(strings = {
         "failure.addSuppressed(e); throw failure;",
         "CfnRollback.leaveUndo(r, failure, e);",
+        "failure.addSuppressed(e); ProvisionContext.report(progress, id, \"DELETE_FAILED\", e.getMessage());",
         "failure.addSuppressed(e); r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, e.getMessage());",
         "LOG.warnv(e, \"Could not restore {0}\", id); return false;"})
     void theScanLeavesAFailureThatIsTold(String handler) {
