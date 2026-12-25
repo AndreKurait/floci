@@ -474,6 +474,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
   the original Host headers are preserved, including repeated values. These are the
   [ALB Host header rules](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html#host-header-preservation);
   the backend address is never substituted for the client authority.
+- `routing.http.drop_invalid_header_fields.enabled` (default `false`) controls request headers whose names do not match `[-A-Za-z0-9]+`. When `true`, such a header is removed before the listener's rules see the request; when `false`, it is routed to the target as before.
 - `routing.http.xff_header_processing.mode` (default `append`) controls `X-Forwarded-For` for HTTP, WebSocket and Lambda targets. `append` adds the client address to any value the client sent, `preserve` forwards the client's header unchanged, and `remove` drops it. `routing.http.xff_client_port.enabled` (default `false`) adds the client port as `ip:port` or `[ipv6]:port`, in `append` mode only. `ModifyLoadBalancerAttributes` answers `InvalidConfigurationRequest` for any other value of either attribute.
 - ALB HTTP and HTTPS listeners use the same `quarkus.http.proxy.*` forwarding policy as
   the shared API endpoint, including HTTPS listeners sharing the TLS proxy. With forwarding
