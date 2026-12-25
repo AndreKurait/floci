@@ -12,6 +12,9 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 | Training | `CreateTrainingJob`, `DescribeTrainingJob`, `ListTrainingJobs`, `StopTrainingJob` |
 | Studio domains | `CreateDomain`, `DescribeDomain`, `ListDomains`, `UpdateDomain`, `DeleteDomain` |
 | User profiles | `CreateUserProfile`, `DescribeUserProfile`, `ListUserProfiles`, `UpdateUserProfile`, `DeleteUserProfile` |
+| Notebook instances | `CreateNotebookInstance`, `DescribeNotebookInstance`, `UpdateNotebookInstance`, `StartNotebookInstance`, `StopNotebookInstance`, `DeleteNotebookInstance`, `ListNotebookInstances` |
+| Notebook lifecycle configurations | `CreateNotebookInstanceLifecycleConfig`, `DescribeNotebookInstanceLifecycleConfig`, `UpdateNotebookInstanceLifecycleConfig`, `DeleteNotebookInstanceLifecycleConfig`, `ListNotebookInstanceLifecycleConfigs` |
+| Code repositories | `CreateCodeRepository`, `DescribeCodeRepository`, `UpdateCodeRepository`, `DeleteCodeRepository`, `ListCodeRepositories` |
 | Tags | `AddTags`, `ListTags`, `DeleteTags` |
 | Runtime | `POST /endpoints/{EndpointName}/invocations` |
 
@@ -69,7 +72,24 @@ containers join no network of that VPC.
 | `ListUserProfiles` | Lists profiles with domain and name filters, sorting and pagination. |
 | `UpdateUserProfile` | Updates supplied user settings on an existing profile. |
 | `DeleteUserProfile` | Deletes a profile by domain ID and name. |
-| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, domain or user profile identified by ARN. |
+| `CreateNotebookInstance` | Keeps a notebook instance `InService` with its settings, tags and, given a subnet, a network interface there. |
+| `DescribeNotebookInstance` | Returns a notebook instance by name with its settings, the defaults included. |
+| `UpdateNotebookInstance` | Changes the settings a stopped instance's request gives and takes away those it disassociates; the volume only grows. |
+| `StartNotebookInstance` | Puts a stopped instance `InService`. |
+| `StopNotebookInstance` | Puts an instance in service to `Stopped`. |
+| `DeleteNotebookInstance` | Deletes a stopped instance and its network interface. |
+| `ListNotebookInstances` | Lists notebook instances with name, status, time, lifecycle configuration and repository filters, sorting and pagination. |
+| `CreateNotebookInstanceLifecycleConfig` | Keeps a lifecycle configuration with its `OnCreate` and `OnStart` scripts. |
+| `DescribeNotebookInstanceLifecycleConfig` | Returns a lifecycle configuration by name. |
+| `UpdateNotebookInstanceLifecycleConfig` | Replaces the scripts the request gives. |
+| `DeleteNotebookInstanceLifecycleConfig` | Deletes a lifecycle configuration by name. |
+| `ListNotebookInstanceLifecycleConfigs` | Lists lifecycle configurations with name and time filters, sorting and pagination. |
+| `CreateCodeRepository` | Keeps a Git repository's URL, branch and secret under a name. |
+| `DescribeCodeRepository` | Returns a repository by name. |
+| `UpdateCodeRepository` | Gives a repository another secret. |
+| `DeleteCodeRepository` | Deletes a repository by name. |
+| `ListCodeRepositories` | Lists repositories with name and time filters, sorting and pagination. |
+| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, domain, user profile, notebook instance, lifecycle configuration or code repository identified by ARN. |
 | `ListTags` | Lists tags on a SageMaker resource identified by ARN. |
 | `DeleteTags` | Removes tags by key from a SageMaker resource identified by ARN. |
 <!-- floci:actions:end -->
@@ -77,6 +97,29 @@ containers join no network of that VPC.
 Studio domains and user profiles are control-plane records. This emulation does not create EFS storage,
 Studio applications, or an IAM Identity Center user. Domain and profile operations return `InService`
 without waiting for those resources.
+
+## Notebook instances
+
+A [notebook instance](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateNotebookInstance.html), a
+[lifecycle configuration](https://docs.aws.amazon.com/sagemaker/latest/dg/notebook-lifecycle-config.html) and a
+[Git repository](https://docs.aws.amazon.com/sagemaker/latest/dg/nbi-git-resource.html) are control-plane records: no
+Jupyter server runs, no script or `git clone` either, so `DescribeNotebookInstance` gives no `Url` and
+`CreatePresignedNotebookInstanceUrl` is not supported. A call takes effect at once: an instance is `InService` or
+`Stopped` and never in a status between them. An update or a deletion needs a stopped one, and a volume can be made
+larger but not smaller, as the API reference says.
+
+An instance with a `SubnetId` gets a network interface in that subnet with its `SecurityGroupIds`, which no one can
+delete while the instance has it and which goes with the instance. A lifecycle configuration and a repository an
+instance names by its name must exist; a repository named by its URL is not looked at.
+
+With IAM enforcement on, the caller also needs what the
+[API permissions reference](https://docs.aws.amazon.com/sagemaker/latest/dg/api-permissions-reference.html) lists
+beside the SageMaker action and `iam:PassRole` on the instance's role. To create or start an instance these are, with
+a subnet, `ec2:CreateNetworkInterface` in it and with its groups, `ec2:DescribeSecurityGroups`, `ec2:DescribeSubnets`
+and `ec2:DescribeVpcs`, on a start `ec2:DescribeNetworkInterfaces` too; with a `KmsKeyId`, `kms:DescribeKey` and
+`kms:CreateGrant` on the key; and `secretsmanager:GetSecretValue` on the secret of each repository it names. To delete
+one they are `ec2:DeleteNetworkInterface` on its interface and `kms:DescribeKey` on its key. The volume is not
+encrypted and the secret's value is not read.
 
 ## Training contract
 

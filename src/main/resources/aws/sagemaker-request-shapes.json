@@ -1,0 +1,754 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_sagemaker_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "CreateCodeRepository": "CreateCodeRepositoryInput",
+    "DeleteCodeRepository": "DeleteCodeRepositoryInput",
+    "DescribeCodeRepository": "DescribeCodeRepositoryInput",
+    "ListCodeRepositories": "ListCodeRepositoriesInput",
+    "UpdateCodeRepository": "UpdateCodeRepositoryInput",
+    "CreateNotebookInstance": "CreateNotebookInstanceInput",
+    "DeleteNotebookInstance": "DeleteNotebookInstanceInput",
+    "DescribeNotebookInstance": "DescribeNotebookInstanceInput",
+    "ListNotebookInstances": "ListNotebookInstancesInput",
+    "StartNotebookInstance": "StartNotebookInstanceInput",
+    "StopNotebookInstance": "StopNotebookInstanceInput",
+    "UpdateNotebookInstance": "UpdateNotebookInstanceInput",
+    "CreateNotebookInstanceLifecycleConfig": "CreateNotebookInstanceLifecycleConfigInput",
+    "DeleteNotebookInstanceLifecycleConfig": "DeleteNotebookInstanceLifecycleConfigInput",
+    "DescribeNotebookInstanceLifecycleConfig": "DescribeNotebookInstanceLifecycleConfigInput",
+    "ListNotebookInstanceLifecycleConfigs": "ListNotebookInstanceLifecycleConfigsInput",
+    "UpdateNotebookInstanceLifecycleConfig": "UpdateNotebookInstanceLifecycleConfigInput"
+  },
+  "shapes": {
+    "AdditionalCodeRepositoryNamesOrUrls": {
+      "type": "list",
+      "min": 0,
+      "max": 3,
+      "member": "CodeRepositoryNameOrUrl"
+    },
+    "Branch": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "[^ ~^:?*\\[]+"
+    },
+    "CodeRepositoryContains": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "[a-zA-Z0-9-]+"
+    },
+    "CodeRepositoryNameContains": {
+      "type": "string",
+      "min": 0,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9-]+"
+    },
+    "CodeRepositoryNameOrUrl": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "https://([^/]+)/?(.*)$|^[a-zA-Z0-9](-*[a-zA-Z0-9])*"
+    },
+    "CodeRepositorySortBy": {
+      "type": "string",
+      "enum": [
+        "Name",
+        "CreationTime",
+        "LastModifiedTime"
+      ]
+    },
+    "CodeRepositorySortOrder": {
+      "type": "string",
+      "enum": [
+        "Ascending",
+        "Descending"
+      ]
+    },
+    "CreateCodeRepositoryInput": {
+      "type": "structure",
+      "required": [
+        "CodeRepositoryName",
+        "GitConfig"
+      ],
+      "members": {
+        "CodeRepositoryName": "EntityName",
+        "GitConfig": "GitConfig",
+        "Tags": "TagList"
+      }
+    },
+    "CreateNotebookInstanceInput": {
+      "type": "structure",
+      "required": [
+        "NotebookInstanceName",
+        "InstanceType",
+        "RoleArn"
+      ],
+      "members": {
+        "NotebookInstanceName": "NotebookInstanceName",
+        "InstanceType": "InstanceType",
+        "SubnetId": "SubnetId",
+        "SecurityGroupIds": "SecurityGroupIds",
+        "IpAddressType": "IPAddressType",
+        "RoleArn": "RoleArn",
+        "KmsKeyId": "KmsKeyId",
+        "Tags": "TagList",
+        "LifecycleConfigName": "NotebookInstanceLifecycleConfigName",
+        "DirectInternetAccess": "DirectInternetAccess",
+        "VolumeSizeInGB": "NotebookInstanceVolumeSizeInGB",
+        "AcceleratorTypes": "NotebookInstanceAcceleratorTypes",
+        "DefaultCodeRepository": "CodeRepositoryNameOrUrl",
+        "AdditionalCodeRepositories": "AdditionalCodeRepositoryNamesOrUrls",
+        "RootAccess": "RootAccess",
+        "PlatformIdentifier": "PlatformIdentifier",
+        "InstanceMetadataServiceConfiguration": "InstanceMetadataServiceConfiguration"
+      }
+    },
+    "CreateNotebookInstanceLifecycleConfigInput": {
+      "type": "structure",
+      "required": [
+        "NotebookInstanceLifecycleConfigName"
+      ],
+      "members": {
+        "NotebookInstanceLifecycleConfigName": "NotebookInstanceLifecycleConfigName",
+        "OnCreate": "NotebookInstanceLifecycleConfigList",
+        "OnStart": "NotebookInstanceLifecycleConfigList",
+        "Tags": "TagList"
+      }
+    },
+    "CreationTime": {
+      "type": "timestamp"
+    },
+    "DeleteCodeRepositoryInput": {
+      "type": "structure",
+      "required": [
+        "CodeRepositoryName"
+      ],
+      "members": {
+        "CodeRepositoryName": "EntityName"
+      }
+    },
+    "DeleteNotebookInstanceInput": {
+      "type": "structure",
+      "required": [
+        "NotebookInstanceName"
+      ],
+      "members": {
+        "NotebookInstanceName": "NotebookInstanceName"
+      }
+    },
+    "DeleteNotebookInstanceLifecycleConfigInput": {
+      "type": "structure",
+      "required": [
+        "NotebookInstanceLifecycleConfigName"
+      ],
+      "members": {
+        "NotebookInstanceLifecycleConfigName": "NotebookInstanceLifecycleConfigName"
+      }
+    },
+    "DescribeCodeRepositoryInput": {
+      "type": "structure",
+      "required": [
+        "CodeRepositoryName"
+      ],
+      "members": {
+        "CodeRepositoryName": "EntityName"
+      }
+    },
+    "DescribeNotebookInstanceInput": {
+      "type": "structure",
+      "required": [
+        "NotebookInstanceName"
+      ],
+      "members": {
+        "NotebookInstanceName": "NotebookInstanceName"
+      }
+    },
+    "DescribeNotebookInstanceLifecycleConfigInput": {
+      "type": "structure",
+      "required": [
+        "NotebookInstanceLifecycleConfigName"
+      ],
+      "members": {
+        "NotebookInstanceLifecycleConfigName": "NotebookInstanceLifecycleConfigName"
+      }
+    },
+    "DirectInternetAccess": {
+      "type": "string",
+      "enum": [
+        "Enabled",
+        "Disabled"
+      ]
+    },
+    "DisassociateAdditionalCodeRepositories": {
+      "type": "boolean"
+    },
+    "DisassociateDefaultCodeRepository": {
+      "type": "boolean"
+    },
+    "DisassociateNotebookInstanceAcceleratorTypes": {
+      "type": "boolean"
+    },
+    "DisassociateNotebookInstanceLifecycleConfig": {
+      "type": "boolean"
+    },
+    "EntityName": {
+      "type": "string",
+      "min": 1,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}"
+    },
+    "GitConfig": {
+      "type": "structure",
+      "required": [
+        "RepositoryUrl"
+      ],
+      "members": {
+        "RepositoryUrl": "GitConfigUrl",
+        "Branch": "Branch",
+        "SecretArn": "SecretArn"
+      }
+    },
+    "GitConfigForUpdate": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "SecretArn"
+      }
+    },
+    "GitConfigUrl": {
+      "type": "string",
+      "min": 11,
+      "max": 1024,
+      "pattern": "https://([^/]+)/?.{3,1016}"
+    },
+    "IPAddressType": {
+      "type": "string",
+      "enum": [
+        "ipv4",
+        "dualstack"
+      ]
+    },
+    "InstanceMetadataServiceConfiguration": {
+      "type": "structure",
+      "required": [
+        "MinimumInstanceMetadataServiceVersion"
+      ],
+      "members": {
+        "MinimumInstanceMetadataServiceVersion": "MinimumInstanceMetadataServiceVersion"
+      }
+    },
+    "InstanceType": {
+      "type": "string",
+      "enum": [
+        "ml.t2.medium",
+        "ml.t2.large",
+        "ml.t2.xlarge",
+        "ml.t2.2xlarge",
+        "ml.t3.medium",
+        "ml.t3.large",
+        "ml.t3.xlarge",
+        "ml.t3.2xlarge",
+        "ml.m4.xlarge",
+        "ml.m4.2xlarge",
+        "ml.m4.4xlarge",
+        "ml.m4.10xlarge",
+        "ml.m4.16xlarge",
+        "ml.m5.xlarge",
+        "ml.m5.2xlarge",
+        "ml.m5.4xlarge",
+        "ml.m5.12xlarge",
+        "ml.m5.24xlarge",
+        "ml.m5d.large",
+        "ml.m5d.xlarge",
+        "ml.m5d.2xlarge",
+        "ml.m5d.4xlarge",
+        "ml.m5d.8xlarge",
+        "ml.m5d.12xlarge",
+        "ml.m5d.16xlarge",
+        "ml.m5d.24xlarge",
+        "ml.c4.xlarge",
+        "ml.c4.2xlarge",
+        "ml.c4.4xlarge",
+        "ml.c4.8xlarge",
+        "ml.c5.xlarge",
+        "ml.c5.2xlarge",
+        "ml.c5.4xlarge",
+        "ml.c5.9xlarge",
+        "ml.c5.18xlarge",
+        "ml.c5d.xlarge",
+        "ml.c5d.2xlarge",
+        "ml.c5d.4xlarge",
+        "ml.c5d.9xlarge",
+        "ml.c5d.18xlarge",
+        "ml.p2.xlarge",
+        "ml.p2.8xlarge",
+        "ml.p2.16xlarge",
+        "ml.p3.2xlarge",
+        "ml.p3.8xlarge",
+        "ml.p3.16xlarge",
+        "ml.p3dn.24xlarge",
+        "ml.g4dn.xlarge",
+        "ml.g4dn.2xlarge",
+        "ml.g4dn.4xlarge",
+        "ml.g4dn.8xlarge",
+        "ml.g4dn.12xlarge",
+        "ml.g4dn.16xlarge",
+        "ml.r5.large",
+        "ml.r5.xlarge",
+        "ml.r5.2xlarge",
+        "ml.r5.4xlarge",
+        "ml.r5.8xlarge",
+        "ml.r5.12xlarge",
+        "ml.r5.16xlarge",
+        "ml.r5.24xlarge",
+        "ml.g5.xlarge",
+        "ml.g5.2xlarge",
+        "ml.g5.4xlarge",
+        "ml.g5.8xlarge",
+        "ml.g5.16xlarge",
+        "ml.g5.12xlarge",
+        "ml.g5.24xlarge",
+        "ml.g5.48xlarge",
+        "ml.inf1.xlarge",
+        "ml.inf1.2xlarge",
+        "ml.inf1.6xlarge",
+        "ml.inf1.24xlarge",
+        "ml.trn1.2xlarge",
+        "ml.trn1.32xlarge",
+        "ml.trn1n.32xlarge",
+        "ml.inf2.xlarge",
+        "ml.inf2.8xlarge",
+        "ml.inf2.24xlarge",
+        "ml.inf2.48xlarge",
+        "ml.p4d.24xlarge",
+        "ml.p4de.24xlarge",
+        "ml.p5.48xlarge",
+        "ml.p6-b200.48xlarge",
+        "ml.m6i.large",
+        "ml.m6i.xlarge",
+        "ml.m6i.2xlarge",
+        "ml.m6i.4xlarge",
+        "ml.m6i.8xlarge",
+        "ml.m6i.12xlarge",
+        "ml.m6i.16xlarge",
+        "ml.m6i.24xlarge",
+        "ml.m6i.32xlarge",
+        "ml.m7i.large",
+        "ml.m7i.xlarge",
+        "ml.m7i.2xlarge",
+        "ml.m7i.4xlarge",
+        "ml.m7i.8xlarge",
+        "ml.m7i.12xlarge",
+        "ml.m7i.16xlarge",
+        "ml.m7i.24xlarge",
+        "ml.m7i.48xlarge",
+        "ml.c6i.large",
+        "ml.c6i.xlarge",
+        "ml.c6i.2xlarge",
+        "ml.c6i.4xlarge",
+        "ml.c6i.8xlarge",
+        "ml.c6i.12xlarge",
+        "ml.c6i.16xlarge",
+        "ml.c6i.24xlarge",
+        "ml.c6i.32xlarge",
+        "ml.c7i.large",
+        "ml.c7i.xlarge",
+        "ml.c7i.2xlarge",
+        "ml.c7i.4xlarge",
+        "ml.c7i.8xlarge",
+        "ml.c7i.12xlarge",
+        "ml.c7i.16xlarge",
+        "ml.c7i.24xlarge",
+        "ml.c7i.48xlarge",
+        "ml.r6i.large",
+        "ml.r6i.xlarge",
+        "ml.r6i.2xlarge",
+        "ml.r6i.4xlarge",
+        "ml.r6i.8xlarge",
+        "ml.r6i.12xlarge",
+        "ml.r6i.16xlarge",
+        "ml.r6i.24xlarge",
+        "ml.r6i.32xlarge",
+        "ml.r7i.large",
+        "ml.r7i.xlarge",
+        "ml.r7i.2xlarge",
+        "ml.r7i.4xlarge",
+        "ml.r7i.8xlarge",
+        "ml.r7i.12xlarge",
+        "ml.r7i.16xlarge",
+        "ml.r7i.24xlarge",
+        "ml.r7i.48xlarge",
+        "ml.m6id.large",
+        "ml.m6id.xlarge",
+        "ml.m6id.2xlarge",
+        "ml.m6id.4xlarge",
+        "ml.m6id.8xlarge",
+        "ml.m6id.12xlarge",
+        "ml.m6id.16xlarge",
+        "ml.m6id.24xlarge",
+        "ml.m6id.32xlarge",
+        "ml.c6id.large",
+        "ml.c6id.xlarge",
+        "ml.c6id.2xlarge",
+        "ml.c6id.4xlarge",
+        "ml.c6id.8xlarge",
+        "ml.c6id.12xlarge",
+        "ml.c6id.16xlarge",
+        "ml.c6id.24xlarge",
+        "ml.c6id.32xlarge",
+        "ml.r6id.large",
+        "ml.r6id.xlarge",
+        "ml.r6id.2xlarge",
+        "ml.r6id.4xlarge",
+        "ml.r6id.8xlarge",
+        "ml.r6id.12xlarge",
+        "ml.r6id.16xlarge",
+        "ml.r6id.24xlarge",
+        "ml.r6id.32xlarge",
+        "ml.g6.xlarge",
+        "ml.g6.2xlarge",
+        "ml.g6.4xlarge",
+        "ml.g6.8xlarge",
+        "ml.g6.12xlarge",
+        "ml.g6.16xlarge",
+        "ml.g6.24xlarge",
+        "ml.g6.48xlarge",
+        "ml.g7e.2xlarge",
+        "ml.g7e.4xlarge",
+        "ml.g7e.8xlarge",
+        "ml.g7e.12xlarge",
+        "ml.g7e.24xlarge",
+        "ml.g7e.48xlarge",
+        "ml.p5.4xlarge",
+        "ml.p5en.48xlarge",
+        "ml.g6e.xlarge",
+        "ml.g6e.2xlarge",
+        "ml.g6e.4xlarge",
+        "ml.g6e.8xlarge",
+        "ml.g6e.12xlarge",
+        "ml.g6e.16xlarge",
+        "ml.g6e.24xlarge",
+        "ml.g6e.48xlarge"
+      ]
+    },
+    "KmsKeyId": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": "[a-zA-Z0-9:/_-]*"
+    },
+    "LastModifiedTime": {
+      "type": "timestamp"
+    },
+    "ListCodeRepositoriesInput": {
+      "type": "structure",
+      "members": {
+        "CreationTimeAfter": "CreationTime",
+        "CreationTimeBefore": "CreationTime",
+        "LastModifiedTimeAfter": "Timestamp",
+        "LastModifiedTimeBefore": "Timestamp",
+        "MaxResults": "MaxResults",
+        "NameContains": "CodeRepositoryNameContains",
+        "NextToken": "NextToken",
+        "SortBy": "CodeRepositorySortBy",
+        "SortOrder": "CodeRepositorySortOrder"
+      }
+    },
+    "ListNotebookInstanceLifecycleConfigsInput": {
+      "type": "structure",
+      "members": {
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults",
+        "SortBy": "NotebookInstanceLifecycleConfigSortKey",
+        "SortOrder": "NotebookInstanceLifecycleConfigSortOrder",
+        "NameContains": "NotebookInstanceLifecycleConfigNameContains",
+        "CreationTimeBefore": "CreationTime",
+        "CreationTimeAfter": "CreationTime",
+        "LastModifiedTimeBefore": "LastModifiedTime",
+        "LastModifiedTimeAfter": "LastModifiedTime"
+      }
+    },
+    "ListNotebookInstancesInput": {
+      "type": "structure",
+      "members": {
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults",
+        "SortBy": "NotebookInstanceSortKey",
+        "SortOrder": "NotebookInstanceSortOrder",
+        "NameContains": "NotebookInstanceNameContains",
+        "CreationTimeBefore": "CreationTime",
+        "CreationTimeAfter": "CreationTime",
+        "LastModifiedTimeBefore": "LastModifiedTime",
+        "LastModifiedTimeAfter": "LastModifiedTime",
+        "StatusEquals": "NotebookInstanceStatus",
+        "NotebookInstanceLifecycleConfigNameContains": "NotebookInstanceLifecycleConfigName",
+        "DefaultCodeRepositoryContains": "CodeRepositoryContains",
+        "AdditionalCodeRepositoryEquals": "CodeRepositoryNameOrUrl"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "MinimumInstanceMetadataServiceVersion": {
+      "type": "string",
+      "min": 0,
+      "max": 1,
+      "pattern": "(1|2)"
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 0,
+      "max": 8192,
+      "pattern": ".*"
+    },
+    "NotebookInstanceAcceleratorType": {
+      "type": "string",
+      "enum": [
+        "ml.eia1.medium",
+        "ml.eia1.large",
+        "ml.eia1.xlarge",
+        "ml.eia2.medium",
+        "ml.eia2.large",
+        "ml.eia2.xlarge"
+      ]
+    },
+    "NotebookInstanceAcceleratorTypes": {
+      "type": "list",
+      "member": "NotebookInstanceAcceleratorType"
+    },
+    "NotebookInstanceLifecycleConfigContent": {
+      "type": "string",
+      "min": 1,
+      "max": 16384,
+      "pattern": "[\\S\\s]+"
+    },
+    "NotebookInstanceLifecycleConfigList": {
+      "type": "list",
+      "min": 0,
+      "max": 1,
+      "member": "NotebookInstanceLifecycleHook"
+    },
+    "NotebookInstanceLifecycleConfigName": {
+      "type": "string",
+      "min": 0,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9](-*[a-zA-Z0-9])*"
+    },
+    "NotebookInstanceLifecycleConfigNameContains": {
+      "type": "string",
+      "min": 0,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9-]+"
+    },
+    "NotebookInstanceLifecycleConfigSortKey": {
+      "type": "string",
+      "enum": [
+        "Name",
+        "CreationTime",
+        "LastModifiedTime"
+      ]
+    },
+    "NotebookInstanceLifecycleConfigSortOrder": {
+      "type": "string",
+      "enum": [
+        "Ascending",
+        "Descending"
+      ]
+    },
+    "NotebookInstanceLifecycleHook": {
+      "type": "structure",
+      "members": {
+        "Content": "NotebookInstanceLifecycleConfigContent"
+      }
+    },
+    "NotebookInstanceName": {
+      "type": "string",
+      "min": 0,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9](-*[a-zA-Z0-9])*"
+    },
+    "NotebookInstanceNameContains": {
+      "type": "string",
+      "min": 0,
+      "max": 63,
+      "pattern": "[a-zA-Z0-9-]+"
+    },
+    "NotebookInstanceSortKey": {
+      "type": "string",
+      "enum": [
+        "Name",
+        "CreationTime",
+        "Status"
+      ]
+    },
+    "NotebookInstanceSortOrder": {
+      "type": "string",
+      "enum": [
+        "Ascending",
+        "Descending"
+      ]
+    },
+    "NotebookInstanceStatus": {
+      "type": "string",
+      "enum": [
+        "Pending",
+        "InService",
+        "Stopping",
+        "Stopped",
+        "Failed",
+        "Deleting",
+        "Updating",
+        "PendingMaintenance",
+        "InMaintenance"
+      ]
+    },
+    "NotebookInstanceVolumeSizeInGB": {
+      "type": "integer",
+      "min": 5,
+      "max": 16384
+    },
+    "PlatformIdentifier": {
+      "type": "string",
+      "min": 0,
+      "max": 20,
+      "pattern": "(notebook-al1-v1|notebook-al2-v1|notebook-al2-v2|notebook-al2-v3|notebook-al2023-v1|notebook-al2023-v2)"
+    },
+    "RoleArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:aws[a-z\\-]*:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+"
+    },
+    "RootAccess": {
+      "type": "string",
+      "enum": [
+        "Enabled",
+        "Disabled"
+      ]
+    },
+    "SecretArn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "arn:aws[a-z\\-]*:secretsmanager:[a-z0-9\\-]*:[0-9]{12}:secret:.*"
+    },
+    "SecurityGroupId": {
+      "type": "string",
+      "min": 0,
+      "max": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
+    "SecurityGroupIds": {
+      "type": "list",
+      "min": 0,
+      "max": 5,
+      "member": "SecurityGroupId"
+    },
+    "StartNotebookInstanceInput": {
+      "type": "structure",
+      "required": [
+        "NotebookInstanceName"
+      ],
+      "members": {
+        "NotebookInstanceName": "NotebookInstanceName"
+      }
+    },
+    "StopNotebookInstanceInput": {
+      "type": "structure",
+      "required": [
+        "NotebookInstanceName"
+      ],
+      "members": {
+        "NotebookInstanceName": "NotebookInstanceName"
+      }
+    },
+    "SubnetId": {
+      "type": "string",
+      "min": 0,
+      "max": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagList": {
+      "type": "list",
+      "min": 0,
+      "max": 50,
+      "member": "Tag"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "Timestamp": {
+      "type": "timestamp"
+    },
+    "UpdateCodeRepositoryInput": {
+      "type": "structure",
+      "required": [
+        "CodeRepositoryName"
+      ],
+      "members": {
+        "CodeRepositoryName": "EntityName",
+        "GitConfig": "GitConfigForUpdate"
+      }
+    },
+    "UpdateNotebookInstanceInput": {
+      "type": "structure",
+      "required": [
+        "NotebookInstanceName"
+      ],
+      "members": {
+        "NotebookInstanceName": "NotebookInstanceName",
+        "InstanceType": "InstanceType",
+        "IpAddressType": "IPAddressType",
+        "PlatformIdentifier": "PlatformIdentifier",
+        "RoleArn": "RoleArn",
+        "LifecycleConfigName": "NotebookInstanceLifecycleConfigName",
+        "DisassociateLifecycleConfig": "DisassociateNotebookInstanceLifecycleConfig",
+        "VolumeSizeInGB": "NotebookInstanceVolumeSizeInGB",
+        "DefaultCodeRepository": "CodeRepositoryNameOrUrl",
+        "AdditionalCodeRepositories": "AdditionalCodeRepositoryNamesOrUrls",
+        "AcceleratorTypes": "NotebookInstanceAcceleratorTypes",
+        "DisassociateAcceleratorTypes": "DisassociateNotebookInstanceAcceleratorTypes",
+        "DisassociateDefaultCodeRepository": "DisassociateDefaultCodeRepository",
+        "DisassociateAdditionalCodeRepositories": "DisassociateAdditionalCodeRepositories",
+        "RootAccess": "RootAccess",
+        "InstanceMetadataServiceConfiguration": "InstanceMetadataServiceConfiguration"
+      }
+    },
+    "UpdateNotebookInstanceLifecycleConfigInput": {
+      "type": "structure",
+      "required": [
+        "NotebookInstanceLifecycleConfigName"
+      ],
+      "members": {
+        "NotebookInstanceLifecycleConfigName": "NotebookInstanceLifecycleConfigName",
+        "OnCreate": "NotebookInstanceLifecycleConfigList",
+        "OnStart": "NotebookInstanceLifecycleConfigList"
+      }
+    }
+  }
+}

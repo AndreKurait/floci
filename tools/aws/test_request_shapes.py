@@ -39,6 +39,7 @@ import regen_backup_shapes
 import regen_codebuild_shapes
 import regen_memorydb_shapes
 import regen_mwaa_shapes
+import regen_sagemaker_shapes
 import regen_secretsmanager_shapes
 import regen_ssm_shapes
 import regen_sqs_shapes
@@ -594,6 +595,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_kinesis_shapes,
     regen_config_shapes,
     regen_rekognition_shapes,
+    regen_sagemaker_shapes,
     regen_athena_shapes,
     regen_amp_shapes,
     regen_cur_shapes,

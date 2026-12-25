@@ -7,7 +7,10 @@ public enum SageMakerResourceType implements ArnResourcePrefix {
     ENDPOINT("endpoint/"),
     MODEL("model/"),
     ENDPOINT_CONFIG("endpoint-config/"),
-    TRAINING_JOB("training-job/");
+    TRAINING_JOB("training-job/"),
+    NOTEBOOK_INSTANCE("notebook-instance/"),
+    NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG("notebook-instance-lifecycle-config/"),
+    CODE_REPOSITORY("code-repository/");
 
     private final String prefix;
 

@@ -59,6 +59,9 @@
 # for every operation, is generated from botocore's CUR model by tools/aws/regen_cur_shapes.py.
 # src/main/resources/aws/stepfunctions-request-shapes.json, the Step Functions request constraints for every
 # operation, is generated from botocore's Step Functions model by tools/aws/regen_stepfunctions_shapes.py.
+# src/main/resources/aws/sagemaker-request-shapes.json, the SageMaker request constraints of the notebook instance,
+# lifecycle configuration and code repository operations, is generated from botocore's SageMaker model by
+# tools/aws/regen_sagemaker_shapes.py.
 # src/main/resources/aws/firehose-request-shapes.json, the Firehose request constraints of the HTTP endpoint
 # destination operations, is generated from botocore's Firehose model by tools/aws/regen_firehose_shapes.py.
 # src/main/resources/aws/pricing-request-shapes.json, the Price List Service request constraints for
@@ -598,6 +601,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_cloudfront_keyvaluestore_shapes.py
 	$(PYTHON) tools/aws/regen_securityhub_shapes.py
 	$(PYTHON) tools/aws/regen_rekognition_shapes.py
+	$(PYTHON) tools/aws/regen_sagemaker_shapes.py
 	$(PYTHON) tools/aws/regen_kinesis_shapes.py
 	$(PYTHON) tools/aws/regen_eventbridgev2_shapes.py
 	$(PYTHON) tools/aws/regen_config_shapes.py
@@ -845,6 +849,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_rekognition_shapes.py --check || { \
 		echo "error: Rekognition request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_sagemaker_shapes.py --check || { \
+		echo "error: SageMaker request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_kinesis_shapes.py --check || { \

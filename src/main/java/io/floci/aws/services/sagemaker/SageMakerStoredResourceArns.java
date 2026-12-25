@@ -10,20 +10,23 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks SageMaker of the resources a request names: the tags it keeps on a model, an endpoint
- * configuration, an endpoint or a training job, which the request-resources table's resource-tag keys for those types
- * take as their values ({@code aws:ResourceTag/<key>}).
+ * What IAM asks SageMaker of the resources a request names: the tags it keeps on each, a model, an endpoint or a
+ * notebook instance, say, which the request-resources table's resource-tag keys for those types take as their values
+ * ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class SageMakerStoredResourceArns implements StoredResourceArns {
 
     private final SageMakerService sageMaker;
     private final SageMakerDomainService domains;
+    private final SageMakerNotebookService notebooks;
 
     @Inject
-    public SageMakerStoredResourceArns(SageMakerService sageMaker, SageMakerDomainService domains) {
+    public SageMakerStoredResourceArns(SageMakerService sageMaker, SageMakerDomainService domains,
+                                       SageMakerNotebookService notebooks) {
         this.sageMaker = sageMaker;
         this.domains = domains;
+        this.notebooks = notebooks;
     }
 
     @Override
@@ -47,7 +50,7 @@ public class SageMakerStoredResourceArns implements StoredResourceArns {
         if (!AwsArnUtils.isArnFor(arn, "sagemaker")) {
             return Map.of();
         }
-        return StoredResourceArns.withEmptyValues(domains.supportsArn(arn)
-                ? domains.storedTags(arn) : sageMaker.storedTags(arn));
+        return StoredResourceArns.withEmptyValues(domains.supportsArn(arn) ? domains.storedTags(arn)
+                : notebooks.supportsArn(arn) ? notebooks.storedTags(arn) : sageMaker.storedTags(arn));
     }
 }

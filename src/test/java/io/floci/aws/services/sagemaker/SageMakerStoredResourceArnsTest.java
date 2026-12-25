@@ -48,7 +48,8 @@ class SageMakerStoredResourceArnsTest {
         String alice = domains.createUserProfile(mapper.readTree("""
                 {"DomainId":"%s","UserProfileName":"Alice"}
                 """.formatted(domainId)), TARGET_REGION).path("UserProfileArn").asText();
-        SageMakerStoredResourceArns stored = new SageMakerStoredResourceArns(mock(SageMakerService.class), domains);
+        SageMakerStoredResourceArns stored = new SageMakerStoredResourceArns(mock(SageMakerService.class), domains,
+                mock(SageMakerNotebookService.class));
 
         List<RequestChecks.Check> checks = RequestChecks.of("sagemaker:DeleteUserProfile", mapper.readTree("""
                 {"DomainId":"%s","UserProfileName":"alice"}

@@ -1,5 +1,6 @@
 package io.floci.aws.services.sagemaker;
 
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -9,14 +10,17 @@ import tools.jackson.databind.JsonNode;
 public class SageMakerJsonHandler {
     private final SageMakerService service;
     private final SageMakerDomainService domainService;
+    private final SageMakerNotebookService notebooks;
 
     @Inject
-    public SageMakerJsonHandler(SageMakerService service, SageMakerDomainService domainService) {
+    public SageMakerJsonHandler(SageMakerService service, SageMakerDomainService domainService,
+                                SageMakerNotebookService notebooks) {
         this.service = service;
         this.domainService = domainService;
+        this.notebooks = notebooks;
     }
 
-    public Response handle(String action, JsonNode request, String region) {
+    public Response handle(String action, JsonNode request, String region, Caller caller) {
         Object entity = switch (action) {
             case "CreateModel" -> service.createModel(request, region);
             case "DescribeModel" -> service.describeModel(request, region);
@@ -45,14 +49,39 @@ public class SageMakerJsonHandler {
             case "ListUserProfiles" -> domainService.listUserProfiles(request, region);
             case "UpdateUserProfile" -> domainService.updateUserProfile(request, region);
             case "DeleteUserProfile" -> domainService.deleteUserProfile(request, region);
-            case "AddTags" -> domainService.supportsArn(SageMakerService.text(request, "ResourceArn"))
-                    ? domainService.addTags(request, region) : service.addTags(request);
-            case "ListTags" -> domainService.supportsArn(SageMakerService.text(request, "ResourceArn"))
-                    ? domainService.listTags(request, region) : service.listTags(request);
-            case "DeleteTags" -> domainService.supportsArn(SageMakerService.text(request, "ResourceArn"))
-                    ? domainService.deleteTags(request, region) : service.deleteTags(request);
+            case "CreateNotebookInstance" -> notebooks.createNotebookInstance(request, region, caller);
+            case "DescribeNotebookInstance" -> notebooks.describeNotebookInstance(request, region);
+            case "UpdateNotebookInstance" -> notebooks.updateNotebookInstance(request, region);
+            case "StartNotebookInstance" -> notebooks.startNotebookInstance(request, region, caller);
+            case "StopNotebookInstance" -> notebooks.stopNotebookInstance(request, region);
+            case "DeleteNotebookInstance" -> notebooks.deleteNotebookInstance(request, region, caller);
+            case "ListNotebookInstances" -> notebooks.listNotebookInstances(request, region);
+            case "CreateNotebookInstanceLifecycleConfig" -> notebooks.createLifecycleConfig(request, region);
+            case "DescribeNotebookInstanceLifecycleConfig" -> notebooks.describeLifecycleConfig(request, region);
+            case "UpdateNotebookInstanceLifecycleConfig" -> notebooks.updateLifecycleConfig(request, region);
+            case "DeleteNotebookInstanceLifecycleConfig" -> notebooks.deleteLifecycleConfig(request, region);
+            case "ListNotebookInstanceLifecycleConfigs" -> notebooks.listLifecycleConfigs(request, region);
+            case "CreateCodeRepository" -> notebooks.createCodeRepository(request, region);
+            case "DescribeCodeRepository" -> notebooks.describeCodeRepository(request, region);
+            case "UpdateCodeRepository" -> notebooks.updateCodeRepository(request, region);
+            case "DeleteCodeRepository" -> notebooks.deleteCodeRepository(request, region);
+            case "ListCodeRepositories" -> notebooks.listCodeRepositories(request, region);
+            case "AddTags" -> domainService.supportsArn(tagged(request)) ? domainService.addTags(request, region)
+                    : notebooks.supportsArn(tagged(request)) ? notebooks.addTags(request, region)
+                    : service.addTags(request);
+            case "ListTags" -> domainService.supportsArn(tagged(request)) ? domainService.listTags(request, region)
+                    : notebooks.supportsArn(tagged(request)) ? notebooks.listTags(request, region)
+                    : service.listTags(request);
+            case "DeleteTags" -> domainService.supportsArn(tagged(request))
+                    ? domainService.deleteTags(request, region)
+                    : notebooks.supportsArn(tagged(request)) ? notebooks.deleteTags(request, region)
+                    : service.deleteTags(request);
             default -> throw SageMakerService.validation("Action " + action + " is not supported");
         };
         return Response.ok(entity).build();
+    }
+
+    private static String tagged(JsonNode request) {
+        return SageMakerService.text(request, "ResourceArn");
     }
 }
