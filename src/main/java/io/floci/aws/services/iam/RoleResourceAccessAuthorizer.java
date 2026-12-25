@@ -116,7 +116,8 @@ public class RoleResourceAccessAuthorizer {
                                              String accountId, CheckDecision decision) {
         RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
         RequestChecks.ContextReader parts =
-                (action, part) -> conditionContext.jsonPartConditions(action, operation, part, region, accountId);
+                (action, part) -> conditionContext.jsonPartConditions(action, operation, part, request.body(), region,
+                        accountId);
         return checksRefusal(operation, request, region, accountId,
                 resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling,
                         passedRoles), decision)
@@ -573,7 +574,7 @@ public class RoleResourceAccessAuthorizer {
             carried = List.of(Map.of());
         }
         Map<String, List<String>> partKeys = conditionContext.jsonPartConditions(check.action(), operation,
-                check.part(), region, accountId);
+                check.part(), request.body(), region, accountId);
         List<Map<String, List<String>>> contexts = new ArrayList<>();
         for (Map<String, List<String>> each : carried) {
             Map<String, List<String>> requestKeys = new LinkedHashMap<>(each);

@@ -247,7 +247,7 @@ public final class RequestChecks {
         for (RequestResources.Target target : targets) {
             Map<String, List<String>> requestContext = new LinkedHashMap<>(isDynamoDbPart(operation, target.element())
                     ? Map.of() : memberConditions);
-            requestContext.putAll(partConditions(operation, target.action(), target.element(), region));
+            requestContext.putAll(partConditions(operation, target.action(), target.element(), body, region));
             Map<String, List<String>> resolved = conditionKeys == null ? null
                     : conditionKeys.read(target.action(), target.element());
             if (resolved != null) {
@@ -447,10 +447,10 @@ public final class RequestChecks {
     }
 
     private static Map<String, List<String>> partConditions(String operation, String action, JsonNode part,
-                                                            String region) {
+                                                            JsonNode request, String region) {
         return isDynamoDbPart(operation, part)
                 ? DynamoDbConditionKeys.partConditionKeys(action, operation.substring(operation.indexOf(':') + 1),
-                        part, ignored -> null, region) : Map.of();
+                        part, request, ignored -> null, region) : Map.of();
     }
 
     private static boolean isDynamoDbPart(String operation, JsonNode part) {
