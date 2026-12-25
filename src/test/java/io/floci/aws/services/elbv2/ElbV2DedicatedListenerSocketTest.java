@@ -583,8 +583,8 @@ class ElbV2DedicatedListenerSocketTest {
                 for (int header = 0; header < 4; header++) {
                     request.putHeader("x-session-" + header, "s".repeat(15_000));
                 }
-                return request.send();
-            }).compose(response -> response.body().map(body -> response.statusCode() + " " + body));
+                return answer(request);
+            });
             assertEquals("200 served", awaitFuture(headed));
 
             HttpClientRequest probe = awaitFuture(client.request(requestTo(port, QUOTAS_HOST, "/")));
@@ -594,9 +594,7 @@ class ElbV2DedicatedListenerSocketTest {
 
             List<Future<String>> inFlight = new ArrayList<>();
             for (int stream = 0; stream < 128; stream++) {
-                inFlight.add(client.request(requestTo(port, QUOTAS_HOST, "/" + stream))
-                        .compose(request -> request.send().compose(response -> response.body().map(body ->
-                                response.statusCode() + " " + body))));
+                inFlight.add(answerLater(client, port, QUOTAS_HOST, "/" + stream));
             }
             for (Future<String> answer : inFlight) {
                 assertEquals("200 served", awaitFuture(answer));
@@ -1649,16 +1647,23 @@ class ElbV2DedicatedListenerSocketTest {
                 .setServer(SocketAddress.inetSocketAddress(port, "127.0.0.1"));
     }
 
-    /** The status and body of an answer, read in the step that receives it: a body read later finds nothing left. */
+    /**
+     * Sends {@code request} and reads the status and body of its answer. The reader is there before the request leaves:
+     * a body that arrives before its reader is lost, and reads as empty.
+     */
+    private static Future<String> answer(HttpClientRequest request) {
+        Future<String> answer = request.response().compose(response -> response.body().map(body ->
+                response.statusCode() + " " + body));
+        request.end();
+        return answer;
+    }
+
     private static Future<String> answerLater(HttpClient client, int port, String host, String path) {
-        return client.request(requestTo(port, host, path))
-                .compose(request -> request.send().compose(response -> response.body().map(body ->
-                        response.statusCode() + " " + body)));
+        return client.request(requestTo(port, host, path)).compose(ElbV2DedicatedListenerSocketTest::answer);
     }
 
     private static String answerTo(HttpClientRequest request) throws Exception {
-        return awaitFuture(request.send().compose(response -> response.body().map(body ->
-                response.statusCode() + " " + body)));
+        return awaitFuture(answer(request));
     }
 
     /** The answer of a request, or {@code refused} when the connection is closed without one. */

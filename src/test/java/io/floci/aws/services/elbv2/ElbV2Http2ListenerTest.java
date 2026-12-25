@@ -28,6 +28,7 @@ import io.vertx.core.http.Http2Settings;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
@@ -55,6 +56,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
 import static org.awaitility.Awaitility.await;
@@ -150,7 +152,7 @@ class ElbV2Http2ListenerTest {
             request.putHeader("x-session-" + cookie, "s".repeat(15_000));
         }
 
-        assertEquals("200 served over HTTP_2", get(request.send().compose(response -> response.body().map(body ->
+        assertEquals("200 served over HTTP_2", get(answer(request, response -> response.body().map(body ->
                 response.statusCode() + " " + body + " over " + response.version()))));
         assertEquals(128, assertInstanceOf(Http2Settings.class, request.connection().remoteSettings())
                 .getMaxConcurrentStreams());
@@ -176,13 +178,13 @@ class ElbV2Http2ListenerTest {
         plane.awaitPort(listener.getPort());
 
         HttpClientRequest whole = request("/whole");
-        Future<String> answer = whole.send().compose(response -> response.body()).map(Object::toString);
+        Future<String> answer = answer(whole, HttpClientResponse::body).map(Object::toString);
         get(asked.future());
         HttpClientRequest cut = request("/cut");
         assertSame(whole.connection(), cut.connection());
 
         ExecutionException failure = assertThrows(ExecutionException.class,
-                () -> get(cut.send().compose(response -> response.body())));
+                () -> get(answer(cut, HttpClientResponse::body)));
         assertEquals(INTERNAL_ERROR, assertInstanceOf(StreamResetException.class, failure.getCause()).getCode());
         broken.complete();
         assertEquals("whole", get(answer));
@@ -197,8 +199,7 @@ class ElbV2Http2ListenerTest {
         publishRuntime(plane, listener, REGION, null, List.of(rule(forward(target.actualPort(), "HTTP2"))));
         plane.awaitPort(listener.getPort());
 
-        assertEquals("version=HTTP_2", get(request("/").send().compose(response -> response.body()))
-                .toString());
+        assertEquals("version=HTTP_2", get(answer(request("/"), HttpClientResponse::body)).toString());
         get(target.close());
     }
 
@@ -211,7 +212,7 @@ class ElbV2Http2ListenerTest {
         publishRuntime(plane, listener, REGION, null, List.of(rule(forward(target.actualPort(), "HTTP2"))));
         plane.awaitPort(listener.getPort());
 
-        String answer = get(request("/").send().compose(response -> response.body())).toString();
+        String answer = get(answer(request("/"), HttpClientResponse::body)).toString();
         assertTrue(answer.startsWith("authority=" + HOST), answer);
         get(target.close());
     }
@@ -234,9 +235,9 @@ class ElbV2Http2ListenerTest {
         HttpClientRequest whole = request("/whole");
         assertSame(cut.connection(), whole.connection());
         ExecutionException failure = assertThrows(ExecutionException.class,
-                () -> get(cut.send().compose(response -> response.body())));
+                () -> get(answer(cut, HttpClientResponse::body)));
         assertEquals(INTERNAL_ERROR, assertInstanceOf(StreamResetException.class, failure.getCause()).getCode());
-        assertEquals("whole", get(whole.send().compose(response -> response.body())).toString());
+        assertEquals("whole", get(answer(whole, HttpClientResponse::body)).toString());
         get(target.close());
     }
 
@@ -254,8 +255,7 @@ class ElbV2Http2ListenerTest {
 
         String big = "b".repeat(40_000);
         AtomicReference<String> echoed = new AtomicReference<>();
-        // The body is read in the step that receives the answer: a body read later finds nothing left to give.
-        String body = get(request("/").putHeader("x-big", big).send().compose(response -> {
+        String body = get(answer(request("/").putHeader("x-big", big), response -> {
             echoed.set(response.getHeader("x-echo"));
             return response.body();
         })).toString();
@@ -275,7 +275,7 @@ class ElbV2Http2ListenerTest {
 
         List<Future<String>> answers = new ArrayList<>();
         for (int i = 0; i < 128; i++) {
-            answers.add(request("/" + i).send().compose(response -> response.body()).map(Object::toString));
+            answers.add(answer(request("/" + i), HttpClientResponse::body).map(Object::toString));
         }
         for (Future<String> answer : answers) {
             assertEquals("ok", get(answer));
@@ -384,6 +384,16 @@ class ElbV2Http2ListenerTest {
                             response.statusCode() + " header=" + response.getHeader("grpc-status")
                                     + " trailer=" + response.trailers().get("grpc-status") + " body=" + body));
                 });
+    }
+
+    /**
+     * Sends {@code request} and reads its answer. The reader is there before the request leaves: a body that arrives
+     * before its reader is lost, and reads as empty.
+     */
+    private static <T> Future<T> answer(HttpClientRequest request, Function<HttpClientResponse, Future<T>> read) {
+        Future<T> answer = request.response().compose(read);
+        request.end();
+        return answer;
     }
 
     private HttpClientRequest request(String path) throws Exception {
