@@ -532,7 +532,7 @@ class EcsGracefulStopConcurrencyServiceTest {
             fail("a reconcile tick waited for another task's graceful stop");
         }
         await("the tick's launches to end").atMost(TICK_BUDGET).until(() ->
-                EcsServiceFixtures.tasks(service, "RUNNING", REGION).stream()
+                EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION).stream()
                         .noneMatch(task -> TaskStatus.PENDING.name().equals(task.getLastStatus())));
     }
 

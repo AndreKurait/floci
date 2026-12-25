@@ -37,7 +37,7 @@ final class EcsServiceFixtures {
     }
 
     /** The tasks of that desired status in every cluster of the Region, as the clusters' own listings name them. */
-    static List<EcsTask> tasks(EcsService service, String desiredStatus, String region) {
+    static List<EcsTask> tasksOfEveryCluster(EcsService service, String desiredStatus, String region) {
         return service.listClusters(region).stream()
                 .flatMap(cluster -> service.describeTasks(cluster,
                         service.listTasks(cluster, null, desiredStatus, null, region), region).stream())

@@ -963,12 +963,12 @@ class EcsServiceDeploymentCircuitBreakerTest {
     }
 
     private static List<EcsTask> runningTasks(EcsService service) {
-        return EcsServiceFixtures.tasks(service, "RUNNING", REGION)
+        return EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION)
                 .stream().filter(t -> "RUNNING".equals(t.getLastStatus())).toList();
     }
 
     private static List<EcsTask> stoppedTasks(EcsService service) {
-        return EcsServiceFixtures.tasks(service, "STOPPED", REGION);
+        return EcsServiceFixtures.tasksOfEveryCluster(service, "STOPPED", REGION);
     }
 
     private static TaskDefinition registerTaskDef(EcsService service, String family, String image) {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.testing.EcsRequests;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -14,7 +15,6 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
@@ -45,12 +45,12 @@ class EcsTaskLookupIntegrationTest {
     }
 
     @Test
-    void theOwnersClusterFindsItByIdAndByArn() {
+    void itsClusterFindsItByIdAndByArn() {
         String cluster = cluster(owner, unique());
         String task = run(owner, cluster);
 
         for (String reference : List.of(id(task), task)) {
-            for (String named : List.of(cluster, clusterArn(owner, cluster))) {
+            for (String named : List.of(cluster, EcsRequests.clusterArn(ACCOUNT, REGION, cluster))) {
                 owner.call("DescribeTasks", Map.of("cluster", named, "tasks", List.of(reference))).statusCode(200)
                         .body("tasks.taskArn", contains(task)).body("failures", empty());
                 owner.call("UpdateTaskProtection", Map.of("cluster", named, "tasks", List.of(reference),
@@ -68,7 +68,7 @@ class EcsTaskLookupIntegrationTest {
     }
 
     @Test
-    void anotherClusterOfTheAccountDoesNotFindIt() {
+    void anotherClusterDoesNotFindIt() {
         String cluster = cluster(owner, unique());
         String other = cluster(owner, unique());
         String task = run(owner, cluster);
@@ -125,10 +125,11 @@ class EcsTaskLookupIntegrationTest {
             missing(other, cluster, task, task);
             refused(other, cluster, task, message);
             other.call("ListTasks", Map.of("cluster", cluster)).statusCode(200).body("taskArns", empty());
+            String clusterArn = EcsRequests.clusterArn(ACCOUNT, REGION, cluster);
             for (String action : List.of("DescribeTasks", "GetTaskProtection", "StopTask", "DescribeClusters",
                     "DeleteCluster")) {
-                invalid(other.call(action, Map.of("cluster", clusterArn(owner, cluster), "tasks", List.of(id(task)),
-                        "task", id(task), "clusters", List.of(clusterArn(owner, cluster)))), message);
+                invalid(other.call(action, Map.of("cluster", clusterArn, "tasks", List.of(id(task)),
+                        "task", id(task), "clusters", List.of(clusterArn))), message);
             }
         }
         untouched(cluster, task);
@@ -160,7 +161,7 @@ class EcsTaskLookupIntegrationTest {
     @Test
     void anotherAccountOrRegionReadsNoDeploymentOrRevisionByArn() {
         String cluster = cluster(owner, unique());
-        define(owner);
+        EcsRequests.taskDefinition(cleanup, owner.authorization(), "lookup");
         owner.call("CreateService", Map.of("cluster", cluster, "serviceName", "web", "taskDefinition", "lookup",
                 "desiredCount", 0)).statusCode(200);
         cleanup.register(() -> owner.call("DeleteService", Map.of("cluster", cluster, "service", "web",
@@ -254,13 +255,11 @@ class EcsTaskLookupIntegrationTest {
     }
 
     private String cluster(Caller caller, String name) {
-        caller.call("CreateCluster", Map.of("clusterName", name)).statusCode(200);
-        cleanup.register(() -> caller.call("DeleteCluster", Map.of("cluster", name)).statusCode(200));
-        return name;
+        return EcsRequests.cluster(cleanup, caller.authorization(), name);
     }
 
     private String run(Caller caller, String cluster) {
-        define(caller);
+        EcsRequests.taskDefinition(cleanup, caller.authorization(), "lookup");
         String instance = caller.call("RegisterContainerInstance", Map.of("cluster", cluster)).statusCode(200)
                 .extract().path("containerInstance.containerInstanceArn");
         cleanup.register(() -> caller.call("DeregisterContainerInstance",
@@ -271,12 +270,6 @@ class EcsTaskLookupIntegrationTest {
         return task;
     }
 
-    private static void define(Caller caller) {
-        caller.call("RegisterTaskDefinition", Map.of("family", "lookup", "containerDefinitions",
-                List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128))))
-                .statusCode(200);
-    }
-
     private static String unique() {
         return "lookup-" + UUID.randomUUID().toString().substring(0, 8);
     }
@@ -285,20 +278,14 @@ class EcsTaskLookupIntegrationTest {
         return arn.substring(arn.lastIndexOf('/') + 1);
     }
 
-    private static String clusterArn(Caller caller, String name) {
-        return "arn:aws:ecs:" + caller.region + ":" + caller.account + ":cluster/" + name;
-    }
-
     private record Caller(String account, String region) {
 
+        private String authorization() {
+            return auth(account, region, "ecs");
+        }
+
         private ValidatableResponse call(String action, Map<String, ?> body) {
-            return given()
-                    .header("X-Amz-Target", "AmazonEC2ContainerServiceV20141113." + action)
-                    .header("Authorization", auth(account, region, "ecs"))
-                    .contentType("application/x-amz-json-1.1")
-                    .body(body)
-                    .when().post("/")
-                    .then();
+            return EcsRequests.ecs(authorization(), action, body);
         }
     }
 }

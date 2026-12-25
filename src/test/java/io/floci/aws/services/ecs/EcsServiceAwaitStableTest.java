@@ -506,7 +506,7 @@ class EcsServiceAwaitStableTest {
     }
 
     private static List<EcsTask> runningTasks(EcsService service) {
-        return EcsServiceFixtures.tasks(service, "RUNNING", REGION).stream()
+        return EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION).stream()
                 .filter(t -> TaskStatus.RUNNING.name().equals(t.getLastStatus()))
                 .toList();
     }

@@ -16,7 +16,7 @@ public final class EcsRequests {
 
     private EcsRequests() {}
 
-    public static ValidatableResponse ecs(String authorization, String action, Map<String, ?> body) {
+    public static ValidatableResponse ecs(String authorization, String action, Object body) {
         return given()
                 .header("X-Amz-Target", "AmazonEC2ContainerServiceV20141113." + action)
                 .header("Authorization", authorization)
@@ -36,6 +36,11 @@ public final class EcsRequests {
         ecs(authorization, "CreateCluster", Map.of("clusterName", name)).statusCode(200);
         cleanup.register(() -> ecs(authorization, "DeleteCluster", Map.of("cluster", name)).statusCode(200));
         return name;
+    }
+
+    /** The ARN of the cluster {@code name}. */
+    public static String clusterArn(String account, String region, String name) {
+        return "arn:aws:ecs:" + region + ":" + account + ":cluster/" + name;
     }
 
     /** Registers a revision of {@code family} with one container, which {@code cleanup} deletes; returns its ARN. */

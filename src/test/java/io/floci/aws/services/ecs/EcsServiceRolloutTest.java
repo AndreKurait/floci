@@ -301,7 +301,7 @@ class EcsServiceRolloutTest {
     }
 
     private static List<EcsTask> runningTasks(EcsService service) {
-        return EcsServiceFixtures.tasks(service, "RUNNING", REGION).stream()
+        return EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION).stream()
                 .filter(t -> "RUNNING".equals(t.getLastStatus()))
                 .toList();
     }

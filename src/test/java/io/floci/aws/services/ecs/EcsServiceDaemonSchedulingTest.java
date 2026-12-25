@@ -166,7 +166,7 @@ class EcsServiceDaemonSchedulingTest {
         service.reconcileServices();
         // Both attempts died on launch, so they are the STOPPED tasks: ListTasks only returns the
         // running ones unless a desired status is asked for, as on AWS.
-        long attempts = EcsServiceFixtures.tasks(service, "STOPPED", REGION).size();
+        long attempts = EcsServiceFixtures.tasksOfEveryCluster(service, "STOPPED", REGION).size();
         assertEquals(2, attempts, "the uncovered instance is retried on the next tick");
     }
 
@@ -185,7 +185,7 @@ class EcsServiceDaemonSchedulingTest {
         // Teardown in flight (or stranded there): the slot is still taken, no duplicate.
         task.setLastStatus("STOPPING");
         service.reconcileServices();
-        List<EcsTask> all = EcsServiceFixtures.tasks(service, "RUNNING", REGION);
+        List<EcsTask> all = EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION);
         assertEquals(1, all.size(), "no replacement next to a STOPPING daemon task");
         assertEquals(0, service.describeServices("daemon-stopping", List.of("daemon-svc"), REGION)
                 .getFirst().getRunningCount());
@@ -525,8 +525,8 @@ class EcsServiceDaemonSchedulingTest {
     }
 
     private static List<EcsTask> allTasks(EcsService service) {
-        List<EcsTask> tasks = new ArrayList<>(EcsServiceFixtures.tasks(service, "RUNNING", REGION));
-        tasks.addAll(EcsServiceFixtures.tasks(service, "STOPPED", REGION));
+        List<EcsTask> tasks = new ArrayList<>(EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION));
+        tasks.addAll(EcsServiceFixtures.tasksOfEveryCluster(service, "STOPPED", REGION));
         return tasks;
     }
 
@@ -535,7 +535,7 @@ class EcsServiceDaemonSchedulingTest {
     }
 
     private static List<EcsTask> runningTasks(EcsService service) {
-        return EcsServiceFixtures.tasks(service, "RUNNING", REGION).stream()
+        return EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION).stream()
                 .filter(t -> "RUNNING".equals(t.getLastStatus()))
                 .toList();
     }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.testing.EcsRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -19,7 +20,6 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
@@ -38,8 +38,6 @@ class EcsIamIntegrationTest {
 
     private static final String ACCOUNT = "000000000472";
     private static final String REGION = "us-east-1";
-    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final String TARGET_PREFIX = "AmazonEC2ContainerServiceV20141113.";
 
     @TestHTTPResource
     URI endpoint;
@@ -291,12 +289,12 @@ class EcsIamIntegrationTest {
         for (String reference : List.of(id, task)) {
             denied(call(user, "StopTask", Map.of("task", reference)), "ecs:StopTask");
             for (String cluster : List.of("\"\"", "null", "\"default\"", "\"" + arn("cluster/default") + "\"")) {
-                denied(send(user, "StopTask", "{\"cluster\":" + cluster + ",\"task\":\"" + reference + "\"}"),
+                denied(call(user, "StopTask", "{\"cluster\":" + cluster + ",\"task\":\"" + reference + "\"}"),
                         "ecs:StopTask");
             }
             // None of these names the default cluster.
             for (String cluster : List.of("\" \"", "[]", "[\"default\"]", "{}")) {
-                send(user, "StopTask", "{\"cluster\":" + cluster + ",\"task\":\"" + reference + "\"}").statusCode(400);
+                call(user, "StopTask", "{\"cluster\":" + cluster + ",\"task\":\"" + reference + "\"}").statusCode(400);
             }
             // These two require a cluster; an ARN names the task without one, so the check answers first.
             for (String action : List.of("GetTaskProtection", "UpdateTaskProtection")) {
@@ -325,7 +323,7 @@ class EcsIamIntegrationTest {
         String task = run(number, family());
         String user = user(denyOne(task, "ecs:StopTask"));
 
-        denied(send(user, "StopTask", "{\"cluster\":" + number + ",\"task\":\""
+        denied(call(user, "StopTask", "{\"cluster\":" + number + ",\"task\":\""
                 + task.substring(task.lastIndexOf('/') + 1) + "\"}"), "ecs:StopTask");
     }
 
@@ -436,9 +434,7 @@ class EcsIamIntegrationTest {
     }
 
     private String cluster() {
-        String name = "iam-" + UUID.randomUUID().toString().substring(0, 8);
-        call(ACCOUNT, "CreateCluster", Map.of("clusterName", name)).statusCode(200);
-        cleanup.register(() -> call(ACCOUNT, "DeleteCluster", Map.of("cluster", name)));
+        String name = EcsRequests.cluster(cleanup, auth(ACCOUNT, "ecs"));
         String instance = call(ACCOUNT, "RegisterContainerInstance", Map.of("cluster", name)).statusCode(200)
                 .extract().path("containerInstance.containerInstanceArn");
         cleanup.register(() -> call(ACCOUNT, "DeregisterContainerInstance",
@@ -453,9 +449,7 @@ class EcsIamIntegrationTest {
     }
 
     private void register(String family) {
-        call(ACCOUNT, "RegisterTaskDefinition", Map.of("family", family, "containerDefinitions",
-                List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128))))
-                .statusCode(200);
+        EcsRequests.taskDefinition(cleanup, auth(ACCOUNT, "ecs"), family);
     }
 
     /** A service of no tasks in the cluster, or in the default one for none; its ARN as ECS mints it. */
@@ -520,17 +514,7 @@ class EcsIamIntegrationTest {
         return accessKeyId;
     }
 
-    private ValidatableResponse call(String accessKeyId, String action, Map<String, ?> body) {
-        return send(accessKeyId, action, body);
-    }
-
-    private ValidatableResponse send(String accessKeyId, String action, Object body) {
-        return given().port(endpoint.getPort())
-                .header("X-Amz-Target", TARGET_PREFIX + action)
-                .header("Authorization", auth(accessKeyId, "ecs"))
-                .contentType(CONTENT_TYPE)
-                .body(body)
-                .when().post("/")
-                .then();
+    private ValidatableResponse call(String accessKeyId, String action, Object body) {
+        return EcsRequests.ecs(auth(accessKeyId, "ecs"), action, body);
     }
 }

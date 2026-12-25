@@ -396,7 +396,7 @@ class EcsServiceTaskOwnershipTest {
 
     private static List<EcsTask> allTasks(EcsService service) {
         return Stream.of(REGION, OTHER_REGION)
-                .flatMap(region -> EcsServiceFixtures.tasks(service, "RUNNING", region).stream())
+                .flatMap(region -> EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", region).stream())
                 .filter(t -> "RUNNING".equals(t.getLastStatus()))
                 .toList();
     }

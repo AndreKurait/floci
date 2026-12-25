@@ -166,7 +166,7 @@ class EcsTaskSetDeleteRaceTest {
     }
 
     private long tasksOf(String taskSetId, String desiredStatus) {
-        return EcsServiceFixtures.tasks(service, desiredStatus, REGION).stream()
+        return EcsServiceFixtures.tasksOfEveryCluster(service, desiredStatus, REGION).stream()
                 .filter(task -> taskSetId.equals(task.getDeploymentId())).count();
     }
 
