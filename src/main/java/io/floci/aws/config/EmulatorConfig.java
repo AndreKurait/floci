@@ -6614,11 +6614,19 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * Most container creates and starts sent to the Docker daemon at once; more wait, up to
-         * {@link #connectionRequestTimeoutSeconds}, for one to finish. 0 means twice the CPUs Floci
+         * {@link #launchSlotTimeoutSeconds}, for one to finish. 0 means twice the CPUs Floci
          * sees, and at least 4. Image pulls, stops, removes and every other call are not limited here.
          */
         @WithDefault("0")
         int maxConcurrentLaunches();
+
+        /**
+         * How long a container create or start waits, in seconds, while {@link #maxConcurrentLaunches}
+         * others run, before it fails. Unset means as long as {@link #connectionRequestTimeoutSeconds}.
+         * A slow disk can hold up every create for minutes, for example while it writes images that were
+         * pulled just before; that is no reason to let every other call wait as long for a connection.
+         */
+        Optional<Integer> launchSlotTimeoutSeconds();
 
         /**
          * Whether Lambda containers' exits are seen through one Docker events subscription for the whole
