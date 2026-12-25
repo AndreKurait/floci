@@ -35,7 +35,8 @@ def test_the_key_is_read_with_its_row_and_the_operations_the_guide_names():
 
 def test_the_value_is_the_vpc_of_the_subnets_the_request_names_and_the_stored_vpc_when_it_names_none():
     vpc_of = build(page(ROW, OPERATIONS, DERIVED, TIP))["keys"][0]["vpcOf"]
-    assert vpc_of == {"subnets": "VpcConfig.SubnetIds", "absent": "VpcConfig", "stored": ["UpdateFunctionConfiguration"]}
+    assert vpc_of == {"subnets": "VpcConfig.SubnetIds", "absent": "VpcConfig",
+                      "stored": ["UpdateFunctionConfiguration"]}
 
 
 def test_the_stored_operation_is_the_one_the_tip_names():

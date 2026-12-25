@@ -82,7 +82,8 @@ public final class RequestChecks {
 
         /**
          * The VPC keys (lambda:VpcIds) of a JSON request for {@code action}: the VPC its subnets are in, or, where it
-         * names no VPC configuration, the stored VPC of the function the {@code resources} name. Empty when it has none.
+         * names no VPC configuration, the stored VPC of the function the {@code resources} name. Empty when it has
+         * none.
          */
         Map<String, List<String>> vpcOf(String action, JsonNode body, List<String> resources);
     }

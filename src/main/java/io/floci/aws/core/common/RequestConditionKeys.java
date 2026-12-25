@@ -300,11 +300,6 @@ final class RequestConditionKeys {
     }
 
     /**
-     * The keys {@code action} takes that hold whether its request has a member, each with that member of the body's top
-     * level: {@code secretsmanager:ModifyRotationRules}, "whether the rotation rules of the secret are to be modified",
-     * with a RotateSecret's {@code RotationRules}. Empty for an action taking none.
-     */
-    /**
      * A key a request for {@code action} takes as the VPC its subnets are in (lambda:VpcIds): the member holding the
      * subnets, the member whose absence means the request names no VPC configuration, and whether the key is the
      * stored function's VPC in that case ({@code stored}, the operations the Lambda guide's tip names).
@@ -320,6 +315,11 @@ final class RequestConditionKeys {
         return keys;
     }
 
+    /**
+     * The keys {@code action} takes that hold whether its request has a member, each with that member of the body's top
+     * level: {@code secretsmanager:ModifyRotationRules}, "whether the rotation rules of the secret are to be modified",
+     * with a RotateSecret's {@code RotationRules}. Empty for an action taking none.
+     */
     static Map<String, String> presentMembers(String action) {
         Map<String, String> members = new LinkedHashMap<>();
         TABLE.path("presentMembers").path(action).properties()
