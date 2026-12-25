@@ -3384,7 +3384,9 @@ claiming a nested deployment rollback Floci does not implement yet.
 
 ## Failed update rollbacks
 
-When an update fails, Floci rolls back the resources it changed. A resource whose rollback fails
+When an update fails, Floci rolls back the resources it changed. A resource it had replaced is the original
+again, and the next update compares the template with what the stack gave that original: its security group rules,
+SSH keys, table policy and the like. A resource whose rollback fails
 is left `UPDATE_FAILED`, and the stack settles in `UPDATE_ROLLBACK_FAILED`. That includes a replaced
 Kinesis stream or Auto Scaling group whose original was deleted outside the stack: the replacement
 stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused with `ValidationError`

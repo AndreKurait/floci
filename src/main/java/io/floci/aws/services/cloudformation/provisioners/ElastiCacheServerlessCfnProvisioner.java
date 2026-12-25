@@ -31,7 +31,7 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SERVERLESS_CACHE = "AWS::ElastiCache::ServerlessCache";
-    private static final String CREATE_ONLY_ATTR = "__FlociCreateOnly";
+    static final String CREATE_ONLY_ATTR = "__FlociCreateOnly";
     /** The final snapshot name each cache the resource owns or displaced is deleted with, by physical id. */
     private static final String FINAL_SNAPSHOTS_ATTR = "__FlociServerlessCacheFinalSnapshots";
     private static final String CREATE_SNAPSHOT = "elasticache:CreateServerlessCacheSnapshot";

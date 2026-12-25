@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.instanceOf;
@@ -68,6 +69,18 @@ class CloudFormationTransferUserIntegrationTest {
             }
             """;
 
+    /** A resource that fails after the user, so the update that replaced the user rolls back. */
+    private static final String FAILING_RESOURCE = """
+                "BadSecret": {
+                  "Type": "AWS::SecretsManager::Secret",
+                  "DependsOn": "User",
+                  "Properties": {
+                    "SecretString": "explicit",
+                    "GenerateSecretString": {"PasswordLength": 32}
+                  }
+                },
+            """;
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -108,6 +121,30 @@ class CloudFormationTransferUserIntegrationTest {
         cloudFormation("DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(STACK);
         describeUser(serverId, "renamed-user").statusCode(404);
+    }
+
+    /** Another UserName replaces the user, and the one that is back has the keys the stack gave it. */
+    @Test
+    void aUserThatIsBackAfterAFailedReplacementLosesTheKeyALaterUpdateDrops() {
+        cloudFormation("CreateStack", TEMPLATE.formatted("former-user", "home", "ssh-rsa AAAAfirst"));
+        String serverId = outputs("CREATE_COMPLETE").get("ServerId");
+
+        cloudFormation("UpdateStack", TEMPLATE.formatted("replacing-user", "home", "ssh-rsa AAAAsecond")
+                .replace("  \"Resources\": {\n", "  \"Resources\": {\n" + FAILING_RESOURCE));
+        outputs("UPDATE_ROLLBACK_COMPLETE");
+        describeUser(serverId, "replacing-user").statusCode(404);
+        describeUser(serverId, "former-user")
+                .statusCode(200)
+                .body("User.SshPublicKeys.SshPublicKeyBody", contains("ssh-rsa AAAAfirst"));
+
+        cloudFormation("UpdateStack", TEMPLATE.formatted("former-user", "home", "ssh-rsa AAAAthird"));
+        outputs("UPDATE_COMPLETE");
+        describeUser(serverId, "former-user")
+                .statusCode(200)
+                .body("User.SshPublicKeys.SshPublicKeyBody", contains("ssh-rsa AAAAthird"));
+
+        cloudFormation("DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(STACK);
     }
 
     private static void cloudFormation(String action, String template) {

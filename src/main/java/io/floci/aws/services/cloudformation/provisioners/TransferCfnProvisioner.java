@@ -49,7 +49,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private static final String UPDATE_SNAPSHOT = "__FlociTransferServerUpdateSnapshot";
     private static final String TEMPLATE_TAG_KEYS = "__FlociTransferServerTemplateTagKeys";
     private static final String USER_UPDATE_SNAPSHOT = "__FlociTransferUserUpdateSnapshot";
-    private static final String TEMPLATE_SSH_KEYS = "__FlociTransferUserTemplateSshKeys";
+    static final String TEMPLATE_SSH_KEYS = "__FlociTransferUserTemplateSshKeys";
 
     private final TransferService transferService;
 

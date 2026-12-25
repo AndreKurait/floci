@@ -538,6 +538,22 @@ class SchedulerScheduleCfnProvisionerTest {
                 () -> verifyNoInteractions(scheduler));
     }
 
+    /** The roles a stack passed to a schedule are a record of the schedule, so they come back with it. */
+    @Test
+    void aReplacedScheduleThatComesBackHasTheRolesItsStackPassed() throws Exception {
+        StackResource resource = resource();
+        provisioner.provision(resource, properties("old", "a"), context(null));
+        resource.getAttributes().put(CfnPassedRoles.PASSED_ROLES_ATTR, "[\"former\"]");
+        provisioner.provision(resource, properties("new", "a"), context("old"));
+        resource.getAttributes().put(CfnPassedRoles.PASSED_ROLES_ATTR, "[\"replacement\"]");
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        assertEquals("old", resource.getPhysicalId());
+        assertEquals("[\"former\"]", resource.getAttributes().get(CfnPassedRoles.PASSED_ROLES_ATTR));
+        verify(scheduler).deleteSchedule("new", "a", REGION);
+    }
+
     @Test
     void priorDefaultGroupCanBeOmittedFromStoredCleanup() throws Exception {
         StackResource resource = resource();

@@ -45,6 +45,33 @@ public final class ReplacementCleanup {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int MAX_ATTEMPTS = 3;
 
+    /**
+     * The hidden records that say what the stack gave the entity, or how it deletes or names it. The next update
+     * compares the template with them, so they must be those of the entity the resource names.
+     */
+    private static final Set<String> ENTITY_RECORDS = Set.of(
+            AthenaCfnProvisioner.RECURSIVE_DELETE_ATTR,
+            CfnHandlerAccess.IDENTIFIER_ATTR,
+            CfnPassedRoles.PASSED_ROLES_ATTR,
+            CfnRollback.ECR_EMPTY_ON_DELETE_ATTR,
+            CfnWrittenPolicy.CLAIMS_ATTR,
+            CodePipelineCfnProvisioner.DISABLED_STAGES_ATTR,
+            DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR,
+            DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ARN_ATTR,
+            DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ATTR,
+            Ec2NetworkCfnProvisioner.EIP_ASSOCIATED_ATTR,
+            Ec2SecurityGroupCfnProvisioner.EGRESS_RULES_ATTR,
+            Ec2SecurityGroupCfnProvisioner.INGRESS_RULES_ATTR,
+            ElastiCacheServerlessCfnProvisioner.CREATE_ONLY_ATTR,
+            ElbClassicCfnPolicies.MANAGED,
+            EmrCfnProvisioner.CLUSTER_APPLIED_ATTR,
+            EmrCfnProvisioner.CLUSTER_SHAPE_ATTR,
+            IamAccessKeyCfnProvisioner.SERIAL_ATTR,
+            KmsReplicaKeyCfnProvisioner.PENDING_WINDOW_ATTR,
+            RedshiftServerlessCfnProvisioner.FINAL_SNAPSHOT_ATTR,
+            RedshiftServerlessCfnProvisioner.RESTORED_FROM_ATTR,
+            TransferCfnProvisioner.TEMPLATE_SSH_KEYS);
+
     /** Deletes a displaced entity; the caller's own idempotent delete arm. */
     @FunctionalInterface
     interface Deleter {
@@ -224,19 +251,12 @@ public final class ReplacementCleanup {
      * Whether a revert puts back the prior value of an attribute: the public ones, and the hidden
      * {@link CfnRollback#USES_ATTR_PREFIX} ones, which describe the entity as the public ones do.
      * So are the {@code __Floci...TagKeys} records of the tag keys the stack owns, which name the
-     * live entity's tags as {@link Ec2Tags#recordKeys} writes them. So is an ECR repository's
-     * {@link CfnRollback#ECR_EMPTY_ON_DELETE_ATTR}, which decides how the stack deletes it, and the
-     * {@link CfnWrittenPolicy#CLAIMS_ATTR} by which a resource tells others of its stack what it holds, and the
-     * {@link CodePipelineCfnProvisioner#DISABLED_STAGES_ATTR} that names the stages the stack closed, and the
-     * {@link CfnHandlerAccess#IDENTIFIER_ATTR} that names the entity to its service. Other {@code __Floci} keys are
-     * rollback bookkeeping that outlives the revert.
+     * live entity's tags as {@link Ec2Tags#recordKeys} writes them, and the {@link #ENTITY_RECORDS}.
+     * Other {@code __Floci} keys are rollback bookkeeping that outlives the revert.
      */
-    private static boolean restoredOnRevert(String key) {
+    static boolean restoredOnRevert(String key) {
         return !key.startsWith("__Floci") || key.startsWith(CfnRollback.USES_ATTR_PREFIX)
-                || key.endsWith("TagKeys") || key.equals(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR)
-                || key.equals(CfnWrittenPolicy.CLAIMS_ATTR)
-                || key.equals(CodePipelineCfnProvisioner.DISABLED_STAGES_ATTR)
-                || key.equals(CfnHandlerAccess.IDENTIFIER_ATTR);
+                || key.endsWith("TagKeys") || ENTITY_RECORDS.contains(key);
     }
 
     /** Deletes a rolled-back replacement; one whose delete throws stays owed and named for the retry. */

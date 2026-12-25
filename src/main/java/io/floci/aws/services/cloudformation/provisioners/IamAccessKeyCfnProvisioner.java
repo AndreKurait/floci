@@ -27,7 +27,7 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::IAM::AccessKey";
     /** The resource's own Allowed values line, which matches the IAM API's {@code statusType}. */
     private static final List<String> STATUS_VALUES = List.of("Active", "Inactive", "Expired");
-    private static final String SERIAL_ATTR = "__FlociAccessKeySerial";
+    static final String SERIAL_ATTR = "__FlociAccessKeySerial";
 
     private final CfnIam iam;
 

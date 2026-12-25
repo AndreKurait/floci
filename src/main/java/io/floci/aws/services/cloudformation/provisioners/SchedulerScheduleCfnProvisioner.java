@@ -393,7 +393,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                 }
                 Map<String, String> priorValues = new HashMap<>();
                 priorAttributes.properties().iterator().forEachRemaining(entry -> {
-                    if (entry.getKey().startsWith("__Floci") || !entry.getValue().isString()) {
+                    if (!ReplacementCleanup.restoredOnRevert(entry.getKey()) || !entry.getValue().isString()) {
                         throw new IllegalStateException("Invalid schedule replacement cleanup");
                     }
                     priorValues.put(entry.getKey(), entry.getValue().stringValue(null));

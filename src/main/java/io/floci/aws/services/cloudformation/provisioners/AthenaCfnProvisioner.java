@@ -34,7 +34,7 @@ public class AthenaCfnProvisioner extends ApiCfnLifecycle {
     private static final String NAMED_QUERY = "AWS::Athena::NamedQuery";
     private static final String PREPARED_STATEMENT = "AWS::Athena::PreparedStatement";
     private static final String WORK_GROUP = "AWS::Athena::WorkGroup";
-    private static final String RECURSIVE_DELETE_ATTR = "__FlociAthenaRecursiveDelete";
+    static final String RECURSIVE_DELETE_ATTR = "__FlociAthenaRecursiveDelete";
     private static final String SEPARATOR = "|";
     private static final int QUERY_NAME_MAX = 128;
 

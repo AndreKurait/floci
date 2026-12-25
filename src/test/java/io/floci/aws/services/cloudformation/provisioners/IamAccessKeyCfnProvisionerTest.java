@@ -167,6 +167,31 @@ class IamAccessKeyCfnProvisionerTest {
         assertEquals("AKIA1", provisioner.updateCleanupPhysicalId(r));
     }
 
+    /** The key that is back after a failed rotation has its own Serial, so the same Serial rotates it the next time. */
+    @Test
+    void aSerialWhoseRotationWasRolledBackRotatesTheKeyInALaterUpdate() throws Exception {
+        StackResource first = resource();
+        first.setPhysicalId("AKIA1");
+        first.getAttributes().put(SERIAL_ATTR, "1");
+        when(iam.findUserNameByAccessKeyId(anyString())).thenReturn(Optional.of("alice"));
+        when(iam.createAccessKey("alice")).thenReturn(key("AKIA2")).thenReturn(key("AKIA3"));
+        String rotating = "{\"UserName\": \"alice\", \"Serial\": 2}";
+        StackResource failed = ProvisionContexts.provisionUpdate(provisioner, first, props(rotating), ctx("AKIA1"));
+
+        assertTrue(provisioner.rollbackUpdate(failed));
+        assertEquals("AKIA1", failed.getPhysicalId());
+
+        StackResource rotated = ProvisionContexts.provisionUpdate(provisioner, failed, props(rotating), ctx("AKIA1"));
+        assertEquals("AKIA3", rotated.getPhysicalId());
+    }
+
+    private static AccessKey key(String id) {
+        AccessKey key = new AccessKey();
+        key.setAccessKeyId(id);
+        key.setSecretAccessKey("secret of " + id);
+        return key;
+    }
+
     @Test
     void deleteRemovesTheKeyRecoveringUserFromId() {
         when(iam.findUserNameByAccessKeyId("AKIA1")).thenReturn(Optional.of("alice"));
