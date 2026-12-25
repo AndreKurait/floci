@@ -151,7 +151,12 @@ class CloudFormationRoute53DnssecIamIntegrationTest extends CloudFormationEnforc
         deploy("CreateStack", root, signingKey("ACTIVE"), "CREATE_COMPLETE");
         assertUndoRefused(caller(STACKS_ONLY, allow(DEACTIVATE)), signingKey("INACTIVE"), ACTIVATE);
         assertEquals("INACTIVE", keyStatus());
-        continueRollback(caller(STACKS_ONLY, allow(ACTIVATE)), "UPDATE_ROLLBACK_COMPLETE");
+        continueRollback(caller(STACKS_ONLY, allow(ACTIVATE)), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + KEY[0]));
+        continueRollback(caller(STACKS_ONLY, allow(ACTIVATE, KEY[0])), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + KEY[1]));
+        assertEquals("INACTIVE", keyStatus());
+        continueRollback(caller(STACKS_ONLY, allow(ACTIVATE), allow(KEY)), "UPDATE_ROLLBACK_COMPLETE");
         assertEquals("ACTIVE", keyStatus());
 
         deploy("UpdateStack", root, signingKey("INACTIVE"), "UPDATE_COMPLETE");

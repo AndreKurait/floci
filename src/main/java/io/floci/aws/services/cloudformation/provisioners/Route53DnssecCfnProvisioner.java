@@ -117,7 +117,13 @@ public class Route53DnssecCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
-        dnssec.restoreKey(zone(physicalId), MAPPER.treeToValue(held, KeySigningKey.class));
+        KeySigningKey former = MAPPER.treeToValue(held, KeySigningKey.class);
+        if (former.active() && dnssec.findKey(zone(physicalId), former.name()).filter(key -> !key.active())
+                .isPresent()) {
+            // It needs the KMS key as an update to ACTIVE does, for whoever rolls back and for Route 53.
+            dnssec.activateKey(zone(physicalId), former.name(), operationCaller.caller(region));
+        }
+        dnssec.restoreKey(zone(physicalId), former);
     }
 
     @Override
