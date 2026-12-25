@@ -615,7 +615,9 @@ upgrades the connection, see [WebSocket APIs under IAM authorization](#websocket
 An OpenAPI document asks for it with an `apiKey` security scheme that carries
 [`x-amazon-apigateway-authtype: awsSigv4`](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-swagger-extensions-authtype.html).
 
-REST invocation URLs identify the API owner independently of the caller's account and Region.
+REST invocation URLs identify the API owner independently of the caller's account. A host that names
+the API gives its Region too; on a path of Floci's own, such as `/restapis/{id}/{stage}/_user_request_/`,
+a signed call looks the API up in the Region its credential names.
 An unsigned request can therefore reach a public method, or receive the method's
 authentication error, when the API belongs to a nondefault account. Signed callers
 from another account use the same resource lookup and still undergo signature

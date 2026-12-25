@@ -783,10 +783,13 @@ public class ApiGatewayExecuteController {
                 ? apiGatewayService.findRestApiOwner(apiId,
                         regionUnresolved ? null : requestContext.getAccountId(), region) : Optional.empty();
         if (restOwner.isPresent()) {
-            // The call is the API owner's, in its account and Region, whatever the request's credential names.
             requestContext.setAccountId(restOwner.get().accountId());
-            region = restOwner.get().region();
-            requestContext.applyRegion(region, regionResolver);
+            // A host that names the API names its Region too, whatever the request's credential says. On Floci's own
+            // path the credential's Region is the one the API is looked up in.
+            if (regionUnresolved || routeContext.isRestApiRoute()) {
+                region = restOwner.get().region();
+                requestContext.applyRegion(region, regionResolver);
+            }
         }
         if (regionUnresolved && mappedDomain == null) {
             region = apiGatewayService.resolveRestApiRegion(region, apiId);
