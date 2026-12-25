@@ -774,7 +774,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   sources, artifacts, cache, logs, VPC settings and batch role, an ECS service, an AgentCore runtime and a Lambda
   network connector with their subnets, and an ECS cluster or service with its capacity providers. So is one of a
   property that AWS documents as that member under another name: a certificate with its `CertificateExport`, a
-  secret with the Regions of its `ReplicaRegions`. An EventBridge rule is checked with what its `EventPattern` matches,
+  secret with the Regions of its `ReplicaRegions`, an Aurora cluster endpoint with its
+  [`CustomEndpointType`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-rds-dbclusterendpoint.html),
+  as `rds:EndpointType`. An EventBridge rule is checked with what its `EventPattern` matches,
   as `events:source` and `events:detail-type`.
   A list counts entry by entry however the template gives it, as text or by `Fn::Split` too.
 - A further request that a create needs is checked with what its own condition keys read: `events:PutTargets` with the

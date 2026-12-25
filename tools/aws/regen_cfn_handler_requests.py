@@ -950,6 +950,10 @@ PAGES = {
     ("AWS::Neptune::DBCluster", CREATE): {"page": TEMPLATE.format("neptune-dbcluster"), "with": {
         **RESTORED_CLUSTER["with"],
         "rds:RestoreDBClusterFromSnapshot": ("SnapshotIdentifier", "SourceDBClusterIdentifier")}, **SNAPSHOT_FIRST},
+    # "CustomEndpointType": "The type associated with a custom endpoint. One of: READER, WRITER, ANY.", as
+    # CreateDBClusterEndpoint takes in its EndpointType.
+    ("AWS::RDS::DBClusterEndpoint", CREATE): {
+        "page": TEMPLATE.format("rds-dbclusterendpoint"), "reads": {"EndpointType": "CustomEndpointType"}},
     ("AWS::RDS::DBInstance", UPDATE): reference("rds", by(
         "rds:ModifyDBInstance", "EnableCloudwatchLogsExports", "MasterUserSecret", "Port") | BACKUP_COPIES,
         **INSTANCE_ROLES),

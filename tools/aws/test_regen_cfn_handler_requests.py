@@ -155,6 +155,7 @@ def test_every_type_that_names_what_a_condition_key_reads_inside_a_structure_has
 
 @pytest.mark.parametrize("resource_type, call, member, given", [
     ("AWS::CertificateManager::Certificate", "acm:RequestCertificate", "Options.Export", "CertificateExport"),
+    ("AWS::RDS::DBClusterEndpoint", "rds:CreateDBClusterEndpoint", "EndpointType", "CustomEndpointType"),
     ("AWS::Route53::HostedZone", "route53:CreateHostedZone", "VPC.VPCId", "VPCs[0]/VPCId"),
     ("AWS::SecretsManager::RotationSchedule", "secretsmanager:RotateSecret", "RotateImmediately",
      "RotateImmediatelyOnUpdate"),

@@ -28033,6 +28033,9 @@
               "DBClusterIdentifier": "DBClusterIdentifier",
               "DBClusterEndpointIdentifier": "DBClusterEndpointIdentifier"
             },
+            "conditions": {
+              "EndpointType": "CustomEndpointType"
+            },
             "requestTags": true
           }
         ],
