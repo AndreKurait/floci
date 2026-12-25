@@ -60,6 +60,8 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
     private static final String SKIPPED = "Resource skipped during UpdateRollback";
     private static final String USER_INITIATED = "User Initiated";
+    /** The group made outside the stack; its name comes from the stream, so no validation sees the collision first. */
+    private static final String OUTSIDE_GROUP = "/outside/${Stream}";
     private static final String FORCED = "One or more resources were skipped during UpdateRollback."
             + " These resources were not rolled back and may have drifted from the template."
             + " Run drift detection (DetectStackDrift) to review their current state before your next update.";
@@ -151,7 +153,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
             // The retry restores nothing it could not restore the first time, so the failed
             // template stays.
-            getTemplate(stack.name()).then().statusCode(200).body(containsString(stack.outsideGroup()));
+            getTemplate(stack.name()).then().statusCode(200).body(containsString(OUTSIDE_GROUP));
         } finally {
             cleanUp(stack);
         }
@@ -201,7 +203,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             assertTrue(skipped, "no skipped UPDATE_COMPLETE event for Stream in " + events);
 
             // The completed rollback restores the template from before the failed update.
-            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(stack.outsideGroup())));
+            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(OUTSIDE_GROUP)));
 
             // The stack is no longer UPDATE_ROLLBACK_FAILED, so a second call is refused.
             assertContinueRefused(stack.name());
@@ -265,7 +267,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                 .statusCode(200);
             CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack.name());
             assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason());
-            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(stack.outsideGroup())));
+            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(OUTSIDE_GROUP)));
         } finally {
             cleanUp(stack);
         }
@@ -484,7 +486,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             assertEquals("UPDATE_COMPLETE", skipped.get("ResourceStatus"), events.toString());
             assertEquals(SKIPPED, skipped.get("ResourceStatusReason"), events.toString());
 
-            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(stack.outsideGroup())));
+            getTemplate(stack.name()).then().statusCode(200).body(not(containsString(OUTSIDE_GROUP)));
 
             cfn("UpdateStack", stack.name())
                 .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM")
@@ -526,7 +528,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String name = prefix + suffix;
         String streamName = prefix + suffix + "-stream";
-        String outsideGroup = "/" + prefix + suffix + "/outside";
+        String outsideGroup = OUTSIDE_GROUP.replace("${Stream}", streamName);
         logs("CreateLogGroup", "{\"logGroupName\":\"" + outsideGroup + "\"}").then().statusCode(200);
 
         RollbackFailedStack stack = new RollbackFailedStack(name, null, streamName, "/" + prefix + suffix + "/stable",
@@ -566,8 +568,8 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                 "Dup": {
                   "Type": "AWS::Logs::LogGroup",
                   "DependsOn": "Stream",
-                  "Properties": {"LogGroupName": "%s"}
-                }""".formatted(stack.outsideGroup());
+                  "Properties": {"LogGroupName": {"Fn::Sub": "%s"}}
+                }""".formatted(OUTSIDE_GROUP);
         return """
                 {
                   "Resources": {

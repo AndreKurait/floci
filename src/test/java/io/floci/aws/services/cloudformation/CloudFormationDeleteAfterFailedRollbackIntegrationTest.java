@@ -52,19 +52,19 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
         String stackName = "delete-after-rollback-failed-" + suffix;
         String streamName = "delete-after-rollback-failed-stream-" + suffix;
         String otherStreamName = "delete-after-rollback-failed-other-" + suffix;
-        String outsideGroup = "/delete-after-rollback-failed/" + suffix + "/outside";
+        String outsideGroup = "/outside/" + streamName;
 
         logs("CreateLogGroup", "{\"logGroupName\":\"" + outsideGroup + "\"}").then().statusCode(200);
         try {
             String stackId = XmlParser.extractFirst(
-                    cfn("CreateStack", stackName, template(streamName, otherStreamName, null)).then().statusCode(200)
+                    cfn("CreateStack", stackName, template(streamName, otherStreamName, false)).then().statusCode(200)
                             .extract().asString(),
                     "StackId", null);
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
 
             // Both streams change, then Dup collides with the group created outside the stack.
             // Neither stream can be restored, so both are left UPDATE_FAILED with their physical ids.
-            cfn("UpdateStack", stackName, template(streamName, otherStreamName, outsideGroup)).then().statusCode(200);
+            cfn("UpdateStack", stackName, template(streamName, otherStreamName, true)).then().statusCode(200);
             assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stackName).status());
             Map<String, String> statuses = resourceStatuses(stackName);
             assertEquals("UPDATE_FAILED", statuses.get("Stream"), statuses.toString());
@@ -116,16 +116,19 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
         return XmlParser.extractPairs(body, "StackResources", "LogicalResourceId", "ResourceStatus");
     }
 
-    /** The two streams, changed and joined by a colliding log group when outsideGroup is set. */
-    private static String template(String streamName, String otherStreamName, String outsideGroup) {
-        int retention = outsideGroup == null ? 24 : 48;
-        String dup = outsideGroup == null ? "" : """
+    /**
+     * The two streams, changed when {@code collides} and joined by a log group of the name of the outside one. The
+     * name comes from a stream, so the validation before provisioning does not see the collision first.
+     */
+    private static String template(String streamName, String otherStreamName, boolean collides) {
+        int retention = collides ? 48 : 24;
+        String dup = !collides ? "" : """
                 ,
                 "Dup": {
                   "Type": "AWS::Logs::LogGroup",
                   "DependsOn": ["Stream", "Other"],
-                  "Properties": {"LogGroupName": "%s"}
-                }""".formatted(outsideGroup);
+                  "Properties": {"LogGroupName": {"Fn::Sub": "/outside/${Stream}"}}
+                }""";
         return """
                 {
                   "Resources": {

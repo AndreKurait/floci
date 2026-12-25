@@ -521,7 +521,7 @@ class CloudFormationEventBusIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"default", "contains/slash", "contains space", "contains*star"})
+    @ValueSource(strings = {"contains/slash", "contains space", "contains*star"})
     void invalidCustomEventBusNamesFailValidation(String busName) {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "eventbus-invalid-name-" + suffix;
@@ -532,6 +532,17 @@ class CloudFormationEventBusIntegrationTest {
         if (!events.contains("Invalid custom event bus Name")) {
             throw new AssertionError("invalid-name failure was not preserved: " + events);
         }
+    }
+
+    /** Every account has a default event bus, so its name is taken before anything is provisioned. */
+    @Test
+    void theNameOfTheDefaultEventBusIsTaken() {
+        String stackName = "eventbus-default-name-" + Long.toString(System.nanoTime(), 36);
+
+        createStack(stackName, eventBusOnlyTemplate("default", "taken"));
+        assertStackStatus(stackName, "ROLLBACK_COMPLETE");
+        String events = describeStackEvents(stackName);
+        assertTrue(events.contains(CfnEarlyValidation.failedReason(1)), events);
     }
 
     @Test
