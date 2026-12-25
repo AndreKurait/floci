@@ -831,7 +831,7 @@ aws elbv2 delete-target-group \
 |---|---|---|
 | `FLOCI_SERVICES_ELBV2_ENABLED` | `true` | Enable or disable the ELBv2 service |
 | `FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish `HealthyHostCount` and `UnHealthyHostCount` of the target groups that a load balancer uses to CloudWatch once a minute. See [CloudWatch metrics](#cloudwatch-metrics). |
-| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend connections for ordinary HTTP forwarding. Set to `false` to open a fresh connection per request. |
+| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend connections for ordinary HTTP/1.x forwarding. Set to `false` to open a fresh connection per request. It does not apply to a target group with `ProtocolVersion` `HTTP2` or `GRPC`, which keeps its HTTP/2 connection to each target. |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP/1.x connections in the pool, in seconds. Non-negative; `0` disables expiry. A target's `Keep-Alive: timeout=...` overrides this value. |
 | `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [Addresses in a VPC](#addresses-in-a-vpc). |
 | `FLOCI_SERVICES_ELBV2_PRIVATE_NAME_LABELS` | (unset) | Comma-separated labels that, in front of the DNS name of an Application or Network Load Balancer, name its private addresses, for example `private`. AWS has no such names. See [Private names](#private-names). |
@@ -843,9 +843,10 @@ aws elbv2 delete-target-group \
 Ordinary HTTP forwarding reuses backend HTTP/1.x connections by default. For local
 targets that cannot reliably serve multiple requests on one connection, set
 `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE=false` before starting Floci. This applies
-to ordinary requests to HTTP and HTTPS targets, independently of client-to-listener
-keep-alive. WebSocket upgrades keep their dedicated connection, and TCP forwarding
-is unaffected.
+to ordinary HTTP/1.x requests to HTTP and HTTPS targets, independently of client-to-listener
+keep-alive. A target group with `ProtocolVersion` `HTTP2` or `GRPC` keeps its HTTP/2
+connection to each target whatever this setting says. WebSocket upgrades keep their
+dedicated connection, and TCP forwarding is unaffected.
 
 To expire unused pooled connections sooner, set
 `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` below the target's idle
