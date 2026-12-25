@@ -233,16 +233,20 @@ class CloudFormationIamAttachmentProvisionerTest {
     }
 
     @Test
-    void roleNameChangeFailsBeforeCreatingReplacement() {
+    void anotherRoleNameMakesANewRoleAndLeavesTheOldOne() {
+        IamRole role = role("new-role");
+        when(iamService.createRole("new-role", "/", emptyTrustPolicy(), null, 3600, null, Map.of(), null))
+                .thenReturn(role);
+
         StackResource result = provision(
                 "Role", "AWS::IAM::Role", "{\"RoleName\":\"new-role\"}",
-                "old-role", Map.of());
+                "old-role", Map.of("RoleId", "AROAOLD", "__FlociInlinePolicyNames", "old-policy"));
 
-        assertEquals("CREATE_FAILED", result.getStatus());
-        assertEquals("Updating RoleName requires resource replacement, which is not supported.",
-                result.getStatusReason());
-        verify(iamService, never()).createRole(
-                "new-role", "/", emptyTrustPolicy(), null, 3600, null, Map.of(), null);
+        assertEquals("CREATE_COMPLETE", result.getStatus());
+        assertEquals("new-role", result.getPhysicalId());
+        assertEquals(role.getRoleId(), result.getAttributes().get("RoleId"));
+        assertNull(result.getAttributes().get("__FlociInlinePolicyNames"));
+        verify(iamService, never()).deleteRole("old-role");
     }
 
     @Test

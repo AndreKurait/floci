@@ -248,6 +248,25 @@ class IamRoleCfnProvisionerTest {
     }
 
     @Test
+    void aNewRoleThatCannotBeTakenAwayAgainIsOwedADelete() {
+        StackResource r = resource();
+        r.setPhysicalId("app-role");
+        r.getAttributes().put("RoleId", "AROAold");
+        stubCreate("new-role");
+        doThrow(new AwsException("NoSuchEntity", "no such policy", 404)).when(iam)
+                .attachRolePolicy("new-role", "arn:aws:iam::aws:policy/None");
+        doThrow(new AwsException("ServiceFailure", "try again", 500)).when(iam).deleteRole("new-role");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RoleName": "new-role", "ManagedPolicyArns": ["arn:aws:iam::aws:policy/None"]}
+                """), update("{\"RoleName\":\"app-role\"}")));
+
+        assertEquals("app-role", r.getPhysicalId());
+        assertEquals("AROAold", r.getAttributes().get("RoleId"));
+        assertEquals(Set.of("new-role"), ReplacementCleanup.owedPhysicalIds(r));
+    }
+
+    @Test
     void updateChangesTheDescriptionAndEmptiesOneTheTemplateDropped() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
         IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));

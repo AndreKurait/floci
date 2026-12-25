@@ -367,12 +367,12 @@ AWS::IAM::InstanceProfile	provisioner
 AWS::IAM::ManagedPolicy	engine
 AWS::IAM::OIDCProvider	engine
 AWS::IAM::Policy	unchecked:not read yet
-AWS::IAM::Role	unchecked:not read yet
+AWS::IAM::Role	engine
 AWS::IAM::RolePolicy	engine
 AWS::IAM::SAMLProvider	engine
 AWS::IAM::ServerCertificate	engine
 AWS::IAM::ServiceLinkedRole	engine
-AWS::IAM::User	unchecked:not read yet
+AWS::IAM::User	engine
 AWS::IAM::UserPolicy	engine
 AWS::IAM::UserToGroupAddition	engine
 AWS::IdentityStore::Group	engine

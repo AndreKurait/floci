@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
@@ -68,6 +69,10 @@ public final class ReplacementCleanup {
             EmrCfnProvisioner.CLUSTER_APPLIED_ATTR,
             EmrCfnProvisioner.CLUSTER_SHAPE_ATTR,
             IamAccessKeyCfnProvisioner.SERIAL_ATTR,
+            IamRoleCfnProvisioner.INLINE_NAMES_ATTR,
+            IamRoleCfnProvisioner.MANAGED_ARNS_ATTR,
+            IamUserCfnProvisioner.GROUPS_ATTR,
+            IamUserCfnProvisioner.USER_ID_ATTR,
             KmsReplicaKeyCfnProvisioner.PENDING_WINDOW_ATTR,
             LambdaVersionAliasCfnProvisioner.FOUND_ATTR,
             RedshiftServerlessCfnProvisioner.FINAL_SNAPSHOT_ATTR,
@@ -151,6 +156,28 @@ public final class ReplacementCleanup {
             cleanup.remove("replacementPreexisting");
         }
         write(r, cleanup);
+    }
+
+    /**
+     * Has {@code create} make the entity that replaces the one {@code r} names, on a resource that knows nothing of
+     * the old one, and gives {@code r} what it published. A create that fails leaves {@code r} as it was; what it made
+     * and could not take away again is owed a delete.
+     */
+    static void replace(StackResource r, ProvisionContext ctx, Consumer<StackResource> create) {
+        StackResource replacement = new StackResource();
+        replacement.setLogicalId(r.getLogicalId());
+        replacement.setResourceType(r.getResourceType());
+        try {
+            create.accept(replacement);
+        } catch (RuntimeException e) {
+            if ("true".equals(replacement.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
+                recordOrphan(r, replacement.getPhysicalId(), r.getResourceType(), ctx.region());
+            }
+            throw e;
+        }
+        r.setPhysicalId(replacement.getPhysicalId());
+        r.getAttributes().keySet().removeIf(ReplacementCleanup::restoredOnRevert);
+        r.getAttributes().putAll(replacement.getAttributes());
     }
 
     /**

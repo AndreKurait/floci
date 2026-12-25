@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
 import io.floci.aws.services.iam.IamService.StoredInlinePolicyChange;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for {@code AWS::IAM::User}, moved out of the
@@ -39,10 +41,10 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(IamUserCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
-    private static final String INLINE_NAMES_ATTR = "__FlociInlinePolicyNames";
-    private static final String MANAGED_ARNS_ATTR = "__FlociManagedPolicyArns";
-    private static final String GROUPS_ATTR = "__FlociGroups";
-    private static final String USER_ID_ATTR = "__FlociUserId";
+    private static final String INLINE_NAMES_ATTR = IamRoleCfnProvisioner.INLINE_NAMES_ATTR;
+    private static final String MANAGED_ARNS_ATTR = IamRoleCfnProvisioner.MANAGED_ARNS_ATTR;
+    static final String GROUPS_ATTR = "__FlociGroups";
+    static final String USER_ID_ATTR = "__FlociUserId";
     private static final String SNAPSHOT = CfnRollback.IAM_USER_UPDATE_SNAPSHOT_ATTR;
 
     private final CfnIam iam;
@@ -81,14 +83,20 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         // A snapshot describes the update in flight; one a skipped rollback left behind is stale.
         r.getAttributes().remove(SNAPSHOT);
-        String userName = ctx.stablePhysicalName(ctx.resolveOptional(props, "UserName"),
-                r.getLogicalId(), 64, false);
-        final String resolvedUserName = userName;
-        if (ctx.isUpdate() && !ctx.priorPhysicalId().equals(resolvedUserName)) {
-            throw new AwsException("ValidationError",
-                    "Updating UserName requires resource replacement, which is not supported.", 400);
+        ReplacementCleanup.endRollbackRetry(r);
+        boolean stub = ctx.isUpdate() && CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        NamedChange change = ctx.changes("AWS::IAM::User", props, ctx.resolveOptional(props, "UserName"),
+                r.getLogicalId(), 64, false, UnaryOperator.identity(), stub);
+        if (change.replaces()) {
+            ReplacementCleanup.replace(r, ctx, replacement -> settle(replacement, change.name(), props, ctx));
+            r.getAttributes().remove(SNAPSHOT);
+        } else {
+            settle(r, change.name(), props, ctx);
         }
+    }
 
+    /** Creates the user, or gives the one {@code r} already names what the template says. */
+    private void settle(StackResource r, String resolvedUserName, JsonNode props, ProvisionContext ctx) {
         String path = ctx.resolveOptional(props, "Path");
         if (path == null) {
             path = "/";
@@ -100,7 +108,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String permissionsBoundary = ctx.resolveOptionalLimit(props, "PermissionsBoundary", "AWS::IAM::User");
         LoginProfileSetting loginProfile = resolveLoginProfile(props, ctx);
-        boolean loginProfileDropped = loginProfile == null && ctx.previouslyDeclared("LoginProfile");
+        boolean loginProfileDropped = loginProfile == null && ctx.reusesPriorEntity(resolvedUserName)
+                && ctx.previouslyDeclared("LoginProfile");
 
         IamUser user;
         boolean createdUser = false;
@@ -503,6 +512,9 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
         JsonNode stored = CfnRollback.updateSnapshot(resource, SNAPSHOT);
         if (stored == null) {
             return CfnResourceProvisioner.super.rollbackUpdate(resource);

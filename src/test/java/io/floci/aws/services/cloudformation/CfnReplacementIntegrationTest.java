@@ -116,6 +116,7 @@ class CfnReplacementIntegrationTest {
             + " \"Properties\": {\"RoleArn\": \"arn:aws:iam::000000000000:role/repl-eks\"}}";
     private static final String EKS_NODEGROUP = "\"ClusterName\": {\"Ref\": \"Cluster\"},"
             + " \"Subnets\": [\"subnet-aaaa1111\"], ";
+    private static final String TRUST = "'AssumeRolePolicyDocument': {'Version': '2012-10-17', 'Statement': []}";
     private static final String SQS_TYPE = "AWS::SQS::Queue";
     private static final String S3_TYPE = "AWS::S3::Bucket";
     private static final String DDB_KEYS = "\"BillingMode\": \"PAY_PER_REQUEST\","
@@ -255,6 +256,14 @@ class CfnReplacementIntegrationTest {
                                 + " {'Version': '2012-10-17', 'Statement': []}}}"), "", "AWS::IAM::InstanceProfile",
                         json("'InstanceProfileName': 'repl-iam-profile-named', 'Roles': [{'Ref': 'Role'}]"),
                         json("'Roles': [{'Ref': 'Role'}]"), "True", false, null),
+                createOnlyRow("IAM role Path", "", "", "AWS::IAM::Role", json(TRUST + ", 'Path': '/@V@/'"),
+                        json(TRUST + ", 'Path': '/@V@/'"), "True", false, null),
+                createOnlyRow("IAM role explicit RoleName removed", "", "", "AWS::IAM::Role",
+                        json(TRUST + ", 'RoleName': 'repl-iam-role-named'"), json(TRUST), "True", false, null),
+                createOnlyRow("IAM user UserName", "", "", "AWS::IAM::User", json("'UserName': 'repl-iam-user-@V@'"),
+                        json("'UserName': 'repl-iam-user-@V@'"), "True", false, null),
+                createOnlyRow("IAM user Path", "", "", "AWS::IAM::User", json("'Path': '/@V@/'"),
+                        json("'Path': '/@V@/'"), "False", false, null),
                 new Row("log group given a Properties block that sets its name",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\"}}}",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\","

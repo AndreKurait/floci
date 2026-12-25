@@ -281,20 +281,25 @@ class IamUserCfnProvisionerTest {
     }
 
     @Test
-    void updatingUserNameRequiresReplacement() {
+    void anotherUserNameMakesANewUserAndLeavesTheOldOne() {
         StackResource r = resource();
         r.setPhysicalId("old-user");
+        r.getAttributes().putAll(Map.of("__FlociUserId", "AIDAold", "__FlociGroups", "old-group"));
+        when(iam.createUser("new-user", "/", null)).thenReturn(new IamUser("AIDAnew", "new-user", "/",
+                "arn:aws:iam::" + ACCOUNT_ID + ":user/new-user"));
 
-        AwsException failure = assertThrows(AwsException.class, () ->
-                provisioner.provision(r, props("""
-                        {
-                          "UserName": "new-user"
-                        }
-                        """), updateCtx("old-user")));
+        provisioner.provision(r, props("""
+                {
+                  "UserName": "new-user"
+                }
+                """), updateCtx("old-user"));
 
-        assertEquals("ValidationError", failure.getErrorCode());
-        assertTrue(failure.getMessage().contains("resource replacement"));
-        verify(iam, never()).createUser(any(), any(), any());
+        assertEquals("new-user", r.getPhysicalId());
+        assertEquals("AIDAnew", r.getAttributes().get("__FlociUserId"));
+        assertNull(r.getAttributes().get("__FlociGroups"));
+        assertNull(r.getAttributes().get(CfnRollback.IAM_USER_UPDATE_SNAPSHOT_ATTR));
+        verify(iam, never()).deleteUser(any());
+        verify(iam, never()).removeUserFromGroup(any(), any());
     }
 
     @Test
