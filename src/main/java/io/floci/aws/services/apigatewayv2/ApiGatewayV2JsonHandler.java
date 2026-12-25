@@ -158,8 +158,7 @@ public class ApiGatewayV2JsonHandler {
 
     private Response handleUpdateApi(JsonNode request, String region) {
         String apiId = JsonNodes.asText(request.path("ApiId"));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
+        Map<String, Object> map = toLowerCamelCase(JsonNodes.members(objectMapper, request));
         Api api = service.updateApi(region, apiId, map);
         return Response.ok(toApiNode(api).toString()).build();
     }

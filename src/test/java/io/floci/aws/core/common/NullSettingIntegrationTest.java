@@ -218,7 +218,24 @@ class NullSettingIntegrationTest {
                 List.of("UserPool.Policies.PasswordPolicy.MinimumLength", "UserPool.DeletionProtection",
                         "UserPool.AutoVerifiedAttributes", "UserPool.EmailVerificationMessage",
                         "UserPool.AdminCreateUserConfig", "UserPool.MfaConfiguration", "UserPool.UserPoolTags"),
-                new Call("AWSCognitoIdentityProviderService.DeleteUserPool", "{'UserPoolId':'%2$s'}"));
+                new Call("AWSCognitoIdentityProviderService.DeleteUserPool", "{'UserPoolId':'%2$s'}")),
+        HTTP_API("apigateway", List.of(new Call("POST /v2/apis", "{'name':'%1$s','protocolType':'HTTP',"
+                        + "'tags':{'stage':'test'},'corsConfiguration':{'allowOrigins':['https://example.com']}}",
+                        "apiId")),
+                new Call("PATCH /v2/apis/%2$s", "{'name':null,'tags':null,'corsConfiguration':null}"),
+                new Call("GET /v2/apis/%2$s", null), List.of("name", "tags", "corsConfiguration.allowOrigins"),
+                new Call("DELETE /v2/apis/%2$s", null)),
+        API_MAPPING("apigateway", List.of(
+                new Call("POST /v2/domainnames", "{'domainName':'%1$s.example.com','domainNameConfigurations':[{"
+                        + "'certificateArn':'arn:aws:acm:us-east-1:ACCOUNT:certificate/c'}]}"),
+                new Call("POST /v2/apis", "{'name':'%1$s','protocolType':'HTTP'}", "apiId"),
+                new Call("POST /v2/apis/%2$s/stages", "{'stageName':'live'}"),
+                new Call("POST /v2/domainnames/%1$s.example.com/apimappings",
+                        "{'apiId':'%2$s','stage':'live','apiMappingKey':'orders'}", "apiMappingId")),
+                new Call("PATCH /v2/domainnames/%1$s.example.com/apimappings/%3$s",
+                        "{'apiId':'%2$s','stage':null,'apiMappingKey':null}"),
+                new Call("GET /v2/domainnames/%1$s.example.com/apimappings/%3$s", null),
+                List.of("stage", "apiMappingKey"), new Call("DELETE /v2/domainnames/%1$s.example.com", null));
 
         private final String service;
         private final List<Call> create;
@@ -312,7 +329,12 @@ class NullSettingIntegrationTest {
                         + "'Type':'TAG_FILTERS_1_0','Query':'{\\'ResourceTypeFilters\\':[\\'AWS::AllSupported\\'],"
                         + "\\'TagFilters\\':[{\\'Key\\':\\'none\\',\\'Values\\':[\\'%1$s\\']}]}'}}")),
                 new Call("POST /list-group-resources", "{'Group':null,'GroupName':'%1$s','MaxResults':null}"), null,
-                "Resources", new Call("POST /delete-group", "{'Group':'%1$s'}"));
+                "Resources", new Call("POST /delete-group", "{'Group':'%1$s'}")),
+        DOCUMENTATION_PART("apigateway", List.of(new Call("POST /restapis", "{'name':'%1$s'}", "id")),
+                new Call("POST /restapis/%2$s/documentation/parts", "{'location':{'type':'API','path':null,"
+                        + "'method':null,'statusCode':null,'name':null},'properties':'{}'}", "id"),
+                new Call("GET /restapis/%2$s/documentation/parts/%3$s", null), "location",
+                new Call("DELETE /restapis/%2$s", null));
 
         private final String service;
         private final List<Call> create;
@@ -350,7 +372,17 @@ class NullSettingIntegrationTest {
                         + "'ClientId':'%3$s','Settings':{'components':{'favicon':null}}}")),
                 new Call("AWSCognitoIdentityProviderService.DescribeManagedLoginBrandingByClient",
                         "{'UserPoolId':'%2$s','ClientId':'%3$s'}"), "'components':{'favicon':null}",
-                new Call("AWSCognitoIdentityProviderService.DeleteUserPool", "{'UserPoolId':'%2$s'}"));
+                new Call("AWSCognitoIdentityProviderService.DeleteUserPool", "{'UserPoolId':'%2$s'}")),
+        MODEL_SCHEMA("apigateway", List.of(new Call("POST /restapis", "{'name':'%1$s'}", "id"),
+                new Call("POST /restapis/%2$s/models", "{'name':'Pet','contentType':'application/json',"
+                        + "'schema':'{\\'type\\':\\'object\\',\\'default\\':null}'}")),
+                new Call("GET /restapis/%2$s/models/Pet", null), "'default':null",
+                new Call("DELETE /restapis/%2$s", null)),
+        OPENAPI("apigateway", List.of(new Call("POST /restapis?mode=import", "{'openapi':'3.0.1','info':{"
+                        + "'title':'%1$s','version':'1'},'paths':{},'components':{'schemas':{'Pet':{'type':'object',"
+                        + "'nullable':true,'default':null}}}}", "id")),
+                new Call("GET /restapis/%2$s/models/Pet", null), "'default':null",
+                new Call("DELETE /restapis/%2$s", null));
 
         private final String service;
         private final List<Call> create;

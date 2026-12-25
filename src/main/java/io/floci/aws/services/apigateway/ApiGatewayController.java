@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -68,6 +69,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -1368,8 +1370,10 @@ public class ApiGatewayController {
                                             String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
+            if (request != null && request.get("location") instanceof Map<?, ?> location) {
+                location.values().removeIf(Objects::isNull);
+            }
             DocumentationPart part = service.createDocumentationPart(region, apiId, request);
             return Response.status(201).entity(objectMapper.valueToTree(part).toString())
                     .type(MediaType.APPLICATION_JSON).build();
@@ -1595,8 +1599,7 @@ public class ApiGatewayController {
     public Response updateApi(@Context HttpHeaders headers, @PathParam("apiId") String apiId, String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             Api updatedApi = v2Service.updateApi(region, apiId, request);
             return Response.ok(toV2ApiNode(updatedApi).toString()).type(MediaType.APPLICATION_JSON).build();
         } catch (JacksonException e) {
@@ -2829,9 +2832,7 @@ public class ApiGatewayController {
 
     private Map<String, Object> readJsonBody(String body) {
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            return request;
+            return JsonNodes.members(objectMapper, body);
         } catch (JacksonException e) {
             throw new AwsException("BadRequestException", e.getMessage(), 400);
         }
