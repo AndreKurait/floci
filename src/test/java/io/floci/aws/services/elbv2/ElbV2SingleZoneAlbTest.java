@@ -70,11 +70,11 @@ class ElbV2SingleZoneAlbTest {
         Subnet a = subnet("subnet-a", REGION + "a");
         Subnet a2 = subnet("subnet-a2", REGION + "a");
         Subnet b = subnet("subnet-b", REGION + "b");
-        lenient().when(ec2Service.describeSubnets(eq(REGION), eq(List.of("subnet-a")), eq(Map.of())))
+        lenient().when(ec2Service.describeSubnetsForNewResources(eq(REGION), eq(List.of("subnet-a"))))
                 .thenReturn(List.of(a));
-        lenient().when(ec2Service.describeSubnets(eq(REGION), eq(List.of("subnet-a", "subnet-a2")), eq(Map.of())))
+        lenient().when(ec2Service.describeSubnetsForNewResources(eq(REGION), eq(List.of("subnet-a", "subnet-a2"))))
                 .thenReturn(List.of(a, a2));
-        lenient().when(ec2Service.describeSubnets(eq(REGION), eq(List.of("subnet-a", "subnet-b")), eq(Map.of())))
+        lenient().when(ec2Service.describeSubnetsForNewResources(eq(REGION), eq(List.of("subnet-a", "subnet-b"))))
                 .thenReturn(List.of(a, b));
     }
 

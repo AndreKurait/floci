@@ -15451,12 +15451,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * As {@link #describeSubnets}, also the subnets another account shares with the caller ({@link #sharedSubnets}).
-     * Only DescribeSubnets answers these: the services that read subnets for what they create in them keep to the
-     * caller's own until each is made to act on a shared one.
+     * Only DescribeSubnets answers these here: the services that read subnets for what they create in them keep to the
+     * caller's own until each is made to act on a shared one, which a load balancer and a function in a VPC do through
+     * {@link #describeSubnetsForNewResources}.
      */
     List<Subnet> describeSubnetsWithShared(String region, List<String> subnetIds,
                                            List<Map.Entry<String, List<String>>> filters) {
         return describeSubnets(region, subnetIds, filters, true);
+    }
+
+    /**
+     * The subnets among {@code subnetIds} that the caller may put a new resource of its own in: its own, and those
+     * another account shares with it through AWS RAM, as a participant sees them, with the owner's account in
+     * {@code OwnerId}. For a service that takes subnets by id, such as a load balancer or a function in a VPC. A subnet
+     * whose share has ended is not one: what the caller put in it while shared keeps working, and only a new
+     * resource needs the share.
+     */
+    public List<Subnet> describeSubnetsForNewResources(String region, List<String> subnetIds) {
+        return describeSubnets(region, subnetIds, List.of(), true);
     }
 
     private List<Subnet> describeSubnets(String region, List<String> subnetIds,
@@ -15548,6 +15560,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             requireNoSubnetResidents(region, Set.of(subnetId),
                     "The subnet '" + subnetId + "' has dependencies and cannot be deleted.");
             requireNoProviderDependency(provider -> provider.hasSubnetDependency(region, subnetId),
+                    "The subnet '" + subnetId + "' has dependencies and cannot be deleted.");
+            requireNoProviderDependency(provider -> provider.hasSubnetDependencyOfOtherAccounts(region, subnetId),
                     "The subnet '" + subnetId + "' has dependencies and cannot be deleted.");
             if (dryRun) {
                 throw dryRunOperation();

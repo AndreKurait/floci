@@ -70,7 +70,7 @@ class ElbV2VpcLifecycleTest {
         }).when(ec2).runWithAddressesHeld(any());
         List<Subnet> subnets = List.of(subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b"));
         ElbV2ServiceTest.stubSecurityGroups(ec2, subnets.getFirst().getVpcId());
-        when(ec2.describeSubnets(REGION, List.of("subnet-a", "subnet-b"), Map.of())).thenReturn(subnets);
+        when(ec2.describeSubnetsForNewResources(REGION, List.of("subnet-a", "subnet-b"))).thenReturn(subnets);
         for (Subnet subnet : subnets) {
             when(ec2.requireSubnet(REGION, subnet.getSubnetId())).thenReturn(subnet);
         }
@@ -311,7 +311,7 @@ class ElbV2VpcLifecycleTest {
         LoadBalancer balancer = create();
         Subnet replacement = subnet("subnet-c", REGION + "c");
         when(ec2.requireSubnet(REGION, "subnet-c")).thenReturn(replacement);
-        when(ec2.describeSubnets(REGION, List.of("subnet-a", "subnet-c"), Map.of()))
+        when(ec2.describeSubnetsForNewResources(REGION, List.of("subnet-a", "subnet-c")))
                 .thenReturn(List.of(subnet("subnet-a", REGION + "a"), replacement));
         doAnswer(call -> {
             call.<Runnable>getArgument(1).run();
@@ -402,7 +402,7 @@ class ElbV2VpcLifecycleTest {
         for (String letter : List.of("a", "b", "c", "d")) {
             when(ec2.requireSubnet(REGION, "subnet-" + letter)).thenReturn(subnet("subnet-" + letter, REGION + letter));
         }
-        when(ec2.describeSubnets(eq(REGION), any(), eq(Map.of()))).thenAnswer(call -> call.<List<String>>getArgument(1)
+        when(ec2.describeSubnetsForNewResources(eq(REGION), any())).thenAnswer(call -> call.<List<String>>getArgument(1)
                 .stream().map(id -> ec2.requireSubnet(REGION, id)).toList());
         return service.createLoadBalancerRequest(REGION, "static", scheme, "network", ipAddressType,
                 List.of("subnet-a", "subnet-b", "subnet-c"), List.of(), Map.of(), null, addresses);
@@ -439,7 +439,7 @@ class ElbV2VpcLifecycleTest {
         LoadBalancer balancer = create();
         Subnet legacy = subnet("subnet-legacy", REGION + "a");
         when(ec2.requireSubnet(REGION, "subnet-legacy")).thenReturn(legacy);
-        when(ec2.describeSubnets(REGION, List.of("subnet-a", "subnet-b", "subnet-legacy"), Map.of()))
+        when(ec2.describeSubnetsForNewResources(REGION, List.of("subnet-a", "subnet-b", "subnet-legacy")))
                 .thenReturn(List.of(subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b"), legacy));
         doAnswer(call -> {
             call.<Runnable>getArgument(1).run();

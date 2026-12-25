@@ -588,11 +588,14 @@ class ElbV2AddressesInVpcTest {
         subnets.forEach((id, subnet) -> {
             when(ec2.requireSubnet(REGION, id)).thenReturn(subnet);
             when(ec2.describeSubnets(REGION, List.of(id), Map.of())).thenReturn(List.of(subnet));
+            when(ec2.describeSubnetsForNewResources(REGION, List.of(id))).thenReturn(List.of(subnet));
         });
-        when(ec2.describeSubnets(REGION, SUBNETS, Map.of()))
-                .thenReturn(List.of(subnets.get("subnet-a"), subnets.get("subnet-b")));
-        when(ec2.describeSubnets(REGION, List.of("subnet-a", "subnet-c"), Map.of()))
-                .thenReturn(List.of(subnets.get("subnet-a"), subnets.get("subnet-c")));
+        List<Subnet> first = List.of(subnets.get("subnet-a"), subnets.get("subnet-b"));
+        List<Subnet> second = List.of(subnets.get("subnet-a"), subnets.get("subnet-c"));
+        when(ec2.describeSubnets(REGION, SUBNETS, Map.of())).thenReturn(first);
+        when(ec2.describeSubnetsForNewResources(REGION, SUBNETS)).thenReturn(first);
+        when(ec2.describeSubnets(REGION, List.of("subnet-a", "subnet-c"), Map.of())).thenReturn(second);
+        when(ec2.describeSubnetsForNewResources(REGION, List.of("subnet-a", "subnet-c"))).thenReturn(second);
     }
 
     private static Subnet subnet(String subnetId, String availabilityZone) {

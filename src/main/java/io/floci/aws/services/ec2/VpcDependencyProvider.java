@@ -19,6 +19,16 @@ public interface VpcDependencyProvider {
     boolean hasVpcDependency(String region, String vpcId);
 
     /**
+     * Whether a resource of an account other than the caller's names the subnet, which that account made in a subnet
+     * shared with it through AWS RAM. It pins the subnet of its owner as the owner's own do, and goes on doing so after
+     * the share has ended. Not asked about a VPC: a VPC a resource is in has the subnet it is in. The service records
+     * such a resource inside {@link Ec2Service#supplyWithSubnetReferencesHeld}, as it does any other.
+     */
+    default boolean hasSubnetDependencyOfOtherAccounts(String region, String subnetId) {
+        return false;
+    }
+
+    /**
      * The id of the association by which a resource of the service has an Elastic IP. The service records one inside
      * {@link Ec2Service#runWithAddressesHeld}.
      */

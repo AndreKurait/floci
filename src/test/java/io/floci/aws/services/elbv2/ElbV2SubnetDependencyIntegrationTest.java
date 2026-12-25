@@ -160,7 +160,7 @@ class ElbV2SubnetDependencyIntegrationTest {
                     assertTrue(publish.await(10, TimeUnit.SECONDS));
                 }
                 return found;
-            }).when(spy).describeSubnets(eq(REGION), anyList(), anyMap());
+            }).when(spy).describeSubnetsForNewResources(eq(REGION), anyList());
             doAnswer(invocation -> {
                 deleting.countDown();
                 return invocation.callRealMethod();

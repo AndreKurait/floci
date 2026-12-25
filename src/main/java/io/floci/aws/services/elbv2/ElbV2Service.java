@@ -813,6 +813,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         List<AvailabilityZone> zones = resolveAvailabilityZones(region, subnets);
         requireIpv6Blocks(region, lb, ipType, zones);
         ElbV2MappedAddresses.requireSupported(lb, ipType, addresses.values());
+        requireNoPrivateAddressInSharedSubnet(region, addresses);
         giveAddresses(region, lb, zones, addresses, () -> {
             regionLbs.put(arn, lb);
             loadBalancers.put(region, regionLbs);
@@ -959,6 +960,24 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public boolean hasVpcDependency(String region, String vpcId) {
         return loadBalancers.getOrDefault(region, Map.of()).values().stream()
                 .anyMatch(lb -> vpcId.equals(lb.getVpcId()));
+    }
+
+    /** As {@link #hasSubnetDependency}, for the load balancers that accounts other than the caller's have. */
+    @Override
+    public boolean hasSubnetDependencyOfOtherAccounts(String region, String subnetId) {
+        String caller = regionResolver.getAccountId();
+        Collection<Map<String, LoadBalancer>> regions =
+                loadBalancerStore != null ? loadBalancerStore.scanAllAccounts() : List.of();
+        return regions.stream().flatMap(regionLbs -> regionLbs.values().stream())
+                .filter(lb -> region.equals(lb.getRegion()) && accountOf(lb) != null
+                        && !caller.equals(accountOf(lb)))
+                .anyMatch(lb -> lb.getAvailabilityZones().stream()
+                        .anyMatch(zone -> subnetId.equals(zone.getSubnetId())));
+    }
+
+    private static String accountOf(LoadBalancer lb) {
+        return AwsArnUtils.looksLikeArn(lb.getLoadBalancerArn())
+                ? AwsArnUtils.parse(lb.getLoadBalancerArn()).accountId() : null;
     }
 
     private String loadBalancerDnsSuffix() {
@@ -1635,6 +1654,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             if (!restoreSnapshot) {
                 requireIpv6Blocks(region, lb, settings.ipAddressTypeOf(lb), after);
                 ElbV2MappedAddresses.requireSupported(lb, settings.ipAddressTypeOf(lb), addresses.values());
+                requireNoPrivateAddressInSharedSubnet(region, addresses);
                 ElbV2MappedAddresses.of(before).forEach(wanted::putIfAbsent);
                 wanted.keySet().retainAll(after.stream().map(AvailabilityZone::getSubnetId).toList());
             }
@@ -1751,6 +1771,40 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                         .noneMatch(block -> "associated".equalsIgnoreCase(block.getIpv6CidrBlockState())))) {
             throw new AwsException("ValidationError",
                     "You must specify subnets with an associated IPv6 CIDR block.", 400);
+        }
+        Set<String> shared = sharedSubnetIds(region, asked);
+        if (!shared.isEmpty()) {
+            throw new AwsException("InvalidConfigurationRequest", "The subnet '" + shared.iterator().next()
+                    + "' is shared by another account and gives a load balancer no IPv6 address.", 400);
+        }
+    }
+
+    /** The ids among {@code subnetIds} of the subnets that another account shares with the caller. */
+    private Set<String> sharedSubnetIds(String region, Collection<String> subnetIds) {
+        if (subnetIds.isEmpty()) {
+            return Set.of();
+        }
+        String caller = regionResolver.getAccountId();
+        return resolveSubnetsById(region, List.copyOf(subnetIds)).values().stream()
+                .filter(subnet -> subnet.getOwnerId() != null && !caller.equals(subnet.getOwnerId()))
+                .map(Subnet::getSubnetId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    /**
+     * Refuses a private address that a request names for a node in a subnet another account shares with the caller. Its
+     * owner holds the subnet's addresses, and EC2 gives one to a load balancer of another account only as the address
+     * of a network interface it makes, which a request cannot ask for by address.
+     */
+    private void requireNoPrivateAddressInSharedSubnet(String region, Map<String, SubnetAddresses> requested) {
+        List<String> named = requested.entrySet().stream()
+                .filter(entry -> entry.getValue().privateIpv4Address() != null
+                        || entry.getValue().ipv6Address() != null)
+                .map(Map.Entry::getKey).toList();
+        Set<String> shared = sharedSubnetIds(region, named);
+        if (!shared.isEmpty()) {
+            throw new AwsException("InvalidConfigurationRequest", "The subnet '" + shared.iterator().next()
+                    + "' is shared by another account and takes no private address for a load balancer.", 400);
         }
     }
 
@@ -3631,8 +3685,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
+    /**
+     * The subnets a load balancer may be put in: the caller's own, and those another account shares with it. What a
+     * load balancer has in a subnet whose share has ended keeps working, and a change that names the subnet again is
+     * refused as one that does not exist.
+     */
     private Map<String, Subnet> resolveSubnetsById(String region, List<String> subnetIds) {
-        List<Subnet> subnets = ec2Service.describeSubnets(region, subnetIds, Map.of());
+        List<Subnet> subnets = ec2Service.describeSubnetsForNewResources(region, subnetIds);
         Map<String, Subnet> subnetsById = subnets.stream()
                 .collect(Collectors.toMap(Subnet::getSubnetId, subnet -> subnet, (left, right) -> left));
 

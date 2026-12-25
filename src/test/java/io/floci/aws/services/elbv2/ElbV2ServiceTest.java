@@ -188,7 +188,7 @@ class ElbV2ServiceTest {
         LoadBalancer lb = service.createLoadBalancer(REGION, "legacy-subnets", "internal", "application", "ipv4",
                 ALB_SUBNETS, List.of(), Map.of());
         List<String> legacy = List.of("subnet-a", "subnet-b", "subnet-c");
-        when(ec2Service.describeSubnets(REGION, legacy, Map.of())).thenReturn(List.of(
+        when(ec2Service.describeSubnetsForNewResources(REGION, legacy)).thenReturn(List.of(
                 subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b"),
                 subnet("subnet-c", REGION + "a")));
         assertThrows(AwsException.class, () -> service.setSubnetsFromRequest(REGION,
@@ -211,7 +211,7 @@ class ElbV2ServiceTest {
         List<String> prior = List.of("subnet-a", "subnet-b", "subnet-c");
         Subnet other = subnet("subnet-c", REGION + "a");
         other.setVpcId("vpc-other");
-        when(ec2Service.describeSubnets(REGION, prior, Map.of())).thenReturn(foreignVpc
+        when(ec2Service.describeSubnetsForNewResources(REGION, prior)).thenReturn(foreignVpc
                 ? List.of(subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b"), other)
                 : List.of(subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b")));
         StackResource resource = subnetRollbackResource(lb, prior);
@@ -232,7 +232,7 @@ class ElbV2ServiceTest {
         LoadBalancer lb = service.createLoadBalancer(REGION, "rollback-groups", "internal", "application", "ipv4",
                 ALB_SUBNETS, List.of("sg-new"), Map.of());
         List<String> prior = List.of("subnet-a", "subnet-gone");
-        when(ec2Service.describeSubnets(REGION, prior, Map.of())).thenReturn(List.of(subnet("subnet-a", REGION + "a")));
+        when(ec2Service.describeSubnetsForNewResources(REGION, prior)).thenReturn(List.of(subnet("subnet-a", REGION + "a")));
         StackResource resource = subnetRollbackResource(lb, prior);
         resource.getAttributes().put(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR, "sg-old,sg-older");
 
@@ -283,7 +283,7 @@ class ElbV2ServiceTest {
                 ? Optional.of(List.of(" 000000000000 ", "", "111111111111")) : Optional.empty());
         service.readSingleZoneAlbAccounts();
         service.regionResolver = new RegionResolver(region, "000000000000");
-        lenient().when(ec2Service.describeSubnets(eq(region), anyList(), eq(Map.of())))
+        lenient().when(ec2Service.describeSubnetsForNewResources(eq(region), anyList()))
                 .thenAnswer(invocation -> invocation.<List<String>>getArgument(1).stream()
                         .map(id -> subnet(id, region + ("subnet-a".equals(id) ? "a" : "b"))).toList());
         lenient().when(ec2Service.requireSubnet(eq(region), anyString()))
@@ -315,8 +315,8 @@ class ElbV2ServiceTest {
         service.config = albZoneConfig(EmulatorConfig.AlbZoneRule.ALLOW_SINGLE_ZONE, Map.of());
         Subnet first = subnet("subnet-a", region + "a");
         Subnet second = subnet("subnet-b", region + "a");
-        when(ec2Service.describeSubnets(region, ALB_SUBNETS, Map.of())).thenReturn(List.of(first, second));
-        when(ec2Service.describeSubnets(region, List.of("subnet-a"), Map.of())).thenReturn(List.of(first));
+        when(ec2Service.describeSubnetsForNewResources(region, ALB_SUBNETS)).thenReturn(List.of(first, second));
+        when(ec2Service.describeSubnetsForNewResources(region, List.of("subnet-a"))).thenReturn(List.of(first));
         AwsException rejected = assertThrows(AwsException.class, () -> service.createLoadBalancer(region,
                 "same-zone", "internal", "application", "ipv4", ALB_SUBNETS, List.of(), Map.of()));
         assertEquals("InvalidConfigurationRequest", rejected.getErrorCode());
@@ -525,7 +525,7 @@ class ElbV2ServiceTest {
                 .thenReturn(subnet("subnet-a", requestRegion + "a"));
         lenient().when(ec2Service.requireSubnet(requestRegion, "subnet-b"))
                 .thenReturn(subnet("subnet-b", requestRegion + "b"));
-        when(ec2Service.describeSubnets(eq(requestRegion), eq(ALB_SUBNETS), eq(Map.of())))
+        when(ec2Service.describeSubnetsForNewResources(eq(requestRegion), eq(ALB_SUBNETS)))
                 .thenReturn(List.of(subnet("subnet-a", requestRegion + "a"),
                         subnet("subnet-b", requestRegion + "b")));
         LoadBalancer created = first.createLoadBalancer(requestRegion, "capacity", "internal", "application",
@@ -567,7 +567,7 @@ class ElbV2ServiceTest {
             assertEquals(400, refusal.getHttpStatus());
         }
         assertTrue(service.describeLoadBalancers(REGION, null, null, null, null).isEmpty());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
     }
 
     /**
@@ -579,7 +579,7 @@ class ElbV2ServiceTest {
     @CsvSource(nullValues = "NONE", value = {"NONE", "application"})
     void anApplicationLoadBalancerOnOneSubnetIsRefusedBeforeTheSubnetIsLookedUp(String type) {
         // Stubbed so that a lookup before the count would reach the zone check, not a SubnetNotFound from the mock.
-        lenient().when(ec2Service.describeSubnets(REGION, List.of("subnet-a"), Map.of()))
+        lenient().when(ec2Service.describeSubnetsForNewResources(REGION, List.of("subnet-a")))
                 .thenReturn(List.of(subnet("subnet-a", REGION + "a")));
         AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancer(REGION,
                 "one-subnet", null, type, null, List.of("subnet-a"), List.of(), Map.of()));
@@ -588,7 +588,7 @@ class ElbV2ServiceTest {
                 refusal.getMessage());
         assertEquals(400, refusal.getHttpStatus());
         assertTrue(service.describeLoadBalancers(REGION, null, null, null, null).isEmpty());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
     }
 
     /**
@@ -605,14 +605,14 @@ class ElbV2ServiceTest {
                 + "Member must satisfy enum value set: [application, network, gateway]", refusal.getMessage());
         assertEquals(400, refusal.getHttpStatus());
         assertTrue(service.describeLoadBalancers(REGION, null, null, null, null).isEmpty());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
     }
 
     /** A Network or Gateway Load Balancer can be in a single Availability Zone. */
     @ParameterizedTest
     @ValueSource(strings = {"network", "gateway"})
     void aNetworkOrGatewayLoadBalancerCanBeOnOneSubnet(String type) {
-        when(ec2Service.describeSubnets(REGION, List.of("subnet-a"), Map.of()))
+        when(ec2Service.describeSubnetsForNewResources(REGION, List.of("subnet-a")))
                 .thenReturn(List.of(subnet("subnet-a", REGION + "a")));
         LoadBalancer created = service.createLoadBalancer(REGION, "one-subnet", null, type, null,
                 List.of("subnet-a"), List.of(), Map.of());
@@ -671,7 +671,7 @@ class ElbV2ServiceTest {
                 null).getFirst();
         assertEquals(ALB_SUBNETS, kept.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
         assertEquals("vpc-a", kept.getVpcId());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
     }
 
     /** Both refusals as AWS answers them; the load balancer keeps the groups it has. */
@@ -881,7 +881,7 @@ class ElbV2ServiceTest {
         LoadBalancer legacy = service.createLoadBalancerRequest(REGION, "legacy", null, "network", "dualstack",
                 List.of("subnet-a", "subnet-b"), List.of(), Map.of());
         String arn = legacy.getLoadBalancerArn();
-        when(ec2Service.describeSubnets(eq(REGION), anyList(), eq(Map.of()))).thenAnswer(invocation ->
+        when(ec2Service.describeSubnetsForNewResources(eq(REGION), anyList())).thenAnswer(invocation ->
                 invocation.<List<String>>getArgument(1).stream().map(id -> {
                     Subnet ipv4Only = subnet(id, REGION + id.charAt(id.length() - 1));
                     ipv4Only.getIpv6CidrBlockAssociationSet().clear();
@@ -1717,7 +1717,7 @@ class ElbV2ServiceTest {
         Subnet subnetB = subnet("subnet-b", china + "b");
         lenient().when(ec2Service.requireSubnet(china, "subnet-a")).thenReturn(subnetA);
         lenient().when(ec2Service.requireSubnet(china, "subnet-b")).thenReturn(subnetB);
-        lenient().when(ec2Service.describeSubnets(eq(china), anyList(), eq(Map.of())))
+        lenient().when(ec2Service.describeSubnetsForNewResources(eq(china), anyList()))
                 .thenAnswer(invocation -> invocation.<List<String>>getArgument(1).size() == 2
                         ? List.of(subnetA, subnetB) : List.of(subnetA));
 
@@ -2808,7 +2808,7 @@ class ElbV2ServiceTest {
         Subnet subnetB = subnet("subnet-b", REGION + "b");
         lenient().when(ec2Service.requireSubnet(REGION, "subnet-a")).thenReturn(subnetA);
         lenient().when(ec2Service.requireSubnet(REGION, "subnet-b")).thenReturn(subnetB);
-        lenient().when(ec2Service.describeSubnets(eq(REGION), eq(ALB_SUBNETS), eq(Map.of())))
+        lenient().when(ec2Service.describeSubnetsForNewResources(eq(REGION), eq(ALB_SUBNETS)))
                 .thenReturn(List.of(subnetA, subnetB));
         stubSecurityGroups(ec2Service, "vpc-a");
     }
@@ -2932,7 +2932,7 @@ class ElbV2ServiceTest {
         subnetC.setVpcId("vpc-b");
         Subnet subnetD = subnet("subnet-d", REGION + "b");
         subnetD.setVpcId("vpc-b");
-        when(ec2Service.describeSubnets(REGION, List.of("subnet-c", "subnet-d"), Map.of()))
+        when(ec2Service.describeSubnetsForNewResources(REGION, List.of("subnet-c", "subnet-d")))
                 .thenReturn(List.of(subnetC, subnetD));
 
         service.setSubnets(REGION, saved.getLoadBalancerArn(), List.of("subnet-c", "subnet-d"));
@@ -2954,7 +2954,7 @@ class ElbV2ServiceTest {
         LoadBalancer lb = service.createLoadBalancer(REGION, "set-one-subnet", "internal", "application", "ipv4",
                 ALB_SUBNETS, List.of(), Map.of());
         // Stubbed so that a lookup before the count would reach the zone check, not a SubnetNotFound from the mock.
-        lenient().when(ec2Service.describeSubnets(REGION, List.of("subnet-a"), Map.of()))
+        lenient().when(ec2Service.describeSubnetsForNewResources(REGION, List.of("subnet-a")))
                 .thenReturn(List.of(subnet("subnet-a", REGION + "a")));
         clearInvocations(ec2Service);
 
@@ -2969,7 +2969,7 @@ class ElbV2ServiceTest {
                 null).getFirst();
         assertEquals(ALB_SUBNETS, kept.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
         assertEquals("vpc-a", kept.getVpcId());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
     }
 
     /**
@@ -2980,7 +2980,7 @@ class ElbV2ServiceTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {"network|subnet-a,subnet-b", "gateway|subnet-a"})
     void aNetworkOrGatewayLoadBalancerCanBeSetOntoOneSubnet(String type, String createdOn) {
-        when(ec2Service.describeSubnets(REGION, List.of("subnet-a"), Map.of()))
+        when(ec2Service.describeSubnetsForNewResources(REGION, List.of("subnet-a")))
                 .thenReturn(List.of(subnet("subnet-a", REGION + "a")));
         LoadBalancer lb = service.createLoadBalancer(REGION, "set-one-" + type, "internal", type, "ipv4",
                 List.of(createdOn.split(",")), List.of(), Map.of());
@@ -3021,6 +3021,6 @@ class ElbV2ServiceTest {
                 List.of("subnet-a")));
 
         assertEquals("LoadBalancerNotFound", refusal.getErrorCode());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
     }
 }
