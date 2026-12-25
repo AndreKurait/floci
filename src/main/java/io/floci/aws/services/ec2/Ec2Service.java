@@ -15660,7 +15660,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The rules {@code permissions} add to {@code group}. Unless it is a DryRun, which AWS answers before it reads
-     * the permissions, it refuses an unknown prefix list, a malformed CIDR, an unknown referenced group, a rule the
+     * the permissions, it refuses an unknown prefix list, a malformed CIDR, a protocol
+     * ({@link SecurityGroupRuleTraffic}) or a referenced group that does not exist, a rule the
      * request names twice, a rule the group already has and a rule over the quota, as AWS does (measured in
      * us-east-1). The checks run on copies, so a refused or dry-run request leaves the caller's permissions as sent
      * (upstream #11312's contract); otherwise they take the prepared form (group names resolved, CIDRs canonical),
@@ -15686,6 +15687,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<SecurityGroupRule> prepared = new ArrayList<>();
         Set<RulePermissionKey> requested = new HashSet<>();
         for (IpPermission permission : permissions) {
+            SecurityGroupRuleTraffic.prepare(permission);
             resolveAuthorizedGroupNames(region, permission, egress);
             resolveGroupReferences(region, group.getVpcId(), permission);
             requireReferencedGroupsExist(region, group, permission);
@@ -15760,8 +15762,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * AWS words a duplicate rule as {@code the specified rule "peer: <source>, <traffic>, ALLOW" already exists}, the
      * same for ingress and egress (measured in us-east-1). The source is the IPv4 or IPv6 block or the bare
      * referenced group id; the traffic is
-     * {@code TCP, from port: 443, to port: 443} (UDP alike), {@code ALL} for every protocol, or {@code ICMP, type: 8,
-     * code: ALL}. Prefix-list sources and other ICMP shapes were not measured and keep the generic wording.
+     * {@code TCP, from port: 443, to port: 443} (UDP alike), {@code ALL} for every protocol, {@code ICMP, type: 8,
+     * code: ALL}, or {@code protocol: 47} for one without a name. Prefix-list sources and other ICMP shapes were not
+     * measured and keep the generic wording.
      */
     private static String duplicateRuleMessage(SecurityGroupRule rule) {
         String protocol = SecurityGroupPolicy.normalizeProtocol(rule.getIpProtocol());
@@ -15773,11 +15776,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 && rule.getToPort() != null) {
             traffic = protocol.toUpperCase(Locale.ROOT) + ", from port: " + rule.getFromPort() + ", to port: "
                     + rule.getToPort();
-        } else if ("-1".equals(protocol) || "all".equals(protocol)) {
+        } else if ("-1".equals(protocol)) {
             traffic = "ALL";
         } else if ("icmp".equals(protocol) && rule.getFromPort() != null && rule.getFromPort() >= 0
                 && rule.getToPort() != null && rule.getToPort() == -1) {
             traffic = "ICMP, type: " + rule.getFromPort() + ", code: ALL";
+        } else if (!SecurityGroupPolicy.hasPorts(protocol)) {
+            traffic = "protocol: " + protocol;
         }
         if (peer == null || traffic == null) {
             return "The specified rule already exists in this security group";
@@ -15791,7 +15796,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private RulePermissionKey rulePermissionKey(SecurityGroupRule rule) {
         String protocol = SecurityGroupPolicy.normalizeProtocol(rule.getIpProtocol());
-        boolean hasPorts = protocol != null && Set.of("tcp", "udp", "icmp", "icmpv6").contains(protocol);
+        boolean hasPorts = SecurityGroupPolicy.hasPorts(protocol);
         ReferencedSecurityGroup peer = rule.getReferencedGroupInfo();
         return new RulePermissionKey(rule.isEgress(), protocol,
                 hasPorts ? rule.getFromPort() : null, hasPorts ? rule.getToPort() : null,
@@ -16173,28 +16178,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         rule.setGroupOwnerId(callerAccountId());
         rule.setEgress(egress);
         rule.setIpProtocol(perm.getIpProtocol());
-        // All traffic has no ports, and AWS answers -1 for both whatever a request names (measured in us-east-1).
-        boolean allTraffic = isAllTraffic(perm.getIpProtocol());
-        rule.setFromPort(allTraffic ? Integer.valueOf(-1) : perm.getFromPort());
-        rule.setToPort(allTraffic ? Integer.valueOf(-1) : perm.getToPort());
+        // AWS answers -1 for both ports of a protocol that has none, whatever a request names (measured in us-east-1).
+        boolean hasPorts = SecurityGroupPolicy.hasPorts(perm.getIpProtocol());
+        rule.setFromPort(hasPorts ? perm.getFromPort() : Integer.valueOf(-1));
+        rule.setToPort(hasPorts ? perm.getToPort() : Integer.valueOf(-1));
         return rule;
     }
 
-    private static boolean isAllTraffic(String ipProtocol) {
-        return "-1".equals(SecurityGroupPolicy.normalizeProtocol(ipProtocol));
-    }
-
     /**
-     * What names a permission of a group: its protocol and ports, the ports ignored for all traffic. AWS keeps one
+     * What names a permission of a group: its protocol and, where it has them, its ports. AWS keeps one
      * permission per identity holding every source authorized under it, however the calls were made (measured in
      * us-east-1), so authorize, revoke, rule lookup and Describe all use it.
      */
     private record PermissionIdentity(String protocol, Integer fromPort, Integer toPort) {}
 
     private static PermissionIdentity identityOf(String ipProtocol, Integer fromPort, Integer toPort) {
-        boolean allTraffic = isAllTraffic(ipProtocol);
+        boolean hasPorts = SecurityGroupPolicy.hasPorts(ipProtocol);
         return new PermissionIdentity(SecurityGroupPolicy.normalizeProtocol(ipProtocol),
-                allTraffic ? null : fromPort, allTraffic ? null : toPort);
+                hasPorts ? fromPort : null, hasPorts ? toPort : null);
     }
 
     private static PermissionIdentity identityOf(IpPermission permission) {
@@ -16217,7 +16218,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 IpPermission held = merged.get(identityOf(permission));
                 if (held == null) {
                     held = copyPermissionSources(permission);
-                    if (isAllTraffic(permission.getIpProtocol())) {
+                    if (!SecurityGroupPolicy.hasPorts(permission.getIpProtocol())) {
                         held.setFromPort(null);
                         held.setToPort(null);
                     }
@@ -16236,7 +16237,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static boolean isMerged(List<IpPermission> permissions) {
         Set<PermissionIdentity> identities = new HashSet<>();
         for (IpPermission permission : nullToEmpty(permissions)) {
-            if (!identities.add(identityOf(permission)) || isAllTraffic(permission.getIpProtocol())
+            if (!identities.add(identityOf(permission)) || !SecurityGroupPolicy.hasPorts(permission.getIpProtocol())
                     && (permission.getFromPort() != null || permission.getToPort() != null)) {
                 return false;
             }
@@ -16823,14 +16824,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private boolean sameProtocolAndPorts(IpPermission a, IpPermission b) {
-        String protocol = SecurityGroupPolicy.normalizeProtocol(a.getIpProtocol());
-        if (!Objects.equals(protocol, SecurityGroupPolicy.normalizeProtocol(b.getIpProtocol()))) {
-            return false;
-        }
         // "All traffic" has no ports, and AWS ignores any a request names: Terraform's
         // aws_security_group revokes the default egress rule as -1 with FromPort=0, ToPort=0.
-        return "-1".equals(protocol)
-                || (Objects.equals(a.getFromPort(), b.getFromPort()) && Objects.equals(a.getToPort(), b.getToPort()));
+        return identityOf(a).equals(identityOf(b));
     }
 
     private boolean hasSources(IpPermission perm) {

@@ -265,14 +265,18 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         CfnWrittenPolicy.claim(r.getAttributes(), List.of(ruleId), null);
     }
 
-    private boolean matchesPermission(SecurityGroupRule rule, IpPermission permission,
-                                      ProvisionContext ctx, String groupId) {
-        // Protocol and ports as EC2 compares them: an all-traffic rule has no ports, whatever either side names.
+    /** Protocol and ports as EC2 compares them: an all-traffic rule has no ports, whatever either side names. */
+    private static boolean isForTraffic(SecurityGroupRule rule, IpPermission permission) {
         IpPermission standing = new IpPermission();
         standing.setIpProtocol(rule.getIpProtocol());
         standing.setFromPort(rule.getFromPort());
         standing.setToPort(rule.getToPort());
-        if (!SecurityGroupPolicy.ruleShape(standing).equals(SecurityGroupPolicy.ruleShape(permission))) {
+        return SecurityGroupPolicy.ruleShape(standing).equals(SecurityGroupPolicy.ruleShape(permission));
+    }
+
+    private boolean matchesPermission(SecurityGroupRule rule, IpPermission permission,
+                                      ProvisionContext ctx, String groupId) {
+        if (!isForTraffic(rule, permission)) {
             return false;
         }
         if (permission.getIpRanges().size() == 1) {
@@ -385,19 +389,10 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         return CfnWrittenPolicy.peersOf(ctx, resource).stream().anyMatch(attributes -> ruleId.equals(attributes.get("Id")));
     }
 
-    /**
-     * The recorded rule, if it is the CIDR rule {@code perm} declares, protocol and ports as the
-     * template spells them; an all-traffic rule has no ports, whatever the template names. shortcut: a
-     * template that respells the protocol (tcp to 6) in the same update is not recognised, and fails as
-     * the duplicate it is.
-     */
+    /** The recorded rule, if it is the CIDR rule {@code perm} declares. */
     private Optional<SecurityGroupRule> findSameCidrRule(String region, String groupId, String ruleId, IpPermission perm) {
         return ec2Service.describeSecurityGroupRules(region, List.of(groupId), List.of(ruleId)).stream()
-                .filter(rule -> Objects.equals(rule.getIpProtocol(), perm.getIpProtocol())
-                        && ("-1".equals(rule.getIpProtocol())
-                                || Objects.equals(rule.getFromPort(), perm.getFromPort())
-                                && Objects.equals(rule.getToPort(), perm.getToPort()))
-                        && sameCidr(rule, perm))
+                .filter(rule -> isForTraffic(rule, perm) && sameCidr(rule, perm))
                 .findFirst();
     }
 
@@ -523,8 +518,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     public static IpPermission toIpPermission(JsonNode rule, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
         IpPermission perm = new IpPermission();
-        String protocol = resolve(rule, "IpProtocol", engine);
-        perm.setIpProtocol(protocol != null ? protocol : "-1");
+        perm.setIpProtocol(resolve(rule, "IpProtocol", engine));
         perm.setFromPort(ctx.resolveOptionalInt(rule, "FromPort"));
         perm.setToPort(ctx.resolveOptionalInt(rule, "ToPort"));
         // One Description property covers whichever peer the rule names, matching CloudFormation.

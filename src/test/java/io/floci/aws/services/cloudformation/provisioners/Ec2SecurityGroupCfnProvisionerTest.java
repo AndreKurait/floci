@@ -10,6 +10,8 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
 import org.mockito.InOrder;
@@ -530,6 +532,34 @@ class Ec2SecurityGroupCfnProvisionerTest {
         ArgumentCaptor<List<IpPermission>> revoked = ArgumentCaptor.forClass(List.class);
         verify(ec2).revokeSecurityGroupIngress(eq("us-east-1"), eq("sg-1"), revoked.capture());
         assertEquals(443, revoked.getValue().get(0).getFromPort());
+    }
+
+    /** An earlier Floci recorded the protocol as the template spells it, with ports also where it has none. */
+    @ParameterizedTest
+    @CsvSource({"50|50|50, 50, ", "all|null|null, all, ", "-1|0|0, -1, ", "TCP|443|443, TCP, 443"})
+    void aRuleRecordedAsTheTemplateSpellsItIsRevokedWhenTheTemplateDropsIt(String recorded, String protocol,
+                                                                           Integer port) throws Exception {
+        SecurityGroup existing = group("sg-1", "web", "web tier", "vpc-1");
+        IpPermission stored = tcp(443, "10.0.0.0/16");
+        stored.setIpProtocol(protocol);
+        stored.setFromPort(port);
+        stored.setToPort(port);
+        existing.getIpPermissions().add(stored);
+        existing.getIpPermissions().add(tcp(22, "10.0.0.0/16"));
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
+                .thenReturn(List.of(existing));
+        StackResource r = resource("WebSg");
+        r.setPhysicalId("sg-1");
+        r.getAttributes().put(Ec2SecurityGroupCfnProvisioner.INGRESS_RULES_ATTR, recorded + "|10.0.0.0/16|||");
+
+        provisioner.provision(r, props("""
+                {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1"}
+                """), ctx("sg-1"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<IpPermission>> revoked = ArgumentCaptor.forClass(List.class);
+        verify(ec2).revokeSecurityGroupIngress(eq("us-east-1"), eq("sg-1"), revoked.capture());
+        assertEquals(List.of(protocol), revoked.getValue().stream().map(IpPermission::getIpProtocol).toList());
     }
 
     @Test

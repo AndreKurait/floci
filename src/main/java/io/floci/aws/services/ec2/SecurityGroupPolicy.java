@@ -68,12 +68,23 @@ public final class SecurityGroupPolicy {
     }
 
     /**
-     * Protocol and ports as AWS compares rules: protocol spellings collapse to one, and all-traffic
-     * ({@code -1}) has no ports, whatever a request names.
+     * Protocol and ports as AWS compares rules: protocol spellings collapse to one, and a protocol without ports
+     * ({@link #hasPorts}) has none, whatever a request names.
      */
     public static String ruleShape(IpPermission permission) {
         String protocol = normalizeProtocol(permission.getIpProtocol());
-        return "-1".equals(protocol) ? protocol : protocol + "|" + permission.getFromPort() + "|" + permission.getToPort();
+        return hasPorts(protocol) ? protocol + "|" + permission.getFromPort() + "|" + permission.getToPort() : protocol;
+    }
+
+    /**
+     * Whether rules of the protocol have ports, or an ICMP type and code in their place. AWS keeps none for all
+     * traffic and for any other protocol, which a rule names by its number.
+     */
+    static boolean hasPorts(String protocol) {
+        return protocol != null && switch (normalizeProtocol(protocol)) {
+            case "tcp", "udp", "icmp", "icmpv6" -> true;
+            default -> false;
+        };
     }
 
     static String normalizeProtocol(String protocol) {
@@ -85,6 +96,7 @@ public final class SecurityGroupPolicy {
             case "17" -> "udp";
             case "1" -> "icmp";
             case "58" -> "icmpv6";
+            case "all" -> "-1";
             default -> protocol.toLowerCase(Locale.ROOT);
         };
     }

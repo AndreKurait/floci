@@ -63,6 +63,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
     // standalone SecurityGroupIngress/Egress resource owns.
     static final String INGRESS_RULES_ATTR = "__FlociSgIngressRules";
     static final String EGRESS_RULES_ATTR = "__FlociSgEgressRules";
+    /** In a {@link #permissionKey}: the protocol, two ports and four kinds of sources. */
+    private static final int RECORDED_PARTS_WITH_PORTS = 7;
     /** The tag keys the last deployment wrote, as {@link Ec2Tags#recordKeys} records them. */
     static final String TAG_KEYS_ATTR = "__FlociSgTagKeys";
     /** What an update that kept the group changed on it, for {@link #rollbackUpdate} to undo. */
@@ -361,7 +363,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
                 String key = permissionKey(single, peerGroupId);
                 // Ownership recorded before CIDRs were canonicalised keys the spelling the template used.
                 boolean owned = priorKeys.contains(key)
-                        || priorKeys.contains(permissionKey(single, peerGroupId, UnaryOperator.identity(), true));
+                        || priorKeys.contains(permissionKey(single, peerGroupId, UnaryOperator.identity()));
                 if ((owned || alsoRevoked.test(single)) && !declaredKeys.contains(key)) {
                     revoke.add(single);
                 }
@@ -576,7 +578,29 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         if (stored == null || stored.isEmpty()) {
             return Set.of();
         }
-        return new LinkedHashSet<>(Arrays.asList(stored.split("\n", -1)));
+        return Arrays.stream(stored.split("\n", -1)).map(Ec2SecurityGroupCfnProvisioner::asComparedNow)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    /**
+     * A recorded key with its protocol and ports as {@link SecurityGroupPolicy#ruleShape} has them. An earlier Floci
+     * recorded them as the template spells them, and ports for protocols that have none.
+     */
+    private static String asComparedNow(String key) {
+        String[] parts = key.split("\\|", -1);
+        if (parts.length != RECORDED_PARTS_WITH_PORTS) {
+            return key;
+        }
+        IpPermission traffic = new IpPermission();
+        traffic.setIpProtocol(parts[0]);
+        traffic.setFromPort(recordedPort(parts[1]));
+        traffic.setToPort(recordedPort(parts[2]));
+        return SecurityGroupPolicy.ruleShape(traffic) + "|"
+                + String.join("|", Arrays.asList(parts).subList(3, parts.length));
+    }
+
+    private static Integer recordedPort(String port) {
+        return "null".equals(port) ? null : Integer.valueOf(port);
     }
 
     /**
@@ -595,22 +619,20 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
      * are left out: AWS treats a rule differing only by description as the same rule.
      */
     private static String permissionKey(IpPermission p, UnaryOperator<String> peerGroupId) {
-        return permissionKey(p, peerGroupId, CidrCanonicalizer::canonicalOrSelf, false);
+        return permissionKey(p, peerGroupId, CidrCanonicalizer::canonicalOrSelf);
     }
 
     /**
      * EC2 stores rule CIDRs canonicalised, so a template's "10.0.0.5/8" has to key the same as the
      * stored "10.0.0.0/8" or every update re-authorizes it into InvalidPermission.Duplicate.
      * {@code cidr} maps each CIDR to its keyed spelling; identity reproduces the keys an earlier
-     * Floci recorded, before CIDRs were canonicalised. {@code rawShape} keys the protocol and ports
-     * as the permission spells them, as that Floci did; otherwise they key as EC2 compares them, so
+     * Floci recorded, before CIDRs were canonicalised. Protocol and ports key as EC2 compares them, so
      * an explicit all-traffic rule with ports 0/0 matches the stored default that has none.
      */
     private static String permissionKey(IpPermission p, UnaryOperator<String> peerGroupId,
-                                        UnaryOperator<String> cidr, boolean rawShape) {
+                                        UnaryOperator<String> cidr) {
         return String.join("|",
-                rawShape ? p.getIpProtocol() + "|" + p.getFromPort() + "|" + p.getToPort()
-                        : SecurityGroupPolicy.ruleShape(p),
+                SecurityGroupPolicy.ruleShape(p),
                 p.getIpRanges().stream().map(IpRange::getCidrIp).filter(Objects::nonNull)
                         .map(cidr).sorted()
                         .collect(Collectors.joining(",")),

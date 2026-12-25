@@ -1918,6 +1918,15 @@ resulting rule carries `prefixListId` in place of `cidrIpv4`, and `DescribeSecur
 the reference under the permission as `prefixListIds`. Authorizing against a list that does not
 exist returns `InvalidPrefixListID.NotFound`, so a typo cannot leave a rule pointing at nothing.
 
+### Protocols of security group rules
+
+A rule names its protocol by name or number, in any case, and Floci keeps it as AWS does: `6`, `17`,
+`1` and `58` become `tcp`, `udp`, `icmp` and `icmpv6`, and `all` becomes `-1`. All traffic and any
+other number have no ports, so a rule of such a protocol that names other ports is the same rule.
+A name or number that is no protocol is refused with `InvalidParameterValue`, and so is a permission
+without a protocol, with every other permission of the request. This also holds for the rules of a
+stack.
+
 ### Security group rule quota
 
 `AuthorizeSecurityGroupIngress` and `AuthorizeSecurityGroupEgress` enforce the VPC

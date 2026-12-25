@@ -681,19 +681,17 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         assertEquals("sg-app", perms.getValue().get(0).getUserIdGroupPairs().get(0).getGroupId());
     }
 
+    /** The type's reference page requires IpProtocol, and EC2 refuses a rule without one. */
     @Test
-    void missingProtocolDefaultsToAll() {
+    void aMissingProtocolIsNotReadAsAll() {
         when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
                 .thenReturn(List.of(rule("sgr-all")));
-        StackResource r = resource(INGRESS, "AllIngress");
+        StackResource r = resource(INGRESS, "NoProtocol");
         ObjectNode props = mapper.createObjectNode().put("GroupId", "sg-123").put("CidrIp", "10.0.0.0/8");
 
         provisioner.provision(r, props, ctx());
 
-        IpPermission perm = authorizedIngress();
-        assertEquals("-1", perm.getIpProtocol());
-        assertNull(perm.getFromPort());
-        assertNull(perm.getToPort());
+        assertNull(authorizedIngress().getIpProtocol());
     }
 
     @Test

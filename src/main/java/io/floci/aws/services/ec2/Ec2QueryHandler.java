@@ -907,7 +907,9 @@ public class Ec2QueryHandler {
         List<IpPermission> perms = new ArrayList<>();
         for (int i = 1; ; i++) {
             String proto = p.getFirst(prefix + "." + i + ".IpProtocol");
-            if (proto == null) {
+            // One without a protocol does not end the list: the request asks for it too, and is refused for it.
+            String member = prefix + "." + i + ".";
+            if (proto == null && p.keySet().stream().noneMatch(name -> name.startsWith(member))) {
                 break;
             }
             IpPermission perm = new IpPermission();
