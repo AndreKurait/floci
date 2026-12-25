@@ -29,6 +29,13 @@ class CloudFrontS3IamServingTest extends CloudFrontS3AuthServingTest {
     @Inject
     KmsService kmsService;
 
+    /** A viewer's header naming a key: IAM enforcement alone verifies no signature. */
+    private static String viewerAuthorization(String accessKeyId) {
+        return "AWS4-HMAC-SHA256 Credential=" + accessKeyId
+                + "/20260730/us-east-1/s3/aws4_request, "
+                + "SignedHeaders=host;x-amz-date, Signature=abc123";
+    }
+
     @Test
     void aForwardedViewerSignatureNeedsItsPrincipalsIdentityGrant() {
         // Under enforce-auth alone the same read is served: S3 checks only the bucket policy, which denies nothing.

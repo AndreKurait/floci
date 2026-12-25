@@ -7,14 +7,18 @@ import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.S3EnforceAuthProfile;
+import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -171,24 +175,20 @@ class CloudFrontS3AuthServingTest {
     }
 
     @Test
-    void oacNoOverridePreservesViewerAuthorization() {
+    void oacNoOverridePreservesViewerAuthorization() throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-viewer-auth-" + suffix;
         Distribution distribution =
                 distribution(bucket, false, originAccessControl(suffix, "no-override").getId(), null);
 
-        given()
-                .header("Host", distribution.getDomainName())
-                .header("Authorization", viewerAuthorization("test"))
+        viewerSigned(distribution, "test", "test", "/index.html")
         .when()
                 .get("/index.html")
         .then()
                 .statusCode(200)
                 .body(equalTo("PRIVATE-ORIGIN"));
 
-        given()
-                .header("Host", distribution.getDomainName())
-                .header("Authorization", viewerAuthorization("unknown"))
+        viewerSigned(distribution, "unknown", "unknown", "/index.html")
         .when()
                 .get("/index.html")
         .then()
@@ -217,22 +217,20 @@ class CloudFrontS3AuthServingTest {
     }
 
     @Test
-    void oacNoOverrideSignedViewerIsDeniedAMissingObjectItsBucketPolicyKeepsItFromListing() {
+    void oacNoOverrideSignedViewerIsDeniedAMissingObjectItsBucketPolicyKeepsItFromListing() throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-viewer-missing-" + suffix;
         Distribution distribution =
                 distribution(bucket, false, originAccessControl(suffix, "no-override").getId(), null);
         IamUser user = iamService.createUser("cf-viewer-" + suffix, "/");
-        String accessKeyId = iamService.createAccessKey(user.getUserName()).getAccessKeyId();
+        AccessKey key = iamService.createAccessKey(user.getUserName());
         s3Service.putBucketPolicy(bucket, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"%s"},
                  "Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"}]}""".formatted(user.getArn(), bucket));
 
-        given().header("Host", distribution.getDomainName())
-                .header("Authorization", viewerAuthorization(accessKeyId))
+        viewerSigned(distribution, key.getAccessKeyId(), key.getSecretAccessKey(), "/index.html")
                 .when().get("/index.html").then().statusCode(200);
-        given().header("Host", distribution.getDomainName())
-                .header("Authorization", viewerAuthorization(accessKeyId))
+        viewerSigned(distribution, key.getAccessKeyId(), key.getSecretAccessKey(), "/missing.html")
                 .when().get("/missing.html").then().statusCode(403);
     }
 
@@ -522,9 +520,13 @@ class CloudFrontS3AuthServingTest {
                 </AccessControlList>""");
     }
 
-    static String viewerAuthorization(String accessKeyId) {
-        return "AWS4-HMAC-SHA256 Credential=" + accessKeyId
-                + "/20260730/us-east-1/s3/aws4_request, "
-                + "SignedHeaders=host;x-amz-date, Signature=abc123";
+    /** A GET of {@code path} sent to the distribution, signed for the origin, whose host S3 receives it under. */
+    private static RequestSpecification viewerSigned(Distribution distribution, String accessKeyId, String secretKey,
+                                                     String path) throws Exception {
+        String origin = distribution.getConfig().getOrigins().getFirst().getDomainName();
+        return given()
+                .headers(S3RequestSigner.signedAs(accessKeyId, secretKey)
+                        .headersFor("GET", URI.create("http://" + origin + path), new byte[0]))
+                .header("Host", distribution.getDomainName());
     }
 }

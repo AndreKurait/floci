@@ -540,8 +540,12 @@ viewer field encryption and profile-reference deletion constraints are outside t
   `aws:PrincipalIsAWSService` true, and the OAI as its user, by its ARN. Either read carries the
   `s3:ExistingObjectTag/<key>` tags of the object it reads, as any read of the object does. OAC `always`, `never`,
   and unsigned `no-override` requests follow their documented signing behavior; signed `no-override`
-  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused. Under IAM enforcement an
-  object encrypted with SSE-KMS is served to an OAC only where the key's policy lets `cloudfront.amazonaws.com`
+  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused. Strict S3
+  authentication verifies such a viewer's signature as S3's own endpoint does. S3 receives the request under the
+  origin's domain name, so the signature has to name that host (`<bucket>.s3.<region>.amazonaws.com`), not the
+  distribution's, and cover the path, query string and headers the behavior forwards; one that does not verify is
+  answered with S3's own refusal. A custom error page is not read with it.
+  Under IAM enforcement an object encrypted with SSE-KMS is served to an OAC only where the key's policy lets `cloudfront.amazonaws.com`
   `kms:Decrypt` with it, for the distribution as `AWS:SourceArn` where it says so
   ([SSE-KMS](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)),
   to a signed `no-override` viewer whose principal may, and never to an OAI, which does not support it, or an anonymous
@@ -644,10 +648,11 @@ viewer field encryption and profile-reference deletion constraints are outside t
   virtual-hosted S3 REST endpoint (a bare bucket name or a website endpoint), which names no host S3
   could verify the signature against. CloudFront verifies no SigV4 signature itself, so
   `floci.auth.validate-signatures` does not check a viewer request's presigned query, and a browser
-  preflight to a presigned URL is answered from the bucket's CORS rules. A viewer `Authorization`
-  header is still verified, whatever service it is signed for, since OAC `no-override` reads take
-  their principal from it. Such a read reaches S3 with that header, so whenever S3 verifies signatures a header
-  signed for another service than `s3` is refused there with 400, as S3 refuses it on its own endpoint.
+  preflight to a presigned URL is answered from the bucket's CORS rules. A viewer `Authorization` header is
+  verified by S3 alone when `floci.services.s3.enforce-auth` is on, as described above. Without that setting
+  `floci.auth.validate-signatures` still verifies it for the distribution's host, whatever service it is signed for,
+  since OAC `no-override` reads take their principal from it. Either way a header signed for another service than `s3`
+  is refused at such a read with 400, as S3 refuses it on its own endpoint.
 - Origin responses are streamed to the viewer, from in-process S3 origins and custom origins alike,
   so a large object is never held in memory. A custom origin's `Content-Length` is passed on, and a
   response it sends chunked stays chunked. Floci does not cache, so it serves objects larger than

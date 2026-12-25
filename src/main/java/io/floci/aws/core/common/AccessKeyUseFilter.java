@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.PreSignedUrlFilter;
 import jakarta.annotation.Priority;
@@ -24,10 +25,10 @@ import org.jboss.logging.Logger;
  * {@link IamEnforcementFilter}, which decides whether the caller may act: a call the caller's policies refuse was
  * still signed with the key. A request no filter authenticates is not recorded
  * ({@link SigV4HeaderSignatureFilter#unauthenticatedByFilters}): one for a resource that verifies its own signature
- * later, and a CloudFront viewer request whose presigned query S3 verifies, and records, once the distribution
- * forwards it. Nor is a browser's CORS preflight, which no filter verifies: it carries the credential of a presigned
- * URL, but the signature is the request's that follows it. A browser POST upload names its key in its form, which S3 reads, and
- * records, itself ({@code S3Controller}).
+ * later, and a CloudFront viewer request whose signature S3 verifies once the distribution forwards it, which is
+ * recorded then ({@link #recordPassedOn}). Nor is a browser's CORS preflight, which no filter verifies: it carries the
+ * credential of a presigned URL, but the signature is the request's that follows it. A browser POST upload names its
+ * key in its form, which S3 reads, and records, itself ({@code S3Controller}).
  *
  * <p>The request path is hot, and IAM keeps one use per key every 15 minutes, so all but one request in that span
  * cost a single read of the key: the service is worked out only for a use that is recorded.
@@ -39,6 +40,8 @@ public class AccessKeyUseFilter implements ContainerRequestFilter {
 
     private static final Logger LOG = Logger.getLogger(AccessKeyUseFilter.class);
 
+    // Lazily resolved, as in SigV4HeaderSignatureFilter.
+    private final MemoizedSupplier<EmulatorConfig> config;
     private final IamService iamService;
     private final RequestContext requestContext;
     private final RequestOperationResolver operationResolver;
@@ -48,8 +51,10 @@ public class AccessKeyUseFilter implements ContainerRequestFilter {
     ResourceInfo resourceInfo;
 
     @Inject
-    public AccessKeyUseFilter(IamService iamService, RequestContext requestContext,
-                              RequestOperationResolver operationResolver, ResolvedServiceCatalog catalog) {
+    public AccessKeyUseFilter(jakarta.inject.Provider<EmulatorConfig> configProvider, IamService iamService,
+                              RequestContext requestContext, RequestOperationResolver operationResolver,
+                              ResolvedServiceCatalog catalog) {
+        this.config = new MemoizedSupplier<>(configProvider::get);
         this.iamService = iamService;
         this.requestContext = requestContext;
         this.operationResolver = operationResolver;
@@ -65,10 +70,19 @@ public class AccessKeyUseFilter implements ContainerRequestFilter {
             return;
         }
         Class<?> resource = resourceInfo != null ? resourceInfo.getResourceClass() : null;
-        if (SigV4HeaderSignatureFilter.unauthenticatedByFilters(resource, ctx.getHeaderString("Authorization"))) {
+        if (SigV4HeaderSignatureFilter.unauthenticatedByFilters(resource, ctx.getHeaderString("Authorization"),
+                config.get())) {
             return;
         }
         iamService.recordAccessKeyUse(accessKeyId, requestContext.getRegion(), () -> serviceNamespace(ctx, resource));
+    }
+
+    /**
+     * Records the key the current request is signed with as used with {@code service}, which has verified the signature
+     * the service that received the request passed on to it.
+     */
+    public void recordPassedOn(String service) {
+        iamService.recordAccessKeyUse(requestContext.getAccessKeyId(), requestContext.getRegion(), () -> service);
     }
 
     /**

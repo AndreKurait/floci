@@ -12,13 +12,16 @@ import io.floci.aws.services.cloudfront.model.OriginAccessControl;
 import io.floci.aws.services.cloudfront.model.PublicKey;
 import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -104,7 +107,7 @@ class CloudFrontCrossAccountServingTest {
     }
 
     @Test
-    void resolvingTheOwnersOacDoesNotTurnViewerCredentialsIntoOwnerCredentials() {
+    void resolvingTheOwnersOacDoesNotTurnViewerCredentialsIntoOwnerCredentials() throws Exception {
         Distribution distribution = RequestScopes.callAs(OWNER, () -> {
             OriginAccessControl oac = new OriginAccessControl();
             oac.setName("owner-" + UUID.randomUUID());
@@ -116,13 +119,14 @@ class CloudFrontCrossAccountServingTest {
             created.getConfig().getOrigins().getFirst().setOriginAccessControlId(id);
             return cloudFront.updateDistribution(created.getId(), created.getEtag(), created);
         });
-        for (String viewer : List.of(issuedAccessKey(VIEWER), "test", "unknown")) {
+        for (AccessKey viewer : List.of(issuedAccessKey(VIEWER), new AccessKey("test", "test", null),
+                new AccessKey("unknown", "unknown", null))) {
             given().header("Host", distribution.getDomainName())
-                    .header("Authorization", authorization(viewer))
+                    .headers(signedForOrigin(distribution, viewer))
                     .get(PATH).then().statusCode(403);
         }
         given().header("Host", distribution.getDomainName())
-                .header("Authorization", authorization(issuedAccessKey(OWNER)))
+                .headers(signedForOrigin(distribution, issuedAccessKey(OWNER)))
                 .get(PATH).then().statusCode(200).body(equalTo("repository-metadata"));
     }
 
@@ -246,12 +250,13 @@ class CloudFrontCrossAccountServingTest {
                 .replace('+', '-').replace('=', '_').replace('/', '~');
     }
 
-    private static String authorization(String account) {
-        return "AWS4-HMAC-SHA256 Credential=" + account
-                + "/20261106/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc123";
+    private static Map<String, String> signedForOrigin(Distribution distribution, AccessKey key) throws Exception {
+        URI uri = URI.create("http://" + distribution.getConfig().getOrigins().getFirst().getDomainName() + PATH);
+        return S3RequestSigner.signedAs(key.getAccessKeyId(), key.getSecretAccessKey()).inRegion("eu-west-1")
+                .headersFor("GET", uri, new byte[0]);
     }
 
-    private String issuedAccessKey(String account) {
+    private AccessKey issuedAccessKey(String account) {
         return RequestScopes.callAs(account, () -> {
             String user = "viewer-" + UUID.randomUUID();
             iam.createUser(user, "/");
@@ -259,7 +264,7 @@ class CloudFrontCrossAccountServingTest {
                     {"Version":"2012-10-17","Statement":{"Effect":"Allow",
                     "Action":"s3:GetObject","Resource":"*"}}
                     """);
-            return iam.createAccessKey(user).getAccessKeyId();
+            return iam.createAccessKey(user);
         });
     }
 }

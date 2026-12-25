@@ -7,6 +7,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.AccessKeyUploads;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
+import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -29,6 +30,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,8 +42,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * With signatures verified, only a request whose signature verifies is a use of the key it names: the credential
  * report documents the column as the date the key "was most recently used to sign an AWS API request". A browser's
  * CORS preflight to a presigned URL names the key but is signed with nothing, and a browser POST upload names it in
- * its form, which S3 verifies once the request filters have run. A presigned request sent to a CloudFront distribution
- * is verified by S3 when the distribution forwards it, not when the viewer sends it.
+ * its form, which S3 verifies once the request filters have run. A request signed for S3 that is sent to a CloudFront
+ * distribution is verified by S3 when the distribution forwards it, not when the viewer sends it.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -159,6 +161,39 @@ class AccessKeyLastUsedSignatureIntegrationTest {
             CloudFrontPresignedS3Fixtures.toDistribution(distribution, get)
                     .get(CloudFrontPresignedS3Fixtures.pathAndQuery(get))
                     .then().statusCode(200).body(equalTo("served"));
+            AccessKeyLastUsed used = admin.getAccessKeyLastUsed(r -> r.accessKeyId(key.accessKeyId()))
+                    .accessKeyLastUsed();
+            assertNotNull(used.lastUsedDate());
+            assertEquals("s3", used.serviceName());
+            assertEquals(CloudFrontPresignedS3Fixtures.REGION, used.region());
+        }
+    }
+
+    @Test
+    void aHeaderSignedRequestToADistributionIsAUseOnlyOnceS3VerifiesIt() throws Exception {
+        try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", "test", Region.US_EAST_1)) {
+            String user = "last-used-viewer-" + UUID.randomUUID().toString().substring(0, 8);
+            admin.createUser(r -> r.userName(user));
+            admin.putUserPolicy(r -> r.userName(user).policyName("read").policyDocument(READ_POLICY));
+            AccessKey key = admin.createAccessKey(r -> r.userName(user)).accessKey();
+            String bucket = CloudFrontPresignedS3Fixtures.bucket("last-used");
+            Distribution distribution = CloudFrontPresignedS3Fixtures.viewerSignedDistribution(cloudFrontService,
+                    s3Service, bucket);
+            s3Service.putObject(bucket, "a.png", "served".getBytes(StandardCharsets.UTF_8),
+                    CloudFrontPresignedS3Fixtures.CONTENT_TYPE, Map.of());
+            URI object = URI.create("http://" + distribution.getConfig().getOrigins().getFirst().getDomainName()
+                    + "/a.png");
+            S3RequestSigner signer = S3RequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey())
+                    .inRegion(CloudFrontPresignedS3Fixtures.REGION);
+
+            given().headers(signer.withSignature("0".repeat(64)).headersFor("GET", object, new byte[0]))
+                    .header("Host", distribution.getDomainName())
+                    .get("/a.png").then().statusCode(403);
+            assertNeverUsed(admin, key);
+
+            given().headers(signer.headersFor("GET", object, new byte[0]))
+                    .header("Host", distribution.getDomainName())
+                    .get("/a.png").then().statusCode(200).body(equalTo("served"));
             AccessKeyLastUsed used = admin.getAccessKeyLastUsed(r -> r.accessKeyId(key.accessKeyId()))
                     .accessKeyLastUsed();
             assertNotNull(used.lastUsedDate());

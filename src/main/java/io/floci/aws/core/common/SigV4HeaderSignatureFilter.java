@@ -91,9 +91,10 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_
  * signature of a viewer request a distribution serves ({@code CloudFrontServingController}) is not
  * checked here: CloudFront verifies no SigV4 signature, and passes on to the origin only the query
  * string and headers the matched behavior's policies forward, so S3 verifies a presigned URL against
- * its own host. A viewer {@code Authorization} header is still verified here, because the in-process
- * S3 origin's OAC {@code no-override} reads take their principal from it. It may name any service: a
- * viewer signs it for the origin, not for CloudFront.
+ * its own host. A viewer {@code Authorization} header is left alone too under
+ * {@code floci.services.s3.enforce-auth}, where S3 verifies the one an OAC {@code no-override} read is
+ * passed on with. Without that setting it is still verified here, because that read takes its principal
+ * from it. It may name any service: a viewer signs it for the origin, not for CloudFront.
  * Everything else is verified here, S3 Control included, whatever service its scope names.
  *
  * <p>As with S3, signature verification is authentication only, and an unsigned request is let
@@ -236,7 +237,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             return;
         }
         String authorization = ctx.getHeaderString("Authorization");
-        if (resource == S3Controller.class || unauthenticatedByFilters(resource, authorization)) {
+        if (resource == S3Controller.class || unauthenticatedByFilters(resource, authorization, config)) {
             return;
         }
         MultivaluedMap<String, String> query = ctx.getUriInfo().getQueryParameters();
@@ -733,12 +734,13 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
     /**
      * Whether no request filter authenticates a request for {@code resource}, signed or not: the resource verifies
      * the signature itself once the filters have run ({@link #VERIFIED_BY_RESOURCE}), or the request is a CloudFront
-     * viewer request with no {@code Authorization} header, whose query signature S3 verifies when the distribution
-     * forwards it (see the class comment).
+     * viewer request whose signature S3 verifies when the distribution forwards it (see the class comment): one in the
+     * query, and one in the {@code Authorization} header where S3 enforces authentication.
      */
-    static boolean unauthenticatedByFilters(Class<?> resource, String authorization) {
+    static boolean unauthenticatedByFilters(Class<?> resource, String authorization, EmulatorConfig config) {
         return resource != null && (VERIFIED_BY_RESOURCE.contains(resource)
-                || resource == CloudFrontServingController.class && isBlank(authorization));
+                || resource == CloudFrontServingController.class
+                && (isBlank(authorization) || config.services().s3().enforceAuth()));
     }
 
     private static boolean isBlank(String value) {

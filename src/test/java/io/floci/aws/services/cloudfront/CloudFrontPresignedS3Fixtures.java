@@ -76,13 +76,19 @@ public final class CloudFrontPresignedS3Fixtures {
 
     /** A distribution whose origin access control passes on the {@code Authorization} header a viewer sends. */
     public static Distribution viewerSignedDistribution(CloudFrontService cloudFront, S3Service s3, String bucket) {
+        return viewerSignedDistribution(cloudFront, s3, bucket, ALL_VIEWER_EXCEPT_HOST_HEADER);
+    }
+
+    /** As above, with the given origin request policy. */
+    public static Distribution viewerSignedDistribution(CloudFrontService cloudFront, S3Service s3, String bucket,
+                                                        String originRequestPolicyId) {
         OriginAccessControl control = new OriginAccessControl();
         control.setName(bucket);
         control.setSigningBehavior("no-override");
         control.setSigningProtocol("sigv4");
         control.setOriginAccessControlOriginType("s3");
         return distribution(cloudFront, s3, bucket, bucket + ".s3." + REGION + ".amazonaws.com", CACHING_DISABLED,
-                ALL_VIEWER_EXCEPT_HOST_HEADER, null, cloudFront.createOriginAccessControl(control).getId());
+                originRequestPolicyId, null, cloudFront.createOriginAccessControl(control).getId());
     }
 
     private static Distribution distribution(CloudFrontService cloudFront, S3Service s3, String bucket,
