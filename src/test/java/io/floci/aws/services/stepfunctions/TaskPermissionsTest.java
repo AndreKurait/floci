@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -1128,6 +1129,21 @@ class TaskPermissionsTest {
         assertEquals(List.of("dynamodb:CreateTable"), TaskPermissions.of(integration("aws-sdk:dynamodb:createTable"),
                         json("{\"TableName\":\"orders\"}"), machine("aws")).orElseThrow().permissions().stream()
                 .map(Permission::action).toList());
+    }
+
+    /**
+     * An UpdateTable changing a replica needs {@code dynamodb:UpdateTable} on the table in the replica's Region too,
+     * called there, as the same request made directly does, and the table's own check is called in its own Region.
+     */
+    @Test
+    void aReplicasUpdateIsCheckedInTheReplicasRegion() throws Exception {
+        assertEquals(List.of(new Permission("dynamodb:UpdateTable", table("orders"), Map.of()),
+                        new Permission("dynamodb:UpdateTable",
+                                "arn:aws:dynamodb:us-west-2:" + ACCOUNT + ":table/orders",
+                                IamConditionContextResolver.invokedIn(Map.of(), "us-west-2"))),
+                sdkPermissions("updateTable", """
+                        {"TableName":"orders","ReplicaUpdates":[{"Update":{"RegionName":"us-west-2",
+                         "TableClassOverride":"STANDARD_INFREQUENT_ACCESS"}}]}"""));
     }
 
     /** IAM's role {@code service}, under a path, and the profile holding {@code cluster}; ECS's roles of {@code orders}. */

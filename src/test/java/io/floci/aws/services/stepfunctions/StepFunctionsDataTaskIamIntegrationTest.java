@@ -904,6 +904,35 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertEquals(List.of(Map.of("Key", "team", "Value", "data")), tags.jsonPath().getList("Tags"), tags.asString());
     }
 
+    /** The change of a replica needs the action in its Region too, as it does of the same request made directly. */
+    @Test
+    void aReplicasUpdateNeedsItsActionInTheReplicasRegion() throws Exception {
+        assertNeededInTheReplicasRegionToo("updateTable", "dynamodb:UpdateTable", Map.of("ReplicaUpdates",
+                List.of(Map.of("Update", Map.of("RegionName", "us-west-2",
+                        "TableClassOverride", "STANDARD_INFREQUENT_ACCESS")))));
+    }
+
+    private void assertNeededInTheReplicasRegionToo(String api, String action, Map<String, Object> change)
+            throws Exception {
+        String table = table();
+        dynamoDb("UpdateTable", Map.of("TableName", table, "ReplicaUpdates",
+                List.of(Map.of("Create", Map.of("RegionName", "us-west-2")))));
+        String replica = tableArn(table).replace(REGION, "us-west-2");
+        Map<String, Object> arguments = new HashMap<>(change);
+        arguments.put("TableName", table);
+        Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::aws-sdk:dynamodb:" + api,
+                "Parameters", arguments, "End", true);
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, allow(tableArn(table), action))), "{}"));
+        assertFailed(refused, "DynamoDb.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains(action + " on resource: " + replica),
+                refused.asString());
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST,
+                allowEach(List.of(tableArn(table), replica), action))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+    }
+
     private static String allow(String resource, String... actions) {
         return allowEach(List.of(resource), actions);
     }

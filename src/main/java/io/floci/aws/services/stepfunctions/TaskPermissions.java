@@ -39,6 +39,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * What a task's call to its integrated service needs from IAM. A request that names no resource
@@ -478,12 +479,16 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         }
         List<String> named = RequestResources.ofBody(namedAs, input, owner.partition(), owner.region(),
                 owner.accountId(), null);
+        List<String> checkedOn = named.isEmpty() ? List.of(ANY_RESOURCE) : named;
         List<Map<String, List<String>>> contexts = input.isObject()
                 ? dynamoDbConditionKeys(namedAs, input, owner.region(), lookups) : List.of(Map.of());
         // What the same request made directly also needs (RequestChecks): the tags a CreateTable sends, as condition
         // keys of its own action, merged with DynamoDB's, and dynamodb:TagResource on the table it creates.
+        // It may need its own action on another resource too: an UpdateTable changing a replica needs
+        // dynamodb:UpdateTable on the table in the replica's Region.
         List<Permission> direct = input.isObject() ? requestChecks(namedAs, input, machine, null, lookups) : List.of();
-        List<Map<String, List<String>>> tagContexts = direct.stream().filter(check -> check.action().equals(action))
+        Predicate<Permission> own = check -> check.action().equals(action) && checkedOn.contains(check.resourceArn());
+        List<Map<String, List<String>>> tagContexts = direct.stream().filter(own)
                 .map(Permission::conditionKeys).distinct().toList();
         List<Map<String, List<String>>> merged = tagContexts.isEmpty() ? contexts : contexts.stream()
                 .flatMap(context -> tagContexts.stream().map(tags -> {
@@ -493,11 +498,11 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 }))
                 .distinct()
                 .toList();
-        List<Permission> permissions = new ArrayList<>((named.isEmpty() ? List.of(ANY_RESOURCE) : named).stream()
+        List<Permission> permissions = new ArrayList<>(checkedOn.stream()
                 .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
                 .flatMap(resource -> merged.stream().map(context -> new Permission(action, resource, context)))
                 .toList());
-        direct.stream().filter(check -> !check.action().equals(action)).forEach(permissions::add);
+        direct.stream().filter(own.negate()).forEach(permissions::add);
         return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
     }
 
