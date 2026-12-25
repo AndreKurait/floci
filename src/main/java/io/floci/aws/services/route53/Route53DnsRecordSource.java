@@ -190,6 +190,16 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         }
     }
 
+    @Override
+    public boolean hasPublicRecord(String name) {
+        return route53Service.publicDnsZones(name).stream().anyMatch(zone -> {
+            boolean apex = Route53Service.normalizeName(zone.name())
+                    .equalsIgnoreCase(Route53Service.normalizeName(name));
+            return zone.matchingRecords().stream()
+                    .anyMatch(record -> !apex || !"SOA".equals(record.getType()) && !"NS".equals(record.getType()));
+        });
+    }
+
     /**
      * What the records of {@code matching} with the asked type hold for the question {@code asked}, those behind their
      * aliases included; without data when there are none.
