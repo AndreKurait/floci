@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.ExecStartCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -51,16 +52,24 @@ class SecurityGroupAccountRefreshTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"account", "region"})
-    void missingGroupQuarantinesOnlyTheUpdatingOwner(String boundary) throws Exception {
+    void aMissingGroupClosesOnlyItsOwnNamespace(String boundary) throws Exception {
         Fixture fixture = new Fixture(boundary);
-        // An owned group disappearing still refuses the update and quarantines its own namespace.
+        // Its namespace takes no policy any more, so it is stopped.
         doThrow(new IllegalStateException("injected quarantine-copy failure"))
                 .when(fixture.docker).copyArchiveToContainerCmd("helper-owner");
-        assertThrows(IllegalStateException.class, () -> fixture.manager.refreshPolicies(
-                "111111111111", "us-east-1", Map.of(), Map.of()));
-        verify(fixture.docker).copyArchiveToContainerCmd("helper-owner");
-        verify(fixture.docker, never()).copyArchiveToContainerCmd("helper-other");
+        InspectContainerResponse helper = fixture.docker.inspectContainerCmd("helper-owner").exec();
+        when(helper.getId()).thenReturn("helper-owner");
+        InspectContainerResponse.ContainerState owner = helper.getState();
+        when(fixture.docker.stopContainerCmd("helper-owner").withTimeout(0).exec()).thenAnswer(stop -> {
+            when(owner.getRunning()).thenReturn(false);
+            return null;
+        });
+
+        fixture.manager.refreshPolicies("111111111111", "us-east-1", Map.of(), Map.of());
+
+        assertEquals(false, owner.getRunning());
         verify(fixture.docker, never()).stopContainerCmd("helper-other");
+        assertTrue(fixture.scripts.get("helper-other").contains("tcp dport 8080"), "The other owner keeps its rules");
         // The other owner stays admitted: its client address still resolves to its own account and region.
         assertEquals(Optional.of(new DnsClientVpcSource.ClientVpc(
                         boundary.equals("account") ? "222222222222" : "111111111111",

@@ -1353,6 +1353,9 @@ public class SecurityGroupFirewallManager
      */
     void admit(String eniId, boolean awaitPeers) {
         ProtectedEndpoint target = endpoints.get(eniId);
+        if (lostGroup(target.endpoint())) {
+            throw new IllegalArgumentException("Protected endpoint needs valid security groups");
+        }
         install(target, peerEndpoints(), vpcResolvers(), emulatorOrigins(), selfAddresses(),
                 publicInstanceAddresses(), false);
         Arrival arrival = currentArrival;
@@ -2556,6 +2559,9 @@ public class SecurityGroupFirewallManager
     private String policy(PolicyInputs inputs, boolean decisionsOnly) {
         SecurityGroupNftCompiler.Endpoint endpoint = inputs.target().endpoint();
         List<AttachedPolicy> held = inputs.held();
+        if (lostGroup(endpoint) || held.stream().anyMatch(policy -> lostGroup(policy.endpoint()))) {
+            return SecurityGroupNftCompiler.quarantineRuleset();
+        }
         List<SecurityGroupNftCompiler.AttachedDevice> devices = held.stream().map(AttachedPolicy::device).toList();
         ClosedDevices closed = closedDevices(inputs.target());
         List<SecurityGroupNftCompiler.ServiceEndpoint> services = serviceEndpoints(inputs.target());
@@ -2685,27 +2691,23 @@ public class SecurityGroupFirewallManager
         refreshPolicies(accountId, region, rules.groups(), rules.prefixLists());
     }
 
-    /** Refreshes the caller's EC2 instances and ECS tasks after a control-plane rule change. */
+    /**
+     * Refreshes the caller's EC2 instances and ECS tasks after a control-plane rule change. An interface one of whose
+     * groups was deleted has its namespace closed, until it gets other groups.
+     */
     public synchronized void refreshPolicies(String accountId, String region, Map<String, SecurityGroup> groups,
                                              Map<String, List<String>> prefixLists) {
+        List<ProtectedEndpoint> closing = new ArrayList<>();
         for (Map.Entry<String, ProtectedEndpoint> entry : new ArrayList<>(endpoints.entrySet())) {
             ProtectedEndpoint current = entry.getValue();
             SecurityGroupNftCompiler.Endpoint identity = current.endpoint();
             if (!accountId.equals(identity.accountId()) || !region.equals(identity.region())) {
                 continue;
             }
-            // An interface without security groups, as a network load balancer can have, keeps the rules it came with.
-            List<SecurityGroup> attached = identity.groupIds().isEmpty() ? identity.groups()
-                    : identity.groupIds().stream().map(groups::get).toList();
-            if (attached.stream().anyMatch(group -> group == null)) {
-                policiesUnsettled = true;
-                quarantineAll(endpoints.values().stream()
-                        .filter(endpoint -> accountId.equals(endpoint.endpoint().accountId())
-                                && region.equals(endpoint.endpoint().region()))
-                        .map(ProtectedEndpoint::helperId).toList());
-                throw new IllegalStateException("A protected endpoint's security group disappeared");
+            SecurityGroupNftCompiler.Endpoint updated = withCurrentGroups(identity, groups);
+            if (lostGroup(updated) && !lostGroup(identity)) {
+                closing.add(current);
             }
-            SecurityGroupNftCompiler.Endpoint updated = identity.withPolicy(identity.groupIds(), attached);
             endpoints.put(entry.getKey(), new ProtectedEndpoint(updated, current.helperId(),
                     Map.copyOf(prefixLists), current.dnsOrigin()));
         }
@@ -2715,20 +2717,51 @@ public class SecurityGroupFirewallManager
                 if (!accountId.equals(identity.accountId()) || !region.equals(identity.region())) {
                     continue;
                 }
-                List<SecurityGroup> attached = identity.groupIds().stream().map(groups::get).toList();
-                if (attached.stream().anyMatch(group -> group == null)) {
-                    policiesUnsettled = true;
-                    ProtectedEndpoint primary = endpoints.get(held.getKey());
-                    if (primary != null) {
-                        quarantine(primary.helperId());
-                    }
-                    throw new IllegalStateException("An attached interface's security group disappeared");
+                SecurityGroupNftCompiler.Endpoint updated = withCurrentGroups(identity, groups);
+                ProtectedEndpoint primary = endpoints.get(held.getKey());
+                if (primary != null && lostGroup(updated) && !lostGroup(identity)) {
+                    closing.add(primary);
                 }
-                entry.setValue(new AttachedPolicy(withGroups(identity, identity.groupIds(), attached),
-                        entry.getValue().device(), Map.copyOf(prefixLists)));
+                entry.setValue(new AttachedPolicy(updated, entry.getValue().device(), Map.copyOf(prefixLists)));
             }
         }
-        policyPass(false);
+        try {
+            // Before the pass, in which a helper that takes no policy closes every namespace: here it is stopped.
+            closing.forEach(this::close);
+        } finally {
+            policyPass(false);
+        }
+    }
+
+    /** Closes the namespace of {@code target}. Its peers keep their policies toward it, as it lets nothing through. */
+    private void close(ProtectedEndpoint target) {
+        if (leftToShutdown()) {
+            return;
+        }
+        String eniId = target.endpoint().eniId();
+        Applied before = applied.get(eniId);
+        quarantine(target.helperId());
+        if (before != null) {
+            String closed = SecurityGroupNftCompiler.quarantineRuleset();
+            applied.put(eniId, new Applied(target.helperId(), closed, closed, before.known(), before.admitted()));
+        }
+    }
+
+    /** {@code identity} with its groups as they are in {@code groups}, or with none once one of them is gone. */
+    private static SecurityGroupNftCompiler.Endpoint withCurrentGroups(SecurityGroupNftCompiler.Endpoint identity,
+                                                                       Map<String, SecurityGroup> groups) {
+        if (identity.groupIds().isEmpty()) {
+            // An interface without security groups, as a network load balancer can have, keeps the rules it came with.
+            return identity;
+        }
+        List<SecurityGroup> current = identity.groupIds().stream().map(groups::get).filter(Objects::nonNull).toList();
+        return withGroups(identity, identity.groupIds(),
+                current.size() == identity.groupIds().size() ? current : List.of());
+    }
+
+    /** Whether a security group of {@code endpoint} was deleted, as {@link #withCurrentGroups} records it. */
+    private static boolean lostGroup(SecurityGroupNftCompiler.Endpoint endpoint) {
+        return !endpoint.groupIds().isEmpty() && endpoint.groups().isEmpty();
     }
 
     /**

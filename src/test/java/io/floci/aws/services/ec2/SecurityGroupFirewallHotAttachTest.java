@@ -185,6 +185,33 @@ class SecurityGroupFirewallHotAttachTest extends SecurityGroupFirewallPeerFixtur
         assertEquals(Optional.empty(), manager.attachedDevice("eni-0primary", "eni-0attached"));
     }
 
+    /** Catches: a deleted group of an attached interface that keeps the change from every other namespace. */
+    @Test
+    void aDeletedGroupOfAnAttachedInterfaceClosesOnlyTheNamespaceThatHoldsItsDevice() {
+        EmulatorConfig config = config(true);
+        SecurityGroupFirewallManager manager = manager(config);
+        register(manager, config, primary(), "helper-0");
+        register(manager, config, client(), "helper-1");
+        SecurityGroup deleted = group("sg-0deleted", "vpc-0customer", CUSTOMER);
+        manager.attachDevice("eni-0primary", attached("vpc-0customer").withPolicy(Set.of("sg-0deleted"),
+                List.of(deleted)), "eth2", Map.of());
+        customerGroup.setIpPermissions(List.of());
+
+        manager.refreshPolicies(CUSTOMER, REGION, Map.of("sg-0customer", customerGroup), Map.of());
+
+        assertEquals(SecurityGroupNftCompiler.quarantineRuleset(), installed.get("helper-0"));
+        String changed = installed.get("helper-1");
+        assertTrue(changed.contains("add rule inet floci_sg egress"), changed);
+        assertFalse(changed.contains("add rule inet floci_sg ingress ip saddr 172.31.5.20 accept"), changed);
+
+        manager.detachDevice("eni-0primary", "eni-0attached");
+
+        String opened = installed.get("helper-0");
+        assertTrue(opened.contains("add rule inet floci_sg egress"), opened);
+        assertFalse(opened.contains("jump attached_"), opened);
+        assertEquals(List.of(), violations);
+    }
+
     @Test
     void withTheSettingOffNothingIsAttachedAndNoPolicyChanges() {
         EmulatorConfig config = config(false);

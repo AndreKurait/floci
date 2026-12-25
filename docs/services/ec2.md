@@ -1025,6 +1025,8 @@ for execution and lifecycle limits.
 
 Rule and prefix-list updates refresh protected workloads in the caller's account and region.
 Workloads in other accounts keep their own groups and prefix-list entries.
+If a security group is deleted while a namespace that holds it is left over, for example from a failed launch,
+the next such update closes that namespace and no other.
 
 Retired or replaced helpers retain their cleanup identity. If Docker removal fails,
 the namespace observer retries requested cleanup without discarding the replacement's

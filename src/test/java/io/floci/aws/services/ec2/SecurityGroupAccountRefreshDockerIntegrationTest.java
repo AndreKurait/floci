@@ -38,7 +38,6 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** SDK rule updates exercise real namespace filtering for two independent service accounts. */
@@ -112,9 +111,8 @@ class SecurityGroupAccountRefreshDockerIntegrationTest {
         second.client().authorizeSecurityGroupIngress(request ->
                 request.groupId(second.groupId()).ipPermissions(permission()));
         assertEquals(0, connect(secondConnection));
-        assertThrows(IllegalStateException.class, () ->
-                firewall.refreshPolicies(first.id(), first.region(), Map.of(), Map.of()));
-        assertAll("an incomplete policy snapshot quarantines only its owning account and region",
+        firewall.refreshPolicies(first.id(), first.region(), Map.of(), Map.of());
+        assertAll("a group that is gone closes only the namespace that holds it",
                 () -> assertNotEquals(0, connect(firstConnection)),
                 () -> assertEquals(0, connect(secondConnection)));
     }
