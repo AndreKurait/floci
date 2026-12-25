@@ -1211,6 +1211,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         persistRegion(loadBalancers, region);
         if (http2Before != http2Enabled(lb)) {
             dataPlane.restartSecureListeners(lb.getLoadBalancerArn());
+            // A listener's own socket starts again on another port, which the nodes' relays are told of.
+            serveNodes(region, lb.getLoadBalancerArn(), Set.of());
         }
     }
 
@@ -1232,6 +1234,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         persistRegion(loadBalancers, region);
         if (http2Before != http2Enabled(lb)) {
             dataPlane.restartSecureListeners(lb.getLoadBalancerArn());
+            // A listener's own socket starts again on another port, which the nodes' relays are told of.
+            serveNodes(region, lb.getLoadBalancerArn(), Set.of());
         }
     }
 

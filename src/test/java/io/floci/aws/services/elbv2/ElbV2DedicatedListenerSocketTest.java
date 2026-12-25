@@ -499,6 +499,25 @@ class ElbV2DedicatedListenerSocketTest {
         assertEquals(-1, plane.dedicatedPort(a.getListenerArn(), candidate -> false));
     }
 
+    /** A listener's own HTTPS socket offers HTTP/2 as the shared one does, until its load balancer turns it off. */
+    @Test
+    void anHttpsListenersOwnSocketOffersHttp2UntilItsLoadBalancerTurnsItOff() throws Exception {
+        Listener a = listener("h2", "HTTPS");
+        a.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/h2");
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(a.getDefaultCertificate())))
+                .thenReturn(material("h2", certificate("h2.example.test")));
+        publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "secure")));
+
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+        assertEquals("h2", applicationProtocol(port, "h2.example.test"));
+
+        plane.elbV2Service.getLoadBalancer(REGION, a.getLoadBalancerArn()).getAttributes()
+                .put("routing.http2.enabled", "false");
+        plane.restartSecureListeners(a.getLoadBalancerArn());
+        int restarted = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+        assertNotEquals("h2", applicationProtocol(restarted, "h2.example.test"));
+    }
+
     @Test
     void aListenerWithNoBindingHasNoSocket() {
         assertEquals(-1, plane.dedicatedPort("arn:aws:elasticloadbalancing:us-east-1:000000000000:listener/app/"
@@ -1390,6 +1409,22 @@ class ElbV2DedicatedListenerSocketTest {
             socket.setSSLParameters(parameters);
             socket.startHandshake();
             return (X509Certificate) socket.getSession().getPeerCertificates()[0];
+        }
+    }
+
+    /** The protocol the server on {@code port} picks of a client's offer of HTTP/2 and HTTP/1.1, or null if it picks none. */
+    private static String applicationProtocol(int port, String serverName) throws Exception {
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, new TrustManager[] {new TrustingManager()}, null);
+        try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket()) {
+            socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
+            socket.setSoTimeout(5000);
+            SSLParameters parameters = socket.getSSLParameters();
+            parameters.setServerNames(List.of(new SNIHostName(serverName)));
+            parameters.setApplicationProtocols(new String[] {"h2", "http/1.1"});
+            socket.setSSLParameters(parameters);
+            socket.startHandshake();
+            return socket.getApplicationProtocol();
         }
     }
 

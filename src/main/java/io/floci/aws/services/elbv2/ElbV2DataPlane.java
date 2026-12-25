@@ -319,12 +319,14 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         private final boolean secure;
         private final boolean tcp;
         private final boolean readsPreface;
+        /** Whether the socket's server offers HTTP/2 through ALPN, which a change to the load balancer's attribute ends. */
+        private final boolean http2;
         private final Supplier<Future<Void>> close;
         /** The HTTPS socket's certificates, which a change to the listener's reloads; null otherwise. */
         private final ReloadingKeyManager keyManager;
         private volatile List<CertificateMaterial> certificates;
 
-        private DedicatedSocket(int port, boolean secure, boolean tcp, boolean readsPreface,
+        private DedicatedSocket(int port, boolean secure, boolean tcp, boolean readsPreface, boolean http2,
                                 Supplier<Future<Void>> close, ReloadingKeyManager keyManager,
                                 List<CertificateMaterial> certificates, Object owner) {
             this.port = port;
@@ -332,6 +334,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             this.secure = secure;
             this.tcp = tcp;
             this.readsPreface = readsPreface;
+            this.http2 = http2;
             this.close = close;
             this.keyManager = keyManager;
             this.certificates = certificates;
@@ -941,7 +944,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 closeDedicatedSocket(listenerArn);
                 return -1;
             }
-            if (current != null && current.secure == binding.secure() && current.tcp == binding.tcp()) {
+            if (current != null && current.secure == binding.secure() && current.tcp == binding.tcp()
+                    && current.http2 == dedicatedOffersHttp2(listenerArn, binding)) {
                 refreshDedicatedCertificates(current, binding);
                 return current.port;
             }
@@ -1102,7 +1106,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             server.connectHandler(admission == null ? handler
                     : ConnectionAdmission.prefacedSockets(vertx, admission, handler));
             int port = awaitListening(server.listen().map(NetServer::actualPort), server::close);
-            return new DedicatedSocket(port, secure, true, readsPreface, server::close, keyManager,
+            return new DedicatedSocket(port, secure, true, readsPreface, false, server::close, keyManager,
                     binding.certificates(), owner);
         }
         HttpServerOptions options = new HttpServerOptions()
@@ -1112,6 +1116,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE)
                 .setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
         ReloadingKeyManager keyManager = configureDedicatedTls(options, binding, listenerArn);
+        if (secure) {
+            offerHttp2(options, Stream.of(listenerArn));
+        }
         refuseCleartextHttp2(options, secure);
         HttpServer server = vertx.createHttpServer(options);
         Handler<HttpServerRequest> handler = req -> {
@@ -1134,7 +1141,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         server.requestHandler(admission == null ? handler
                 : ConnectionAdmission.prefacedRequests(vertx, admission, handler));
         int port = awaitListening(server.listen().map(HttpServer::actualPort), server::close);
-        return new DedicatedSocket(port, binding.secure(), false, readsPreface, server::close, keyManager,
+        return new DedicatedSocket(port, binding.secure(), false, readsPreface, options.isUseAlpn(), server::close,
+                keyManager,
                 binding.certificates(), owner);
     }
 
@@ -3263,9 +3271,19 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
      * HTTP/1.1, for which Vert.x has a setting of its own. It offers none when a listener it serves belongs to a load
      * balancer with routing.http2.enabled set to false; a load balancer without the attribute has the default, true.
      */
+    /** Whether a listener's own HTTPS socket offers HTTP/2, which its load balancer's attribute decides. */
+    private boolean dedicatedOffersHttp2(String listenerArn, ListenerBinding binding) {
+        return binding.secure() && !binding.tcp() && offersHttp2(Stream.of(listenerArn));
+    }
+
+    /** Whether every listener given is served by a load balancer that has HTTP/2 on, the default. */
+    private boolean offersHttp2(Stream<String> listenerArns) {
+        return listenerArns.allMatch(arn -> !"false".equalsIgnoreCase(
+                loadBalancerAttribute(arn, AwsArnUtils.parse(arn).region(), HTTP2_ATTRIBUTE)));
+    }
+
     private void offerHttp2(HttpServerOptions options, Stream<String> listenerArns) {
-        options.setUseAlpn(listenerArns.allMatch(arn -> !"false".equalsIgnoreCase(
-                loadBalancerAttribute(arn, AwsArnUtils.parse(arn).region(), HTTP2_ATTRIBUTE))));
+        options.setUseAlpn(offersHttp2(listenerArns));
         options.setInitialSettings(new Http2Settings(options.getInitialSettings())
                 .setMaxConcurrentStreams(MAX_HTTP2_REQUESTS).setMaxHeaderListSize(MAX_REQUEST_HEADER_SIZE));
     }
