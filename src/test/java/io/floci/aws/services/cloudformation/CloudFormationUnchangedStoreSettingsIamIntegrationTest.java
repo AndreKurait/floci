@@ -1,9 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.backup.BackupClient;
@@ -19,6 +21,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -152,6 +157,41 @@ class CloudFormationUnchangedStoreSettingsIamIntegrationTest extends CloudFormat
 
         assertEquals(outside, settings(backup, name));
         backup.close();
+    }
+
+    @Test
+    void aDsqlClusterKeepsTheSettingsThatAnUpdateLeaves() {
+        String template = resource("AWS::DSQL::Cluster", """
+                "DeletionProtectionEnabled":true,"PolicyDocument":%s,"Tags":[{"Key":"team","Value":"red"}]"""
+                .formatted(quoted(accountPolicy("dsql:DbConnect", "*"))));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        String path = "/cluster/" + dsql().get("/cluster").then().statusCode(200).extract()
+                .path("clusters[0].identifier");
+        dsql().body(Map.of("deletionProtectionEnabled", false)).post(path).then().statusCode(200);
+        dsql().body(Map.of("policy", accountPolicy("dsql:DbConnectAdmin", "*"))).post(path + "/policy").then()
+                .statusCode(200);
+
+        String retagged = template.replace("\"red\"", "\"blue\"");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("dsql:TagResource")), retagged, "UPDATE_COMPLETE");
+        dsql().get(path).then().statusCode(200).body("deletionProtectionEnabled", equalTo(false))
+                .body("tags", equalTo(Map.of("team", "blue")));
+        keepsItsPolicy(path);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("dsql:UpdateCluster")),
+                retagged.replace("\"PolicyDocument\"", "\"RecoveryPeriodInDays\":7,\"PolicyDocument\""),
+                "UPDATE_COMPLETE");
+        dsql().get(path).then().statusCode(200).body("deletionProtectionEnabled", equalTo(false));
+        keepsItsPolicy(path);
+    }
+
+    private void keepsItsPolicy(String path) {
+        dsql().get(path + "/policy").then().statusCode(200)
+                .body("policy", containsString("dsql:DbConnectAdmin"));
+    }
+
+    private RequestSpecification dsql() {
+        return given().header("Authorization", EnforcementFixtures.auth(account, "dsql"))
+                .contentType("application/json");
     }
 
     /** A policy that lets the account do {@code action}, on {@code resource} where the service has it name one. */

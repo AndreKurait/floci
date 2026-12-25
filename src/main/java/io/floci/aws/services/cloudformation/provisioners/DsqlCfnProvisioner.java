@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 /**
  * CloudFormation provisioning for {@code AWS::DSQL::Cluster}. {@code Ref} is the cluster's
@@ -93,11 +94,25 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
         DsqlCluster cluster;
         if (ctx.priorPhysicalId() != null) {
             String identifier = ctx.priorPhysicalId();
+            // UpdateCluster keeps what it is not given, and what the update does not change is not given to it.
+            Predicate<String> left = property -> ctx.leaves(TYPE, props, property);
+            boolean keepsRegions = left.test("MultiRegionProperties");
             // A recovery period the template no longer declares is 0 (documented); the metric groups stay as they are.
-            dsqlService.updateCluster(region, identifier, deletionProtection, kms, witnessRegion, linkedClusters,
-                    new ClusterSettings(metricGroups, recoveryPeriodInDays == null ? 0 : recoveryPeriodInDays));
-            reconcileTags(region, dsqlService.getCluster(region, identifier), tags);
-            dsqlService.replaceClusterPolicy(region, identifier, policy);
+            Integer recovery = recoveryPeriodInDays == null ? Integer.valueOf(0) : recoveryPeriodInDays;
+            if (!ctx.leavesAllBut(TYPE, props, "Tags", "PolicyDocument")) {
+                dsqlService.updateCluster(region, identifier,
+                        left.test("DeletionProtectionEnabled") ? null : deletionProtection,
+                        left.test("KmsEncryptionKey") ? null : kms, keepsRegions ? null : witnessRegion,
+                        keepsRegions ? null : linkedClusters,
+                        new ClusterSettings(left.test("MetricGroups") ? null : metricGroups,
+                                left.test("RecoveryPeriodInDays") ? null : recovery));
+            }
+            if (!left.test("Tags")) {
+                reconcileTags(region, dsqlService.getCluster(region, identifier), tags);
+            }
+            if (!left.test("PolicyDocument")) {
+                dsqlService.replaceClusterPolicy(region, identifier, policy);
+            }
             cluster = dsqlService.getCluster(region, identifier);
         } else {
             cluster = dsqlService.createCluster(region, deletionProtection, kms, tags, null, witnessRegion,
