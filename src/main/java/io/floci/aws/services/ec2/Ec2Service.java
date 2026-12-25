@@ -25984,10 +25984,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return allocateAddress(region, null, null);
     }
 
+    /** Ranges without Elastic IPs: private and reserved ones, and those of Floci's own endpoints and load balancers. */
+    private static final List<String> NO_ELASTIC_IPS = List.of("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10",
+            "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15",
+            "198.51.100.0/24", "224.0.0.0/3");
+
+    /** The address that the caller chose ({@link ChosenResourceId}), or null. Callers hold the allocation lock. */
+    private String chosenPublicAddress() {
+        String address = ChosenResourceId.orElse("", () -> null);
+        if (address == null) {
+            return null;
+        }
+        if (!VpcRoutes.isValidIpv4Address(address)
+                || NO_ELASTIC_IPS.stream().anyMatch(range -> Ipv4Cidrs.overlaps(address + "/32", range))) {
+            throw new AwsException("InvalidParameterValue", "The id '" + address + "' is not one of an Elastic IP",
+                    400);
+        }
+        if (publicAddressesInUse().contains(address)) {
+            throw new AwsException("InvalidParameterValue", "The id '" + address + "' is already in use", 400);
+        }
+        return address;
+    }
+
     /**
-     * Allocates an Elastic IP from 203.0.113.0/24, in every mode: an address from a real AWS range
-     * would send a client that connects to it to someone else's host. Callers name an Elastic IP by
-     * its address, so once the account holds all 254 the allocation fails rather than repeat one.
+     * Allocates the Elastic IP that the caller chose, or one from 203.0.113.0/24, in every mode: an
+     * address from a real AWS range would send a client that connects to it to someone else's host.
+     * Callers name an Elastic IP by its address, so once the account holds all 254 the allocation
+     * fails rather than repeat one.
      */
     public Address allocateAddress(String region, String publicIpv4Pool, String networkBorderGroup) {
         ensureDefaultResources(region);
@@ -25999,7 +26022,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         addr.setPublicIpv4Pool(publicIpv4Pool);
         addr.setNetworkBorderGroup(networkBorderGroup);
         synchronized (privateIpAllocationLock) {
-            String publicIp = documentationPublicAddress();
+            String chosen = chosenPublicAddress();
+            String publicIp = chosen != null ? chosen : documentationPublicAddress();
             if (publicIp == null) {
                 throw new AwsException("AddressLimitExceeded",
                         "The maximum number of addresses has been reached.", 400);
