@@ -111,7 +111,7 @@ AWS::CloudFormation::WaitCondition	own
 AWS::CloudFormation::WaitConditionHandle	own
 AWS::CloudFront::CachePolicy	replay
 AWS::CloudFront::CloudFrontOriginAccessIdentity	own
-AWS::CloudFront::ConnectionGroup	none:the update cannot clear every property
+AWS::CloudFront::ConnectionGroup	own
 AWS::CloudFront::ContinuousDeploymentPolicy	own
 AWS::CloudFront::Distribution	replay
 AWS::CloudFront::DistributionTenant	replay
@@ -179,7 +179,7 @@ AWS::DMS::ReplicationConfig	own
 AWS::DMS::ReplicationInstance	own
 AWS::DMS::ReplicationSubnetGroup	own
 AWS::DMS::ReplicationTask	own
-AWS::DSQL::Cluster	none:the update cannot clear every property
+AWS::DSQL::Cluster	own
 AWS::DataSync::Agent	own
 AWS::DataSync::LocationAzureBlob	own
 AWS::DataSync::LocationEFS	own
@@ -360,7 +360,7 @@ AWS::GuardDuty::PublishingDestination	own
 AWS::GuardDuty::ThreatEntitySet	own
 AWS::GuardDuty::ThreatIntelSet	own
 AWS::GuardDuty::TrustedEntitySet	own
-AWS::IAM::AccessKey	none:the update keeps a property the template drops
+AWS::IAM::AccessKey	own
 AWS::IAM::Group	own
 AWS::IAM::GroupPolicy	own
 AWS::IAM::InstanceProfile	replay
@@ -381,7 +381,7 @@ AWS::IdentityStore::User	own
 AWS::IoT::Authorizer	own
 AWS::IoT::Certificate	own
 AWS::IoT::Command	own
-AWS::IoT::DomainConfiguration	none:the update cannot clear every property
+AWS::IoT::DomainConfiguration	own
 AWS::IoT::JobTemplate	own
 AWS::IoT::Logging	own
 AWS::IoT::Policy	replay

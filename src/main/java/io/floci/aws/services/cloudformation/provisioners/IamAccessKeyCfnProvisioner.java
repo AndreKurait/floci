@@ -8,6 +8,7 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -19,10 +20,11 @@ import java.util.Set;
  * every update would fail with {@code LimitExceeded} and orphan the earlier keys. A change to either
  * replaces the key (AWS rotates a key by incrementing {@code Serial}): a new key is created and the
  * displaced one is deleted once the update commits, through {@link ReplacementCleanup}. {@code Status}
- * (Active/Inactive) is a mutable property, applied to the key in place and reconciled on a reuse.
+ * (Active/Inactive) is a mutable property, applied to the key in place and reconciled on a reuse; a
+ * failed stack update puts it back.
  */
 @ApplicationScoped
-public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
+public class IamAccessKeyCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final String TYPE = "AWS::IAM::AccessKey";
     /** The resource's own Allowed values line, which matches the IAM API's {@code statusType}. */
@@ -48,6 +50,7 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        begin(r, ctx);
         String userName = ctx.resolveOptional(props, "UserName");
         if (userName == null || userName.isBlank()) {
             throw new AwsException("ValidationError", "AWS::IAM::AccessKey requires a UserName.", 400);
@@ -69,7 +72,7 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
             // as-is, the way AWS applies only the properties the template changed (so a key
             // deactivated out of band is not silently reactivated by an unrelated update).
             if (status != null) {
-                iam.updateAccessKey(userName, ctx.priorPhysicalId(), status);
+                change(r, ctx, () -> iam.updateAccessKey(userName, ctx.priorPhysicalId(), status));
             }
             return;
         }
@@ -107,27 +110,20 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public boolean hasReplacementUpdate(StackResource resource) {
-        return ReplacementCleanup.hasReplacement(resource);
+    Object held(String resourceType, String accessKeyId, String region) {
+        String userName = iam.findUserNameByAccessKeyId(accessKeyId).orElseThrow();
+        String status = iam.listAccessKeys(userName).stream()
+                .filter(key -> accessKeyId.equals(key.getAccessKeyId())).findFirst().orElseThrow().getStatus();
+        return Map.of("UserName", userName, "Status", status);
     }
 
     @Override
-    public String updateCleanupPhysicalId(StackResource resource) {
-        return ReplacementCleanup.cleanupPhysicalId(resource);
-    }
-
-    @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return ReplacementCleanup.complete(resource, this::delete);
-    }
-
-    @Override
-    public void clearUpdate(StackResource resource) {
-        ReplacementCleanup.clear(resource);
+    void restore(String resourceType, String accessKeyId, JsonNode held, String region) {
+        iam.updateAccessKey(text(held, "UserName"), accessKeyId, text(held, "Status"));
     }
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return ReplacementCleanup.rollback(resource, this::delete);
+        return undoUpdate(resource);
     }
 }

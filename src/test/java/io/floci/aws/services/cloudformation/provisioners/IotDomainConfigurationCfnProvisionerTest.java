@@ -254,7 +254,7 @@ class IotDomainConfigurationCfnProvisionerTest {
         verify(service).tagResource(ARN, Map.of("env", "test"));
         assertEquals(NAME, r.getPhysicalId());
         assertEquals(Map.of("Arn", ARN, "DomainType", "CUSTOMER_MANAGED", "ServerCertificates", SERVER_CERTIFICATES_JSON),
-                r.getAttributes());
+                published(r));
     }
 
     @Test
@@ -542,5 +542,12 @@ class IotDomainConfigurationCfnProvisionerTest {
                 .when(service).deleteDomainConfiguration(NAME, REGION);
 
         assertThrows(AwsException.class, () -> provisioner.delete(TYPE, NAME, REGION));
+    }
+
+    /** What a template can read of the resource, without what Floci keeps for a rollback. */
+    private static Map<String, String> published(StackResource r) {
+        Map<String, String> published = new HashMap<>(r.getAttributes());
+        published.keySet().removeIf(key -> key.startsWith("__Floci"));
+        return published;
     }
 }

@@ -32,7 +32,7 @@ import java.util.function.Predicate;
  * property's documentation says.
  */
 @ApplicationScoped
-public class DsqlCfnProvisioner implements CfnResourceProvisioner {
+public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final String TYPE = "AWS::DSQL::Cluster";
     private static final Duration READY_TIMEOUT = Duration.ofMinutes(5);
@@ -70,6 +70,7 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
+        begin(resource, ctx);
         String region = ctx.region();
         CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(ctx.engine());
         JsonNode protection = types.readProperty(TYPE, props, "DeletionProtectionEnabled");
@@ -99,20 +100,22 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
             boolean keepsRegions = left.test("MultiRegionProperties");
             // A recovery period the template no longer declares is 0 (documented); the metric groups stay as they are.
             Integer recovery = recoveryPeriodInDays == null ? Integer.valueOf(0) : recoveryPeriodInDays;
-            if (!ctx.leavesAllBut(TYPE, props, "Tags", "PolicyDocument")) {
-                dsqlService.updateCluster(region, identifier,
-                        left.test("DeletionProtectionEnabled") ? null : deletionProtection,
-                        left.test("KmsEncryptionKey") ? null : kms, keepsRegions ? null : witnessRegion,
-                        keepsRegions ? null : linkedClusters,
-                        new ClusterSettings(left.test("MetricGroups") ? null : metricGroups,
-                                left.test("RecoveryPeriodInDays") ? null : recovery));
-            }
-            if (!left.test("Tags")) {
-                reconcileTags(region, dsqlService.getCluster(region, identifier), tags);
-            }
-            if (!left.test("PolicyDocument")) {
-                dsqlService.replaceClusterPolicy(region, identifier, policy);
-            }
+            change(resource, ctx, () -> {
+                if (!ctx.leavesAllBut(TYPE, props, "Tags", "PolicyDocument")) {
+                    dsqlService.updateCluster(region, identifier,
+                            left.test("DeletionProtectionEnabled") ? null : deletionProtection,
+                            left.test("KmsEncryptionKey") ? null : kms, keepsRegions ? null : witnessRegion,
+                            keepsRegions ? null : linkedClusters,
+                            new ClusterSettings(left.test("MetricGroups") ? null : metricGroups,
+                                    left.test("RecoveryPeriodInDays") ? null : recovery));
+                }
+                if (!left.test("Tags")) {
+                    reconcileTags(region, dsqlService.getCluster(region, identifier), tags);
+                }
+                if (!left.test("PolicyDocument")) {
+                    dsqlService.replaceClusterPolicy(region, identifier, policy);
+                }
+            });
             cluster = dsqlService.getCluster(region, identifier);
         } else {
             cluster = dsqlService.createCluster(region, deletionProtection, kms, tags, null, witnessRegion,
@@ -141,6 +144,24 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
     public void delete(String resourceType, String physicalId, String region) {
         CfnDeletes.safeDelete("DSQL cluster", physicalId,
                 () -> dsqlService.deleteCluster(region, physicalId), "ResourceNotFoundException");
+    }
+
+    /** Only what an update changes: a cluster also keeps the secret of its database. */
+    @Override
+    Object held(String resourceType, String physicalId, String region) {
+        return take(MAPPER.valueToTree(dsqlService.getCluster(region, physicalId)), "identifier",
+                "deletionProtectionEnabled", "kmsEncryptionKey", "witnessRegion", "linkedClusterArns", "metricGroups",
+                "recoveryPeriodInDays", "tags", "policy", "policyVersion");
+    }
+
+    @Override
+    void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        dsqlService.restoreCluster(region, MAPPER.convertValue(held, DsqlCluster.class));
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return undoUpdate(resource);
     }
 
     private DsqlCluster awaitSettled(String region, String identifier) {

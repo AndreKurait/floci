@@ -13,6 +13,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -101,6 +102,10 @@ class IamAccessKeyCfnProvisionerTest {
         r.setPhysicalId("AKIA1");
         r.getAttributes().put(SERIAL_ATTR, "");
         when(iam.findUserNameByAccessKeyId("AKIA1")).thenReturn(Optional.of("alice"));
+        AccessKey key = new AccessKey();
+        key.setAccessKeyId("AKIA1");
+        key.setStatus("Active");
+        when(iam.listAccessKeys("alice")).thenReturn(List.of(key));
 
         provisioner.provision(r, props("{\"UserName\": \"alice\", \"Status\": \"Inactive\"}"), ctx("AKIA1"));
 

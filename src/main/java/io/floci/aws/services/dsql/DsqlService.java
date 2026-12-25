@@ -264,6 +264,26 @@ public class DsqlService implements Resettable, AccountPurgeable {
         return cluster;
     }
 
+    /** Gives a cluster the settings, the policy and the tags it had {@code before} an update. */
+    public void restoreCluster(String region, DsqlCluster before) {
+        whileNoReset(() -> {
+            DsqlCluster cluster = getCluster(region, before.getIdentifier());
+            synchronized (lockFor(cluster.getArn())) {
+                cluster.setDeletionProtectionEnabled(before.isDeletionProtectionEnabled());
+                cluster.setKmsEncryptionKey(before.getKmsEncryptionKey());
+                cluster.setWitnessRegion(before.getWitnessRegion());
+                cluster.setLinkedClusterArns(before.getLinkedClusterArns());
+                cluster.setMetricGroups(before.getMetricGroups());
+                cluster.setRecoveryPeriodInDays(before.getRecoveryPeriodInDays());
+                cluster.setTags(before.getTags());
+                cluster.setPolicy(before.getPolicy());
+                cluster.setPolicyVersion(before.getPolicyVersion());
+                clusters.put(key(region, before.getIdentifier()), cluster);
+            }
+            return cluster;
+        });
+    }
+
     public DsqlCluster deleteCluster(String region, String identifier) {
         String accountId = regionResolver.getAccountId();
         return gate.call(accountId, () -> delete(accountId, region, identifier));

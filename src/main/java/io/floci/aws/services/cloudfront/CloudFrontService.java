@@ -1562,6 +1562,20 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return group;
     }
 
+    /** Puts back the settings and tags {@code before} holds, none included, under a new entity tag. */
+    public synchronized ConnectionGroup restoreConnectionGroup(ConnectionGroup before) {
+        ConnectionGroup group = requireConnectionGroup(before.getId());
+        group.setAnycastIpListId(before.getAnycastIpListId());
+        group.setEnabled(before.getEnabled());
+        group.setIpv6Enabled(before.getIpv6Enabled());
+        group.setViewerFallbackDistributionId(before.getViewerFallbackDistributionId());
+        replaceConnectionGroupTags(group, before.getTags() == null ? Map.of() : before.getTags());
+        group.setLastModifiedTime(Instant.now());
+        group.setEtag("E" + randomIdSuffix(12));
+        connectionGroupStore.put(group.getId(), group);
+        return group;
+    }
+
     /** Drives the group's tags to the desired set, the model field echoing what the store keeps. */
     private void replaceConnectionGroupTags(ConnectionGroup group, Map<String, String> tags) {
         if (tags.isEmpty()) {

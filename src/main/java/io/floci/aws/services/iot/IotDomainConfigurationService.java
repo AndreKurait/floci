@@ -192,6 +192,15 @@ public class IotDomainConfigurationService {
         }
     }
 
+    /** Gives a configuration the settings, the status and the tags it had {@code before} an update. */
+    public void restoreDomainConfiguration(IotDomainConfiguration before, String region) {
+        synchronized (lock) {
+            String name = before.getDomainConfigurationName();
+            describeDomainConfiguration(name, region);
+            store.put(key(region, name), before);
+        }
+    }
+
     /** AWS refuses to delete an ENABLED configuration, and never deletes an AWS-managed one. */
     public void deleteDomainConfiguration(String name, String region) {
         synchronized (lock) {

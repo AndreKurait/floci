@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -28,6 +29,7 @@ import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.nio.charset.StandardCharsets;
@@ -70,6 +72,7 @@ import java.util.function.Function;
 public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(CloudFrontCfnProvisioner.class);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static final String DISTRIBUTION = "AWS::CloudFront::Distribution";
     static final String RESPONSE_HEADERS_POLICY = "AWS::CloudFront::ResponseHeadersPolicy";
@@ -143,11 +146,13 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -157,13 +162,26 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * deleted. Without this the engine reached its "Rollback is not implemented" arm, which never
      * deletes, so the replacement stayed behind.
      *
-     * <p>An in-place update leaves the physical id unchanged, so no rollback fields are recorded
-     * and this answers false. The engine then provisions the previous properties again for a type
-     * {@code rollback-policy.tsv} marks {@code replay}, and reports any other as not rolled back.
+     * <p>An in-place update leaves the physical id unchanged, so no rollback fields are recorded.
+     * A connection group is then put back from the snapshot its update took. For any other type this
+     * answers false, and the engine provisions the previous properties again, as
+     * {@code rollback-policy.tsv} says.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return ReplacementCleanup.rollback(resource, this::delete);
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
+        if (!CONNECTION_GROUP.equals(resource.getResourceType())) {
+            return false;
+        }
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
+        if (snapshot != null) {
+            connectionGroupAttributes(resource, cloudFrontService.restoreConnectionGroup(
+                    MAPPER.convertValue(snapshot, ConnectionGroup.class)));
+            resource.getAttributes().remove(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
+        }
+        return true;
     }
 
     @Override
@@ -237,6 +255,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * distribution; an update whose template drops the property keeps the prior one.
      */
     private void provisionConnectionGroup(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
         String name = ctx.resolveOptional(props, "Name");
         String anycastIpListId = ctx.resolveOptional(props, "AnycastIpListId");
         Boolean enabled = ctx.resolveOptionalBoolean(props, "Enabled");
@@ -271,6 +290,9 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             anycastIpListId = ctx.resolveOptional(written, "AnycastIpListId");
             enabled = ctx.resolveOptionalBoolean(written, "Enabled");
             ipv6Enabled = ctx.resolveOptionalBoolean(written, "Ipv6Enabled");
+            // Taken before the update, which changes the stored group in place.
+            r.getAttributes().put(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR,
+                    MAPPER.valueToTree(prior).toString());
             provisioned = cloudFrontService.updateConnectionGroup(prior.getId(), prior.getEtag(),
                     anycastIpListId != null ? anycastIpListId : prior.getAnycastIpListId(),
                     enabled != null ? enabled : prior.getEnabled(),
@@ -278,6 +300,10 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                     leavesFallback ? null : viewerFallbackDistributionId,
                     leavesFallback ? null : clearViewerFallback, ctx.leavesTags(r) ? null : tags);
         }
+        connectionGroupAttributes(r, provisioned);
+    }
+
+    private static void connectionGroupAttributes(StackResource r, ConnectionGroup provisioned) {
         r.setPhysicalId(provisioned.getId());
         r.getAttributes().put("Id", provisioned.getId());
         r.getAttributes().put("Arn", provisioned.getArn());

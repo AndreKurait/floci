@@ -675,6 +675,9 @@ public final class CfnRollback {
      */
     public static final String ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR = "__FlociEcsClusterSettingsSnapshot";
 
+    /** Holds a CloudFront connection group as it was before an in-place update, for its rollback. */
+    public static final String CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociConnectionGroupUpdateSnapshot";
+
     /**
      * Holds the version a launch template created during an in-place update and the prior version,
      * so a failed stack update can roll it back.

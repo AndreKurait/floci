@@ -31,7 +31,7 @@ import java.util.Set;
  * configuration.
  */
 @ApplicationScoped
-public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisioner {
+public class IotDomainConfigurationCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final Logger LOG = Logger.getLogger(IotDomainConfigurationCfnProvisioner.class);
     private static final String NOT_FOUND = "ResourceNotFoundException";
@@ -56,6 +56,7 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        begin(r, ctx);
         String explicitName = ctx.resolveOptional(props, "DomainConfigurationName");
         String name = ctx.stablePhysicalName(explicitName, r.getLogicalId(), NAME_MAX_LENGTH, false);
         ObjectNode request = requestBody(props, ctx);
@@ -69,13 +70,15 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
         IotDomainConfiguration prior = ctx.isUpdate() ? findExisting(ctx.priorPhysicalId(), region) : null;
         boolean sameConfiguration = prior != null && name.equals(prior.getDomainConfigurationName());
         if (sameConfiguration && sameCreateOnlyProperties(prior, request)) {
-            IotDomainConfiguration updated = ctx.changesTagsAlone(r) ? prior
-                    : domainConfigurationService.updateDomainConfiguration(
-                            name, updateBody(request, status, prior), region);
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(updated.getDomainConfigurationArn(), prior.getTags(), tags);
-            }
-            record(r, name, updated);
+            change(r, ctx, () -> {
+                IotDomainConfiguration updated = ctx.changesTagsAlone(r) ? prior
+                        : domainConfigurationService.updateDomainConfiguration(prior.getDomainConfigurationName(),
+                                updateBody(request, status, prior), region);
+                if (!ctx.leavesTags(r)) {
+                    reconcileTags(updated.getDomainConfigurationArn(), prior.getTags(), tags);
+                }
+                record(r, prior.getDomainConfigurationName(), updated);
+            });
             return;
         }
         if (sameConfiguration && (explicitName == null || explicitName.isBlank())) {
@@ -121,6 +124,22 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
         }
         CfnDeletes.safeDelete("domain configuration", physicalId,
                 () -> domainConfigurationService.deleteDomainConfiguration(physicalId, region), NOT_FOUND);
+    }
+
+    @Override
+    Object held(String resourceType, String physicalId, String region) {
+        return domainConfigurationService.describeDomainConfiguration(physicalId, region);
+    }
+
+    @Override
+    void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        domainConfigurationService.restoreDomainConfiguration(
+                MAPPER.convertValue(held, IotDomainConfiguration.class), region);
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return undoUpdate(resource);
     }
 
     private static void record(StackResource r, String name, IotDomainConfiguration configuration) {
@@ -244,9 +263,5 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
             }
         }
         return list.toString();
-    }
-
-    private static String text(JsonNode node, String field) {
-        return node.hasNonNull(field) ? JsonNodes.asText(node.get(field)) : null;
     }
 }
