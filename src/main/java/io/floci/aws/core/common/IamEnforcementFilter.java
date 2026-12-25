@@ -2965,7 +2965,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         boolean accountRootKey = akid.equals(accountId);
         // A key that can no longer be used is checked, and refused by the check, as additionalResourceRefusal does;
         // resolving its caller would delete an expired session.
-        if (unusableKey(akid, accountRootKey, now)) {
+        if (unusableKeyRefusal(akid, accountRootKey, extractCredentialScope(authorizationHeader), now).isPresent()) {
             return true;
         }
         String previousAccountId = requestContext.getAccountId();
@@ -2978,12 +2978,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * Whether a key IAM holds can no longer be used at {@code now}: refused by its signature
-     * ({@link #revokedSignatureKey}), or an expired session. {@link #checksCaller} and
-     * {@link #additionalResourceRefusal} both ask it, so they treat such a key alike.
+     * How a key IAM holds that can no longer be used at {@code now} is refused, in the words of the service
+     * {@code credentialScope} names: one refused by its signature ({@link #revokedSignatureKey}), or an expired
+     * session. Empty for any other key. {@link #checksCaller}, {@link #additionalResourceRefusal} and
+     * {@link #serviceRequestRefusal(String, String, String)} all ask it, so they treat such a key alike.
      */
-    private boolean unusableKey(String akid, boolean accountRootKey, Instant now) {
-        return revokedSignatureKey(akid, accountRootKey) || iamService.isExpiredSession(akid, now);
+    private Optional<AwsException> unusableKeyRefusal(String akid, boolean accountRootKey, String credentialScope,
+                                                      Instant now) {
+        if (revokedSignatureKey(akid, accountRootKey)) {
+            return Optional.of(unrecognizedClientException(credentialScope));
+        }
+        return iamService.isExpiredSession(akid, now) ? Optional.of(expiredTokenException(credentialScope))
+                : Optional.empty();
     }
 
     /**
@@ -3549,10 +3555,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             Instant now = clock.instant();
             // A long-term API key's credential id is refused from a signature as filter() refuses it, before an
             // expired session is.
-            if (unusableKey(akid, accountRootKey, now)) {
-                throw revokedSignatureKey(akid, accountRootKey)
-                        ? unrecognizedClientException(credentialScope) : expiredTokenException(credentialScope);
-            }
+            unusableKeyRefusal(akid, accountRootKey, credentialScope, now).ifPresent(refusal -> {
+                throw refusal;
+            });
 
             // No unknown-key rejection here, unlike filter(). For a second resource of a request
             // filter() has authorized (CopyObject's source, RotateSecret's rotation function, the
@@ -3627,8 +3632,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * principal ({@link #withForwardedCall}), with the keys that say who is calling, the resource's own policy deciding
      * beside the caller's where its service holds one. Athena runs a DDL statement against the Glue Data Catalog this
      * way and reports a refusal as the query's failure rather than the request's, so the refusal is returned for the
-     * service to report. Empty when every request is allowed, IAM enforcement is off, or the request carries no key
-     * IAM checks.
+     * service to report, as is that of a key that can no longer be used. Empty when every request is allowed, IAM
+     * enforcement is off, or the request carries no key IAM checks.
      */
     public Optional<String> statementRefusal(String service, String operation, String statement,
                                              Map<String, String> names, boolean partitioned) {
@@ -3707,7 +3712,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                                    RequestConnection connection,
                                                    Map<String, List<String>> requestKeys) {
         String akid = requestContext.getAccessKeyId();
-        if (!enforces() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
+        if (!enforces() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid) || requests.isEmpty()) {
             return Optional.empty();
         }
         String accountId = requestContext.getAccountId();
@@ -3719,9 +3724,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                             requestKeys))
                     .findFirst().map(request -> accessDeniedMessage(request.action()));
         }
-        Caller caller = callerOf(akid, accountId, clock.instant());
+        // The request that named the key may have been answered long ago (serviceRequestCheck), so the key is checked
+        // again as filter() checks it: one that ended since is refused, not read as a caller with nothing to check.
+        String credentialScope = catalog.canonicalCredentialScope(requests.getFirst().action().split(":", 2)[0]);
+        Instant now = clock.instant();
+        Optional<AwsException> unusable = unusableKeyRefusal(akid, akid.equals(accountId), credentialScope, now);
+        if (unusable.isPresent()) {
+            return unusable.map(AwsException::getMessage);
+        }
+        Caller caller = callerOf(akid, accountId, now);
         if (caller == null) {
-            return Optional.empty();
+            // A key IAM holds and maps to no policies acts unchecked, as filter() lets it, one it holds nowhere is
+            // refused.
+            return iamService.isKnownAccessKey(akid) ? Optional.empty()
+                    : Optional.of(unrecognizedClientException(credentialScope).getMessage());
         }
         String region = requestRegion();
         for (RequestResources.StatementRequest request : requests) {

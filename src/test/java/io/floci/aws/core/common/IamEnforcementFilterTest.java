@@ -4350,6 +4350,78 @@ class IamEnforcementFilterTest {
         assertEquals(asked, askedAfter);
     }
 
+    /** The ways a key ends between two of the requests a service makes for its caller. */
+    private enum EndedKey {
+        DELETED, DEACTIVATED, API_KEY_ID, EXPIRED_SESSION
+    }
+
+    @ParameterizedTest
+    @EnumSource(EndedKey.class)
+    void aKeyThatCanNoLongerBeUsedIsRefusedAtEachRequestAServiceMakesForItsCaller(EndedKey ended) {
+        // Catches: a job that goes on as its caller after the key it was started with is deleted, deactivated or
+        // expired, because a key IAM no longer resolves was read as a caller with nothing to check
+        String akid = "AKIAENDED";
+        requestContext.setAccessKeyId(akid);
+        requestContext.setAccountId("111122223333");
+        when(iamService.isInactiveAccessKey(akid)).thenReturn(ended == EndedKey.DEACTIVATED);
+        when(iamService.isApiKeyId(akid)).thenReturn(ended == EndedKey.API_KEY_ID);
+        when(iamService.isExpiredSession(eq(akid), any())).thenReturn(ended == EndedKey.EXPIRED_SESSION);
+        // An inactive key still resolves to the policies of its user, which is how it was let through.
+        when(iamService.isKnownAccessKey(akid)).thenReturn(ended != EndedKey.DELETED);
+        when(iamService.resolveCallerContext(eq(akid), any()))
+                .thenReturn(ended == EndedKey.DELETED ? null : CallerContext.of(List.of()));
+        IamEnforcementFilter filter = newFilter();
+        BiFunction<String, String, Optional<String>> check = filter.serviceRequestCheck(ServicePrincipals.of("athena"));
+
+        String told = ended == EndedKey.EXPIRED_SESSION ? IamEnforcementFilter.EXPIRED_TOKEN
+                : IamEnforcementFilter.unrecognizedClientException("glue").getMessage();
+        assertEquals(Optional.of(told), check.apply("glue:GetTable", "arn:aws:glue:us-east-1:111122223333:table/d/t"));
+        assertEquals(Optional.of(told), filter.serviceRequestRefusal(ServicePrincipals.of("athena"), "glue:GetTable",
+                "arn:aws:glue:us-east-1:111122223333:table/d/t"));
+    }
+
+    /** A caller whose key IAM can still use, or who signed nothing IAM checks, is let through as it was. */
+    private enum StillUsableKey {
+        MAPPED_TO_NO_POLICY("AKIANOPOLICY"), ACCOUNT_ROOT("111122223333"), LEGACY("test"), UNSIGNED(null),
+        SESSION("ASIAROLEB");
+
+        private final String accessKeyId;
+
+        StillUsableKey(String accessKeyId) {
+            this.accessKeyId = accessKeyId;
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(StillUsableKey.class)
+    void aKeyThatCanStillBeUsedIsDecidedAtEachRequestAServiceMakesForItsCallerAsBefore(StillUsableKey kept) {
+        requestContext.setAccessKeyId(kept.accessKeyId);
+        requestContext.setAccountId("111122223333");
+        if (kept == StillUsableKey.SESSION) {
+            signedForExecuteApi(kept.accessKeyId);
+        }
+        // IAM holds this key and maps it to no policies, as filter() lets one through.
+        when(iamService.isKnownAccessKey("AKIANOPOLICY")).thenReturn(true);
+        BiFunction<String, String, Optional<String>> check = newFilter()
+                .serviceRequestCheck(ServicePrincipals.of("athena"));
+
+        assertEquals(Optional.empty(), check.apply("s3:PutObject", "arn:aws:s3:::data/t/f"));
+        assertEquals(Optional.empty(), check.apply("s3:PutObject", "arn:aws:s3:::data/t/g"));
+    }
+
+    @Test
+    void anUnknownKeyIsNotCheckedAtTheRequestsAServiceMakesForItsCallerWithEnforcementOff() {
+        when(iamConfig.enforcementEnabled()).thenReturn(false);
+        requestContext.setAccessKeyId("AKIADELETED");
+        requestContext.setAccountId("111122223333");
+        IamEnforcementFilter filter = newFilter();
+
+        assertEquals(Optional.empty(), filter.serviceRequestCheck(ServicePrincipals.of("athena"))
+                .apply("s3:PutObject", "arn:aws:s3:::data/t/f"));
+        assertEquals(Optional.empty(), filter.serviceRequestRefusal(ServicePrincipals.of("athena"), "s3:PutObject",
+                "arn:aws:s3:::data/t/f"));
+    }
+
     @Test
     void aSignedCallerAPolicyRefusesIsReturnedAsTheCallerAndThePolicyTypeThatRefusedIt() {
         String auth = signedForExecuteApi("ASIAROLEB");
