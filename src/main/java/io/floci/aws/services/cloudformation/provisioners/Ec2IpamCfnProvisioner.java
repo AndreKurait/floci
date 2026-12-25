@@ -123,7 +123,7 @@ public class Ec2IpamCfnProvisioner extends InPlaceCfnLifecycle {
                     text(values, "SourceIpamPoolId"), text(values, "AddressFamily"), description, null,
                     new PoolSettings(autoImport, min, max, standard, resourceTags,
                             flag(values, "PubliclyAdvertisable"), text(values, "PublicIpSource"),
-                            text(values, "AwsService")), null, Ec2Tags.validatedTags(tags)).getIpamPoolId());
+                            text(values, "AwsService"), null), null, Ec2Tags.validatedTags(tags)).getIpamPoolId());
             cidrs.forEach(cidr -> ctx.requireCall(r, PROVISION, poolAndCidr(r.getPhysicalId(), cidr)));
             cidrs.forEach(cidr -> ipams.provisionIpamPoolCidr(region, r.getPhysicalId(), cidr));
         } else {

@@ -684,7 +684,8 @@ class Ec2IpamServiceTest {
 
     private IpamPool amazonPool(Ipam ipam, String locale) {
         return service.createIpamPool(REGION, ipam.getPublicDefaultScopeId(), locale, null, "ipv6", null, null,
-                new Ec2IpamService.PoolSettings(null, null, null, null, null, null, "amazon", null), null, List.of());
+                new Ec2IpamService.PoolSettings(null, null, null, null, null, null, "amazon", null, null), null,
+                List.of());
     }
 
     @Test

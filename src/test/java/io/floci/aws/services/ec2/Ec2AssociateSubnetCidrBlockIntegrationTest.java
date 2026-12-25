@@ -92,7 +92,7 @@ class Ec2AssociateSubnetCidrBlockIntegrationTest {
         assertError("InvalidParameterValue", () -> associate(other, prefix + "::/64"));
         assertError("InvalidSubnetID.NotFound", () -> associate("subnet-00000000", prefix + "::/64"));
         assertError("MissingParameter", () -> associate(subnet, null));
-        assertError("UnsupportedOperation", () -> ec2.associateSubnetCidrBlock(request -> request.subnetId(subnet)
+        assertError("InvalidIpamPoolId.NotFound", () -> ec2.associateSubnetCidrBlock(request -> request.subnetId(subnet)
                 .ipv6IpamPoolId("ipam-pool-0123456789abcdef0").ipv6NetmaskLength(64)));
         assertEquals(List.of(), blocks(subnet));
     }

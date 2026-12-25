@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -18,6 +19,9 @@ public class IpamPool {
     private String region;
     private String locale;
     private String sourceIpamPoolId;
+    /** The VPC a resource planning pool, or a pool within one, is for. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private IpamPoolSourceResource sourceResource;
     private String addressFamily;
     private String description;
     private String state;
@@ -59,6 +63,9 @@ public class IpamPool {
 
     public String getSourceIpamPoolId() { return sourceIpamPoolId; }
     public void setSourceIpamPoolId(String sourceIpamPoolId) { this.sourceIpamPoolId = sourceIpamPoolId; }
+
+    public IpamPoolSourceResource getSourceResource() { return sourceResource; }
+    public void setSourceResource(IpamPoolSourceResource sourceResource) { this.sourceResource = sourceResource; }
 
     public String getAddressFamily() { return addressFamily; }
     public void setAddressFamily(String addressFamily) { this.addressFamily = addressFamily; }

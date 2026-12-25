@@ -13104,6 +13104,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .anyMatch(block -> CidrCanonicalizer.sameBlock(block, cidr))).orElse(false);
     }
 
+    /** Whether {@code accountId}'s subnet {@code subnetId} still has the block {@code cidr}. */
+    boolean subnetHasCidrBlock(String accountId, String region, String subnetId, String cidr) {
+        return AccountAwareStorageBackend.getInAccount(subnets, accountId, key(region, subnetId))
+                .map(subnet -> cidrBlocksOf(subnet).stream()
+                        .anyMatch(block -> CidrCanonicalizer.sameBlock(block, cidr))).orElse(false);
+    }
+
+    /** The blocks of the subnets of {@code accountId}'s VPC {@code vpcId}. */
+    List<String> cidrBlocksOfSubnets(String accountId, String region, String vpcId) {
+        return AccountAwareStorageBackend.scanInAccount(subnets, accountId, k -> k.startsWith(region + "::")).stream()
+                .filter(subnet -> vpcId.equals(subnet.getVpcId()))
+                .flatMap(subnet -> cidrBlocksOf(subnet).stream()).toList();
+    }
+
     /**
      * The first drawn block no VPC holds. After 64 draws that are all held, the request is refused with
      * InsufficientCidrBlocks rather than handing out a block twice.
@@ -14796,6 +14810,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                String availabilityZoneId, String ipv6CidrBlock, boolean ipv6Native, String outpostArn,
                                boolean dryRun) {
         requireNotDryRun(dryRun);
+        return createSubnet(region, vpcId, requestedCidrBlock, availabilityZone, availabilityZoneId, ipv6CidrBlock,
+                false, ipv6Native, outpostArn);
+    }
+
+    /** With {@code ipv6OfPool}, the IPv6 block is one of an IPAM pool ({@link Ec2IpamService#createSubnet}). */
+    Subnet createSubnet(String region, String vpcId, String requestedCidrBlock, String availabilityZone,
+                        String availabilityZoneId, String ipv6CidrBlock, boolean ipv6OfPool, boolean ipv6Native,
+                        String outpostArn) {
         // Canonical form, as AWS stores it; null (an IPv6-only subnet) stays null.
         String cidrBlock = canonicalizeIpv4Cidr(requestedCidrBlock);
         if (vpcId == null || vpcId.isBlank()) {
@@ -14842,6 +14864,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (lockFor(key(region, vpcId))) {
                 rejectSubnetCidrOutsideVpc(currentVpc, cidrBlock);
                 rejectConflictingSubnetCidr(region, vpcId, cidrBlock);
+                if (ipv6OfPool) {
+                    // A pool keeps a block that its VPC has given up.
+                    requireIpv6BlockForSubnet(region, subnet, associatedIpv6Blocks(subnet).getFirst());
+                }
+                subnet.getIpv6CidrBlockAssociationSet().forEach(block -> takeSourceOfVpcBlock(currentVpc, block));
                 subnets.put(key(region, subnetId), subnet);
             }
         }
@@ -15099,6 +15126,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         + "' already has an IPv6 CIDR block associated with it.", 400);
             }
             requireIpv6BlockForSubnet(region, subnet, association.getIpv6CidrBlock());
+            takeSourceOfVpcBlock(getRequiredVpc(region, subnet.getVpcId()), association);
             storeSubnetIpv6Blocks(region, subnet, List.of(association));
         }
         return association;
@@ -15146,6 +15174,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (String held : associatedIpv6Blocks(subnet)) {
             requireNoAddressIn(region, subnet, held);
         }
+        if (association != null) {
+            takeSourceOfVpcBlock(getRequiredVpc(region, subnet.getVpcId()), association);
+        }
         storeSubnetIpv6Blocks(region, subnet, association == null ? List.of() : List.of(association));
     }
 
@@ -15162,6 +15193,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidSubnet.Range", "The CIDR '" + cidr + "' is invalid.", 400);
         }
         requireIpv6BlockFree(region, subnet, cidr);
+    }
+
+    /** The addresses of a subnet's IPv6 block are from where those of the VPC's block it lies in are. */
+    private static void takeSourceOfVpcBlock(Vpc vpc, VpcIpv6CidrBlockAssociation block) {
+        vpc.getIpv6CidrBlockAssociationSet().stream()
+                .filter(held -> CidrCanonicalizer.containsBlock(held.getIpv6CidrBlock(), block.getIpv6CidrBlock()))
+                .findFirst().ifPresent(held -> {
+                    block.setIpSource(held.getIpSource());
+                    block.setIpv6AddressAttribute(held.getIpv6AddressAttribute());
+                });
     }
 
     private void requireIpv6BlockFree(String region, Subnet subnet, String cidr) {

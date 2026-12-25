@@ -13,7 +13,9 @@ import io.floci.aws.services.ec2.model.Ipam;
 import io.floci.aws.services.ec2.model.IpamPool;
 import io.floci.aws.services.ec2.model.IpamPoolAllocation;
 import io.floci.aws.services.ec2.model.IpamPoolCidr;
+import io.floci.aws.services.ec2.model.IpamPoolSourceResource;
 import io.floci.aws.services.ec2.model.IpamScope;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
@@ -263,6 +265,9 @@ public class Ec2IpamService {
 
     /** {@code IpamPoolAllocationResourceType} of the block of a VPC. */
     private static final String VPC = Ec2ResourceType.VPC.typeName();
+
+    /** {@code IpamPoolAllocationResourceType} of the block of a subnet. */
+    private static final String SUBNET = Ec2ResourceType.SUBNET.typeName();
 
     /**
      * Rejects a value outside a modelled enum. An absent value is left to the caller's default:
@@ -535,9 +540,9 @@ public class Ec2IpamService {
     public record PoolSettings(Boolean autoImport, Integer allocationMinNetmaskLength,
                                Integer allocationMaxNetmaskLength, Integer allocationDefaultNetmaskLength,
                                List<Tag> allocationResourceTags, Boolean publiclyAdvertisable,
-                               String publicIpSource, String awsService) {
+                               String publicIpSource, String awsService, IpamPoolSourceResource sourceResource) {
 
-        static final PoolSettings NONE = new PoolSettings(null, null, null, null, null, null, null, null);
+        static final PoolSettings NONE = new PoolSettings(null, null, null, null, null, null, null, null, null);
     }
 
     public IpamPool createIpamPool(String region, String ipamScopeId, String locale,
@@ -590,9 +595,8 @@ public class Ec2IpamService {
         if (replay.isPresent()) {
             return replay.get();
         }
-        if (sourceIpamPoolId != null) {
-            requirePool(region, sourceIpamPoolId);
-        }
+        IpamPool source = sourceIpamPoolId == null ? null : requirePool(region, sourceIpamPoolId);
+        IpamPoolSourceResource planned = plannedResource(source, settings.sourceResource());
         IpamPool pool = new IpamPool();
         pool.setIpamPoolId("ipam-pool-" + randomHex(17));
         pool.setIpamPoolArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "ec2", ownerId,
@@ -601,9 +605,12 @@ public class Ec2IpamService {
         pool.setIpamScopeId(ipamScopeId);
         pool.setOwnerId(ownerId);
         pool.setRegion(region);
-        pool.setLocale(locale);
+        pool.setLocale(locale != null || planned == null ? locale
+                : source != null ? source.getLocale() : planned.resourceRegion());
         pool.setSourceIpamPoolId(sourceIpamPoolId);
-        pool.setAddressFamily(addressFamily != null ? addressFamily : "ipv4");
+        pool.setSourceResource(planned);
+        pool.setAddressFamily(addressFamily != null ? addressFamily
+                : source != null ? source.getAddressFamily() : IpamCidrs.IPV4);
         pool.setDescription(description);
         pool.setAutoImport(Boolean.TRUE.equals(settings.autoImport()));
         pool.setAllocationMinNetmaskLength(settings.allocationMinNetmaskLength());
@@ -624,6 +631,41 @@ public class Ec2IpamService {
         LOG.infov("Created IPAM pool {0} (scope {1}, source {2})",
                 pool.getIpamPoolId(), ipamScopeId, sourceIpamPoolId);
         return pool;
+    }
+
+    /**
+     * The VPC a new pool plans the space of. In a pool within a planning pool "the address family, Resource planning
+     * configuration, and Locale are automatically inherited from the source pool":
+     * https://docs.aws.amazon.com/vpc/latest/ipam/tutorials-subnet-planning.html
+     */
+    private IpamPoolSourceResource plannedResource(IpamPool source, IpamPoolSourceResource wanted) {
+        if (wanted == null) {
+            return source == null ? null : source.getSourceResource();
+        }
+        if (source != null) {
+            if (!wanted.equals(source.getSourceResource())) {
+                throw new AwsException("InvalidParameterCombination", "A pool with a source pool has the "
+                        + "SourceResource of pool " + source.getIpamPoolId() + ", and can't name another.", 400);
+            }
+            return wanted;
+        }
+        requireMember(wanted.resourceId(), "SourceResource.ResourceId");
+        requireMember(wanted.resourceType(), "SourceResource.ResourceType");
+        requireMember(wanted.resourceRegion(), "SourceResource.ResourceRegion");
+        requireMember(wanted.resourceOwner(), "SourceResource.ResourceOwner");
+        requireEnum(wanted.resourceType(), Set.of(VPC), "SourceResource.ResourceType");
+        if (!wanted.resourceOwner().equals(callerAccountId())) {
+            throw new AwsException("InvalidVpcID.NotFound", "The vpc ID '" + wanted.resourceId() + "' of account "
+                    + wanted.resourceOwner() + " does not exist", 400);
+        }
+        ec2.getRequiredVpc(wanted.resourceRegion(), wanted.resourceId());
+        return wanted;
+    }
+
+    private static void requireMember(String value, String member) {
+        if (value == null || value.isBlank()) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter " + member, 400);
+        }
     }
 
     public IpamPool modifyIpamPool(String region, String ipamPoolId, String description,
@@ -950,6 +992,9 @@ public class Ec2IpamService {
                     "CIDR " + cidr + " overlaps a CIDR already provisioned to pool " + pool.getIpamPoolId() + ".", 400);
         }
         if (pool.getSourceIpamPoolId() == null) {
+            if (pool.getSourceResource() != null) {
+                requireBlockToPlan(pool, cidr);
+            }
             return;
         }
         IpamPool source = requirePool(region, pool.getSourceIpamPoolId());
@@ -966,6 +1011,28 @@ public class Ec2IpamService {
             throw new AwsException("InvalidParameterValue",
                     "CIDR " + cidr + " overlaps space already in use in source pool "
                             + pool.getSourceIpamPoolId() + ".", 400);
+        }
+    }
+
+    /**
+     * "The CIDR you provision to the resource planning pool must match the CIDR provisioned to the VPC", and "each CIDR
+     * can be assigned to one pool at a time":
+     * https://docs.aws.amazon.com/vpc/latest/ipam/tutorials-subnet-planning.html
+     */
+    private void requireBlockToPlan(IpamPool pool, String cidr) {
+        IpamPoolSourceResource vpc = pool.getSourceResource();
+        if (!ec2.vpcHasCidrBlock(vpc.resourceOwner(), vpc.resourceRegion(), vpc.resourceId(), cidr)) {
+            throw new AwsException("InvalidParameterValue",
+                    "CIDR " + cidr + " is not a CIDR block of VPC " + vpc.resourceId() + ".", 400);
+        }
+        for (IpamPool other : allPools()) {
+            if (other.getSourceIpamPoolId() == null && vpc.equals(other.getSourceResource())
+                    && !other.getIpamPoolId().equals(pool.getIpamPoolId())
+                    && other.getProvisionedCidrs().stream()
+                            .anyMatch(held -> CidrCanonicalizer.sameBlock(held.getCidr(), cidr))) {
+                throw new AwsException("InvalidParameterValue", "CIDR " + cidr + " of VPC " + vpc.resourceId()
+                        + " is already provisioned to pool " + other.getIpamPoolId() + ".", 400);
+            }
         }
     }
 
@@ -1050,20 +1117,29 @@ public class Ec2IpamService {
     }
 
     /**
-     * The allocations of a pool without those of VPCs that are gone or no longer have the block: AWS "will automatically
-     * release the allocation on your behalf" once the VPC is deleted
+     * The allocations of a pool without those of VPCs and subnets that are gone or no longer have the block: AWS "will
+     * automatically release the allocation on your behalf" once the VPC is deleted
      * (https://docs.aws.amazon.com/vpc/latest/ipam/release-alloc-ipam.html), after some time; here it is free at once.
      */
     private List<IpamPoolAllocation> liveAllocations(IpamPool pool) {
-        return pool.getAllocations().stream().filter(allocation -> !VPC.equals(allocation.getResourceType())
-                || ec2.vpcHasCidrBlock(allocation.getResourceOwner(), allocation.getResourceRegion(),
-                        allocation.getResourceId(), allocation.getCidr())).toList();
+        return pool.getAllocations().stream().filter(this::isLive).toList();
     }
 
-    // ─── Blocks of VPCs ─────────────────────────────────────────────────────
+    private boolean isLive(IpamPoolAllocation allocation) {
+        String owner = allocation.getResourceOwner();
+        String region = allocation.getResourceRegion();
+        String id = allocation.getResourceId();
+        if (VPC.equals(allocation.getResourceType())) {
+            return ec2.vpcHasCidrBlock(owner, region, id, allocation.getCidr());
+        }
+        return !SUBNET.equals(allocation.getResourceType())
+                || ec2.subnetHasCidrBlock(owner, region, id, allocation.getCidr());
+    }
+
+    // ─── Blocks of VPCs and subnets ─────────────────────────────────────────
 
     /**
-     * What a VPC asks for: {@code cidr}, or a block of the pool {@code ipamPoolId}, which is {@code cidr} where that is
+     * What a VPC or subnet asks for: {@code cidr}, or a block of the pool {@code ipamPoolId}, which is {@code cidr} where that is
      * given too, or else the pool's first free one of {@code netmaskLength}.
      */
     public record WantedBlock(String cidr, String ipamPoolId, Integer netmaskLength) {
@@ -1091,8 +1167,8 @@ public class Ec2IpamService {
         Vpc vpc = ec2.createVpc(region, ipv4Block == null ? ipv4.cidr() : ipv4Block.cidr(), false,
                 amazonProvidedIpv6CidrBlock, ipv6Block == null ? null : ipv6Association(region, ipv6Block),
                 instanceTenancy);
-        recordBlockOfVpc(ipv4Block, region, vpc.getVpcId());
-        recordBlockOfVpc(ipv6Block, region, vpc.getVpcId());
+        recordBlock(ipv4Block, VPC, region, vpc.getVpcId());
+        recordBlock(ipv6Block, VPC, region, vpc.getVpcId());
         return vpc;
     }
 
@@ -1100,7 +1176,7 @@ public class Ec2IpamService {
     public synchronized VpcCidrBlockAssociation associateVpcCidrBlock(String region, String vpcId, WantedBlock ipv4) {
         PoolBlock block = blockForVpc(region, vpcId, ipv4, IpamCidrs.IPV4);
         VpcCidrBlockAssociation association = ec2.associateVpcCidrBlock(region, vpcId, block.cidr());
-        recordBlockOfVpc(block, region, vpcId);
+        recordBlock(block, VPC, region, vpcId);
         return association;
     }
 
@@ -1110,8 +1186,50 @@ public class Ec2IpamService {
         PoolBlock block = blockForVpc(region, vpcId, ipv6, IpamCidrs.IPV6);
         VpcIpv6CidrBlockAssociation association = ec2.associateIpamIpv6CidrBlock(region, vpcId,
                 ipv6Association(region, block));
-        recordBlockOfVpc(block, region, vpcId);
+        recordBlock(block, VPC, region, vpcId);
         return association;
+    }
+
+    /**
+     * Creates a subnet with a block out of an IPAM pool for {@code ipv4}, {@code ipv6} or both. {@code tags} are those
+     * the subnet is to have; the caller of this gives them to it.
+     */
+    public synchronized Subnet createSubnet(String region, String vpcId, WantedBlock ipv4, WantedBlock ipv6,
+                                            String availabilityZone, String availabilityZoneId, boolean ipv6Native,
+                                            String outpostArn, List<Tag> tags) {
+        requireMember(vpcId, "VpcId");
+        ec2.requireVpc(region, vpcId);
+        PoolBlock ipv4Block = ipv4.ofPool() ? blockForSubnet(region, vpcId, ipv4, IpamCidrs.IPV4, tags) : null;
+        PoolBlock ipv6Block = ipv6.ofPool() ? blockForSubnet(region, vpcId, ipv6, IpamCidrs.IPV6, tags) : null;
+        Subnet subnet = ec2.createSubnet(region, vpcId, ipv4Block == null ? ipv4.cidr() : ipv4Block.cidr(),
+                availabilityZone, availabilityZoneId, ipv6Block == null ? ipv6.cidr() : ipv6Block.cidr(),
+                ipv6Block != null, ipv6Native, outpostArn);
+        recordBlock(ipv4Block, SUBNET, region, subnet.getSubnetId());
+        recordBlock(ipv6Block, SUBNET, region, subnet.getSubnetId());
+        return subnet;
+    }
+
+    /** Gives a subnet that has no IPv6 block one out of an IPAM pool. */
+    public synchronized VpcIpv6CidrBlockAssociation associateSubnetCidrBlock(String region, String subnetId,
+                                                                             WantedBlock ipv6) {
+        Subnet subnet = ec2.requireSubnet(region, subnetId);
+        PoolBlock block = blockForSubnet(region, subnet.getVpcId(), ipv6, IpamCidrs.IPV6,
+                ec2.resourceTags(region, subnetId));
+        VpcIpv6CidrBlockAssociation association = ec2.associateSubnetCidrBlock(region, subnetId, block.cidr());
+        recordBlock(block, SUBNET, region, subnetId);
+        return association;
+    }
+
+    /** A subnet's block is of a pool that plans the space of its VPC. */
+    private PoolBlock blockForSubnet(String region, String vpcId, WantedBlock wanted, String addressFamily,
+                                     List<Tag> tags) {
+        OwnedPool pool = usablePool(region, wanted.ipamPoolId(), addressFamily, tags);
+        if (!new IpamPoolSourceResource(vpcId, VPC, region, callerAccountId())
+                .equals(pool.pool().getSourceResource())) {
+            throw new AwsException("InvalidParameterValue", "Pool " + wanted.ipamPoolId()
+                    + " is not a resource planning pool of VPC " + vpcId + ", or a pool within one.", 400);
+        }
+        return new PoolBlock(pool, freeBlock(pool.pool(), wanted.netmaskLength(), wanted.cidr()));
     }
 
     /**
@@ -1148,20 +1266,25 @@ public class Ec2IpamService {
         return blockFor(region, wanted, addressFamily, ec2.resourceTags(region, vpcId));
     }
 
-    /** Recorded only now that the VPC has the block, so that a refused request leaves nothing in the pool. */
-    private void recordBlockOfVpc(PoolBlock block, String region, String vpcId) {
+    /** Recorded only now that the resource has the block, so that a refused request leaves nothing in the pool. */
+    private void recordBlock(PoolBlock block, String resourceType, String region, String resourceId) {
         if (block == null) {
             return;
         }
-        IpamPoolAllocation allocation = newAllocation(block.cidr(), VPC);
-        allocation.setResourceId(vpcId);
+        IpamPoolAllocation allocation = newAllocation(block.cidr(), resourceType);
+        allocation.setResourceId(resourceId);
         allocation.setResourceRegion(region);
         store(block.pool(), allocation);
     }
 
-    /** A block of a pool the caller may take blocks of, for a resource in {@code region} with {@code tags}. */
     private PoolBlock blockFor(String region, WantedBlock wanted, String addressFamily, List<Tag> tags) {
-        OwnedPool ownedPool = requireUsablePool(region, wanted.ipamPoolId());
+        OwnedPool pool = usablePool(region, wanted.ipamPoolId(), addressFamily, tags);
+        return new PoolBlock(pool, freeBlock(pool.pool(), wanted.netmaskLength(), wanted.cidr()));
+    }
+
+    /** A pool the caller may take blocks of, for a resource in {@code region} with {@code tags}. */
+    private OwnedPool usablePool(String region, String ipamPoolId, String addressFamily, List<Tag> tags) {
+        OwnedPool ownedPool = requireUsablePool(region, ipamPoolId);
         IpamPool pool = ownedPool.pool();
         String id = pool.getIpamPoolId();
         if (!addressFamily.equals(pool.getAddressFamily())) {
@@ -1180,7 +1303,7 @@ public class Ec2IpamService {
                         + "the tag " + required.getKey() + " = " + required.getValue() + ".", 400);
             }
         }
-        return new PoolBlock(ownedPool, freeBlock(pool, wanted.netmaskLength(), wanted.cidr()));
+        return ownedPool;
     }
 
     /**
@@ -1229,6 +1352,11 @@ public class Ec2IpamService {
         }
         IpamCidrs.requireNetmaskLength(length, pool.getAddressFamily());
         requireAllowedLength(pool, length);
+        IpamPoolSourceResource vpc = pool.getSourceResource();
+        if (vpc != null) {
+            // A subnet whose block is not of a pool has its addresses all the same.
+            occupied.addAll(ec2.cidrBlocksOfSubnets(vpc.resourceOwner(), vpc.resourceRegion(), vpc.resourceId()));
+        }
         String block = IpamCidrs.firstFreeBlock(provisioned, occupied, length);
         if (block == null) {
             throw new AwsException("InsufficientCidrBlocks", "Pool " + id + " has no free /" + length + " block.", 400);
@@ -1260,10 +1388,11 @@ public class Ec2IpamService {
             throw new AwsException("InvalidIpamPoolAllocationId.NotFound",
                     "Allocation " + identifier + " not found in pool " + ipamPoolId + ".", 400);
         }
-        if (released.stream().anyMatch(allocation -> VPC.equals(allocation.getResourceType()))) {
+        if (released.stream().anyMatch(allocation -> VPC.equals(allocation.getResourceType())
+                || SUBNET.equals(allocation.getResourceType()))) {
             // "You can only use this action to release manual allocations."
-            throw new AwsException("InvalidParameterValue", "The allocation of a VPC is released by deleting the VPC "
-                    + "or disassociating the CIDR block, not by ReleaseIpamPoolAllocation.", 400);
+            throw new AwsException("InvalidParameterValue", "The allocation of a VPC or subnet is released by "
+                    + "deleting it or disassociating the CIDR block, not by ReleaseIpamPoolAllocation.", 400);
         }
         List<IpamPoolAllocation> kept = new ArrayList<>(pool.getAllocations());
         kept.removeAll(released);

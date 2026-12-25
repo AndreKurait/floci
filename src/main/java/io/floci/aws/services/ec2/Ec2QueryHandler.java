@@ -45,6 +45,7 @@ import io.floci.aws.services.ec2.model.Ipam;
 import io.floci.aws.services.ec2.model.IpamPool;
 import io.floci.aws.services.ec2.model.IpamPoolAllocation;
 import io.floci.aws.services.ec2.model.IpamPoolCidr;
+import io.floci.aws.services.ec2.model.IpamPoolSourceResource;
 import io.floci.aws.services.ec2.model.IpamScope;
 import io.floci.aws.services.ec2.model.Ipv6Range;
 import io.floci.aws.services.ec2.model.KeyPair;
@@ -2968,7 +2969,7 @@ public class Ec2QueryHandler {
                 parseOptionalInt(p.getFirst("AllocationDefaultNetmaskLength")),
                 resourceTags(p, "AllocationResourceTag"),
                 parseOptionalBoolean(p.getFirst("PubliclyAdvertisable"), "PubliclyAdvertisable"),
-                p.getFirst("PublicIpSource"), p.getFirst("AwsService"));
+                p.getFirst("PublicIpSource"), p.getFirst("AwsService"), sourceResource(p));
         checkDryRun(p);
         IpamPool pool = ipamService.createIpamPool(region,
                 p.getFirst("IpamScopeId"),
@@ -2986,6 +2987,15 @@ public class Ec2QueryHandler {
         writeIpamPool(xml, "ipamPool", pool);
         xml.end("CreateIpamPoolResponse");
         return xmlResponse(xml.build());
+    }
+
+    private static IpamPoolSourceResource sourceResource(MultivaluedMap<String, String> p) {
+        if (p.keySet().stream().noneMatch(name -> name.startsWith("SourceResource."))) {
+            return null;
+        }
+        return new IpamPoolSourceResource(p.getFirst("SourceResource.ResourceId"),
+                p.getFirst("SourceResource.ResourceType"), p.getFirst("SourceResource.ResourceRegion"),
+                p.getFirst("SourceResource.ResourceOwner"));
     }
 
     private static List<Tag> resourceTags(MultivaluedMap<String, String> p, String prefix) {
@@ -3189,6 +3199,15 @@ public class Ec2QueryHandler {
                 .elem("ipamRegion", s.ipam().getRegion()));
         if (pool.getSourceIpamPoolId() != null) {
             xml.elem("sourceIpamPoolId", pool.getSourceIpamPoolId());
+        }
+        IpamPoolSourceResource planned = pool.getSourceResource();
+        if (planned != null) {
+            xml.start("sourceResource")
+                    .elem("resourceId", planned.resourceId())
+                    .elem("resourceType", planned.resourceType())
+                    .elem("resourceRegion", planned.resourceRegion())
+                    .elem("resourceOwner", planned.resourceOwner())
+                    .end("sourceResource");
         }
         if (pool.getDescription() != null) {
             xml.elem("description", pool.getDescription());
@@ -4272,14 +4291,21 @@ public class Ec2QueryHandler {
 
     private Response handleCreateSubnet(MultivaluedMap<String, String> p, String region) {
         String vpcId = p.getFirst("VpcId");
-        String cidrBlock = p.getFirst("CidrBlock");
         String az = p.getFirst("AvailabilityZone");
         String azId = p.getFirst("AvailabilityZoneId");
-        String ipv6CidrBlock = p.getFirst("Ipv6CidrBlock");
+        Ec2IpamService.WantedBlock ipv4 = wantedBlock(p, "CidrBlock", "Ipv4IpamPoolId", "Ipv4NetmaskLength");
+        Ec2IpamService.WantedBlock ipv6 = wantedBlock(p, "Ipv6CidrBlock", "Ipv6IpamPoolId", "Ipv6NetmaskLength");
+        boolean ipv6Native = Boolean.parseBoolean(p.getFirst("Ipv6Native"));
         List<Tag> tags = parseTagsForResource(p, Ec2ResourceType.SUBNET.typeName(), Set.of(Ec2ResourceType.SUBNET.typeName()));
-        Subnet subnet = service.createSubnet(region, vpcId, cidrBlock, az, azId, ipv6CidrBlock,
-                Boolean.parseBoolean(p.getFirst("Ipv6Native")), p.getFirst("OutpostArn"),
-                Boolean.parseBoolean(p.getFirst("DryRun")));
+        Subnet subnet;
+        if (ipv4.ofPool() || ipv6.ofPool()) {
+            checkDryRun(p, "VpcId");
+            subnet = ipamService.createSubnet(region, vpcId, ipv4, ipv6, az, azId, ipv6Native,
+                    p.getFirst("OutpostArn"), tags);
+        } else {
+            subnet = service.createSubnet(region, vpcId, ipv4.cidr(), az, azId, ipv6.cidr(), ipv6Native,
+                    p.getFirst("OutpostArn"), Boolean.parseBoolean(p.getFirst("DryRun")));
+        }
         try {
             if (!tags.isEmpty()) {
                 service.createTags(region, List.of(subnet.getSubnetId()), tags);
@@ -7258,12 +7284,10 @@ public class Ec2QueryHandler {
 
     private Response handleAssociateSubnetCidrBlock(MultivaluedMap<String, String> p, String region) {
         String subnetId = requiredParam(p, "SubnetId");
-        if (!isSet(p.getFirst("Ipv6CidrBlock")) && isSet(p.getFirst("Ipv6IpamPoolId"))) {
-            throw new AwsException("UnsupportedOperation",
-                    "Floci takes no subnet CIDR block from an IPAM pool. Name the block in Ipv6CidrBlock.", 400);
-        }
-        VpcIpv6CidrBlockAssociation association = service.associateSubnetCidrBlock(region, subnetId,
-                requiredParam(p, "Ipv6CidrBlock"));
+        Ec2IpamService.WantedBlock ipv6 = wantedBlock(p, "Ipv6CidrBlock", "Ipv6IpamPoolId", "Ipv6NetmaskLength");
+        VpcIpv6CidrBlockAssociation association = ipv6.ofPool()
+                ? ipamService.associateSubnetCidrBlock(region, subnetId, ipv6)
+                : service.associateSubnetCidrBlock(region, subnetId, requiredParam(p, "Ipv6CidrBlock"));
         return subnetCidrBlockResponse("AssociateSubnetCidrBlockResponse", subnetId, association);
     }
 
@@ -7286,13 +7310,14 @@ public class Ec2QueryHandler {
                 .end(response).build());
     }
 
-    // Subnet's ipv6CidrBlockAssociationSet item carries only ipv6CidrBlock/associationId/state on
-    // the wire, unlike the VPC's own association, which also carries ipv6Pool/networkBorderGroup.
+    // Unlike the VPC's own association, a subnet's carries no ipv6Pool or networkBorderGroup.
     private String subnetIpv6AssociationXml(VpcIpv6CidrBlockAssociation assoc) {
         return new XmlBuilder()
                 .elem("ipv6CidrBlock", assoc.getIpv6CidrBlock())
                 .elem("associationId", assoc.getAssociationId())
                 .start("ipv6CidrBlockState").elem("state", assoc.getIpv6CidrBlockState()).end("ipv6CidrBlockState")
+                .elem("ipv6AddressAttribute", assoc.getIpv6AddressAttribute())
+                .elem("ipSource", assoc.getIpSource())
                 .build();
     }
 
