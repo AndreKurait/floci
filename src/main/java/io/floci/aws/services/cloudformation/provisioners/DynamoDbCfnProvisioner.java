@@ -12,6 +12,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
 import io.floci.aws.services.dynamodb.DynamoDbConsistencyChange;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
@@ -458,6 +459,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         TableDefinition standing = asksForReplicas ? describeOrNull(scope, tableName) : null;
         if (standing != null) {
             requireReplicaChanges(r, standing, regions, ctx);
+        }
+        if (asksForReplicas) {
+            requireReplicaTags(r, scope, standing, tableName, props, ctx);
         }
         if (table == null) {
             if (ctx.isUpdate() && describeOrNull(scope, tableName) == null) {
@@ -1654,6 +1658,73 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             ctx.requireUpdateCall(r, "dynamodb:UpdateTable",
                     replicaUpdates(table.getTableName(), changes.added(), changes.removed(), consistency));
         }
+    }
+
+    /**
+     * Requires what giving the replicas of a global table their tags needs, which are those of each one's entry in
+     * {@code Replicas}. The table {@code standing} in the stack's Region is asked for as its tags change; those a new
+     * one is made with its CreateTable is asked for. A replica in another Region is asked for there as its entry
+     * changes, since it has no table here that holds its tags, and with all of them when it is added.
+     */
+    private void requireReplicaTags(StackResource r, Scope scope, TableDefinition standing, String tableName,
+                                    JsonNode props, ProvisionContext ctx) {
+        Map<String, Map<String, String>> declared = replicaTags(props, ctx.engine());
+        Map<String, Map<String, String>> before = ctx.isUpdate()
+                ? replicaTags(ctx.priorProperties(), ctx.priorEngine()) : Map.of();
+        declared.forEach((region, tags) -> {
+            if (!region.equals(ctx.region())) {
+                String replica = AwsArnUtils.Arn.of("dynamodb", region, ctx.accountId(),
+                        DynamoDbResourceType.TABLE.resource(tableName)).toString();
+                boolean added = standing == null || !standing.getReplicaRegions().contains(region);
+                tagRequests(replica, added ? Map.of() : before.getOrDefault(region, Map.of()), tags)
+                        .forEach((operation, body) -> ctx.requireUpdateCallIn(region, operation, body));
+            }
+        });
+        if (standing != null) {
+            String home = standing.getTableArn();
+            Map<String, String> current = dynamoDb.tables().listTagsOfResource(scope, home);
+            Map<String, String> desired = parseCfnTags(props != null ? props.get("Tags") : null, ctx.engine());
+            tagRequests(home, current, desired).forEach((operation, body) -> ctx.requireUpdateCall(r, operation, body));
+            tagRequests(home, desired, current).forEach((operation, body) -> ctx.undoneBy(r, operation, body));
+        }
+    }
+
+    /** The tags each entry of {@code Replicas} gives, by its Region. */
+    private Map<String, Map<String, String>> replicaTags(JsonNode props, CloudFormationTemplateEngine engine) {
+        Map<String, Map<String, String>> tags = new LinkedHashMap<>();
+        JsonNode replicas = props == null ? null : engine.resolveNode(props.get("Replicas"));
+        if (replicas != null && replicas.isArray()) {
+            for (JsonNode replica : replicas) {
+                String region = engine.resolve(replica.path("Region"));
+                if (region != null && !region.isBlank()) {
+                    tags.put(region, parseCfnTags(replica.get("Tags"), engine));
+                }
+            }
+        }
+        return tags;
+    }
+
+    /** The requests, by operation, that give {@code arn} the tags {@code desired} in place of {@code current}. */
+    private static Map<String, ObjectNode> tagRequests(String arn, Map<String, String> current,
+                                                       Map<String, String> desired) {
+        Map<String, ObjectNode> requests = new LinkedHashMap<>();
+        ObjectNode given = MAPPER.createObjectNode().put("ResourceArn", arn);
+        ArrayNode tags = given.putArray("Tags");
+        desired.forEach((key, value) -> {
+            if (!value.equals(current.get(key))) {
+                tags.addObject().put("Key", key).put("Value", value);
+            }
+        });
+        if (!tags.isEmpty()) {
+            requests.put("dynamodb:TagResource", given);
+        }
+        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
+        if (!stale.isEmpty()) {
+            ObjectNode taken = MAPPER.createObjectNode().put("ResourceArn", arn);
+            stale.forEach(taken.putArray("TagKeys")::add);
+            requests.put("dynamodb:UntagResource", taken);
+        }
+        return requests;
     }
 
     private static ObjectNode replicaUpdates(String tableName, List<String> add, List<String> remove,

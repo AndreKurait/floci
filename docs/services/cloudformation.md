@@ -559,7 +559,10 @@ An `AWS::DynamoDB::GlobalTable` that adds or removes replicas in other Regions, 
 `dynamodb:UpdateTable` on the table in the stack's Region and, for each, what a replica that is added or removed needs
 [in its Region](dynamodb.md#iam-enforcement), and so with a witness it adds or removes. Without them an update changes nothing of the table. A new table is there
 with its tags by then, as on AWS, and is deleted again. A rollback that puts the replicas back is not asked for them. Its
-delete needs `dynamodb:DeleteTable` on the table in the stack's Region and in that of each replica.
+delete needs `dynamodb:DeleteTable` on the table in the stack's Region and in that of each replica. The `Tags` of each
+entry in `Replicas` need `dynamodb:TagResource`, or `dynamodb:UntagResource` for those an update takes away, on the
+table in that entry's Region, since AWS says
+[these permissions are needed "in all regions where you plan to have a global table replica"](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-dynamodb-globaltable.html).
 
 An `AWS::CloudTrail::Trail` needs `cloudtrail:StartLogging` or `cloudtrail:StopLogging` when `IsLogging` starts or stops
 it, and an `AWS::CloudFront::Function` with `AutoPublish: true` needs `cloudfront:PublishFunction` for its create and

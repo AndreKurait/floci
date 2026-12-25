@@ -335,6 +335,13 @@ public final class CfnHandlerWork {
         }
     }
 
+    /** As {@link #requireCall}, for a request made in {@code region} that the rollback is not asked for. */
+    void requireCallIn(String region, String operation, JsonNode body) {
+        if (!restores && access.enforces()) {
+            access.require(operation, body, region);
+        }
+    }
+
     /** Has the rollback of the update ask for the request {@code operation} with {@code body}. */
     void undoneBy(StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
         if (!restores && access.enforces() && ctx.isUpdate()) {

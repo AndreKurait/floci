@@ -211,6 +211,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
+    /** As {@link #requireUpdateCall}, for a request made in {@code region}, which need not be the stack's. */
+    void requireUpdateCallIn(String region, String operation, JsonNode body) {
+        if (handlerWork != null) {
+            handlerWork.requireCallIn(region, operation, body);
+        }
+    }
+
     /**
      * Has the rollback ask for the request {@code operation} that undoes one of {@link #requireUpdateCall}: one that
      * takes something away names what is gone by then, so asking for that again would check it on nothing.

@@ -11,10 +11,12 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.ReplicaDescription;
+import software.amazon.awssdk.services.dynamodb.model.Tag;
 import software.amazon.awssdk.services.dynamodb.model.TimeToLiveStatus;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -41,6 +43,8 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
     private static final String ADD_WITNESS = "dynamodb:CreateGlobalTableWitness";
     private static final String REMOVE_WITNESS = "dynamodb:DeleteGlobalTableWitness";
     private static final String TTL = "dynamodb:UpdateTimeToLive";
+    private static final String TAG = "dynamodb:TagResource";
+    private static final String UNTAG = "dynamodb:UntagResource";
 
     private final String table = "global-" + suffix;
     private DynamoDbClient dynamoDb;
@@ -81,9 +85,8 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
     /** The table has its tags when its replicas are added, so an Allow and a Deny on them count. */
     @Test
     void theTagsOfANewGlobalTableSayWhoMayAddItsReplicas() {
-        String tagged = globalTable("", HOME, WEST).replace("\"" + HOME + "\"",
-                "\"" + HOME + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"}]");
-        String make = String.join(",", home(CREATE), home("dynamodb:TagResource"), replica(WEST));
+        String tagged = tagged(globalTable("", HOME, WEST), HOME, "red");
+        String make = String.join(",", home(CREATE), home(TAG), replica(WEST));
 
         assertCreateRefused(caller(STACKS_ONLY, make, home(UPDATE), ofTeamRed("Deny")), tagged, UPDATE, arn(HOME));
         deleteStack(root);
@@ -164,6 +167,48 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         deleteStack(root);
     }
 
+    /** The tags of each entry in {@code Replicas} are its own table's, in its own Region. */
+    @Test
+    void theTagsOfEachReplicaChangeOnlyAsTheCallerMay() {
+        String make = String.join(",", home(CREATE), home(UPDATE), home(TAG), replica(WEST));
+        String red = tagged(tagged(globalTable("", HOME, WEST), HOME, "red"), WEST, "red");
+        assertCreateRefused(caller(STACKS_ONLY, make), red, TAG, arn(WEST));
+        deleteStack(root);
+        String tagsWest = statement("Allow", TAG, arn(WEST));
+        deploy("CreateStack", caller(STACKS_ONLY, make, tagsWest), red, "CREATE_COMPLETE");
+        assertEquals(Map.of("team", "red"), tags());
+
+        String blueAtHome = tagged(tagged(globalTable("", HOME, WEST), HOME, "blue"), WEST, "red");
+        assertUpdateRefused(blueAtHome, TAG, arn(HOME), home(UPDATE), tagsWest);
+        assertEquals(Map.of("team", "red"), tags());
+        deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), home(TAG)), blueAtHome, "UPDATE_COMPLETE");
+        assertEquals(Map.of("team", "blue"), tags());
+
+        String none = globalTable("", HOME, WEST);
+        String untagsWest = statement("Allow", UNTAG, arn(WEST));
+        assertUpdateRefused(none, UNTAG, arn(WEST), home(UPDATE), home(UNTAG), home(TAG), tagsWest);
+        assertUpdateRefused(none, UNTAG, arn(HOME), home(UPDATE), untagsWest, home(TAG), tagsWest);
+        assertEquals(Map.of("team", "blue"), tags());
+        deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), home(UNTAG), untagsWest), none, "UPDATE_COMPLETE");
+        assertEquals(Map.of(), tags());
+        deleteStack(root);
+    }
+
+    /** A new table's replicas take the tags of their entries whether or not the update changes those. */
+    @Test
+    void theTagsOfANewTablesReplicaNeedTheirActionWithoutAChange() {
+        String red = tagged(globalTable("", HOME, WEST), WEST, "red");
+        deploy("CreateStack", root, red, "CREATE_COMPLETE");
+        String renamed = red.replace("\"TableName\":\"" + table, "\"TableName\":\"" + table + "-b");
+        String make = Stream.of(home(CREATE), home(UPDATE), home(DELETE), replica(WEST), removed(WEST))
+                .map(statement -> statement.replace(table + "\"", table + "*\"")).collect(Collectors.joining(","));
+
+        assertUpdateRefused(renamed, TAG, arn(WEST) + "-b", make);
+        deploy("UpdateStack", caller(STACKS_ONLY, make, statement("Allow", TAG, arn(WEST) + "-b")), renamed,
+                "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
     /** The type's schema has a delete remove each replica by DeleteTable, not by DeleteTableReplica. */
     @Test
     void aGlobalTableIsDeletedOnlyByWhoMayDeleteItsReplicas() {
@@ -210,6 +255,17 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
                 + "\"KeySchema\":[{\"AttributeName\":\"pk\",\"KeyType\":\"HASH\"}],\"Replicas\":["
                 + Arrays.stream(regions).map(region -> "{\"Region\":\"" + region + "\"}")
                 .collect(Collectors.joining(",")) + "]");
+    }
+
+    /** {@code template} with a tag in the entry of {@code Replicas} for {@code region}. */
+    private static String tagged(String template, String region, String team) {
+        return template.replace("{\"Region\":\"" + region + "\"", "{\"Region\":\"" + region
+                + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"" + team + "\"}]");
+    }
+
+    private Map<String, String> tags() {
+        return dynamoDb.listTagsOfResource(request -> request.resourceArn(arn(HOME))).tags().stream()
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private String arn(String region) {
