@@ -3070,7 +3070,9 @@ its own ARN is `instance/<name>_<id>`. A CloudHSM cluster or backup is checked b
 `SourceBackupId` included, and a tag call on whichever of the two its `ResourceId` names. RDS's `CreateGlobalCluster`,
 `FailoverGlobalCluster` and `SwitchoverGlobalCluster` are checked on the global cluster and on the DB cluster they
 name. An automated backup deleted by the resource ID of its DB instance or DB cluster is checked on the backup's own
-ARN. An Application Auto Scaling scalable target, whose ARN ends in the id
+ARN. A `RestoreDBInstanceToPointInTime` naming its source by resource ID or by automated backup is checked on the DB
+instance it makes, since the [reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html)
+requires a `db` there and no `auto-backup`. An Application Auto Scaling scalable target, whose ARN ends in the id
 Application Auto Scaling assigns it, `scalable-target/<id>`, while its requests name it by
 `ServiceNamespace`, `ResourceId` and `ScalableDimension`, is checked on the ARN it is stored under, and
 on `scalable-target/*` when there is none yet, as for a `RegisterScalableTarget` registering a new one;

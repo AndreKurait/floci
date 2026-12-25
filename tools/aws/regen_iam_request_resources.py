@@ -6630,6 +6630,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     resources = with_logs_group_members(resources, operation, members)
     resources = with_every_log_anomaly_detector(resources, operation, types)
     resources = with_sso_provisioned_accounts(resources, operation, types, formats, models)
+    resources = with_restored_db_instance(resources, operation, types, members)
     resources = with_appconfig_resource_reads(resources, operation, types, formats, members, models)
     resources = with_remediated_rules(resources, operation, types, models)
     uses = MEASURED.get(operation, (None, ""))[0]
@@ -7275,6 +7276,25 @@ def with_sso_provisioned_accounts(resources: list[dict], operation: str, types: 
         raise ValueError(f"{operation}: review changed bulk provisioning metadata")
     found = [conditional if resource == direct else resource for resource in resources]
     return found if reached in found else [*found, reached]
+
+
+def with_restored_db_instance(resources: list[dict], operation: str, types: list[str],
+                              members: dict[str, str]) -> list[dict]:
+    """The DB instance a point in time restore makes, where its request names no DB instance to restore.
+
+    The Service Authorization Reference marks `db` as required of RestoreDBInstanceToPointInTime and `auto-backup` as
+    not: https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html. A request naming its source by
+    `SourceDbiResourceId` or `SourceDBInstanceAutomatedBackupsArn` has one DB instance, the one it makes. No page says
+    whether that one is checked too where `SourceDBInstanceIdentifier` names another.
+    """
+    if operation != "rds:RestoreDBInstanceToPointInTime":
+        return resources
+    source, target = "SourceDBInstanceIdentifier", "TargetDBInstanceIdentifier"
+    named = {"type": "db", "fill": {"DbInstanceName": source}}
+    if "db" not in types or named not in resources or not {source, target} <= set(members.values()):
+        raise ValueError(f"{operation}: review the changed members of a restore")
+    made = {"type": "db", "fill": {"DbInstanceName": target}, "when": {source: [None]}}
+    return resources if made in resources else [*resources, made]
 
 
 def with_appconfig_resource_reads(resources: list[dict], operation: str, types: list[str],

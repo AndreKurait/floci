@@ -8057,6 +8057,28 @@ def test_permission_set_provisioning_reads_every_affected_account():
         r.with_sso_provisioned_accounts(entry["resources"], operation, types, {}, models)
     with pytest.raises(ValueError, match="review"):
         r.with_sso_provisioned_accounts(entry["resources"], operation, types, formats, {})
+
+
+def test_a_restore_naming_no_db_instance_to_restore_is_checked_on_the_one_it_makes():
+    data, _ = r.resolve_botocore_data(None)
+    models = r.load_models(data, {"rds"})
+    operation = "rds:RestoreDBInstanceToPointInTime"
+    formats = {"auto-backup": "arn:${Partition}:rds:${Region}:${Account}:auto-backup:${DbInstanceAutomatedBackupId}",
+               "db": "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}"}
+    types = ["auto-backup", "db"]
+    entry = r.entry_for(operation, {"action": operation, "types": types}, formats, models)
+    source = {"type": "db", "fill": {"DbInstanceName": "SourceDBInstanceIdentifier"}}
+    made = {"type": "db", "fill": {"DbInstanceName": "TargetDBInstanceIdentifier"},
+            "when": {"SourceDBInstanceIdentifier": [None]}}
+    assert [each for each in entry["resources"] if each.get("type") == "db"] == [source, made]
+    members = {name: name for name in ("SourceDBInstanceIdentifier", "TargetDBInstanceIdentifier")}
+    assert r.with_restored_db_instance(entry["resources"], operation, types, members) == entry["resources"]
+    assert r.with_restored_db_instance([], "rds:RestoreDBInstanceFromDBSnapshot", types, {}) == []
+    for changed in (([], members), ([source], {"Source": "SourceDBInstanceIdentifier"})):
+        with pytest.raises(ValueError, match="review"):
+            r.with_restored_db_instance(changed[0], operation, types, changed[1])
+
+
 def test_a_reference_prefix_joins_botocores_without_making_a_typed_list(monkeypatch, tmp_path):
     source = tmp_path / "examples.json"
     source.write_text(json.dumps(reference_endpoint_source()))
