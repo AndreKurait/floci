@@ -20564,6 +20564,9 @@
               "DatabaseInput.Name": "DatabaseInput/Name|DatabaseName",
               "CatalogId": "CatalogId"
             },
+            "conditions": {
+              "DatabaseInput.FederatedDatabase.ConnectionName": "DatabaseInput/FederatedDatabase/ConnectionName"
+            },
             "requestTags": true
           }
         ],
@@ -20892,6 +20895,9 @@
               "Name": "Name",
               "TableInput.Name": "TableInput/Name",
               "CatalogId": "CatalogId"
+            },
+            "conditions": {
+              "TableInput.ViewDefinition.Representations[].ValidationConnection": "TableInput/ViewDefinition/Representations[]/ValidationConnection"
             }
           }
         ],
@@ -20912,6 +20918,9 @@
               "Name": "Name",
               "TableInput.Name": "TableInput/Name",
               "CatalogId": "CatalogId"
+            },
+            "conditions": {
+              "TableInput.ViewDefinition.Representations[].ValidationConnection": "TableInput/ViewDefinition/Representations[]/ValidationConnection"
             }
           },
           {
@@ -20922,6 +20931,9 @@
               "Name": "Name",
               "TableInput.Name": "TableInput/Name",
               "CatalogId": "CatalogId"
+            },
+            "conditions": {
+              "TableInput.ViewDefinition.Representations[].ValidationConnection": "TableInput/ViewDefinition/Representations[]/ValidationConnection"
             }
           }
         ],

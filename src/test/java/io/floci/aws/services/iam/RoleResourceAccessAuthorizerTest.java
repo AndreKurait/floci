@@ -283,6 +283,27 @@ class RoleResourceAccessAuthorizerTest {
                 equalTo(Optional.empty()));
     }
 
+    /** The connection a database is federated by is passed with the database's create, by an action of its own. */
+    @Test
+    void aRequestThatPassesAConnectionByItsNameNeedsTheActionOnTheConnection() {
+        String create = "{\"Effect\":\"Allow\",\"Action\":\"glue:CreateDatabase\",\"Resource\":\"*\"}";
+        String pass = "{\"Effect\":\"Allow\",\"Action\":\"glue:PassConnection\",\"Resource\":\"arn:aws:glue:us-east-1:"
+                + ACCOUNT + ":connection/one\"}";
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[%s]}";
+        JsonNode body = JacksonConfig.jsonMapper().readTree("""
+                {"DatabaseInput":{"Name":"d","FederatedDatabase":{"ConnectionName":"one"}}}""");
+        Needed needed = request("glue:CreateDatabase");
+
+        assertThat(neededRefusal(policy.formatted(create), needed, body).orElse(""),
+                containsString(ACCOUNT + ":connection/one"));
+        assertThat(neededRefusal(policy.formatted(create + "," + pass), needed, body), equalTo(Optional.empty()));
+        assertThat(neededRefusal(policy.formatted(pass), needed, body).orElse(""), containsString(":catalog"));
+    }
+
+    private static Needed request(String operation) {
+        return new Needed(operation, operation, null, null, List.of(), Map.of(), List.of());
+    }
+
     private Optional<String> taggedVersion(String policy, String version) {
         return tagged(policy, "iot:DeletePackageVersion", "iot:TagResource", JacksonConfig.jsonMapper()
                 .createObjectNode().put("packageName", "firmware").put("versionName", version));

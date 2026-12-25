@@ -34,6 +34,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -165,14 +166,18 @@ public class RoleResourceAccessAuthorizer {
      * ({@link IamPolicyEvaluator#OPEN_RESOURCE}). A condition key of the service's own, or of a resource nothing holds,
      * is open unless it is known: a tag that a resource its service holds does not have is absent. An operation AWS
      * gives no resource type is checked on {@code *}, and one AWS is recorded to refuse on every resource of a type on
-     * those ({@link RequestResources#recordedOn}), as the request made directly is.
+     * those ({@link RequestResources#recordedOn}), as the request made directly is. What the request passes by its name,
+     * as a Glue connection, needs the action passing it too ({@link IamAuthorizedActions.Companion#named}).
      */
     public Optional<String> neededRefusal(Needed needed, SentRequest request, String partition, String region,
                                           String accountId, CheckDecision decision) {
-        String action = needed.decided();
         String operation = needed.operation();
         boolean own = needed.tags() == null && operation != null;
-        for (RequestChecks.Check check : neededChecks(needed, request, partition, region, accountId)) {
+        List<RequestChecks.Check> passed = own ? passedByName(operation, request, partition, region, accountId)
+                : List.of();
+        for (RequestChecks.Check check : Stream.concat(
+                neededChecks(needed, request, partition, region, accountId).stream(), passed.stream()).toList()) {
+            String action = passed.contains(check) ? check.action() : needed.decided();
             boolean anyResource = own && (RequestResources.takesNoResource(operation)
                     && RequestResources.actsOnNoResource(operation)
                     || RequestResources.recordedOn(operation, check.resource()));
@@ -275,6 +280,17 @@ public class RoleResourceAccessAuthorizer {
         String any = anyOf(asked, partition, region, accountId);
         return checks.stream().map(check -> !ANY_RESOURCE.equals(check.resource()) ? check
                 : new RequestChecks.Check(check.action(), any, check.context(), check.part())).toList();
+    }
+
+    /** The checks of what {@code request} passes by its name, each of the action that passes it. */
+    private List<RequestChecks.Check> passedByName(String operation, SentRequest request, String partition,
+                                                   String region, String accountId) {
+        Set<String> passing = IamAuthorizedActions.companions(operation).stream()
+                .filter(IamAuthorizedActions.Companion::named).map(IamAuthorizedActions.Companion::action)
+                .collect(Collectors.toSet());
+        return passing.isEmpty() ? List.of() : resourceArns.requestChecks(operation, request, partition, region,
+                accountId, null, requestConditionSpellingFor(operation), passedRoles).stream()
+                .filter(check -> passing.contains(check.action())).toList();
     }
 
     /**

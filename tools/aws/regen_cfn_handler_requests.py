@@ -10,7 +10,8 @@ the services behind their resources, from vendored sources. Cloud Control API ru
 - src/main/resources/aws/iam-request-resources.json, the members a request for the call names its resource by;
 - src/main/resources/aws/request-condition-keys.json, the members a request for the call gives its condition keys by;
 - src/main/resources/aws/iam-tag-on-create.json, what a request for the call needs for the tags it gives;
-- src/main/resources/aws/iam-authorized-actions.json, the calls whose action is the HTTP method of their request;
+- src/main/resources/aws/iam-authorized-actions.json, the calls whose action is the HTTP method of their request, and
+  the members of a request that name what it passes;
 - src/main/resources/aws/rest-routes.json, that method, by the API the call is of;
 - the request of each call in the pinned botocore (tools/aws/requirements.txt), whose members say what the call writes;
 - src/test/resources/cloudformation/schema-surface.tsv, the properties of each provisioned type;
@@ -168,7 +169,9 @@ its members are named as the request's, as `SubnetMappings`, each with its `Subn
 given the document, which the request sends as text: `EventPattern#`, by `EventPattern`. Any other key is not given,
 since no source says what the handler sends.
 An update's are those a key on what its resource is associated with reads (`associatedKeys`), as they associate it with
-another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`. The others
+another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`,
+and, as those of a create do, the ones that name what the request passes, which is in a structure it sends whole: the
+connection that `TableInput.ViewDefinition` names, by glue:PassConnection of an UpdateTable. The others
 its keys read are in `changed`, in the same form: no source says whether a handler sends a property that the update
 leaves as it is, so its request is known to have the member only where the property changes. `secrets` are the
 properties giving those members that the SDK's model marks as sensitive (`Token`, of a SourceCredential): their values
@@ -1338,6 +1341,18 @@ def conditions(keys: dict[str, list[str]], named: Collection[str], properties: l
     return dict(sorted(found.items()))
 
 
+def passed_by_name(authorized: dict) -> dict[str, list[str]]:
+    """The members of each call that name what its request passes, which needs an action beside the call's own: the
+    `ConnectionName` of a CreateDatabase's `DatabaseInput.FederatedDatabase`, by glue:PassConnection."""
+    found: dict[str, list[str]] = {}
+    for namespace, operations in authorized.get("companions", {}).items():
+        for name, companions in operations.items():
+            named = {path.replace(".*", LISTED) for each in companions if each.get("named") for path in each["on"]}
+            if named:
+                found[f"{namespace}:{name}"] = sorted(named)
+    return found
+
+
 def members_read(keys: dict[str, list[str]], inputs: dict[str, str] | None) -> set[str]:
     """The members the condition keys read, as `conditions` writes them, each also as the list it is in, and those
     that the value of a key is composed of, as `VPCId={VPC.VPCId}`."""
@@ -1519,6 +1534,7 @@ class Needs:
         self.associated = condition_keys.get("associatedKeys", {})
         self.key_values = condition_keys.get("keyValues", {})
         self.condition_reads = condition_reads(condition_keys)
+        self.passed = passed_by_name(authorized)
         self.tagged_creates = {call: entry for call, entry in tag_on_create["operations"].items() if entry.get("tags")}
         self.properties = properties
         self.calls: dict[str, list[str]] = {}
@@ -1963,6 +1979,9 @@ class Needs:
         read, changed = (conditions({key: reads[key] for key in chosen}, named, properties, self.inputs.get(call),
                                     holding(self.shapes, resource_type)) if operation in (CREATE, UPDATE) else {}
                          for chosen in (always, keys.keys() - always))
+        if operation in (CREATE, UPDATE):
+            read |= {member: part for member in self.passed.get(call, ())
+                     if (part := self.part(resource_type, member)) is not None}
         apart = said_apart(resource_type, operation, members_read(keys, self.inputs.get(call)))
         if operation == UPDATE:
             changed = dict(sorted((changed | apart).items()))

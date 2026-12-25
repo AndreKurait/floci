@@ -384,6 +384,27 @@ def actions(needed):
     return {operation: [need["action"] for need in found] for operation, found in needed.items()}
 
 
+def test_a_create_and_an_update_have_the_members_that_name_what_they_pass():
+    # glue:PassConnection is needed beside the call's own action on the connection that a structure of its request names.
+    passed = [{"action": "test:PassLink", "member": path, "on": [path], "named": True, "types": ["link"]}
+              for path in ("Input.Source.LinkName", "Input.Parts.*.LinkName", "Input.LinkId")]
+    beside = [{"action": "test:ReadLink", "member": "Input.Reader", "on": ["Input.Reader"], "types": ["link"]}]
+    shapes = {THING: {"type": "structure", "members": {"Input": "Input"}},
+              "Input": {"type": "structure", "members": {"Source": "Part", "Parts": "Parts", "Reader": "String"}},
+              "Parts": {"type": "list", "member": "Part"},
+              "Part": {"type": "structure", "members": {"LinkName": "String"}}, "String": {"type": "string"}}
+    companions = {"test": {"CreateThing": passed + beside, "UpdateThing": passed, "DeleteThing": passed}}
+    thing = [{"type": "thing", "fill": {"ThingName": "ThingName"}}]
+
+    needed, _ = needs({"create": ["test:CreateThing"], "update": ["test:UpdateThing"], "delete": ["test:DeleteThing"]},
+                      operations={f"test:{verb}Thing": thing for verb in ("Create", "Update", "Delete")},
+                      identifier=("ThingName",), properties=("ThingName", "Input"), shapes=shapes,
+                      methods=(NO_METHODS[0] | {"companions": companions}, NO_METHODS[1]))
+
+    given = {"Input.Source.LinkName": "Input/Source/LinkName", "Input.Parts[].LinkName": "Input/Parts[]/LinkName"}
+    assert [needed[verb][0].get("conditions") for verb in ("create", "update", "delete")] == [given, given, None]
+
+
 def test_a_handler_needs_the_one_action_of_its_service_that_changes_something():
     needed, unasked = needs({"create": ["test:CreateThing", "test:GetThing", "test:TagThing", "kms:CreateGrant"]})
 

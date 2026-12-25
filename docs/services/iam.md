@@ -3583,7 +3583,8 @@ resource is needed on each one a request names: the Service Reference lists `glu
 to pass glue connection name in input for APIs that require them") for Glue's `CreateCatalog`, `CreateDatabase`,
 `CreateTable`, `UpdateTable`, `CreateTableOptimizer` and `UpdateTableOptimizer`, and each member botocore documents as
 the name of a connection there (`FederatedDatabase.ConnectionName`) calls for it on that connection, as the Amazon S3
-user guide asks for it to create the catalog of the `aws:s3tables` connection. botocore's
+user guide asks for it to create the catalog of the `aws:s3tables` connection. A stack's `AWS::Glue::Database` and
+`AWS::Glue::Table` need it for the connections their properties name. botocore's
 documentation of an operation gives the rest: `GetClusterCredentials` needs `redshift:JoinGroup` on each `dbgroup` its
 `DbGroups` lists ("If the DbGroups parameter is specified, the IAM policy must allow the redshift:JoinGroup action
 with access to the listed dbgroups"), read as the handler reads the list: every number the request sends, past a
