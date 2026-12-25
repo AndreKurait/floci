@@ -515,21 +515,56 @@ public class CfnResourceDispatcher {
     private static void requireNoReservedDesiredTags(String resourceType, JsonNode properties,
                                                      CloudFormationTemplateEngine engine) {
         String pointer = CfnHandlerRequests.tagPointer(resourceType);
-        if (properties == null || pointer == null || pointer.indexOf('/', 1) > 0) {
+        if (properties == null || pointer == null) {
             return;
         }
-        List<String> keys = new ArrayList<>(ProvisionContext.resolveTags(properties, pointer.substring(1), engine)
-                .keySet());
-        if (keys.isEmpty()) {
-            return;
-        }
-        List<String> actions = CfnHandlerPermissions.of(resourceType, CfnHandlerPermissions.Handler.CREATE)
-                .orElse(List.of());
-        String operation = actions.stream().filter(action -> action.contains(":Create")).findFirst()
-                .orElseGet(() -> actions.isEmpty() ? null : actions.get(0));
-        if (operation != null) {
+        List<String> keys = desiredTagKeys(pointer, properties, engine);
+        String operation = createAction(resourceType);
+        if (!keys.isEmpty() && operation != null) {
             ReservedTagKeys.requireNone(operation, keys, List.of(), false);
         }
+    }
+
+    /**
+     * The keys the desired state gives at {@code pointer}, the type's tag property: a top-level {@code Tags}, or the
+     * {@code Tags} of each element of a list of tag specifications, or of the one at an index.
+     */
+    private static List<String> desiredTagKeys(String pointer, JsonNode properties, CloudFormationTemplateEngine engine) {
+        String[] segments = pointer.substring(1).split("/");
+        List<JsonNode> holders = new ArrayList<>();
+        if (segments.length == 1) {
+            holders.add(properties);
+        } else if (segments.length == 3 && properties.has(segments[0])) {
+            JsonNode specs = engine.resolveNode(properties.get(segments[0]));
+            if (specs != null && specs.isArray()) {
+                for (int i = 0; i < specs.size(); i++) {
+                    if ("*".equals(segments[1]) || segments[1].equals(String.valueOf(i))) {
+                        holders.add(specs.get(i));
+                    }
+                }
+            }
+        }
+        List<String> keys = new ArrayList<>();
+        holders.forEach(holder -> keys.addAll(
+                ProvisionContext.resolveTags(holder, segments[segments.length - 1], engine).keySet()));
+        return keys;
+    }
+
+    /**
+     * The create action a Cloud Control create of the type is refused under: its create in the namespace its tagging
+     * actions name, else the first create of the handler, so a type is never left unchecked for want of a match.
+     */
+    private static String createAction(String resourceType) {
+        List<String> create = CfnHandlerPermissions.of(resourceType, CfnHandlerPermissions.Handler.CREATE)
+                .orElse(List.of());
+        Optional<String> namespace = CfnHandlerPermissions.tagging(resourceType)
+                .map(CfnHandlerPermissions.Tagging::permissions)
+                .filter(permissions -> !permissions.isEmpty() && permissions.get(0).indexOf(':') > 0)
+                .map(permissions -> permissions.get(0).substring(0, permissions.get(0).indexOf(':')));
+        return create.stream().filter(action -> action.contains(":Create") && namespace.isPresent()
+                        && action.startsWith(namespace.get() + ":")).findFirst()
+                .or(() -> create.stream().filter(action -> action.contains(":Create")).findFirst())
+                .orElseGet(() -> create.isEmpty() ? null : create.get(0));
     }
 
     /**
