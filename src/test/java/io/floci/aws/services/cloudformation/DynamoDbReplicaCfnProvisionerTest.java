@@ -123,7 +123,8 @@ class DynamoDbReplicaCfnProvisionerTest {
     @Test
     void aGlobalTableStaysAsItWasWhenItsReplicaIsRefused() throws Exception {
         provisioner = CfnProvisionerFixture.builder().dynamoDb(dynamoDbService).objectMapper(mapper)
-                .access(CfnResourceAccesses.enforcing(policyOf(Stream.of("CreateTable", "UpdateTable", "TagResource")
+                .access(CfnResourceAccesses.enforcing(policyOf(Stream.of(
+                                "CreateTable", "UpdateTable", "TagResource", "DeleteTable")
                         .map(action -> statement("Allow", "dynamodb:" + action,
                                 "arn:aws:dynamodb:us-east-1:000000000000:table/orders"))
                         .collect(Collectors.joining(","))))).build();

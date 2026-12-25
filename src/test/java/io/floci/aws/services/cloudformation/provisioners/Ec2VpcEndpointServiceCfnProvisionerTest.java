@@ -118,7 +118,7 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
         service();
 
         StackResource refused = provisionAs("AWS::EC2::VPCEndpointService", null, "{\"PayerResponsibility\":"
-                + "\"ServiceOwner\"}", null, "ec2:CreateVpcEndpointServiceConfiguration", "*");
+                + "\"ServiceOwner\"}", null, "ec2:*VpcEndpointServiceConfiguration*", "*");
 
         assertEquals("CREATE_FAILED", refused.getStatus());
         assertTrue(refused.getStatusReason().contains("ec2:ModifyVpcEndpointServicePayerResponsibility"),
