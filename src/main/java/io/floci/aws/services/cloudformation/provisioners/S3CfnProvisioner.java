@@ -24,6 +24,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -211,6 +212,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                     ? null : ctx.engine().resolveNodeOmittingNoValue(replicationNode);
             String abacStatus = ctx.resolveOptional(props, "AbacStatus");
             boolean objectLockEnabledOnCreate = objectLockEnabled(props, ctx);
+            requireAcl(r, bucketName, cannedAcl, props, ctx);
             if (ctx.reusesPriorEntity(bucketName)) {
                 r.getAttributes().put(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR,
                         s3Service.snapshotBucketConfiguration(bucketName));
@@ -838,6 +840,21 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         return ownershipControlsXml != null
                 && (XmlParser.containsValue(ownershipControlsXml, "ObjectOwnership", "ObjectWriter")
                 || XmlParser.containsValue(ownershipControlsXml, "ObjectOwnership", "BucketOwnerPreferred"));
+    }
+
+    /**
+     * Requires s3:PutBucketAcl with the canned ACL the bucket gets, before anything is written. A new bucket is private
+     * without it, and an update that leaves AccessControl as it is gives the bucket no other ACL.
+     */
+    private void requireAcl(StackResource r, String bucketName, String cannedAcl, JsonNode props,
+                            ProvisionContext ctx) {
+        boolean keeps = ctx.reusesPriorEntity(bucketName);
+        String acl = cannedAcl == null && keeps && ctx.previouslyDeclared("AccessControl") ? "private" : cannedAcl;
+        if (acl == null || (keeps ? ctx.leaves(BUCKET, props, "AccessControl") : "private".equals(acl))) {
+            return;
+        }
+        ctx.requireUpdateCall(r, "s3:PutBucketAcl",
+                JsonNodeFactory.instance.objectNode().put("Bucket", bucketName).put("ACL", acl));
     }
 
     /**

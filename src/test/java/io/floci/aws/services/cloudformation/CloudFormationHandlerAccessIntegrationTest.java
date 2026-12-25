@@ -457,6 +457,30 @@ class CloudFormationHandlerAccessIntegrationTest {
         CfnStackWaits.createStack(deployer, stack, template.replace("VALUE", allowed), "CREATE_COMPLETE");
     }
 
+    /** A policy on the canned ACL of a PutBucketAcl holds for the AccessControl a stack gives a bucket. */
+    @Test
+    void aBucketTakesOnlyAnAclItsCallerMayPut() {
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": "s3:PutBucketAcl", "Resource": "*",
+                  "Condition": {"StringLike": {"s3:x-amz-acl": "public-*"}}}""");
+
+        CfnStackWaits.createStack(deployer, stack, bucket("PublicRead"), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "s3:PutBucketAcl");
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, bucket("AuthenticatedRead"), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, bucket("PublicReadWrite"), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "s3:PutBucketAcl");
+        CfnStackWaits.updateStack(deployer, stack, bucket("Private"), "UPDATE_COMPLETE");
+    }
+
+    private String bucket(String accessControl) {
+        return """
+                {"Resources": {"Bucket": {"Type": "AWS::S3::Bucket", "Properties": {
+                  "BucketName": "%s", "AccessControl": "%s",
+                  "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]},
+                  "PublicAccessBlockConfiguration": {"BlockPublicAcls": false}}}}}""".formatted(stack, accessControl);
+    }
+
     private String application(String more) {
         return """
                 {"Resources": {"Set": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {

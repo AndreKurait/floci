@@ -713,7 +713,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   property. [`CreateKey`](https://docs.aws.amazon.com/kms/latest/APIReference/API_CreateKey.html) takes the key policy
   itself, so creating a key needs no other, and
   [`CreateBucket`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html) needs `s3:PutBucketAcl` for
-  any `AccessControl` but `Private`.
+  any `AccessControl` but `Private`. A create and an update that changes it are checked with the canned ACL the bucket
+  gets as `s3:x-amz-acl`, `public-read` for `PublicRead`.
 - What a resource is joined to counts the same where AWS has an action to add it and one to take it away: the
   `SshPublicKeys` of a Transfer user, the `Targets` of a target group, the `AssociatedRoles` of a database, the `Users`
   of a broker or the `VPCs` of a hosted zone. A create needs that action too where its own request does not take the
