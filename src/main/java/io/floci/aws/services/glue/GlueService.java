@@ -520,7 +520,12 @@ public class GlueService {
                 .toList();
     }
 
-    public synchronized void createTable(String databaseName, Table table) {
+    public void createTable(String databaseName, Table table) {
+        createTable(databaseName, table, List.of());
+    }
+
+    /** Creates {@code table} with {@code indexes}, or nothing where one of them cannot be. */
+    public synchronized void createTable(String databaseName, Table table, List<PartitionIndex> indexes) {
         requireName("Table", table.getName());
         requireValidSortColumns(sortColumnViolations("tableInput", table.getStorageDescriptor()));
         Database database = getDatabase(databaseName);
@@ -529,6 +534,12 @@ public class GlueService {
             throw GlueErrors.tableAlreadyExists();
         }
         validateSchemaReference(table);
+        List<PartitionIndexDescriptor> described = new ArrayList<>();
+        for (PartitionIndex index : indexes) {
+            PartitionIndexDescriptor descriptor = describe(table, index);
+            requireIndexFits(described, descriptor);
+            described.add(descriptor);
+        }
         table.setName(normalizeName(table.getName()));
         table.setDatabaseName(database.getName());
         if (table.getCreateTime() == null) {
@@ -536,6 +547,10 @@ public class GlueService {
         }
         table.setVersionId("0");
         tableStore.put(key, table);
+        for (PartitionIndexDescriptor descriptor : described) {
+            partitionIndexStore.put(partitionIndexKey(databaseName, table.getName(), descriptor.getIndexName()),
+                    descriptor);
+        }
         LOG.infov("Created Glue Table: {0}.{1}", databaseName, table.getName());
     }
 
@@ -1230,8 +1245,16 @@ public class GlueService {
      * otherwise both pass a check that only one of them should.
      */
     public synchronized void createPartitionIndex(String databaseName, String tableName, PartitionIndex index) {
-        Table table = getTable(databaseName, tableName);
+        PartitionIndexDescriptor descriptor = describe(getTable(databaseName, tableName), index);
+        List<PartitionIndexDescriptor> existing = readPartitionIndexes(databaseName, tableName);
+        requireNoIndexInProgress(existing);
+        requireIndexFits(existing, descriptor);
+        partitionIndexStore.put(partitionIndexKey(databaseName, tableName, index.getIndexName()), descriptor);
+        LOG.infov("Created Glue partition index: {0}.{1} {2}", databaseName, tableName, index.getIndexName());
+    }
 
+    /** The index as it is stored at first, its keys resolved to those of {@code table}. */
+    private static PartitionIndexDescriptor describe(Table table, PartitionIndex index) {
         if (index == null || index.getIndexName() == null || index.getIndexName().isBlank()) {
             throw new AwsException("InvalidInputException", "IndexName is required", 400);
         }
@@ -1252,25 +1275,30 @@ public class GlueService {
             Column partitionKey = table.getPartitionKeys().get(position);
             resolvedKeys.add(new KeySchemaElement(partitionKey.getName(), partitionKey.getType()));
         }
+        PartitionIndexDescriptor descriptor = new PartitionIndexDescriptor();
+        descriptor.setIndexName(index.getIndexName());
+        descriptor.setIndexStatus(INDEX_STATUS_CREATING);
+        descriptor.setKeys(resolvedKeys);
+        return descriptor;
+    }
 
+    private static void requireIndexFits(List<PartitionIndexDescriptor> existing, PartitionIndexDescriptor index) {
         // Measured against real Glue (us-west-2): the cap is evaluated before the duplicate
         // checks, so a create that is both over the limit and a duplicate reports the limit.
-        List<PartitionIndexDescriptor> existing = readPartitionIndexes(databaseName, tableName);
-        requireNoIndexInProgress(existing);
         if (existing.size() >= MAX_PARTITION_INDEXES_PER_TABLE) {
             throw new AwsException("ResourceNumberLimitExceededException",
                     "Partition index limit exceeded. Maximum: " + MAX_PARTITION_INDEXES_PER_TABLE, 400);
         }
 
-        String key = partitionIndexKey(databaseName, tableName, index.getIndexName());
-        if (partitionIndexStore.get(key).isPresent()) {
+        if (existing.stream().anyMatch(other ->
+                normalizeName(index.getIndexName()).equals(normalizeName(other.getIndexName())))) {
             throw new AwsException("AlreadyExistsException",
                     "Partition Index " + index.getIndexName() + " already exists with the same name.", 400);
         }
 
         // Glue also refuses a second index over the same keys under a different name. The
         // comparison is order sensitive: [year, month] and [month, year] are distinct indexes.
-        List<String> resolvedKeyNames = resolvedKeys.stream().map(KeySchemaElement::getName).toList();
+        List<String> resolvedKeyNames = index.getKeys().stream().map(KeySchemaElement::getName).toList();
         for (PartitionIndexDescriptor other : existing) {
             List<String> otherKeyNames = other.getKeys() == null
                     ? List.of()
@@ -1280,13 +1308,6 @@ public class GlueService {
                         "Partition Index " + other.getIndexName() + " already exists with the same keys.", 400);
             }
         }
-
-        PartitionIndexDescriptor descriptor = new PartitionIndexDescriptor();
-        descriptor.setIndexName(index.getIndexName());
-        descriptor.setIndexStatus(INDEX_STATUS_CREATING);
-        descriptor.setKeys(resolvedKeys);
-        partitionIndexStore.put(key, descriptor);
-        LOG.infov("Created Glue partition index: {0}.{1} {2}", databaseName, tableName, index.getIndexName());
     }
 
     public synchronized void deletePartitionIndex(String databaseName, String tableName, String indexName) {
