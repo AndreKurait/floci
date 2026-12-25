@@ -318,6 +318,11 @@ class DerivedSigningKeyServiceTest {
             List<Snapshot> current(String accessKeyId) {
                 return sessions;
             }
+
+            @Override
+            boolean carries(String token, Snapshot session) {
+                return token.equals(session.token());
+            }
         });
     }
 

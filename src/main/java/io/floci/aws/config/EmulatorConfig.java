@@ -848,6 +848,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("false")
         boolean validateSignatures();
 
+        /**
+         * Characters that end a session token in a request: what follows the first of them is not compared with the
+         * token STS issued. Without a value the whole token is compared.
+         */
+        Optional<String> sessionTokenDelimiters();
+
         @WithDefault("local-emulator-secret")
         String presignSecret();
     }

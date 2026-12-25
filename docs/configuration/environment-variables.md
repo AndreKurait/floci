@@ -27,6 +27,7 @@ See [Shared Core Settings](shared-core.md) for canonical keys, legacy aliases an
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_AUTH_VALIDATE_SIGNATURES` | `false` | When `true`, verifies the SigV4 signature of every signed request without evaluating policies: every S3 placement (`Authorization` header, presigned URL and presigned POST), and header or presigned query signatures for every other service (see [Signature Validation](multi-account.md#signature-validation)) |
+| `FLOCI_AUTH_SESSION_TOKEN_DELIMITERS` | unset | Characters that end a session token in a request, for example `:,`. What follows the first of them is not compared with the token STS issued (see [Signature Validation](multi-account.md#signature-validation)) |
 | `FLOCI_AUTH_PRESIGN_SECRET` | `local-emulator-secret` | Secret used to sign and verify pre-signed URLs |
 
 ## Network Exposure

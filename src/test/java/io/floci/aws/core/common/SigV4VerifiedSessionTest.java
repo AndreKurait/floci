@@ -55,6 +55,7 @@ class SigV4VerifiedSessionTest {
         session.setSessionToken(TOKEN);
         when(iam.ec2InstanceProfileSession(KEY)).thenReturn(Optional.of(session));
         when(iam.findSecretKeyForVerification(eq(KEY), eq(TOKEN), anyString())).thenReturn(Optional.of(SECRET));
+        when(iam.withoutAddition(TOKEN)).thenReturn(TOKEN);
         filter = new SigV4HeaderSignatureFilter(() -> config, iam, catalog, null, context);
         filter.resourceInfo = mock(ResourceInfo.class);
         doReturn(AwsJson11Controller.class).when(filter.resourceInfo).getResourceClass();
@@ -67,6 +68,15 @@ class SigV4VerifiedSessionTest {
         verify(request, never()).abortWith(any());
         assertTrue(context.isSignatureVerifiedFor(KEY));
         assertFalse(context.isSignatureVerifiedFor("another-key"));
+        assertSame(session, context.getVerifiedSession());
+    }
+
+    @Test
+    void anAdditionBehindTheTokenKeepsTheSession() throws Exception {
+        String carried = TOKEN + ":extra";
+        when(iam.findSecretKeyForVerification(eq(KEY), eq(carried), anyString())).thenReturn(Optional.of(SECRET));
+        when(iam.withoutAddition(carried)).thenReturn(TOKEN);
+        filter.filter(signed(SECRET, carried, "codedeploy-commands", Instant.now()));
         assertSame(session, context.getVerifiedSession());
     }
 

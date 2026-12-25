@@ -69,7 +69,7 @@ public class LambdaIssuedIdentityVerifier {
         Observation before = unique(selector, request.get(selector), accountId);
         Instant expires = clock.instant().plusSeconds(60);
         if (verify) {
-            Instant signed = IssuedSessionVerifier.verifyProof(before.current(), request, clock, 60, 5);
+            Instant signed = sessions.verifyProof(before.current(), request, clock, 60, 5);
             expires = earlier(expires, signed.plusSeconds(60));
         }
         expires = earlier(expires, before.current().expiry());
