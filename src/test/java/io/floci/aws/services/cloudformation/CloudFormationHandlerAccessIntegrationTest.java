@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.Ec2Requests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -382,6 +383,24 @@ class CloudFormationHandlerAccessIntegrationTest {
                   "Condition": {"StringEquals": {"lambda:VpcIds": "%s"}}}""".formatted(vpc));
 
         CfnStackWaits.createStack(deployer, stack, function(role, subnet, "first"), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "lambda:CreateFunction");
+    }
+
+    /**
+     * A stack names a subnet of a VPC the caller's deny names: the create is refused on lambda:VpcIds of that subnet's
+     * VPC, as a direct request is, and no other VPC's subnet is.
+     */
+    @Test
+    void aStackSubnetOfAnotherVpcIsRefusedOnItsVpc() {
+        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+        String vpc = Ec2Requests.createVpc(ACCOUNT, "10.98.0.0/16");
+        String other = Ec2Requests.createSubnet(ACCOUNT, vpc, "10.98.1.0/24");
+        grantStatements(statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "lambda:*", "*") + ","
+                + statement("Allow", "iam:PassRole", "*") + """
+                ,{"Effect": "Deny", "Action": "lambda:CreateFunction", "Resource": "*",
+                  "Condition": {"StringEquals": {"lambda:VpcIds": "%s"}}}""".formatted(vpc));
+
+        CfnStackWaits.createStack(deployer, stack, function(role, other, "first"), "ROLLBACK_COMPLETE");
         assertReason("CREATE_FAILED", "lambda:CreateFunction");
     }
 
