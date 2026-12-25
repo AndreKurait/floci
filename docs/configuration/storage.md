@@ -63,7 +63,7 @@ shutdown the JSON file holds every entry; while Floci runs it can be up to one c
 journal is replayed on the next start. Stop Floci cleanly before you go back to a version that keeps one of these
 stores in its JSON file alone: that version does not read the journal a kill leaves behind. An existing
 `cwlogs-events.json`, `cwmetrics.json`, `s3-objects.json`, `cloudformation-stacks.json`,
-`codedeploy-deployments.json` or `dynamodb-point-in-time.json` from an older version is picked up as the first snapshot without any migration.
+`codedeploy-deployments.json` or `dynamodb-point-in-time.json` from an older version is picked up as the first snapshot without any migration. Beside each journal Floci keeps `<name>.wal.base`, which names the JSON file the journal continues and the journal's first record. A journal whose JSON file is not the one its base names, because a build without journals wrote the file, yields to that file: its values stand, a value only the journal holds is added when its last change is a write, and the journal is set aside as `<name>.wal.stale-<id>.journal` with its base as `<name>.wal.stale-<id>.journal.base`. A reset and an account purge leave those files on disk; a reset removes the base of the journal it clears.
 
 ## WAL recovery archives
 

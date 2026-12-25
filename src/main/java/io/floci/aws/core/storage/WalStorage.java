@@ -17,12 +17,17 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
+import java.io.FilterInputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
@@ -40,6 +45,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.zip.CRC32C;
 
 /**
  * Write-Ahead Log storage: in-memory reads with append-only binary WAL for durability.
@@ -84,6 +90,9 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     private final ChannelSync channelSync;
     private final long compactionFloorBytes;
     private volatile DataOutputStream walWriter;
+    /** The snapshot the store was last read or written as, and the journal's first record when this build began it. */
+    private Fingerprint snapshotId = Fingerprint.ABSENT;
+    private Fingerprint journalFirst;
     private volatile IOException walFailure;
     private volatile boolean stopped;
     // Set when the data directory is released: another emulator may own the files, so nothing writes them.
@@ -327,32 +336,67 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         compactionLock.writeLock().lock();
         try {
             requireOpen();
-            loadLocked();
+            loadLocked(false);
         } finally {
             compactionLock.writeLock().unlock();
         }
     }
 
-    private void loadLocked() {
+    /** Loads the snapshot and the journal as {@link #load} does, leaving both files where they are. */
+    void loadForRead() {
+        compactionLock.writeLock().lock();
+        try {
+            requireOpen();
+            loadLocked(true);
+        } finally {
+            compactionLock.writeLock().unlock();
+        }
+    }
+
+    private void loadLocked(boolean readOnly) {
         VersionedWalMigration.migrate(snapshotPath, walPath, typeReference);
+        snapshotId = Fingerprint.ABSENT;
         if (Files.exists(snapshotPath)) {
             try {
-                Map<K, V> data = snapshotMapper.readValue(snapshotPath.toFile(), typeReference);
-                store.clear();
-                store.putAll(data);
+                try (InputStream file = Files.newInputStream(snapshotPath);
+                        FingerprintingInput json = new FingerprintingInput(new BufferedInputStream(file))) {
+                    Map<K, V> data = snapshotMapper.readValue(json, typeReference);
+                    // The bytes after the value are part of the file too.
+                    json.transferTo(OutputStream.nullOutputStream());
+                    store.clear();
+                    store.putAll(data);
+                    snapshotId = json.fingerprint();
+                }
                 LOG.infov("Loaded {0} entries from snapshot {1}", store.size(), snapshotPath);
             } catch (JacksonException e) {
                 StorageQuarantine.quarantine(snapshotPath, JacksonExceptions.asIOException(e), LOG);
+            } catch (IOException e) {
+                throw new UncheckedIOException("Failed to read snapshot " + snapshotPath, e);
             }
         }
 
+        journalFirst = null;
         if (Files.exists(walPath)) {
-            int replayed = replayWal();
-            LOG.infov("Replayed {0} WAL entries from {1}", replayed, walPath);
-            if (replayed > 0) {
-                // The snapshot is behind the log; the next compaction folds the log in.
-                dirty = true;
+            boolean replay = true;
+            Base base = readBase();
+            if (base != null && base.first().equals(journalPrefix(walPath, base.first().size()))) {
+                journalFirst = base.first();
+                if (!base.snapshot().equals(snapshotId)) {
+                    // The journal continues a snapshot that is no longer on disk: it is not replayed over this one.
+                    replay = false;
+                    mergeReplacedJournal(readOnly);
+                }
             }
+            if (replay) {
+                int replayed = replayWal();
+                LOG.infov("Replayed {0} WAL entries from {1}", replayed, walPath);
+                if (replayed > 0) {
+                    // The snapshot is behind the log; the next compaction folds the log in.
+                    dirty = true;
+                }
+            }
+        } else if (!readOnly) {
+            removeOrphanBase();
         }
 
         openWalWriter();
@@ -371,8 +415,10 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
             closeWalWriter();
             try {
                 Files.deleteIfExists(walPath);
+                journalFirst = null;
+                Files.deleteIfExists(basePath());
                 // Kept as an empty snapshot: a ready dataset without one is refused at the next start as lost.
-                StorageFiles.writeAtomically(snapshotPath, tempFile -> snapshotMapper.writeValue(tempFile.toFile(), store));
+                writeSnapshot();
                 unloggedRemovals.clear();
                 compactionRequested = false;
                 dirty = false;
@@ -422,6 +468,189 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         }
     }
 
+    /** A size and a CRC32C: what tells one file's bytes from another's. */
+    record Fingerprint(long size, long crc) {
+        /** The snapshot a journal continues when there was none. */
+        static final Fingerprint ABSENT = new Fingerprint(-1, 0);
+
+        static Fingerprint of(byte[] bytes) {
+            CRC32C checksum = new CRC32C();
+            checksum.update(bytes);
+            return new Fingerprint(bytes.length, checksum.getValue());
+        }
+
+        String describe() {
+            return ABSENT.equals(this) ? "none" : size + " " + crc;
+        }
+    }
+
+    /** What a journal's base file says: the snapshot the journal continues, and its first record. */
+    private record Base(Fingerprint snapshot, Fingerprint first) {
+    }
+
+    private Path basePath() {
+        return walPath.resolveSibling(walPath.getFileName() + ".base");
+    }
+
+    /** The base beside the journal, or {@code null} when there is none, or it cannot be read as one. */
+    private Base readBase() {
+        Path base = basePath();
+        if (!Files.isRegularFile(base)) {
+            return null;
+        }
+        try {
+            List<String> lines = Files.readAllLines(base);
+            if (lines.size() != 2 || !lines.get(0).startsWith("snapshot ") || !lines.get(1).startsWith("record ")) {
+                return null;
+            }
+            String snapshot = lines.get(0).substring("snapshot ".length());
+            Fingerprint snapshotPrint = "none".equals(snapshot) ? Fingerprint.ABSENT : parseFingerprint(snapshot);
+            Fingerprint firstPrint = parseFingerprint(lines.get(1).substring("record ".length()));
+            return snapshotPrint == null || firstPrint == null ? null : new Base(snapshotPrint, firstPrint);
+        } catch (IOException e) {
+            LOG.warnv(e, "Cannot read the journal base {0}; its journal is replayed as it was", base);
+            return null;
+        }
+    }
+
+    private static Fingerprint parseFingerprint(String text) {
+        String[] parts = text.split(" ");
+        if (parts.length != 2) {
+            return null;
+        }
+        try {
+            long size = Long.parseLong(parts[0]);
+            long crc = Long.parseLong(parts[1]);
+            return size > 0 && crc >= 0 ? new Fingerprint(size, crc) : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Writes the base before the first record of a journal it describes is appended. A directory that takes no new file
+     * still takes a rewrite of a base that exists, so that is the fallback.
+     */
+    private void writeBase(Fingerprint snapshot, Fingerprint first) {
+        String text = "snapshot " + snapshot.describe() + "\nrecord " + first.size() + " " + first.crc() + "\n";
+        try {
+            StorageFiles.writeAtomically(basePath(), tempFile -> Files.writeString(tempFile, text));
+        } catch (IOException atomicFailure) {
+            try {
+                Files.writeString(basePath(), text);
+            } catch (IOException rewriteFailure) {
+                atomicFailure.addSuppressed(rewriteFailure);
+                throw new UncheckedIOException("Failed to write the journal base " + basePath(), atomicFailure);
+            }
+        }
+    }
+
+    /**
+     * The journal stays after a compaction wrote the snapshot, so it continues that snapshot: its base names it. A
+     * journal with no base is replayed as before, which is correct over that snapshot too.
+     */
+    private void rebaseJournal() {
+        if (journalFirst == null) {
+            return;
+        }
+        try {
+            writeBase(snapshotId, journalFirst);
+        } catch (UncheckedIOException e) {
+            LOG.errorv(e, "The journal {0} stays after its compaction, and its base could not be moved to the "
+                    + "snapshot", walPath);
+        }
+    }
+
+    /**
+     * Begins a journal: its base names the snapshot it continues and the record about to be its first. A base that
+     * cannot be written does not fail the write. The journal then goes on without one, which replays as it always did,
+     * and any base left from an earlier journal is removed so it cannot name this one.
+     */
+    private void beginJournal(byte[] record) {
+        Fingerprint first = Fingerprint.of(record);
+        try {
+            writeBase(snapshotId, first);
+            journalFirst = first;
+        } catch (UncheckedIOException e) {
+            LOG.errorv(e, "Cannot write the journal base {0}; the journal goes on without one", basePath());
+            journalFirst = null;
+            try {
+                Files.deleteIfExists(basePath());
+            } catch (IOException removeFailure) {
+                LOG.errorv(removeFailure, "Cannot remove the journal base {0} either", basePath());
+            }
+        }
+    }
+
+    /** The first {@code size} bytes of a journal as a fingerprint, or {@code null} when it is shorter. */
+    private static Fingerprint journalPrefix(Path journal, long size) {
+        if (size > Integer.MAX_VALUE) {
+            return null;
+        }
+        try (InputStream in = Files.newInputStream(journal)) {
+            byte[] bytes = in.readNBytes((int) size);
+            return bytes.length == size ? Fingerprint.of(bytes) : null;
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to read the journal " + journal, e);
+        }
+    }
+
+    private void removeOrphanBase() {
+        try {
+            Files.deleteIfExists(basePath());
+        } catch (IOException e) {
+            LOG.errorv(e, "Failed to remove the journal base {0}, which has no journal", basePath());
+        }
+    }
+
+    /**
+     * The journal continues a snapshot that is no longer on disk: a build without journals wrote the file, or a
+     * compaction stopped after it wrote the file and before it removed the journal. The file's values stand. A value
+     * only the journal holds, whose last record is a put, is added, so a delete the journal logged is not undone. A
+     * load writes the file if it added values, then sets the journal and its base aside, not deleted. A read only
+     * reports it.
+     */
+    private void mergeReplacedJournal(boolean readOnly) {
+        Map<K, V> file = new HashMap<>(store);
+        store.clear();
+        replayWal();
+        Map<K, V> journal = new HashMap<>(store);
+        store.clear();
+        store.putAll(file);
+        List<K> added = new ArrayList<>();
+        for (Map.Entry<K, V> entry : journal.entrySet()) {
+            if (!file.containsKey(entry.getKey())) {
+                store.put(entry.getKey(), entry.getValue());
+                added.add(entry.getKey());
+            }
+        }
+        if (readOnly) {
+            LOG.warnv("Read past the journal {0}, which snapshot {1} replaced: the snapshot's values stand and {2} "
+                    + "records only the journal had are added. Both files are left as they are", walPath, snapshotPath,
+                    added.size());
+            return;
+        }
+        try {
+            if (!added.isEmpty()) {
+                writeSnapshot();
+            }
+            Path archive = Files.createTempFile(walPath.toAbsolutePath().getParent(),
+                    walPath.getFileName() + ".stale-", ".journal");
+            Files.move(walPath, archive, StandardCopyOption.REPLACE_EXISTING);
+            if (Files.exists(basePath())) {
+                Files.move(basePath(), archive.resolveSibling(archive.getFileName() + ".base"),
+                        StandardCopyOption.REPLACE_EXISTING);
+            }
+            journalFirst = null;
+            LOG.warnv("Set aside the journal {0}: snapshot {1} replaced it. Its values yield to the snapshot's, {2} "
+                    + "records only the journal had were added, and the journal is kept at {3}", walPath, snapshotPath,
+                    added.size(), archive);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to set aside the journal " + walPath
+                    + ", which was not replayed", e);
+        }
+    }
+
     /**
      * Reads the store a snapshot and its log hold, replaying the log over the snapshot, and
      * leaves both files as they are: nothing is compacted or deleted.
@@ -437,7 +666,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         WalStorage<K, V> reader = new WalStorage<>(snapshotPath, walPath, typeReference, Long.MAX_VALUE);
         boolean hadLog = Files.exists(walPath);
         try {
-            reader.load();
+            reader.loadForRead();
             return new HashMap<>(reader.store);
         } finally {
             StorageFiles.stop(reader.scheduler);
@@ -474,10 +703,18 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
             if (!dirty || released || walFailure != null) {
                 return;
             }
-            StorageFiles.writeAtomically(snapshotPath, tempFile -> snapshotMapper.writeValue(tempFile.toFile(), store));
+            writeSnapshot();
             closeWalWriter();
             try {
-                Files.deleteIfExists(walPath);
+                try {
+                    Files.deleteIfExists(walPath);
+                } catch (IOException e) {
+                    // The journal stays and goes on being appended to: its base must name the snapshot just written.
+                    rebaseJournal();
+                    throw e;
+                }
+                Files.deleteIfExists(basePath());
+                journalFirst = null;
                 unloggedRemovals.clear();
                 compactionRequested = false;
             } finally {
@@ -497,6 +734,100 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         }
     }
 
+    /** Writes the store as the snapshot and remembers the bytes written, which the journal's base names. */
+    private void writeSnapshot() throws IOException {
+        Fingerprint[] written = new Fingerprint[1];
+        StorageFiles.writeAtomically(snapshotPath, tempFile -> {
+            try (OutputStream file = Files.newOutputStream(tempFile)) {
+                FingerprintingOutput json = new FingerprintingOutput(file);
+                snapshotMapper.writeValue(json, store);
+                written[0] = json.fingerprint();
+            }
+        });
+        snapshotId = written[0];
+    }
+
+    /** Counts and checksums the bytes it passes on: a snapshot's fingerprint, with no copy of the snapshot in memory. */
+    private static final class FingerprintingOutput extends FilterOutputStream {
+        private final CRC32C checksum = new CRC32C();
+        private long size;
+
+        FingerprintingOutput(OutputStream out) {
+            super(out);
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            out.write(b);
+            checksum.update(b);
+            size++;
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            out.write(bytes, offset, length);
+            checksum.update(bytes, offset, length);
+            size += length;
+        }
+
+        Fingerprint fingerprint() {
+            return new Fingerprint(size, checksum.getValue());
+        }
+    }
+
+    /** Counts and checksums the bytes it reads. Closing it leaves the file to its owner, which closes it. */
+    private static final class FingerprintingInput extends FilterInputStream {
+        private final CRC32C checksum = new CRC32C();
+        private long size;
+
+        FingerprintingInput(InputStream in) {
+            super(in);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) {
+                checksum.update(b);
+                size++;
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            int read = super.read(bytes, offset, length);
+            if (read > 0) {
+                checksum.update(bytes, offset, read);
+                size += read;
+            }
+            return read;
+        }
+
+        @Override
+        public long skip(long count) throws IOException {
+            byte[] buffer = new byte[8192];
+            long skipped = 0;
+            while (skipped < count) {
+                int read = read(buffer, 0, (int) Math.min(buffer.length, count - skipped));
+                if (read < 0) {
+                    break;
+                }
+                skipped += read;
+            }
+            return skipped;
+        }
+
+        @Override
+        public void close() {
+            // The owner of the file closes it.
+        }
+
+        Fingerprint fingerprint() {
+            return new Fingerprint(size, checksum.getValue());
+        }
+    }
+
     private void commitBufferedRecord(byte[] record) {
         ensureWriterOpen();
         long offset;
@@ -508,6 +839,9 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
             offset = attributes.size();
         } catch (IOException exception) {
             throw new UncheckedIOException("Failed to inspect WAL at " + walPath, exception);
+        }
+        if (offset == 0) {
+            beginJournal(record);
         }
         DataOutputStream writer = walWriter;
         try {
@@ -597,6 +931,11 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
             try {
                 long offset = channel.size();
                 channel.position(offset);
+                if (offset == 0) {
+                    byte[] first = new byte[record.remaining()];
+                    record.duplicate().get(first);
+                    beginJournal(first);
+                }
                 try {
                     while (record.hasRemaining()) {
                         channel.write(record);

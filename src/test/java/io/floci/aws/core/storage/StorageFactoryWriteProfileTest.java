@@ -89,6 +89,35 @@ class StorageFactoryWriteProfileTest {
         after.shutdownAll();
     }
 
+    /**
+     * A kill leaves the journal and its base beside the store file, and a build that knows only that file then writes
+     * it. The journal continues a file that is no longer there, so the file's values stand, and a put only the journal
+     * held is added.
+     */
+    @Test
+    void aJournalWhoseFileAnOlderBuildWroteYieldsToTheFile() {
+        StorageFactory journaled = newFactory("persistent");
+        AccountAwareStorageBackend<String> events =
+                journaled.create("svc", "svc.json", TYPE, WriteProfile.APPEND_HEAVY);
+        events.put("first", "journal");
+        events.put("second", "journal only");
+        journaled.releaseDataDirectory();
+
+        StorageFactory older = newFactory("persistent");
+        older.create("svc", "svc.json", TYPE).put("first", "older build");
+        older.shutdownAll();
+
+        StorageFactory reopened = newFactory("persistent");
+        try {
+            AccountAwareStorageBackend<String> upgraded =
+                    reopened.create("svc", "svc.json", TYPE, WriteProfile.APPEND_HEAVY);
+            assertEquals(Optional.of("older build"), upgraded.get("first"), "the file the older build wrote stands");
+            assertEquals(Optional.of("journal only"), upgraded.get("second"), "a put only the journal had is added");
+        } finally {
+            reopened.shutdownAll();
+        }
+    }
+
     @Test
     void memoryModeIgnoresTheWriteProfile() throws IOException {
         StorageFactory factory = newFactory("memory");
