@@ -952,9 +952,15 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public Queue createQueue(String queueName, Map<String, String> attributes, Map<String, String> tags, String region) {
+        if (queueName == null) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter QueueName.", 400);
+        }
+        if (queueName.isEmpty()) {
+            throw new AwsException("InvalidParameterValue", "Queue name cannot be empty", 400);
+        }
         try (Operation operation = resetAdmission.enter()) {
             boolean fifoRequested = attributes != null && "true".equalsIgnoreCase(attributes.get("FifoQueue"));
-            boolean hasFifoSuffix = queueName != null && queueName.endsWith(".fifo");
+            boolean hasFifoSuffix = queueName.endsWith(".fifo");
             if (fifoRequested && !hasFifoSuffix) {
                 throw new AwsException("InvalidParameterValue",
                         "The name of a FIFO queue can only end with '.fifo'.", 400);

@@ -1,0 +1,1 @@
+1.0 AmazonSQS.CreateQueue	{}	QueueName	MissingParameter	The request must contain the parameter QueueName.

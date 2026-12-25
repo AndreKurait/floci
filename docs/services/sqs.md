@@ -33,6 +33,9 @@
 | `RemovePermission` | - |
 <!-- floci:actions:end -->
 
+`CreateQueue` without a `QueueName` is refused with `MissingParameter`, and with an empty one with
+`InvalidParameterValue`.
+
 ## Local Inspection Endpoint
 
 For test assertions and debugging, Floci exposes a LocalStack-compatible endpoint that lets you peek at queue contents without consuming messages:
