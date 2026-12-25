@@ -81,13 +81,11 @@ class SecurityHubAutomationRulesIntegrationTest {
                         + "\"}}", ""),
                 rule(0, "{\"Id\": " + ONE + "}", update, ""), rule(1001, "{\"Id\": " + ONE + "}", update, ""),
                 // GetFindings may filter by it, but a rule can't.
-                rule(1, "{\"MalwareName\": " + ONE + "}", update, ""))) {
+                rule(1, "{\"MalwareName\": " + ONE + "}", update, ""),
+                rule(1, "{\"Id\": " + ONE + "}", update, "\"Tags\": {\"aws:reserved\": \"web\"},"))) {
             as(KEPT).body(rule).post("/automationrules/create").then().statusCode(400)
                     .body("__type", equalTo("InvalidInputException"));
         }
-        // A reserved tag key is refused before the service sees the request, with the shared answer.
-        as(KEPT).body(rule(1, "{\"Id\": " + ONE + "}", update, "\"Tags\": {\"aws:reserved\": \"web\"},"))
-                .post("/automationrules/create").then().statusCode(400).body("__type", equalTo("ValidationException"));
         as(KEPT).body("{\"AutomationRulesArns\": []}").post("/automationrules/get").then().statusCode(400);
     }
 
