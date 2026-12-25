@@ -3789,7 +3789,17 @@ class IamConditionContextResolverTest {
                              "ReturnValuesOnConditionCheckFailure":"NONE"}}]}""");
         List<RequestChecks.Check> checks = RequestChecks.of(operation, request,
                 "aws", "eu-west-1", "123456789012", null, new PassedRoleLookups(null, List.of()),
-                (action, part) -> resolver.requestPartConditions(operation, action, part, request, "eu-west-1"));
+                new RequestChecks.ContextReader() {
+                    @Override
+                    public Map<String, List<String>> read(String action, JsonNode part) {
+                        return resolver.requestPartConditions(operation, action, part, request, "eu-west-1");
+                    }
+
+                    @Override
+                    public Map<String, List<String>> vpcOf(String action, JsonNode body, List<String> resources) {
+                        return Map.of();
+                    }
+                });
 
         assertEquals(2, checks.size());
         assertEquals(List.of(List.of("USER_alice"), List.of("USER_bob")),
