@@ -68,6 +68,7 @@ public final class ReplacementCleanup {
             EmrCfnProvisioner.CLUSTER_SHAPE_ATTR,
             IamAccessKeyCfnProvisioner.SERIAL_ATTR,
             KmsReplicaKeyCfnProvisioner.PENDING_WINDOW_ATTR,
+            LambdaVersionAliasCfnProvisioner.FOUND_ATTR,
             RedshiftServerlessCfnProvisioner.FINAL_SNAPSHOT_ATTR,
             RedshiftServerlessCfnProvisioner.RESTORED_FROM_ATTR,
             TransferCfnProvisioner.TEMPLATE_SSH_KEYS);

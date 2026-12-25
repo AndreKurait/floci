@@ -1946,8 +1946,9 @@ An update that moves its [`FunctionName`](https://docs.aws.amazon.com/AWSCloudFo
 to another function replaces the version: one of that function is published, and the former one is
 deleted when the update commits, unless `UpdateReplacePolicy` is `Retain`. A change to
 any other property keeps the version as it was published. When the function has not changed since its
-last version, the stack takes that one. A rollback, of a create too, then leaves it in place, and so
-does an update that takes it from one resource while another one of the stack still has it.
+last version, the stack takes that one. A rollback, of a create too, then leaves it in place, with the
+`RuntimePolicy` and the provisioned concurrency it had before, and so does an update that takes it from
+one resource while another one of the stack still has it.
 A `VersionDeletionPolicy` written as an intrinsic function, such as a `Ref` to
 a parameter, is copied onto the version unresolved, as SAM copies it. CloudFormation takes
 intrinsic functions only in resource properties, outputs, metadata attributes and update policy

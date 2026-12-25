@@ -46,8 +46,11 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     private static final Logger LOG = Logger.getLogger(LambdaVersionAliasCfnProvisioner.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String SNAPSHOT_ATTR = "__FlociLambdaAliasUpdateSnapshot";
-    /** Marks a version that was there when the stack asked for one, as its function had not changed since. */
-    private static final String FOUND_ATTR = "__FlociLambdaVersionFound";
+    /**
+     * Marks a version that was there when the stack asked for one, as its function had not changed since, and holds
+     * the settings it had where the stack puts its own on it.
+     */
+    static final String FOUND_ATTR = "__FlociLambdaVersionFound";
     /** How long an alias waits for its provisioned concurrency to initialize, and how often it looks. */
     private static final Duration READINESS_TIMEOUT = Duration.ofMinutes(5);
     private static final Duration READINESS_POLL = Duration.ofMillis(200);
@@ -118,7 +121,12 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
 
     @Override
     public boolean undoTakeover(StackResource resource, String region) {
-        return resource.getAttributes().containsKey(FOUND_ATTR);
+        JsonNode found = CfnRollback.updateSnapshot(resource, FOUND_ATTR);
+        if (found == null) {
+            return false;
+        }
+        giveSettingsBack(found);
+        return true;
     }
 
     @Override
@@ -214,44 +222,96 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         // CodeSha256 is PublishVersion's precondition: the version is cut only while $LATEST still has that hash.
         String codeSha256 = ctx.resolveOptional(props, "CodeSha256");
         boolean hasSettings = provisionedCount != null || runtimePolicy != null;
-        Set<String> versionsBefore = new HashSet<>();
         if (hasSettings) {
-            versionsBefore.addAll(publishedVersions(ctx.region(), functionName));
+            // Among the permissions AWS lists for a create, and asked before anything is published.
+            publishedVersions(ctx.region(), functionName);
         }
         ctx.requireCreate(r, props);
         if (runtimePolicy != null) {
             functions.requireRuntimeVersion(ctx.region(), functionName, runtimePolicy.runtimeVersionArn());
         }
-        LambdaFunction version = functions.call("PublishVersion", ctx.region(), functionName, Map.of(), () -> {
-            // Read for the rollback alone, so the stack needs no permission to list for it.
-            lambdaService.listVersionsByFunction(ctx.region(), functionName)
-                    .forEach(published -> versionsBefore.add(published.getVersion()));
-            return lambdaService.publishVersion(ctx.region(), functionName, description, codeSha256);
-        });
-        boolean publishedHere = !versionsBefore.contains(version.getVersion());
+        LambdaService.PublishedVersion published = functions.call("PublishVersion", ctx.region(), functionName,
+                Map.of(),
+                () -> lambdaService.publishVersionOrLast(ctx.region(), functionName, description, codeSha256));
+        LambdaFunction version = published.version();
 
         // Matches real CloudFormation: Ref returns the qualified ARN, GetAtt Version the version
         // number (what the Alias resource references), GetAtt FunctionArn the qualified ARN.
         r.setPhysicalId(version.getFunctionArn());
         r.getAttributes().put("Version", version.getVersion());
         r.getAttributes().put("FunctionArn", version.getFunctionArn());
-        if (publishedHere) {
+        if (published.created()) {
             r.getAttributes().remove(FOUND_ATTR);
         } else {
-            r.getAttributes().put(FOUND_ATTR, "true");
+            markFound(r, version, provisionedCount, runtimePolicy, ctx);
         }
         if (hasSettings) {
-            applyVersionSettings(r, version, provisionedCount, runtimePolicy, publishedHere, ctx);
+            applyVersionSettings(r, version, provisionedCount, runtimePolicy, published.created(), ctx);
         }
         // The version of the function named before goes once the update commits, and is the stack's again when it
         // rolls back.
         ReplacementCleanup.record(r, ctx, attributesBefore,
-                ctx.isUpdate() && !ctx.priorPhysicalId().equals(r.getPhysicalId()), publishedHere);
+                ctx.isUpdate() && !ctx.priorPhysicalId().equals(r.getPhysicalId()), published.created());
+    }
+
+    /** Marks a version that was there before, with its settings as far as the stack is about to change them. */
+    private void markFound(StackResource r, LambdaFunction version, Integer provisionedCount,
+                           RuntimePolicy runtimePolicy, ProvisionContext ctx) {
+        String functionName = functions.functionOf(version.getFunctionArn());
+        ObjectNode found = MAPPER.createObjectNode();
+        found.put("version", version.getFunctionArn()).put("region", ctx.region()).put("account", ctx.accountId());
+        // Marked before its settings are read: a refusal to read them must not have the rollback delete the version.
+        r.getAttributes().put(FOUND_ATTR, found.toString());
+        if (runtimePolicy != null) {
+            LambdaFunction runtime = lambdaService.getRuntimeManagementConfig(ctx.region(), functionName,
+                    version.getVersion());
+            found.putObject("runtime").put("updateRuntimeOn", runtime.getUpdateRuntimeOn())
+                    .put("runtimeVersionArn", runtime.getRuntimeVersionArn());
+        }
+        if (provisionedCount != null) {
+            found.put("provisionedCount", heldConcurrency(ctx.region(), functionName, version.getVersion(),
+                    ctx.accountId()).map(ProvisionedConcurrencyPool.Status::requested).orElse(0));
+        }
+        r.getAttributes().put(FOUND_ATTR, found.toString());
+    }
+
+    /**
+     * Gives a version the stack did not publish the settings it had before the stack put its own on it. A failure is
+     * logged alone: the version stays either way, and a failed rollback would have the stack's delete take it.
+     */
+    private void giveSettingsBack(JsonNode found) {
+        if (!found.hasNonNull("version")) {
+            // The mark of an earlier Floci version, which kept no settings.
+            return;
+        }
+        String versionArn = JsonNodes.asText(found.path("version"));
+        String region = JsonNodes.asText(found.path("region"));
+        String account = JsonNodes.asText(found.path("account"));
+        String qualifier = AwsArnUtils.afterLastColon(versionArn);
+        try {
+            String functionName = functions.functionOf(versionArn);
+            JsonNode runtime = found.path("runtime");
+            if (runtime.isObject()) {
+                lambdaService.putRuntimeManagementConfig(region, functionName, qualifier,
+                        CfnRollback.snapshotText(runtime, "updateRuntimeOn"),
+                        CfnRollback.snapshotText(runtime, "runtimeVersionArn"));
+            }
+            if (found.has("provisionedCount")) {
+                int count = found.path("provisionedCount").asInt();
+                if (count > 0) {
+                    putProvisionedConcurrency(region, functionName, qualifier, count, account);
+                } else {
+                    deleteProvisionedConcurrency(region, functionName, qualifier, account);
+                }
+            }
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not give version {0} the settings back that it had before", versionArn);
+        }
     }
 
     /**
      * Puts the runtime policy and the provisioned concurrency on the version just published. A failure takes
-     * back what this run made, the version only when it did not exist before, so a stack that fails to create
+     * back what this run made, the version itself only when it did not exist before, so a stack that fails to create
      * leaves no allocation behind; a stack that keeps its failed resources keeps them.
      */
     private void applyVersionSettings(StackResource r, LambdaFunction version, Integer provisionedCount,
@@ -272,6 +332,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         } catch (RuntimeException failure) {
             if (publishedHere && !ctx.retainFailedResources()) {
                 deletePublishedVersion(r, version, failure, ctx);
+            } else if (!publishedHere && ctx.isUpdate() && !ctx.retainFailedResources()) {
+                // The rollback of a create gives them back itself.
+                giveSettingsBack(CfnRollback.updateSnapshot(r, FOUND_ATTR));
             }
             throw failure;
         }
@@ -512,8 +575,17 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress) {
         if (!"AWS::Lambda::Alias".equals(resource.getResourceType())) {
             // A version is replaced or kept as it was published, never changed.
-            return !ReplacementCleanup.hasRollbackState(resource)
-                    || ReplacementCleanup.rollback(resource, this::delete);
+            if (!ReplacementCleanup.hasRollbackState(resource)) {
+                return true;
+            }
+            String replacement = resource.getPhysicalId();
+            JsonNode found = CfnRollback.updateSnapshot(resource, FOUND_ATTR);
+            boolean restored = ReplacementCleanup.rollback(resource, this::delete);
+            // A retry of the replacement's delete starts from the former version, which keeps its settings.
+            if (found != null && !Objects.equals(replacement, resource.getPhysicalId())) {
+                giveSettingsBack(found);
+            }
+            return restored;
         }
         // A replacement (new Name or FunctionName) points back at the displaced alias and deletes the
         // one this update created; an in-place update restores the snapshotted configuration.

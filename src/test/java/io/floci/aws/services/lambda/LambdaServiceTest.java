@@ -833,6 +833,18 @@ class LambdaServiceTest {
     }
 
     @Test
+    void publishVersionSaysWhetherItMadeTheVersionItGives() {
+        service.createFunction(REGION, baseRequest("unchanged-fn"));
+
+        LambdaService.PublishedVersion first = service.publishVersionOrLast(REGION, "unchanged-fn", null, null);
+        LambdaService.PublishedVersion again = service.publishVersionOrLast(REGION, "unchanged-fn", null, null);
+
+        assertTrue(first.created());
+        assertFalse(again.created());
+        assertEquals(first.version().getFunctionArn(), again.version().getFunctionArn());
+    }
+
+    @Test
     void publishVersionCarriesTheOwningAccount() {
         service.createFunction(REGION, baseRequest("account-versioned-fn"));
 

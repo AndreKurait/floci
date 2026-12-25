@@ -3617,6 +3617,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     public LambdaFunction publishVersion(String region, String functionName, String description,
                                          String expectedCodeSha256) {
+        return publishVersionOrLast(region, functionName, description, expectedCodeSha256).version();
+    }
+
+    /** What PublishVersion gave: a version it {@code created}, or the last one, as nothing had changed since. */
+    public record PublishedVersion(LambdaFunction version, boolean created) {}
+
+    /** As {@link #publishVersion(String, String, String, String)}, for a caller that has to know which one it got. */
+    public PublishedVersion publishVersionOrLast(String region, String functionName, String description,
+                                                 String expectedCodeSha256) {
         LambdaFunction fn = getFunction(region, functionName);
         functionName = fn.getFunctionName();
         // Shares the per-function lock deleteFunction and extractZipCodeBytes take around their
@@ -3644,7 +3653,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (unchanged != null) {
                 LOG.debugv("PublishVersion for {0} found nothing changed since version {1}; "
                         + "returning it rather than creating a duplicate", functionName, unchanged.getVersion());
-                return unchanged;
+                return new PublishedVersion(unchanged, false);
             }
             String counterKey = versionCounterKey(region, fn);
             String legacyCounterKey = legacyVersionCounterKey(region, functionName);
@@ -3740,7 +3749,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 }
             }
             warmPool.deployed(snapshot, snapshot.getVersion());
-            return snapshot;
+            return new PublishedVersion(snapshot, true);
         }
     }
 

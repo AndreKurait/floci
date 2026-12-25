@@ -10,6 +10,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.FunctionConfiguration;
+import software.amazon.awssdk.services.lambda.model.UpdateRuntimeOn;
 
 import java.util.List;
 
@@ -143,6 +144,24 @@ class CloudFormationLambdaVersionReplacementIntegrationTest {
         CfnStackWaits.deleteStack(cfn, second);
 
         assertVersions(to, "1");
+    }
+
+    @Test
+    void theRollbackOfACreateGivesAVersionThatWasThereItsRuntimeSettingsBack() {
+        lambda.publishVersion(request -> request.functionName(to).description("first"));
+        lambda.putRuntimeManagementConfig(request -> request.functionName(to).qualifier("1")
+                .updateRuntimeOn(UpdateRuntimeOn.FUNCTION_UPDATE));
+        String second = stack + "-second";
+
+        CfnStackWaits.createStack(cfn, second, """
+                {"Resources": {"Version": {"Type": "AWS::Lambda::Version", "Properties": {
+                  "FunctionName": "%s", "Description": "first", "RuntimePolicy": {"UpdateRuntimeOn": "Auto"}}}%s}}
+                """.formatted(to, CfnStackWaits.failingResourceAfter("Version")), "ROLLBACK_COMPLETE");
+        CfnStackWaits.deleteStack(cfn, second);
+
+        assertVersions(to, "1");
+        assertEquals(UpdateRuntimeOn.FUNCTION_UPDATE, lambda.getRuntimeManagementConfig(request -> request
+                .functionName(to).qualifier("1")).updateRuntimeOn());
     }
 
     private static String other() {

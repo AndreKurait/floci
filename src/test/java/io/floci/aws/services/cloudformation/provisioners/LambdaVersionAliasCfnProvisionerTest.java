@@ -101,6 +101,14 @@ class LambdaVersionAliasCfnProvisionerTest {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack");
     }
 
+    private LambdaService.PublishedVersion published() {
+        return new LambdaService.PublishedVersion(publishedVersion(), true);
+    }
+
+    private LambdaService.PublishedVersion found() {
+        return new LambdaService.PublishedVersion(publishedVersion(), false);
+    }
+
     private LambdaFunction publishedVersion() {
         LambdaFunction version = new LambdaFunction();
         version.setFunctionName("my-fn");
@@ -120,7 +128,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void versionSetsPhysicalIdAndGetAttAttributes() {
-        when(lambda.publishVersion(eq("us-east-1"), eq("my-fn"), isNull(), isNull())).thenReturn(publishedVersion());
+        when(lambda.publishVersionOrLast(eq("us-east-1"), eq("my-fn"), isNull(), isNull())).thenReturn(published());
 
         ObjectNode props = mapper.createObjectNode();
         props.put("FunctionName", "my-fn");
@@ -137,7 +145,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void versionPassesTheCodeSha256AsThePublishPrecondition() {
-        when(lambda.publishVersion("us-east-1", "my-fn", "release", "abc123=")).thenReturn(publishedVersion());
+        when(lambda.publishVersionOrLast("us-east-1", "my-fn", "release", "abc123=")).thenReturn(published());
         ObjectNode props = mapper.createObjectNode();
         props.put("FunctionName", "my-fn");
         props.put("Description", "release");
@@ -146,13 +154,13 @@ class LambdaVersionAliasCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx());
 
-        verify(lambda).publishVersion("us-east-1", "my-fn", "release", "abc123=");
+        verify(lambda).publishVersionOrLast("us-east-1", "my-fn", "release", "abc123=");
         assertEquals("3", r.getAttributes().get("Version"));
     }
 
     @Test
     void aCodeSha256TheFunctionNoLongerMatchesFailsTheVersion() {
-        when(lambda.publishVersion("us-east-1", "my-fn", null, "stale")).thenThrow(new AwsException(
+        when(lambda.publishVersionOrLast("us-east-1", "my-fn", null, "stale")).thenThrow(new AwsException(
                 "InvalidParameterValueException", "CodeSHA256 (stale) is different from current CodeSHA256 in $LATEST",
                 400));
         ObjectNode props = mapper.createObjectNode();
@@ -189,8 +197,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void versionProvisionedConcurrencyIsAllocatedOnThePublishedVersion() throws Exception {
-        when(lambda.listVersionsByFunction("us-east-1", "my-fn")).thenReturn(List.of(versionNumbered("$LATEST")));
-        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(published());
         StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
 
         provisioner.provision(r, versionProperties(), ctx());
@@ -201,8 +208,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void versionWaitsForItsProvisionedConcurrencyToBecomeReady() throws Exception {
-        when(lambda.listVersionsByFunction("us-east-1", "my-fn")).thenReturn(List.of(versionNumbered("$LATEST")));
-        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(published());
         when(concurrency.put("us-east-1", "my-fn", "3", 2, "000000000000"))
                 .thenReturn(capacity("IN_PROGRESS", 0, null));
         when(concurrency.get("us-east-1", "my-fn", "3", "000000000000")).thenReturn(capacity("READY", 2, null));
@@ -215,8 +221,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void versionRuntimePolicyIsPutOnThePublishedVersion() throws Exception {
-        when(lambda.listVersionsByFunction("us-east-1", "my-fn")).thenReturn(List.of(versionNumbered("$LATEST")));
-        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(published());
         ObjectNode props = mapper.createObjectNode();
         props.put("FunctionName", "my-fn");
         props.set("RuntimePolicy", mapper.readTree(
@@ -237,7 +242,7 @@ class LambdaVersionAliasCfnProvisionerTest {
         assertThrows(AwsException.class,
                 () -> provisioner.provision(resource("AWS::Lambda::Version", "MyFuncVersion"), props, ctx()));
 
-        verify(lambda, never()).publishVersion(any(), any(), any(), any());
+        verify(lambda, never()).publishVersionOrLast(any(), any(), any(), any());
         verifyNoInteractions(concurrency);
     }
 
@@ -251,7 +256,7 @@ class LambdaVersionAliasCfnProvisionerTest {
                 () -> provisioner.provision(resource("AWS::Lambda::Version", "MyFuncVersion"), props, ctx()));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        verify(lambda, never()).publishVersion(any(), any(), any(), any());
+        verify(lambda, never()).publishVersionOrLast(any(), any(), any(), any());
     }
 
     @Test
@@ -264,13 +269,12 @@ class LambdaVersionAliasCfnProvisionerTest {
                 () -> provisioner.provision(resource("AWS::Lambda::Version", "MyFuncVersion"), props, ctx()));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        verify(lambda, never()).publishVersion(any(), any(), any(), any());
+        verify(lambda, never()).publishVersionOrLast(any(), any(), any(), any());
     }
 
     @Test
     void aRefusedAllocationDeletesTheVersionThisRunPublishedAndKeepsTheRefusal() throws Exception {
-        when(lambda.listVersionsByFunction("us-east-1", "my-fn")).thenReturn(List.of(versionNumbered("$LATEST")));
-        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(published());
         AwsException refusal = new AwsException("InvalidParameterValueException", "capacity", 400);
         doThrow(refusal).when(concurrency).put(any(), any(), any(), anyInt(), anyString());
         doThrow(new AwsException("ServiceException", "cleanup failed", 500))
@@ -288,9 +292,8 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void aRefusedAllocationLeavesAVersionThatAlreadyExisted() throws Exception {
-        when(lambda.listVersionsByFunction("us-east-1", "my-fn"))
-                .thenReturn(List.of(versionNumbered("$LATEST"), versionNumbered("3")));
-        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(found());
+        when(concurrency.get("us-east-1", "my-fn", "3", "000000000000")).thenReturn(oneEnvironment());
         doThrow(new AwsException("InvalidParameterValueException", "capacity", 400))
                 .when(concurrency).put(any(), any(), any(), anyInt(), anyString());
 
@@ -303,8 +306,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void aStackThatKeepsItsFailedResourcesKeepsTheVersionWhoseAllocationFailed() throws Exception {
-        when(lambda.listVersionsByFunction("us-east-1", "my-fn")).thenReturn(List.of(versionNumbered("$LATEST")));
-        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(published());
         when(concurrency.put("us-east-1", "my-fn", "3", 2, "000000000000"))
                 .thenReturn(capacity("FAILED", 0, "runtime initialization failed"));
         ProvisionContext retained = ctx();
@@ -321,7 +323,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void aVersionWithoutSettingsIsPublishedAlone() {
-        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(published());
         ObjectNode props = mapper.createObjectNode();
         props.put("FunctionName", "my-fn");
 
@@ -329,6 +331,123 @@ class LambdaVersionAliasCfnProvisionerTest {
 
         verify(lambda, never()).putRuntimeManagementConfig(any(), any(), any(), any(), any());
         verifyNoInteractions(concurrency);
+    }
+
+    @Test
+    void theRollbackOfACreateGivesAVersionThatWasThereItsProvisionedConcurrencyBack() throws Exception {
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(found());
+        when(concurrency.get("us-east-1", "my-fn", "3", "000000000000")).thenReturn(oneEnvironment());
+        when(concurrency.put("us-east-1", "my-fn", "3", 2, "000000000000")).thenReturn(capacity("READY", 2, null));
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+        provisioner.provision(r, versionProperties(), ctx());
+
+        assertTrue(provisioner.undoTakeover(r, "us-east-1"));
+
+        InOrder order = inOrder(concurrency);
+        order.verify(concurrency).put("us-east-1", "my-fn", "3", 2, "000000000000");
+        order.verify(concurrency).put("us-east-1", "my-fn", "3", 1, "000000000000");
+        verify(lambda, never()).deleteFunction(any(), any(), any());
+    }
+
+    @Test
+    void theRollbackOfACreateTakesProvisionedConcurrencyOffAVersionThatHadNone() throws Exception {
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(found());
+        when(concurrency.get("us-east-1", "my-fn", "3", "000000000000")).thenThrow(
+                new AwsException("ProvisionedConcurrencyConfigNotFoundException", "none", 404));
+        when(concurrency.put("us-east-1", "my-fn", "3", 2, "000000000000")).thenReturn(capacity("READY", 2, null));
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+        provisioner.provision(r, versionProperties(), ctx());
+
+        assertTrue(provisioner.undoTakeover(r, "us-east-1"));
+
+        verify(concurrency).delete("us-east-1", "my-fn", "3", "000000000000");
+    }
+
+    /** Settings that cannot be read end the create before they are changed, and the version stays marked as found. */
+    @Test
+    void aVersionThatWasThereStaysWhenItsSettingsCannotBeRead() throws Exception {
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(found());
+        when(concurrency.get("us-east-1", "my-fn", "3", "000000000000")).thenThrow(
+                new AwsException("ServiceException", "simulated", 500));
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, versionProperties(), ctx()));
+
+        assertTrue(provisioner.undoTakeover(r, "us-east-1"));
+        verify(concurrency, never()).put(any(), any(), any(), anyInt(), any());
+        verify(concurrency, never()).delete(any(), any(), any(), any());
+    }
+
+    @Test
+    void theRollbackOfAReplacementGivesTheVersionItFoundItsSettingsBack() throws Exception {
+        String former = "arn:aws:lambda:us-east-1:000000000000:function:old-fn";
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+        r.setPhysicalId(former + ":1");
+        moveToAVersionThatWasThere(r, former);
+
+        assertTrue(provisioner.rollbackUpdate(r, event -> { }));
+
+        verify(concurrency).put("us-east-1", "my-fn", "3", 1, "000000000000");
+        verify(lambda, never()).deleteFunction(any(), any(), any());
+        assertEquals(former + ":1", r.getPhysicalId());
+        assertFalse(provisioner.undoTakeover(r, "us-east-1"), "the stack published the version it has again");
+    }
+
+    /** The version the stack goes back to is one it found, and the delete of the new one takes a second attempt. */
+    @Test
+    void aRetriedRollbackLeavesTheFormerVersionItsSettings() throws Exception {
+        String former = publishedVersion().getFunctionArn();
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(found());
+        when(concurrency.get("us-east-1", "my-fn", "3", "000000000000")).thenReturn(oneEnvironment());
+        when(concurrency.put("us-east-1", "my-fn", "3", 2, "000000000000")).thenReturn(capacity("READY", 2, null));
+        provisioner.provision(r, versionProperties(), ctx());
+        LambdaFunction next = versionNumbered("1");
+        next.setFunctionName("next-fn");
+        next.setFunctionArn("arn:aws:lambda:us-east-1:000000000000:function:next-fn:1");
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionArn("arn:aws:lambda:us-east-1:000000000000:function:next-fn");
+        when(lambda.getFunction("us-east-1", "next-fn")).thenReturn(function);
+        when(lambda.publishVersionOrLast(any(), any(), any(), any()))
+                .thenReturn(new LambdaService.PublishedVersion(next, true));
+        provisioner.provision(r, mapper.readTree("{\"FunctionName\": \"next-fn\"}"), ProvisionContexts.update(
+                "us-east-1", "000000000000", "my-stack", former, versionProperties().toString()));
+        when(lambda.deleteFunction("us-east-1", next.getFunctionArn(), "1"))
+                .thenThrow(new AwsException("ServiceException", "simulated", 500)).thenReturn(true);
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r, event -> { }));
+        assertTrue(provisioner.rollbackUpdate(r, event -> { }));
+
+        assertEquals(former, r.getPhysicalId());
+        verify(concurrency, never()).put("us-east-1", "my-fn", "3", 1, "000000000000");
+        assertTrue(provisioner.undoTakeover(r, "us-east-1"), "the stack found the version it has again");
+    }
+
+    @Test
+    void anUpdateWhoseSettingsAreRefusedGivesTheVersionItFoundItsSettingsBack() throws Exception {
+        String former = "arn:aws:lambda:us-east-1:000000000000:function:old-fn";
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+        r.setPhysicalId(former + ":1");
+        when(concurrency.put("us-east-1", "my-fn", "3", 2, "000000000000"))
+                .thenReturn(capacity("FAILED", 0, "runtime initialization failed"));
+
+        assertThrows(AwsException.class, () -> moveToAVersionThatWasThere(r, former));
+
+        verify(concurrency).put("us-east-1", "my-fn", "3", 1, "000000000000");
+        verify(lambda, never()).deleteFunction(any(), any(), any());
+    }
+
+    private void moveToAVersionThatWasThere(StackResource r, String former) throws Exception {
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionArn("arn:aws:lambda:us-east-1:000000000000:function:my-fn");
+        when(lambda.getFunction("us-east-1", "my-fn")).thenReturn(function);
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(found());
+        when(concurrency.get("us-east-1", "my-fn", "3", "000000000000")).thenReturn(oneEnvironment());
+        if (concurrency.put("us-east-1", "my-fn", "3", 2, "000000000000") == null) {
+            when(concurrency.put("us-east-1", "my-fn", "3", 2, "000000000000")).thenReturn(capacity("READY", 2, null));
+        }
+        provisioner.provision(r, versionProperties(), ProvisionContexts.update("us-east-1", "000000000000", "my-stack",
+                former + ":1", "{\"FunctionName\": \"old-fn\"}"));
     }
 
     /** What a rollback could not delete is left to the next update that commits, not to the rollback of a later one. */
@@ -344,7 +463,7 @@ class LambdaVersionAliasCfnProvisionerTest {
             when(lambda.getFunction("us-east-1", name)).thenReturn(function);
         }
         when(lambda.listVersionsByFunction("us-east-1", "old-fn")).thenReturn(List.of(versionNumbered("1")));
-        when(lambda.publishVersion(any(), any(), any(), any())).thenReturn(publishedVersion());
+        when(lambda.publishVersionOrLast(any(), any(), any(), any())).thenReturn(published());
         provisioner.provision(r, mapper.readTree("{\"FunctionName\": \"my-fn\"}"),
                 ProvisionContexts.update("us-east-1", "000000000000", "my-stack", former + ":1", kept));
         String replacement = publishedVersion().getFunctionArn();
@@ -565,6 +684,11 @@ class LambdaVersionAliasCfnProvisionerTest {
             {"FunctionName":"my-fn","Name":"production","FunctionVersion":"3",
              "ProvisionedConcurrencyConfig":{"ProvisionedConcurrentExecutions":2}}
             """);
+    }
+
+    /** What the version that was there has: one environment. */
+    private static ProvisionedConcurrencyPool.Status oneEnvironment() {
+        return new ProvisionedConcurrencyPool.Status(1, 1, 1, "READY", null, "2026-01-01T00:00:00Z");
     }
 
     private ProvisionedConcurrencyPool.Status capacity(String state, int allocated, String reason) {
