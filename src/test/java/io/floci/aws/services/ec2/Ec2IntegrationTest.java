@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
@@ -15,6 +16,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ram.RamClient;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -6518,13 +6521,14 @@ class Ec2IntegrationTest {
             .header("Authorization", AUTH_HEADER)
         .when().post("/")
         .then().statusCode(200).extract().path("DescribeIpamsResponse.ipamSet.item.privateDefaultScopeId");
-        String poolId = given()
+        XmlPath pool = given()
             .formParam("Action", "CreateIpamPool")
             .formParam("IpamScopeId", scopeId)
             .formParam("AddressFamily", "ipv4")
             .header("Authorization", AUTH_HEADER)
         .when().post("/")
-        .then().statusCode(200).extract().path("CreateIpamPoolResponse.ipamPool.ipamPoolId");
+        .then().statusCode(200).extract().xmlPath();
+        String poolId = pool.getString("CreateIpamPoolResponse.ipamPool.ipamPoolId");
         given()
             .formParam("Action", "ProvisionIpamPoolCidr")
             .formParam("IpamPoolId", poolId)
@@ -6532,6 +6536,7 @@ class Ec2IntegrationTest {
             .header("Authorization", AUTH_HEADER)
         .when().post("/")
         .then().statusCode(200);
+        shareWithTheSecondAccount(pool.getString("CreateIpamPoolResponse.ipamPool.ipamPoolArn"));
 
         String released = allocateTaggedFromSharedPool(poolId);
         given()
@@ -6567,6 +6572,23 @@ class Ec2IntegrationTest {
         .when().post("/")
         .then().statusCode(200);
         assertNoTagsInEitherAccount(heldByThePool);
+    }
+
+    private void shareWithTheSecondAccount(String resourceArn) {
+        try (RamClient owner = AwsTestClients.create(RamClient.builder(), "000000000000", Region.US_EAST_1);
+                RamClient second = AwsTestClients.create(RamClient.builder(), "000000000002", Region.US_EAST_1)) {
+            String share = owner.createResourceShare(request -> request.name("pool-" + UUID.randomUUID())
+                    .principals("000000000002").resourceArns(resourceArn).allowExternalPrincipals(true))
+                    .resourceShare().resourceShareArn();
+            cleanup.register(() -> {
+                try (RamClient ram = AwsTestClients.create(RamClient.builder(), "000000000000", Region.US_EAST_1)) {
+                    ram.deleteResourceShare(request -> request.resourceShareArn(share));
+                }
+            });
+            String invitation = second.getResourceShareInvitations(request -> request.resourceShareArns(share))
+                    .resourceShareInvitations().getFirst().resourceShareInvitationArn();
+            second.acceptResourceShareInvitation(request -> request.resourceShareInvitationArn(invitation));
+        }
     }
 
     /** The second account allocates from the default account's pool and tags the allocation in its own account. */
