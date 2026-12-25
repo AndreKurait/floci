@@ -156,6 +156,8 @@ def test_every_type_that_names_what_a_condition_key_reads_inside_a_structure_has
 @pytest.mark.parametrize("resource_type, call, member, given", [
     ("AWS::CertificateManager::Certificate", "acm:RequestCertificate", "Options.Export", "CertificateExport"),
     ("AWS::Route53::HostedZone", "route53:CreateHostedZone", "VPC.VPCId", "VPCs[0]/VPCId"),
+    ("AWS::SecretsManager::RotationSchedule", "secretsmanager:RotateSecret", "RotateImmediately",
+     "RotateImmediatelyOnUpdate"),
     ("AWS::SecretsManager::Secret", "secretsmanager:CreateSecret", "AddReplicaRegions", "ReplicaRegions")])
 def test_a_page_gives_the_property_that_a_member_a_condition_key_reads_is_not_named_as(resource_type, call, member,
                                                                                        given):
@@ -163,6 +165,12 @@ def test_a_page_gives_the_property_that_a_member_a_condition_key_reads_is_not_na
     assert next(need for need in needed if need["call"] == call)["conditions"][member] == given
     assert member not in r.said_apart(resource_type, r.CREATE, set())
     assert not r.said_apart(resource_type, r.DELETE, {member})
+
+
+@pytest.mark.parametrize("work", ["create", "update"])
+def test_a_request_has_the_member_whose_presence_a_condition_key_says_whenever_the_template_gives_it(work):
+    need, = json.loads(r.OUTPUT.read_text())["types"]["AWS::SecretsManager::RotationSchedule"]["needs"][work]
+    assert need["conditions"]["RotationRules"] == "RotationRules"
 
 
 @pytest.mark.parametrize("resource_type, property_name, member, given", [

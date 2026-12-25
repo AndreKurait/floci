@@ -392,6 +392,7 @@ def by(action: str, *properties: str) -> dict[str, tuple[str, ...]]:
 KEYS = reference("transfer", SshPublicKeys=("transfer:ImportSshPublicKey", "transfer:DeleteSshPublicKey"))
 # "create an ActiveMQ user", "update the information for an ActiveMQ user", "delete an ActiveMQ user".
 MQ_USERS = reference("mq", Users=("mq:CreateUser", "mq:UpdateUser", "mq:DeleteUser"))
+ROTATED_AT_ONCE = {"RotateImmediately": "RotateImmediatelyOnUpdate"}
 # "change the public visibility of a project and its builds". A create without it is private.
 VISIBILITY = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility",)) | {
     # "Specifies the visibility of the project's builds", in the template and in the request.
@@ -930,6 +931,11 @@ PAGES = {
         "page": "https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_CreateSecret.html",
         "writes": {"ReplicaRegions": ("secretsmanager:ReplicateSecretToRegions",)},
         "reads": {"AddReplicaRegions": "ReplicaRegions"}},
+    # "Determines whether to rotate the secret immediately or wait until the next scheduled rotation window".
+    ("AWS::SecretsManager::RotationSchedule", CREATE): {
+        "page": TEMPLATE.format("secretsmanager-rotationschedule"), "reads": ROTATED_AT_ONCE},
+    ("AWS::SecretsManager::RotationSchedule", UPDATE): {
+        "page": TEMPLATE.format("secretsmanager-rotationschedule"), "reads": ROTATED_AT_ONCE},
     # "Allow export of your certificate by specifying the ENABLED option."
     ("AWS::CertificateManager::Certificate", CREATE): {
         "page": TEMPLATE.format("certificatemanager-certificate"), "reads": {"Options.Export": "CertificateExport"}},
@@ -1239,6 +1245,7 @@ class Needs:
         self.unknown = {f"{namespace}:{name}" for namespace, names in levels["unknown"].items() for name in names}
         self.requests = requests["operations"]
         self.condition_keys = condition_keys["members"]
+        self.present = condition_keys.get("presentMembers", {})
         self.inputs = condition_keys.get("inputMembers", {})
         self.associated = condition_keys.get("associatedKeys", {})
         self.key_values = condition_keys.get("keyValues", {})
@@ -1618,8 +1625,10 @@ class Needs:
         if listed and operation != CREATE and given:
             members[listed] = given
         named = {step for member in members for step in (member, member.split(".")[0])}
-        keys = self.condition_keys.get(call, {})
-        always = {key for key in keys if operation == CREATE or key in self.associated.get(call, {})}
+        # A key says of a member whether the request has it, so every request that does is given it.
+        present = {key: [member] for key, member in self.present.get(call, {}).items()}
+        keys = self.condition_keys.get(call, {}) | present
+        always = {key for key in keys if operation == CREATE or key in present or key in self.associated.get(call, {})}
         read, changed = (conditions({key: keys[key] for key in chosen}, named, properties, self.inputs.get(call),
                                     holding(self.shapes, resource_type)) if operation in (CREATE, UPDATE) else {}
                          for chosen in (always, keys.keys() - always))

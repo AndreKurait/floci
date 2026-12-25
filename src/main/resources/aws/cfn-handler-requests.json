@@ -34706,7 +34706,9 @@
               "SecretId": "SecretId"
             },
             "conditions": {
-              "ExternalSecretRotationRoleArn": "ExternalSecretRotationRoleArn"
+              "ExternalSecretRotationRoleArn": "ExternalSecretRotationRoleArn",
+              "RotateImmediately": "RotateImmediatelyOnUpdate",
+              "RotationRules": "RotationRules"
             }
           }
         ],
@@ -34718,8 +34720,12 @@
               "RotationLambdaARN": "RotationLambdaARN",
               "SecretId": "SecretId"
             },
+            "conditions": {
+              "RotationRules": "RotationRules"
+            },
             "changed": {
-              "ExternalSecretRotationRoleArn": "ExternalSecretRotationRoleArn"
+              "ExternalSecretRotationRoleArn": "ExternalSecretRotationRoleArn",
+              "RotateImmediately": "RotateImmediatelyOnUpdate"
             }
           }
         ],
