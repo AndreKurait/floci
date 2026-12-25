@@ -254,10 +254,11 @@ public final class CfnStackWaits {
     }
 
     /**
-     * The reason on the first resource event that failed a create or update in the stack's latest
-     * operation, the one its last stack-level CREATE_IN_PROGRESS or UPDATE_IN_PROGRESS began. The
-     * stack's own reason only names the failed resource, as on AWS, so the failure's message is read
-     * here. Fails when DescribeStackEvents is not 200 or no resource failed in that operation.
+     * The reason on the first resource event that failed since the stack's last stack-level
+     * CREATE_IN_PROGRESS or UPDATE_IN_PROGRESS. A delete that failed after it counts too, so the
+     * reason of a refused DeleteStack is read here when nothing failed before it. The stack's own
+     * reason only names the failed resource, as on AWS, so the failure's message is read here. Fails
+     * when DescribeStackEvents is not 200 or no resource failed.
      */
     public static String failedResourceReason(String stackName) {
         return failedResourceReason(stackName, null);
@@ -284,7 +285,8 @@ public final class CfnStackWaits {
                 if (OPERATION_STARTS.contains(status)) {
                     break;
                 }
-            } else if ("CREATE_FAILED".equals(status) || "UPDATE_FAILED".equals(status)) {
+            } else if ("CREATE_FAILED".equals(status) || "UPDATE_FAILED".equals(status)
+                    || "DELETE_FAILED".equals(status)) {
                 reason = text(event, "ResourceStatusReason");
             }
         }
