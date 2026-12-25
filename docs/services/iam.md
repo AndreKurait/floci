@@ -4463,6 +4463,8 @@ its tags on `location/*`, and CloudWatch Logs' `CreateLogAnomalyDetector` on its
 `anomaly-detector:*`.
 A create that names the resource it makes by a name its ARN doesn't hold leaves the id open: Lightsail's
 `CreateDiskSnapshot` is checked on its disk, and its tags on `DiskSnapshot/*`.
+A copy's tags are checked on the copy its request names as the target of a source: RDS's `CopyDBParameterGroup`
+on `pg:<TargetDBParameterGroupIdentifier>`.
 Where an AWS managed policy grants the tagging
 action on the path of the create's own request, the tags are checked on that: those of Amazon Managed Service for
 Prometheus's `CreateWorkspace` on `/workspaces`, as the policy

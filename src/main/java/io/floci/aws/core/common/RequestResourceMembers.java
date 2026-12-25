@@ -1341,9 +1341,10 @@ final class RequestResourceMembers {
             for (JsonNode resource : operation.getValue().path("makes")) {
                 if (!resource.isObject() || !resource.has("type") || !resource.has("fill")
                         || resource.properties().stream().anyMatch(member -> !MAKES_KEYS.contains(member.getKey()))
-                        || types.contains(JsonNodes.asText(resource.get("type")))) {
+                        || types.contains(JsonNodes.asText(resource.get("type")))
+                        && !operation.getKey().contains(":Copy")) {
                     throw new IllegalStateException(RESOURCE_NAME + " makes " + resource + " for " + operation.getKey()
-                            + ", no type's variables of a create acting on none or on other types alone");
+                            + ", no type's variables of a copy or of a create acting on none or on other types alone");
                 }
                 made.add(readRow(operation.getKey(), resource, formats.getOrDefault(namespace, Map.of())));
             }

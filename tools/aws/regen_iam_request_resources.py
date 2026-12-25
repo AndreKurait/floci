@@ -6154,6 +6154,28 @@ def made_and_named(operation: str, types: list[str], formats: dict[str, str], mo
     return [{"type": kinds[0], "fill": {}}]
 
 
+def made_as_the_target(operation: str, resources: list[dict], models: dict[str, dict]) -> list[dict]:
+    """The copy an operation makes, where its action acts on the type it copies and its request names the copy as the
+    `Target` of the `Source` it names: RDS's `CopyDBParameterGroup` makes the parameter group its
+    `TargetDBParameterGroupIdentifier` names of the one its `SourceDBParameterGroupIdentifier` does, and its tags go on
+    the copy."""
+    name = operation.split(":", 1)[1]
+    shapes = member_shapes(models, name)
+    if not name.startswith("Copy") or not any(stem(member) == "tag" or stem(shape) == "tag"
+                                              for member, shape in shapes.items()):
+        return []
+    found = []
+    for resource in resources:
+        fill = resource.get("fill", {})
+        if "type" not in resource or len(fill) != 1:
+            continue
+        variable, source = next(iter(fill.items()))
+        target = re.sub(r"^(S|s)ource", lambda match: "Target" if match.group(1) == "S" else "target", source)
+        if target != source and shapes.get(target) == shapes.get(source) is not None:
+            found.append({"type": resource["type"], "fill": {variable: target}})
+    return found if len(found) == 1 else []
+
+
 def minted_by_the_create(models: dict[str, dict] | None, operation: str) -> set[str]:
     """The top-level members a create's response answers that its request carries none of, across its clients: the
     ids its service mints (`ImportHostKey` answers a `HostKeyId`, its request carrying the key's `HostKeyBody`)."""
@@ -6977,6 +6999,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     makes = makes or made_for_companions(operation, types, formats, models, companions_of(operation))
     makes = makes or (made_and_answered_alone(operation, types, formats, models) if not creates else [])
     makes = makes or (made_and_named(operation, types, formats, models) if not creates else [])
+    makes = makes or made_as_the_target(operation, resources, models)
     # A resource its documentation says it is authorized on too is named among them, made (`changed_entity_resources`).
     also_made = {resource["type"] for resource in resources if resource.get("made") and resource.get("type") not in types}
     makes = [made for made in makes or [] if made["type"] not in also_made]
@@ -14164,9 +14187,9 @@ def validate(document: dict) -> list[str]:
         for made in entry.get("makes", []) if isinstance(entry.get("makes", []), list) else [None]:
             if not isinstance(made, dict) \
                     or not {"type", "fill"} <= set(made) <= {"type", "fill", "arnOf", "defaults", "apis"} \
-                    or made.get("type") in types:
-                problems.append(f"{operation} makes {made!r}, which is no type's variables of a create acting on "
-                                "none or on other types alone")
+                    or made.get("type") in types and not operation.split(":", 1)[1].startswith("Copy"):
+                problems.append(f"{operation} makes {made!r}, which is no type's variables of a copy or of a create "
+                                "acting on none or on other types alone")
             else:
                 problems += _apis_problems(operation, made) if "apis" in made else []
                 made = {key: value for key, value in made.items() if key != "apis"}

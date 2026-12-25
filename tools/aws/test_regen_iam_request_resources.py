@@ -8726,6 +8726,24 @@ def test_a_create_naming_what_it_makes_by_a_name_its_arn_does_not_hold_makes_it(
     assert made("CreateDomain", ["Disk"], domainName="String", tags="Tags") == []
 
 
+def test_a_copy_named_as_the_target_of_its_source_is_what_the_copy_makes():
+    # RDS's CopyDBParameterGroup acts on parameter groups and names the one it makes beside the one it copies.
+    source = {"type": "pg", "fill": {"ParameterGroupName": "SourceDBParameterGroupIdentifier"}}
+
+    def made(name: str, rows: list[dict], **request: str) -> list[dict]:
+        return r.made_as_the_target(f"svc:{name}", rows, {"svc": created_model(name, request, name + "Result", {})})
+
+    names = {"SourceDBParameterGroupIdentifier": "String", "TargetDBParameterGroupIdentifier": "String"}
+    assert made("CopyDBParameterGroup", [source], **names, Tags="Tags") == [
+        {"type": "pg", "fill": {"ParameterGroupName": "TargetDBParameterGroupIdentifier"}}]
+    assert made("CopyDBParameterGroup", [source], **names) == []
+    assert made("CopyDBParameterGroup", [source], SourceDBParameterGroupIdentifier="String", Tags="Tags") == []
+    # Another shape is no name of the same kind, and another verb no copy.
+    assert made("CopyDBParameterGroup", [source], SourceDBParameterGroupIdentifier="String",
+                TargetDBParameterGroupIdentifier="Tags", Tags="Tags") == []
+    assert made("ModifyDBParameterGroup", [source], **names, Tags="Tags") == []
+
+
 def test_an_operation_makes_the_resource_an_action_it_always_needs_acts_on():
     # DynamoDB's StartBulkPutItems is checked as dynamodb:BulkPutItems on its table, needs dynamodb:StartBulkOperation
     # on a bulk-operation, and answers the ARN of the one it starts.

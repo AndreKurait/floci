@@ -1475,6 +1475,10 @@ class RequestResourceMembersTest {
         assertEquals(List.of("thing"), parseUnchecked("{\"namespaces\":{\"a\":[]}," + kinds
                 + ",\"operations\":{\"a:Op\":{\"types\":[\"kind\"],\"resources\":[]," + makes + "}}}")
                 .makes().get("a:Op").getFirst().types());
+        // A copy makes one of the type it acts on (RDS's CopyDBParameterGroup).
+        assertEquals(List.of("thing"), parseUnchecked("{\"namespaces\":{\"a\":[]}," + formats
+                + ",\"operations\":{\"a:CopyOp\":{\"types\":[\"thing\"],\"resources\":[]," + makes + "}}}")
+                .makes().get("a:CopyOp").getFirst().types());
         // A variable of it may be the name in an ARN of another type, or that type's default (ECS's RunTask).
         Resource held = parseUnchecked("{\"namespaces\":{\"a\":[]}," + kinds.replace("${ThingName}",
                 "${KindName}/${ThingId}") + ",\"operations\":{\"a:Op\":{\"types\":[],"

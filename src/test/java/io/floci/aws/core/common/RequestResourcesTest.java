@@ -1240,6 +1240,16 @@ class RequestResourcesTest {
             'instanceSnapshotName':'s'} | Instance/*
             lightsail:CreateRelationalDatabaseFromSnapshot | TagResource | {'relationalDatabaseName':'d'} |\
             RelationalDatabase/*
+            rds:CopyDBParameterGroup | AddTagsToResource | {'SourceDBParameterGroupIdentifier':'a',\
+            'TargetDBParameterGroupIdentifier':'b'} | pg:b
+            rds:CopyDBClusterParameterGroup | AddTagsToResource | {'SourceDBClusterParameterGroupIdentifier':'a',\
+            'TargetDBClusterParameterGroupIdentifier':'b'} | cluster-pg:b
+            rds:CopyOptionGroup | AddTagsToResource | {'SourceOptionGroupIdentifier':'a',\
+            'TargetOptionGroupIdentifier':'b'} | og:b
+            rds:CopyDBSnapshot | AddTagsToResource | {'SourceDBSnapshotIdentifier':'a',\
+            'TargetDBSnapshotIdentifier':'b'} | snapshot:b
+            rds:CopyDBClusterSnapshot | AddTagsToResource | {'SourceDBClusterSnapshotIdentifier':'a',\
+            'TargetDBClusterSnapshotIdentifier':'b'} | cluster-snapshot:b
             """)
     void aCreateIsTaggedOnWhatItMakes(String operation, String tagging, String body, String made) throws Exception {
         String namespace = operation.substring(0, operation.indexOf(':') + 1);

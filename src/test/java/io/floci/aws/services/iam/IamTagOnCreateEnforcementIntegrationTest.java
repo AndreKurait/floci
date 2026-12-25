@@ -1018,6 +1018,41 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     /**
+     * CopyDBParameterGroup is checked on the group it copies, and its tags on the copy, by the name the request gives
+     * it: a grant to tag the source doesn't let it tag the copy, and the copy has the tags as its own.
+     */
+    @Test
+    void aCopyIsTaggedOnTheCopyNotItsSource() {
+        User user = user("tag-copy");
+        String groups = "arn:aws:rds:us-east-1:" + ACCOUNT + ":pg:";
+        String source = "tag-copy-source-" + suffix();
+        String copy = "tag-copy-" + suffix();
+        admin("rds").formParam("Action", "CreateDBParameterGroup").formParam("DBParameterGroupName", source)
+                .formParam("DBParameterGroupFamily", "postgres15").formParam("Description", "source").post("/").then()
+                .statusCode(200);
+        for (String group : List.of(source, copy)) {
+            cleanup.register(() -> admin("rds").formParam("Action", "DeleteDBParameterGroup")
+                    .formParam("DBParameterGroupName", group).post("/"));
+        }
+        String copying = on("Allow", "rds:CopyDBParameterGroup", groups + source);
+
+        user.policy(copying + "," + on("Allow", "rds:AddTagsToResource", groups + source));
+        refused(copyParameterGroup(user, source, copy, "blue"), "rds:AddTagsToResource");
+
+        user.policy(copying + "," + onTeam("Allow", "rds:AddTagsToResource", "blue"));
+        refused(copyParameterGroup(user, source, copy, "red"), "rds:AddTagsToResource");
+        user.policy(copying + "," + on("Allow", "rds:AddTagsToResource", groups + copy));
+        copyParameterGroup(user, source, copy, "blue").statusCode(200);
+    }
+
+    private static ValidatableResponse copyParameterGroup(User user, String source, String copy, String team) {
+        return user.query("rds", "CopyDBParameterGroup").formParam("SourceDBParameterGroupIdentifier", source)
+                .formParam("TargetDBParameterGroupIdentifier", copy)
+                .formParam("TargetDBParameterGroupDescription", "copy").formParam("Tags.Tag.1.Key", "team")
+                .formParam("Tags.Tag.1.Value", team).post("/").then();
+    }
+
+    /**
      * CreateLogAnomalyDetector is checked on the log groups it reads, and its tags on the detector it answers the ARN
      * of, as the Service Reference has {@code logs:TagResource} act on one: a grant on the log groups doesn't let it
      * tag a detector.

@@ -1041,15 +1041,24 @@ class TagOnCreateTest {
 
     /**
      * One that isn't told from what the request makes is checked with the request's tags as its own and without: the
-     * snapshot a copy is made of, one of several resources of the type made, and {@code *} for the own action, which
+     * backup a copy is made of, one of several resources of the type made, and {@code *} for the own action, which
      * may stand for either.
      */
     @Test
     void aResourceNotToldFromWhatIsMadeIsCheckedWithTheTagsAsItsOwnAndWithout() {
         List<Map<String, List<String>>> either = List.of(REQUEST_TAGS, OWN_TAGS);
-        String snapshot = "arn:aws:elasticache:us-east-1:123456789012:snapshot:source";
-        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(snapshot), either)),
-                ownChecks("elasticache:CopySnapshot", List.of(snapshot), List.of()));
+        String backup = "arn:aws:cloudhsm:us-east-1:123456789012:backup/source";
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(backup), either)),
+                ownChecks("cloudhsm:CopyBackupToRegion", List.of(backup), List.of()));
+        // A copy its request names beside the source is made with the tags, and the source keeps its own.
+        String snapshot = "arn:aws:rds:us-east-1:123456789012:snapshot:";
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(snapshot + "source"), List.of(REQUEST_TAGS))),
+                ownChecks("rds:CopyDBSnapshot", List.of(snapshot + "source"), List.of(snapshot + "copy")));
+        Map<String, List<String>> ofCopy = new HashMap<>(OWN_TAGS);
+        ofCopy.put("rds:req-tag/team", List.of("blue"));
+        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(snapshot + "copy"), ofCopy)),
+                tagChecks("rds:CopyDBSnapshot", "rds:AddTagsToResource", List.of(snapshot + "source"),
+                        List.of(snapshot + "copy")));
 
         String machine = "arn:aws:states:us-east-1:123456789012:stateMachine:";
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(machine + "a", machine + "b"), either)),
