@@ -63,6 +63,16 @@ table of that name, the one DynamoDB acts on.
   with the witness. The page's text names the witness's Region too, but its policies do not, so it is not checked there.
   `aws:RequestedRegion` is the replica's Region in these checks, as in the policies that page gives, and the Region the
   request is sent to in the one of `UpdateTable` on the table there.
+- A `StartBulkPutItems` is checked as each action the
+  [bulk put items page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
+  lists for it, on its scope: `dynamodb:StartBulkOperation` on `bulk-operation/*` and `dynamodb:BulkPutItems` on
+  the table its `TableName` names. No action named `StartBulkPutItems` is checked, as none exists. The page also
+  says the start call evaluates the target table's tags and resource-based policy; Floci does not apply those to
+  `dynamodb:StartBulkOperation`.
+- A `RestoreTableFromBackup` or `RestoreTableToPointInTime` is also checked on the table its `TargetTableName` names
+  as each read and write action the
+  [backup and restore IAM examples](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html)
+  allow beside it: `dynamodb:PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, `Query`, `Scan` and `BatchWriteItem`.
 
 ### Tables encrypted with a KMS key {#kms-keys}
 
@@ -911,10 +921,8 @@ input object (`inputSourceArn`, `fileProcessingStatus`, `processedRanges` of rec
 gzipped JSON Lines under `<account>:<operation id>-0/output/errors/` and `.../condition-check-failures/`, written only
 when they hold a record.
 
-With IAM enforcement on, `StartBulkPutItems` needs
-[two actions, neither named after it](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html):
-`dynamodb:StartBulkOperation` on `bulk-operation/*`, and `dynamodb:BulkPutItems` on the table, which the table's
-resource-based policy can grant. A policy that names `dynamodb:StartBulkPutItems` grants nothing. The caller is checked at
+With IAM enforcement on, the caller needs `dynamodb:StartBulkOperation` and `dynamodb:BulkPutItems`
+([IAM enforcement](#iam-enforcement)). The table's resource-based policy can grant the second. The caller is checked at
 the start; AWS checks `dynamodb:BulkPutItems` again while the operation runs, and Floci does not.
 
 The operation uses S3
