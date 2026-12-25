@@ -94,6 +94,15 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .change(query("rds", "ModifyEventSubscription", "SubscriptionName", "{name}",
                                 "Enabled", "false"))
                         .read(query("rds", "DescribeEventSubscriptions", "SubscriptionName", "{name}"),
+                                "<Enabled>false</Enabled>"),
+                kept("AWS::Redshift::EventSubscription", """
+                        'SubscriptionName':'{name}','Enabled':true,
+                        'SnsTopicArn':'arn:aws:sns:us-east-1:{account}:{name}'""" + LIST)
+                        .before(query("sns", "CreateTopic", "Name", "{name}"))
+                        .tags("redshift:CreateTags")
+                        .change(query("redshift", "ModifyEventSubscription", "SubscriptionName", "{name}",
+                                "Enabled", "false"))
+                        .read(query("redshift", "DescribeEventSubscriptions", "SubscriptionName", "{name}"),
                                 "<Enabled>false</Enabled>"));
     }
 

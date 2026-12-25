@@ -60,13 +60,20 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
         Boolean enabled = enabledValue == null ? true : Boolean.valueOf(enabledValue);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Map<String, String> attributesBefore = Map.copyOf(resource.getAttributes());
+        EventSubscription subscription;
         if (inPlace) {
             EventSubscription prior = redshift.describeEventSubscriptions(name, null, null, null, null).items().getFirst();
             resource.getAttributes().put(UPDATE_SNAPSHOT, snapshot(prior, attributesBefore).toString());
+            Map<String, String> given = ctx.leavesTags(resource) ? prior.getTags() : tags;
+            subscription = ctx.changesTagsAlone(resource)
+                    ? redshift.reconcileEventSubscription(name, prior.getSnsTopicArn(), prior.getSourceType(),
+                            prior.getSourceIdsList(), prior.getEventCategoriesList(), prior.getSeverity(),
+                            prior.isEnabled(), given)
+                    : redshift.reconcileEventSubscription(name, topic, type, ids, categories, severity, enabled, given);
+        } else {
+            subscription = redshift.createEventSubscription(name, topic, type, ids, categories, severity, enabled,
+                    tags);
         }
-        EventSubscription subscription = inPlace
-                ? redshift.reconcileEventSubscription(name, topic, type, ids, categories, severity, enabled, tags)
-                : redshift.createEventSubscription(name, topic, type, ids, categories, severity, enabled, tags);
         resource.setPhysicalId(subscription.getCustSubscriptionId());
         resource.getAttributes().put("CustomerAwsId", subscription.getCustomerAwsId());
         resource.getAttributes().put("CustSubscriptionId", subscription.getCustSubscriptionId());

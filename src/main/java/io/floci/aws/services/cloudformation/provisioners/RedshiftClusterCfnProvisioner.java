@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * Provisions AWS::Redshift::Cluster and its metadata companion types, replacing the generic
@@ -59,6 +60,10 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     private static final String SECURITY_GROUP = "AWS::Redshift::ClusterSecurityGroup";
     /** AutomatedSnapshotRetentionPeriod of a template that leaves it out: "Default value is 1". */
     private static final int DEFAULT_AUTOMATED_RETENTION_DAYS = 1;
+    /** The properties that an update changes without ModifyCluster, each by actions of its own. */
+    private static final String[] CLUSTER_NOT_MODIFIED = {"DestinationRegion", "IamRoles", "LoggingProperties",
+            "NamespaceResourcePolicy", "ResourceAction", "SnapshotCopyGrantName", "SnapshotCopyManual",
+            "SnapshotCopyRetentionPeriod", "Tags"};
     /** What ResourceAction names: "Resource Action supports pause-cluster, resume-cluster, failover-primary-compute APIs". */
     private static final String PAUSE_CLUSTER = "pause-cluster";
     private static final String RESUME_CLUSTER = "resume-cluster";
@@ -254,6 +259,8 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         // a derived id that differs from the prior physical id is a replacement handled via ReplacementCleanup.
         Cluster cluster;
         String resourceAction = null;
+        // An update that changes no setting of ModifyCluster leaves each of them as it is.
+        boolean modifies = !ctx.reusesPriorEntity(id) || !ctx.leavesAllBut(CLUSTER, props, CLUSTER_NOT_MODIFIED);
         if (!ctx.reusesPriorEntity(id)) {
             ctx.requireCreate(r, props);
             requireDisplacedCluster(r, ctx, id, prior, attributesBefore);
@@ -274,9 +281,10 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
 
-            cluster = redshiftService.modifyCluster(id, nodeType, numberOfNodes(props, ctx),
-                    passwordToApply, ctx.resolveOptional(props, "ClusterParameterGroupName"),
-                    securityGroups, null, null, null, operationCaller.caller(ctx.region()));
+            cluster = !modifies ? redshiftService.describeClusters(id).getFirst()
+                    : redshiftService.modifyCluster(id, nodeType, numberOfNodes(props, ctx),
+                            passwordToApply, ctx.resolveOptional(props, "ClusterParameterGroupName"),
+                            securityGroups, null, null, null, operationCaller.caller(ctx.region()));
         } else if (snapshotIdentifier != null) {
             cluster = redshiftService.restoreFromClusterSnapshot(id, snapshotIdentifier, snapshotClusterIdentifier,
                     ownerAccount, nodeType, subnetGroup, manageMasterPassword,
@@ -304,8 +312,10 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
 
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         try {
-            cluster = reconcileCluster(id, props, ctx, cluster, settings);
-            reconcileTags(redshiftService.clusterArn(id), cluster.getTags(), tags);
+            cluster = reconcileCluster(id, props, ctx, cluster, settings, modifies);
+            if (writes(CLUSTER, props, ctx, id, "Tags")) {
+                reconcileTags(redshiftService.clusterArn(id), cluster.getTags(), tags);
+            }
             cluster = carryOutResourceAction(id, resourceAction, cluster);
         } catch (RuntimeException failure) {
             if (!ctx.reusesPriorEntity(id)) {
@@ -445,20 +455,41 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Brings the cluster to what the template says, for each setting it gives. A setting the template leaves
      * out is left as it is, except where the property's page names a default and the cluster has moved off it.
+     * What the update leaves is not written: the settings of ModifyCluster unless it {@code modifies} any, and
+     * each of the others, which have actions of their own.
      */
     private Cluster reconcileCluster(String id, JsonNode props, ProvisionContext ctx, Cluster cluster,
-                                     RedshiftClusterSettings settings) {
+                                     RedshiftClusterSettings settings, boolean modifies) {
         boolean reused = ctx.reusesPriorEntity(id);
-        Cluster current = reconcileModifiable(id, props, ctx, cluster, reused);
-        RedshiftClusterSettings effective = reused ? withDefaults(settings, current) : settings;
-        if (!effective.isEmpty()) {
-            current = redshiftService.applyClusterSettings(id, effective);
+        Cluster current = cluster;
+        if (modifies) {
+            current = reconcileModifiable(id, props, ctx, cluster, reused);
+            RedshiftClusterSettings effective = reused ? withDefaults(settings, current) : settings;
+            if (!effective.isEmpty()) {
+                current = redshiftService.applyClusterSettings(id, effective);
+            }
         }
-        current = reconcileIamRoles(id, props, ctx, current);
-        current = reconcileLogging(id, props, ctx, current);
-        current = reconcileSnapshotCopy(id, props, ctx, current);
-        reconcileResourcePolicy(id, props, ctx);
+        if (writes(CLUSTER, props, ctx, id, "IamRoles")) {
+            current = reconcileIamRoles(id, props, ctx, current);
+        }
+        if (writes(CLUSTER, props, ctx, id, "LoggingProperties")) {
+            current = reconcileLogging(id, props, ctx, current);
+        }
+        boolean targets = writes(CLUSTER, props, ctx, id, "DestinationRegion")
+                || writes(CLUSTER, props, ctx, id, "SnapshotCopyGrantName");
+        if (targets || Stream.of("SnapshotCopyManual", "SnapshotCopyRetentionPeriod", "ManualSnapshotRetentionPeriod")
+                .anyMatch(property -> writes(CLUSTER, props, ctx, id, property))) {
+            current = reconcileSnapshotCopy(id, props, ctx, current, targets);
+        }
+        if (writes(CLUSTER, props, ctx, id, "NamespaceResourcePolicy")) {
+            reconcileResourcePolicy(id, props, ctx);
+        }
         return current;
+    }
+
+    /** Whether the provision writes {@code property}: not when it is known to leave it on the resource it keeps. */
+    private static boolean writes(String type, JsonNode props, ProvisionContext ctx, String id, String property) {
+        return !ctx.reusesPriorEntity(id) || !ctx.leaves(type, props, property);
     }
 
     /** One modification for what the cluster's retention, Multi-AZ and public access need changed. */
@@ -540,8 +571,10 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Copies snapshots to DestinationRegion, with the retention the template gives: SnapshotCopyManual says the
      * SnapshotCopyRetentionPeriod is for manual snapshots, and ManualSnapshotRetentionPeriod is theirs otherwise.
+     * An update that changes only a retention does not turn the copy on or point it elsewhere ({@code targets}).
      */
-    private Cluster reconcileSnapshotCopy(String id, JsonNode props, ProvisionContext ctx, Cluster cluster) {
+    private Cluster reconcileSnapshotCopy(String id, JsonNode props, ProvisionContext ctx, Cluster cluster,
+                                          boolean targets) {
         String region = blankToNull(ctx.resolveOptional(props, "DestinationRegion"));
         Integer retention = ctx.resolveOptionalInt(props, "SnapshotCopyRetentionPeriod");
         boolean manual = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "SnapshotCopyManual"));
@@ -556,13 +589,13 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         Integer automatedDays = manual ? null : retention;
         Integer manualDays = manual && retention != null ? retention : manualRetention;
         Cluster current = cluster;
-        boolean retargeted = current.getSnapshotCopyDestinationRegion() != null
+        boolean retargeted = targets && current.getSnapshotCopyDestinationRegion() != null
                 && (!region.equals(current.getSnapshotCopyDestinationRegion())
                 || !Objects.equals(grant, current.getSnapshotCopyGrantName()));
         if (retargeted) {
             current = redshiftService.disableSnapshotCopy(id);
         }
-        if (current.getSnapshotCopyDestinationRegion() == null) {
+        if (targets && current.getSnapshotCopyDestinationRegion() == null) {
             return redshiftService.enableSnapshotCopy(id, region, automatedDays, manualDays, grant);
         }
         if (automatedDays != null && !automatedDays.equals(current.getSnapshotCopyRetentionPeriod())) {
@@ -648,13 +681,15 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         }
 
         List<Parameter> parameters = parseParameters(props);
-        if (!parameters.isEmpty()) {
+        if (!parameters.isEmpty() && writes(PARAMETER_GROUP, props, ctx, id, "Parameters")) {
             redshiftService.modifyClusterParameterGroup(id, parameters);
         }
 
-        reconcileTags(redshiftService.parameterGroupArn(id),
-                redshiftService.getClusterParameterGroup(id).map(ClusterParameterGroup::getTags).orElse(null),
-                ctx.resolveTags(props, "Tags"));
+        if (writes(PARAMETER_GROUP, props, ctx, id, "Tags")) {
+            reconcileTags(redshiftService.parameterGroupArn(id),
+                    redshiftService.getClusterParameterGroup(id).map(ClusterParameterGroup::getTags).orElse(null),
+                    ctx.resolveTags(props, "Tags"));
+        }
 
         r.setPhysicalId(id);
     }
@@ -701,8 +736,12 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         if (ctx.reusesPriorEntity(id)) {
-            ClusterSubnetGroup group = redshiftService.modifyClusterSubnetGroup(id, description, subnetIds);
-            reconcileTags(redshiftService.subnetGroupArn(id), group.getTags(), tags);
+            ClusterSubnetGroup group = ctx.leavesAllBut(SUBNET_GROUP, props, "Tags")
+                    ? redshiftService.describeClusterSubnetGroups(id).getFirst()
+                    : redshiftService.modifyClusterSubnetGroup(id, description, subnetIds);
+            if (writes(SUBNET_GROUP, props, ctx, id, "Tags")) {
+                reconcileTags(redshiftService.subnetGroupArn(id), group.getTags(), tags);
+            }
         } else {
             redshiftService.createClusterSubnetGroup(id, description, null, subnetIds, tags);
         }

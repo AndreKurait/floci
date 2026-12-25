@@ -62,6 +62,12 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             .build();
     private static final String NAMESPACE = "AWS::RedshiftServerless::Namespace";
     private static final String WORKGROUP = "AWS::RedshiftServerless::Workgroup";
+    /** The properties that an update changes without UpdateNamespace: the final snapshot is the delete's. */
+    private static final String[] NAMESPACE_NOT_UPDATED = {"FinalSnapshotName", "FinalSnapshotRetentionPeriod",
+            "NamespaceResourcePolicy", "SnapshotCopyConfigurations", "Tags"};
+    /** The properties that an update changes without UpdateWorkgroup: a snapshot is restored by a call of its own. */
+    private static final String[] WORKGROUP_NOT_UPDATED = {"RecoveryPointId", "SnapshotArn", "SnapshotName",
+            "SnapshotOwnerAccount", "Tags"};
     private static final int NAME_MAX_LENGTH = 64;
     private static final List<String> UNSUPPORTED_WORKGROUP_PROPERTIES = List.of("RecoveryPointId");
 
@@ -250,12 +256,21 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             snapshot.set("state", MAPPER.valueToTree(service.snapshotNamespaceUpdate(name, ctx.region())));
             snapshot.set("snapshotCopies", copiesAsJson(currentCopies(name, ctx.region())));
             r.getAttributes().put(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-            namespace = service.reconcileNamespace(name, adminUsername, adminUserPassword, kmsKeyId,
-                    defaultIamRoleArn, iamRoles, logExports, Boolean.TRUE.equals(manageAdminPassword),
-                    adminPasswordSecretKmsKeyId, ctx.region(), operationCaller.caller(ctx.region()));
-            reconcileTags(namespace.getNamespaceArn(), tags, ctx);
-            reconcileCopies(name, copyTargets, ctx.region());
-            putResourcePolicy(namespace, resourcePolicy);
+            // Each has actions of its own, so what the update leaves is not written.
+            namespace = ctx.leavesAllBut(NAMESPACE, props, NAMESPACE_NOT_UPDATED)
+                    ? service.getNamespace(name, ctx.region())
+                    : service.reconcileNamespace(name, adminUsername, adminUserPassword, kmsKeyId,
+                            defaultIamRoleArn, iamRoles, logExports, Boolean.TRUE.equals(manageAdminPassword),
+                            adminPasswordSecretKmsKeyId, ctx.region(), operationCaller.caller(ctx.region()));
+            if (!ctx.leaves(NAMESPACE, props, "Tags")) {
+                reconcileTags(namespace.getNamespaceArn(), tags, ctx);
+            }
+            if (!ctx.leaves(NAMESPACE, props, "SnapshotCopyConfigurations")) {
+                reconcileCopies(name, copyTargets, ctx.region());
+            }
+            if (!ctx.leaves(NAMESPACE, props, "NamespaceResourcePolicy")) {
+                putResourcePolicy(namespace, resourcePolicy);
+            }
         } else {
             namespace = service.createNamespace(name, adminUsername, adminUserPassword,
                     ctx.resolveOptional(props, "DbName"), kmsKeyId, defaultIamRoleArn, iamRoles, logExports,
@@ -452,8 +467,12 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
 
         Workgroup workgroup;
         if (inPlace) {
-            workgroup = service.updateWorkgroup(name, settings, ctx.region());
-            reconcileTags(workgroup.getWorkgroupArn(), tags, ctx);
+            workgroup = ctx.leavesAllBut(WORKGROUP, props, WORKGROUP_NOT_UPDATED)
+                    ? service.getWorkgroup(name, ctx.region())
+                    : service.updateWorkgroup(name, settings, ctx.region());
+            if (!ctx.leaves(WORKGROUP, props, "Tags")) {
+                reconcileTags(workgroup.getWorkgroupArn(), tags, ctx);
+            }
         } else {
             workgroup = service.createWorkgroup(name, namespaceName, settings, tags, ctx.region());
         }

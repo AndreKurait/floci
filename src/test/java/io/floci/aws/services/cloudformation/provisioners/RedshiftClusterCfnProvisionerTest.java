@@ -1680,11 +1680,18 @@ class RedshiftClusterCfnProvisionerTest {
 
     private static final String A_TAG = "\"Tags\":[{\"Key\":\"env\",\"Value\":\"prod\"}]";
 
-    /** An update of {@code warehouse} from the template that gave {@code before} to the one that gives {@code after}. */
+    /**
+     * An update of {@code warehouse} from the template that gave {@code before} to the one that gives {@code after},
+     * which also changes the node type, so that there is something to modify.
+     */
     private void update(RedshiftService service, String before, String after) {
+        updateFrom(service, template(before).replace("ra3.large", "ra3.xlplus"), after);
+    }
+
+    private void updateFrom(RedshiftService service, String before, String after) {
         provisioner(service).provision(cluster("Warehouse"), json(template(after)),
                 new ProvisionContext(engine(), "us-east-1", "000000000000", "test-stack", "warehouse", event -> { },
-                        json(template(before))));
+                        json(before)));
     }
 
     private static void verifyUpdated(RedshiftService service) {
@@ -1711,6 +1718,20 @@ class RedshiftClusterCfnProvisionerTest {
                 any());
         order.verify(service).pauseCluster("warehouse");
         verify(service, never()).resumeCluster(anyString());
+    }
+
+    // Catches: settings changed outside the stack put back by an update that only pauses the cluster.
+    @Test
+    void anUpdateThatChangesTheActionAloneModifiesNothing() {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+        when(service.pauseCluster("warehouse")).thenReturn(availableCluster("warehouse"));
+
+        updateFrom(service, template(""), action("pause-cluster"));
+
+        verify(service).pauseCluster("warehouse");
+        verify(service, never()).modifyCluster(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(service, never()).applyClusterSettings(any(), any());
     }
 
     @Test
