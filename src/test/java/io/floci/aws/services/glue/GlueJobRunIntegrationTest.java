@@ -68,6 +68,6 @@ class GlueJobRunIntegrationTest {
     void scriptsAreNotRunUnlessTheRunnerModeIsDocker() {
         assertEquals("immediate", config.services().glue().runnerMode());
         assertTrue(config.services().glue().image()
-                .matches("public\\.ecr\\.aws/glue/aws-glue-libs:5@sha256:[0-9a-f]{64}"));
+                .matches("amazon/aws-glue-libs:5@sha256:[0-9a-f]{64}"));
     }
 }

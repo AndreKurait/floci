@@ -1267,7 +1267,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * re-pulled.
          * Env: FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
          */
-        @WithDefault("public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0@sha256:955e240b27d7fd3c7995fd937db4b963975948eb553f656d8c37a564e5b5e07d") // partition-literal: configurable; ECR Public exists only in the commercial partition
+        @WithDefault("amazon/aws-otel-collector:v0.51.0@sha256:955e240b27d7fd3c7995fd937db4b963975948eb553f656d8c37a564e5b5e07d")
         String cloudwatchCollectorImage();
 
         /**
@@ -4035,7 +4035,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String runnerMode();
 
         /** The image a {@code docker} job run uses: AWS's image for running Glue 5.0 jobs locally. */
-        @WithDefault("public.ecr.aws/glue/aws-glue-libs:5@sha256:a54bd25fb72c55a2f28d07656a3cda943a042f345cc25f4c2c170667be864f01") // partition-literal: configurable; ECR Public exists only in the commercial partition
+        @WithDefault("amazon/aws-glue-libs:5@sha256:a54bd25fb72c55a2f28d07656a3cda943a042f345cc25f4c2c170667be864f01")
         String image();
 
         Optional<String> dockerNetwork();

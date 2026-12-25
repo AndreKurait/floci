@@ -1083,7 +1083,7 @@ floci:
       job-run-duration-seconds: 0   # 0 = job runs succeed as soon as they start
       crawler-run-duration-seconds: 0   # 0 = crawls finish as soon as they start
       runner-mode: immediate   # docker = run a glueetl job's script in a container of the image below
-      image: public.ecr.aws/glue/aws-glue-libs:5@sha256:a54bd25fb72c55a2f28d07656a3cda943a042f345cc25f4c2c170667be864f01
+      image: amazon/aws-glue-libs:5@sha256:a54bd25fb72c55a2f28d07656a3cda943a042f345cc25f4c2c170667be864f01
       # docker-network: floci_default
     ses:
       enabled: true
@@ -1672,7 +1672,7 @@ floci:
       # The Prometheus each scraper's collector runs in agent mode; exact version for the same reason.
       scraper-image: "prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c"   # FLOCI_SERVICES_APS_SCRAPER_IMAGE
       # The OpenTelemetry collector (AWS's ADOT build) of a scraper writing to a CloudWatch dataset; exact version too.
-      cloudwatch-collector-image: "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0@sha256:955e240b27d7fd3c7995fd937db4b963975948eb553f656d8c37a564e5b5e07d"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
+      cloudwatch-collector-image: "amazon/aws-otel-collector:v0.51.0@sha256:955e240b27d7fd3c7995fd937db4b963975948eb553f656d8c37a564e5b5e07d"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
       # The kafka_exporter a scraper's managed Kafka exporter runs; exact version too.
       kafka-exporter-image: "danielqsj/kafka-exporter:v1.12.0@sha256:c3e9a1ee6bdaea3f912e59d6faf2acde71264fa6182823bdd4626dd67fbc3451"   # FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
       # The elasticsearch_exporter a scraper's managed OpenSearch exporter runs; exact version too.
