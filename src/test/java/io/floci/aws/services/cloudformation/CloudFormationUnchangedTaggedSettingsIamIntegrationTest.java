@@ -593,6 +593,9 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
     static Stream<Kept> others() {
         String keys = "PaymentCryptographyControlPlane.";
+        String image = "{account}.dkr.ecr.us-east-1.amazonaws.com/kept:latest";
+        String agent = "'RoleArn':'{role}','NetworkConfiguration':{'NetworkMode':'PUBLIC'},'AgentRuntimeArtifact':{"
+                + "'ContainerConfiguration':{'ContainerUri':'" + image + "'}}";
         return Stream.of(
                 kept("AWS::SES::EmailIdentity", """
                         'EmailIdentity':'{name}.example.com','DkimAttributes':{'SigningEnabled':true},
@@ -643,7 +646,31 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 \\"Effect\\":\\"Deny\\",\\"Principal\\":\\"*\\",
                                 \\"Action\\":\\"backup:CopyIntoBackupVault\\",
                                 \\"Resource\\":\\"*\\"}]}'}""".replace("\n", "")))
-                        .read(rest("backup", "GET", "/backup-vaults/{name}/access-policy", null), "outside"));
+                        .read(rest("backup", "GET", "/backup-vaults/{name}/access-policy", null), "outside"),
+                kept("AWS::BedrockAgentCore::Memory", """
+                        'Name':'kept','EventExpiryDuration':30,'Description':'template'""" + MAP)
+                        .tags("bedrock-agentcore:TagResource")
+                        .change(rest("bedrock-agentcore", "PUT", "/memories/{id}/update",
+                                "{'clientToken':'0123456789012345678901234567890123','description':'outside'}"))
+                        .read(rest("bedrock-agentcore", "GET", "/memories/{id}/details", null), "outside"),
+                kept("AWS::BedrockAgentCore::Runtime",
+                        "'AgentRuntimeName':'kept','Description':'template'," + agent + MAP)
+                        .tags("bedrock-agentcore:TagResource")
+                        .change(rest("bedrock-agentcore", "PUT", "/runtimes/{id}/", """
+                                {'agentRuntimeArtifact':{'containerConfiguration':{'containerUri':'"""
+                                + image + """
+                                '}},'roleArn':'{role}','networkConfiguration':{'networkMode':'PUBLIC'},
+                                'description':'outside'}"""))
+                        .read(rest("bedrock-agentcore", "GET", "/runtimes/{id}/", null), "outside"),
+                kept("AWS::BedrockAgentCore::RuntimeEndpoint", """
+                        'AgentRuntimeId':{'Fn::GetAtt':['Runtime','AgentRuntimeId']},'Name':'kept',
+                        'Description':'template'""" + MAP)
+                        .with("'Runtime':{'Type':'AWS::BedrockAgentCore::Runtime','Properties':{"
+                                + "'AgentRuntimeName':'kept'," + agent + "}}",
+                                "${Runtime.AgentRuntimeId}/runtime-endpoints/kept")
+                        .tags("bedrock-agentcore:TagResource")
+                        .change(rest("bedrock-agentcore", "PUT", "/runtimes/{ref}/", "{'description':'outside'}"))
+                        .read(rest("bedrock-agentcore", "GET", "/runtimes/{ref}/", null), "outside"));
     }
 
     private static Kept kept(String type, String properties) {

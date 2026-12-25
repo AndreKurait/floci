@@ -174,7 +174,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         if (prior != null && name.equals(prior.getAgentRuntimeName())) {
             // Every UpdateAgentRuntime publishes a new version, as on AWS, so an UpdateStack that
             // left this runtime alone must not call it and bump the version for nothing.
-            boolean configurationChanged = !(Objects.equals(roleArn, prior.getRoleArn())
+            boolean configurationChanged = !ctx.changesTagsAlone(r)
+                    && !(Objects.equals(roleArn, prior.getRoleArn())
                     && Objects.equals(description, prior.getDescription())
                     && artifact.equals(prior.getAgentRuntimeArtifact())
                     && network.equals(prior.getNetworkConfiguration())
@@ -189,7 +190,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                     && environment.equals(prior.getEnvironmentVariables()));
             String arn = runtimeService.arn(prior, region);
             Map<String, String> priorTags = runtimeService.getTagsByArn(region, arn);
-            if (configurationChanged || !priorTags.equals(tags)) {
+            if (configurationChanged || !ctx.leavesTags(r) && !priorTags.equals(tags)) {
                 ObjectNode snapshot = inPlacePrior(prior.getAgentRuntimeId(), region);
                 if (configurationChanged) {
                     ObjectNode configuration = snapshot.putObject("runtime");
@@ -215,7 +216,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                         ? runtimeService.updateAgentRuntime(prior.getAgentRuntimeId(), artifact, finalNetwork, roleArn,
                                 description, environment, authorizer, protocolConfiguration, settings, region)
                         : prior;
-                reconcileRuntimeTags(arn, tags, region);
+                if (!ctx.leavesTags(r)) {
+                    reconcileRuntimeTags(arn, tags, region);
+                }
                 publishRuntime(r, runtime, region);
             });
         } else {
@@ -282,11 +285,12 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                 && name.equals(prior.endpoint().getName())) {
             AgentRuntimeEndpoint existing = prior.endpoint();
             // An omitted version leaves the endpoint on the version it serves, as UpdateAgentRuntimeEndpoint does.
-            boolean configurationChanged = !((version == null || version.equals(existing.getTargetVersion()))
+            boolean configurationChanged = !ctx.changesTagsAlone(r)
+                    && !((version == null || version.equals(existing.getTargetVersion()))
                     && Objects.equals(description, existing.getDescription()));
             String arn = runtimeService.endpointArn(runtimeId, existing, region);
             Map<String, String> priorTags = runtimeService.getEndpointTagsByArn(region, arn);
-            if (!configurationChanged && priorTags.equals(tags)) {
+            if (!configurationChanged && (ctx.leavesTags(r) || priorTags.equals(tags))) {
                 publishRuntimeEndpoint(r, prior.runtime(), existing, region);
                 return;
             }
@@ -303,7 +307,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                 AgentRuntimeEndpoint endpoint = configurationChanged
                         ? runtimeService.updateEndpoint(runtimeId, name, version, description, true, region)
                         : existing;
-                reconcileEndpointTags(arn, tags, region);
+                if (!ctx.leavesTags(r)) {
+                    reconcileEndpointTags(arn, tags, region);
+                }
                 publishRuntimeEndpoint(r, prior.runtime(), endpoint, region);
             });
         } else {
@@ -362,7 +368,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             MemorySettings settings = new MemorySettings(
                     MemorySettings.mergeIndexedKeys(prior.getIndexedKeys(), declared.indexedKeys()),
                     declared.namespaceKeys(), declared.streamDeliveryResources());
-            boolean configurationChanged = !(Objects.equals(description, prior.getDescription())
+            boolean configurationChanged = !ctx.changesTagsAlone(r)
+                    && !(Objects.equals(description, prior.getDescription())
                     && eventExpiryDuration.equals(prior.getEventExpiryDuration())
                     && Objects.equals(executionRoleArn, prior.getMemoryExecutionRoleArn())
                     && Objects.equals(settings.indexedKeys(), prior.getIndexedKeys())
@@ -370,7 +377,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                     && Objects.equals(settings.streamDeliveryResources(), prior.getStreamDeliveryResources()));
             String arn = memoryService.arn(prior, region);
             Map<String, String> priorTags = memoryService.getTagsByArn(region, arn);
-            if (configurationChanged || !priorTags.equals(tags)) {
+            if (configurationChanged || !ctx.leavesTags(r) && !priorTags.equals(tags)) {
                 ObjectNode snapshot = inPlacePrior(prior.getMemoryId(), region);
                 if (configurationChanged) {
                     ObjectNode configuration = snapshot.putObject("memory");
@@ -389,7 +396,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                         ? memoryService.update(prior.getMemoryId(), description, eventExpiryDuration,
                                 executionRoleArn, settings, true, region)
                         : prior;
-                reconcileMemoryTags(arn, tags, region);
+                if (!ctx.leavesTags(r)) {
+                    reconcileMemoryTags(arn, tags, region);
+                }
                 publishMemory(r, memory, region);
             });
         } else {
