@@ -534,15 +534,29 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
     private void writeBase(Fingerprint snapshot, Fingerprint first) {
         String text = "snapshot " + snapshot.describe() + "\nrecord " + first.size() + " " + first.crc() + "\n";
         try {
+            putBase(text);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to write the journal base " + basePath(), e);
+        }
+    }
+
+    /** Puts the text of a base in its file: a new file replaces the old one, or the old one is rewritten. */
+    void putBase(String text) throws IOException {
+        try {
             StorageFiles.writeAtomically(basePath(), tempFile -> Files.writeString(tempFile, text));
         } catch (IOException atomicFailure) {
             try {
                 Files.writeString(basePath(), text);
             } catch (IOException rewriteFailure) {
                 atomicFailure.addSuppressed(rewriteFailure);
-                throw new UncheckedIOException("Failed to write the journal base " + basePath(), atomicFailure);
+                throw atomicFailure;
             }
         }
+    }
+
+    /** Removes the journal a compaction has folded into the snapshot. */
+    void deleteJournal() throws IOException {
+        Files.deleteIfExists(walPath);
     }
 
     /**
@@ -558,6 +572,13 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         } catch (UncheckedIOException e) {
             LOG.errorv(e, "The journal {0} stays after its compaction, and its base could not be moved to the "
                     + "snapshot", walPath);
+            // The base names the snapshot from before this compaction, which the journal no longer continues.
+            journalFirst = null;
+            try {
+                Files.deleteIfExists(basePath());
+            } catch (IOException removeFailure) {
+                LOG.errorv(removeFailure, "Cannot remove the journal base {0} either", basePath());
+            }
         }
     }
 
@@ -707,7 +728,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
             closeWalWriter();
             try {
                 try {
-                    Files.deleteIfExists(walPath);
+                    deleteJournal();
                 } catch (IOException e) {
                     // The journal stays and goes on being appended to: its base must name the snapshot just written.
                     rebaseJournal();

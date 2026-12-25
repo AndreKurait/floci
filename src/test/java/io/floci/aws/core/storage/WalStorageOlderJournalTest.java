@@ -249,6 +249,66 @@ class WalStorageOlderJournalTest {
         }
     }
 
+    /**
+     * A compaction whose journal cannot be removed and whose base cannot be rewritten. The base is removed, so a change the
+     * journal takes afterwards is replayed over the snapshot the compaction wrote, and does not yield to it.
+     */
+    @Test
+    void aStuckCompactionRemovesItsBaseSoALaterChangeIsReplayed() throws IOException {
+        WalStorage<String, String> first = open();
+        first.put("a", "0");
+        first.flush();
+        first.shutdown();
+
+        StuckWal writer = new StuckWal(directory);
+        writer.load();
+        writer.put("a", "1");
+        writer.put("b", "2");
+        writer.setStuck(true);
+        writer.flush();
+        assertFalse(Files.exists(directory.resolve("data.wal.base")), "the base that names the old snapshot is removed");
+        writer.setStuck(false);
+        writer.put("a", "9");
+        kill(writer);
+
+        WalStorage<String, String> reopened = open();
+        try {
+            assertEquals(Map.of("a", "9", "b", "2"), contents(reopened));
+        } finally {
+            reopened.shutdown();
+        }
+        assertTrue(staleJournal(directory) == null, "the journal is replayed, not set aside");
+    }
+
+    /** A store whose journal removal and base rewrite fail while it is stuck, as a full disk or a locked file does. */
+    private static final class StuckWal extends WalStorage<String, String> {
+        private boolean stuck;
+
+        StuckWal(Path dir) {
+            super(dir.resolve("data.json"), dir.resolve("data.wal"), STRINGS, Long.MAX_VALUE);
+        }
+
+        void setStuck(boolean stuck) {
+            this.stuck = stuck;
+        }
+
+        @Override
+        void deleteJournal() throws IOException {
+            if (stuck) {
+                throw new IOException("the journal cannot be removed");
+            }
+            super.deleteJournal();
+        }
+
+        @Override
+        void putBase(String text) throws IOException {
+            if (stuck) {
+                throw new IOException("the base cannot be written");
+            }
+            super.putBase(text);
+        }
+    }
+
     @Test
     void whatIsWrittenAfterASetAsideSurvivesTheNextStart() throws IOException {
         WalStorage<String, String> writer = open();
