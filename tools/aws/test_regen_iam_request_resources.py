@@ -4,6 +4,7 @@ Run with: pytest tools/aws -q  (or: make iam-request-resources-test)
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 from pathlib import Path
@@ -12457,3 +12458,29 @@ def test_the_vendored_table_reads_what_a_bucket_policy_may_name():
     assert table["policyActions"]["s3"]["ListAllMyBuckets"] == []
     assert "s3:prefix" in table["policyConditionKeys"]["s3"]["keys"]
     assert ["s3:ExistingObjectTag/", ""] in table["policyConditionKeys"]["s3"]["variable"]
+
+
+def test_a_reading_is_kept_with_a_model_as_botocore_has_it_and_with_no_other(tmp_path):
+    version = tmp_path / "things" / "2020-01-01"
+    version.mkdir(parents=True)
+    (version / "service-2.json").write_text(json.dumps({"operations": {"CreateThing": {}}}))
+    reads = []
+
+    @r.per_model
+    def operations(model, *formats):
+        reads.append(formats)
+        return sorted(model["operations"])
+
+    def loaded():
+        return r.load_models(tmp_path, {"things"})["things"]
+
+    assert operations(loaded()) == operations(loaded()) == ["CreateThing"]
+    assert operations(loaded(), {"thing": "a"}) == operations(loaded(), {"thing": "a"}) == ["CreateThing"]
+    assert operations(loaded(), {"thing": "b"}) == ["CreateThing"]
+    assert reads == [(), ({"thing": "a"},), ({"thing": "b"},)]
+    # A copy or a model made by hand may change between two readings.
+    for changed in (copy.copy(loaded()), copy.deepcopy(loaded()), {"operations": {"CreateThing": {}}}):
+        assert operations(changed) == ["CreateThing"]
+        changed["operations"] = {"DeleteThing": {}}
+        assert operations(changed) == ["DeleteThing"]
+    assert operations(loaded()) == ["CreateThing"]

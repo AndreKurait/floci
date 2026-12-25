@@ -590,7 +590,7 @@ from regen_iam_passed_roles import (
 )
 from regen_partitions import load_model as load_json_file
 from regen_partitions import resolve_botocore_data
-from regen_query_services import VERSION_MARK, client_of, latest_model_dir
+from regen_query_services import VERSION_MARK, SourceModel, client_of, latest_model_dir
 from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import ROUTED_LABEL_RE
 from regen_rest_routes import catalog_id_members
@@ -1372,6 +1372,22 @@ BODY_LOCATIONS = (None, "")
 # `<Root.Holder.Name>` for one that the elements named before it hold. A label may hold a hyphen, as API Gateway v2's
 # `/v2/tags/{resource-arn}` does.
 LOCATED_RE = re.compile(r"^(\{[A-Za-z0-9_-]+\}|\?[A-Za-z0-9_.-]+|\^[A-Za-z0-9-]+|<[A-Za-z0-9]+(\.[A-Za-z0-9]+)*>)$")
+
+
+def per_model(read):
+    """`read(model)` or `read(model, formats)`, a reading of one model alone, kept with a model of botocore's
+    (`SourceModel`), which a namespace's operations read in turn. Any other model is read each time. Callers do not
+    change what they get."""
+
+    @functools.wraps(read)
+    def kept(model: dict, *formats: dict[str, str]):
+        if not isinstance(model, SourceModel):
+            return read(model, *formats)
+        key = (read, *(tuple(sorted(given.items())) for given in formats))
+        if key not in model.readings:
+            model.readings[key] = read(model, *formats)
+        return model.readings[key]
+    return kept
 
 
 @functools.lru_cache(maxsize=1 << 18)
@@ -2783,6 +2799,7 @@ SUBJECT_HOLDER_RE = re.compile(r"\bto which the (?P<subject>[a-z][a-z ]*?) belon
 PATTERN_SERVICE_RE = re.compile(r"^\^?\(?arn:[^:]*:\(?([a-z0-9-]+)\)?:")
 
 
+@functools.lru_cache(maxsize=1 << 16)
 def _lead(documentation: str | None) -> str:
     """A member's documentation, lowercased, up to its first sentence's end."""
     text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", documentation or "")).strip().lower()
@@ -3029,7 +3046,7 @@ def launches_instead(model: dict, prefix: str, structure: dict, field: str) -> l
     text = _lead_text(members[field].get("documentation"))
     if not any(re.search(INSTEAD_OF_RE.format(own=re.escape(field.lower()), other=re.escape(other.lower())), text)
                and overriding_fields(model, prefix + other, shapes[ref["shape"]])
-               for other, ref in members.items() if other != field):
+               for other, ref in members.items() if other != field and other.lower() in text):
         return []
 
     def leaves(path: str, inner: dict) -> list[tuple[str, dict, dict]]:
@@ -3117,15 +3134,22 @@ def created_aliases(models: dict[str, dict]) -> dict[str, str]:
     `ClusterArn`, so a job flow's id is a cluster's."""
     aliases: dict[str, str] = {}
     for model in models.values():
-        for name, spec in model["operations"].items():
-            if not CREATING_RE.match(name) or "output" not in spec:
-                continue
-            subject = stem(CREATING_RE.sub("", name))
-            answered = model["shapes"][spec["output"]["shape"]].get("members", {})
-            ids = [m for m in answered if re.search(r"id$", m, re.IGNORECASE) and stem(m) and related(stem(m), subject)]
-            arns = [m for m in answered if re.search(r"arn$", m, re.IGNORECASE) and stem(m) and not related(stem(m), subject)]
-            if len(ids) == 1 and len(arns) == 1:
-                aliases[stem(ids[0])] = stem(arns[0])
+        aliases.update(_created_aliases(model))
+    return aliases
+
+
+@per_model
+def _created_aliases(model: dict) -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for name, spec in model["operations"].items():
+        if not CREATING_RE.match(name) or "output" not in spec:
+            continue
+        subject = stem(CREATING_RE.sub("", name))
+        answered = model["shapes"][spec["output"]["shape"]].get("members", {})
+        ids = [m for m in answered if re.search(r"id$", m, re.IGNORECASE) and stem(m) and related(stem(m), subject)]
+        arns = [m for m in answered if re.search(r"arn$", m, re.IGNORECASE) and stem(m) and not related(stem(m), subject)]
+        if len(ids) == 1 and len(arns) == 1:
+            aliases[stem(ids[0])] = stem(arns[0])
     return aliases
 
 
@@ -3905,6 +3929,7 @@ def _documented_default(models: dict[str, dict], operation: str, member: str) ->
     return None
 
 
+@functools.lru_cache(maxsize=1 << 16)
 def _lead_text(documentation: str | None) -> str:
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", documentation or "")).strip().lower()
 
@@ -4317,12 +4342,23 @@ def owner_account_members(models: dict[str, dict], operation: str) -> set[str]:
     return members
 
 
+@per_model
 def beside_owner(model: dict) -> set[str]:
     """The members of a structure of the model beside the `OwnerId` that is the account owning what it describes ("The
     ID of the Amazon Web Services account that owns the Capacity Reservation"): an account id among them is another's,
     as `UnusedReservationBillingOwnerId` is the one that is billed for it."""
     return {name for shape in model["shapes"].values() for name in shape.get("members", {})
             if ACCOUNT_ID_DOC_RE.match(_lead_text(shape["members"].get("OwnerId", {}).get("documentation")))}
+
+
+@per_model
+def _account_names(model: dict) -> set[str]:
+    """The top-level members some request of the model holds an account id in, by their shape's pattern."""
+    return {name for spec in model["operations"].values() if "input" in spec
+            for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items()
+            if (member.get("location") in BODY_LOCATIONS or _located(member) is not None)
+            and model["shapes"][member["shape"]].get("pattern") in ACCOUNT_ID_PATTERNS | {r"(\d{12})"}
+            and model["shapes"][member["shape"]]["type"] == "string"}
 
 
 def account_members(models: dict[str, dict], operation: str) -> list[str]:
@@ -4337,11 +4373,7 @@ def account_members(models: dict[str, dict], operation: str) -> list[str]:
         spec = model["operations"].get(operation)
         if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
             continue
-        account_names = {name for other in model["operations"].values() if "input" in other
-                         for name, member in model["shapes"][other["input"]["shape"]].get("members", {}).items()
-                         if (member.get("location") in BODY_LOCATIONS or _located(member) is not None)
-                         and model["shapes"][member["shape"]].get("pattern") in ACCOUNT_ID_PATTERNS | {r"(\d{12})"}
-                         and model["shapes"][member["shape"]]["type"] == "string"}
+        account_names = _account_names(model)
         request = model["shapes"][spec["input"]["shape"]].get("members", {})
         others = beside_owner(model)
         for name, member in request.items():
@@ -4651,6 +4683,21 @@ def with_change_lists(resources: list[dict], types: list[str], formats: dict[str
     return resources + added
 
 
+@per_model
+def _structures_by_stem(model: dict) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for name, shape in model["shapes"].items():
+        if shape.get("type") == "structure":
+            found.setdefault(stem(name), []).append(name)
+    return found
+
+
+def _structures_named(model: dict, types: list[str]) -> list[str]:
+    """The model's structures named after one of the types."""
+    structures = _structures_by_stem(model)
+    return [name for thing in sorted({stem(kind) for kind in types}) for name in structures.get(thing, [])]
+
+
 def record_reached(models: dict[str, dict], operation: str, types: list[str]) -> dict[str, dict[str, list[str]]]:
     """Each top-level member of the request holding the id of one type the action acts on, named after the type, that
     the type's botocore record (a structure named after it) holds, with that type and the other types the action acts
@@ -4661,11 +4708,11 @@ def record_reached(models: dict[str, dict], operation: str, types: list[str]) ->
     found: dict[str, dict[str, set[str]]] = {}
     for model in models.values():
         shapes = model["shapes"]
-        for shape_name, shape in shapes.items():
+        for shape_name in _structures_named(model, types):
             owners = [kind for kind in types if stem(shape_name) == stem(kind)]
-            if shape.get("type") != "structure" or len(owners) != 1:
+            if len(owners) != 1:
                 continue
-            fields = shape.get("members", {})
+            fields = shapes[shape_name].get("members", {})
             for member in request:
                 if member not in fields or kind_of(member) != "id" or not related(stem(member), stem(owners[0])) \
                         or shapes[fields[member]["shape"]].get("type") != "string":
@@ -7346,12 +7393,16 @@ def single_values(models: dict[str, dict]) -> dict[str, str]:
     Marketplace `Catalog` is `AWSMarketplace`. None for a thing two members give two values."""
     found: dict[str, set[str]] = {}
     for model in models.values():
-        for shape in model["shapes"].values():
-            for name, member in shape.get("members", {}).items():
-                said = SINGLE_VALUE_RE.search(member.get("documentation") or "")
-                if said is not None:
-                    found.setdefault(stem(name), set()).add(said.group("value"))
+        for thing, value in _single_values(model):
+            found.setdefault(thing, set()).add(value)
     return {thing: next(iter(values)) for thing, values in sorted(found.items()) if len(values) == 1}
+
+
+@per_model
+def _single_values(model: dict) -> set[tuple[str, str]]:
+    return {(stem(name), said.group("value")) for shape in model["shapes"].values()
+            for name, member in shape.get("members", {}).items()
+            for said in [SINGLE_VALUE_RE.search(member.get("documentation") or "")] if said is not None}
 
 
 def with_single_values(resources: list[dict], formats: dict[str, str], values: dict[str, str]) -> list[dict]:
@@ -10913,6 +10964,7 @@ VALID_VALUES_RE = re.compile(r"\bValid [a-z]+(?: [a-z]+)* are (?P<values>.*)", r
 VALID_ARN_RE = re.compile(r"\((?P<arn>arn:[^:()]+:[^:()]+:<i>[^<>]+</i>:<i>[^<>]+</i>:[^()]*<i>[^<>]+</i>)\)")
 
 
+@per_model
 def valid_arn_shapes(model: dict) -> dict[str, set[str]]:
     """The ARN forms the documentation of a structure's member lists as valid values of its botocore shape, by the
     shape, each from its service on and with `{}` for a variable part: `iot:cert/{}`. The shape is the value's own, so
@@ -11211,14 +11263,16 @@ def with_answered_link(resources: list[dict], operation: str, types: list[str], 
 def identified_members(models: dict[str, dict]) -> set[str]:
     """The members, lowercased, some request of the service is documented to give an identifier in and not an ARN: RDS's
     `dbclusteridentifier`, "The DB cluster identifier for the DB cluster to be deleted"."""
-    found = set()
-    for model in models.values():
-        for spec in model["operations"].values():
-            for name, member in model["shapes"].get(spec.get("input", {}).get("shape"), {}).get("members", {}).items():
-                lead = _lead_text(member.get("documentation"))
-                if kind_of(name) == "identifier" and "identifier" in lead and not re.search(r"\barn\b", lead):
-                    found.add(name.lower())
-    return found
+    return set().union(*(_identified_members(model) for model in models.values()))
+
+
+@per_model
+def _identified_members(model: dict) -> set[str]:
+    return {name.lower() for spec in model["operations"].values()
+            for name, member in model["shapes"].get(spec.get("input", {}).get("shape"), {}).get("members", {}).items()
+            if kind_of(name) == "identifier"
+            for lead in [_lead_text(member.get("documentation"))]
+            if "identifier" in lead and not re.search(r"\barn\b", lead)}
 
 
 def with_named_for_an_arn(resources: list[dict], formats: dict[str, str], identified: set[str]) -> list[dict]:
@@ -11534,11 +11588,16 @@ def with_minted_names(operation: str, resources: list[dict], formats: dict[str, 
     return found
 
 
+@per_model
+def _enum_shapes(model: dict) -> set[str]:
+    return {shape for shape, spec in model["shapes"].items() if "enum" in spec}
+
+
 def without_other_enums(resources: list[dict], operation: str, models: dict[str, dict]) -> list[dict]:
     """The resources, without a variable an enum of the service is called, filled by a member of another enum: WAF's
     `Scope` is `CLOUDFRONT` or `REGIONAL`, and `GetLoggingConfiguration`'s `LogScope` says who manages the logging. One
     left with nothing is not named by the request."""
-    enums = {shape for model in models.values() for shape, spec in model["shapes"].items() if "enum" in spec}
+    enums = set().union(*(_enum_shapes(model) for model in models.values()))
     given = _request_shapes(models, operation)
     found = []
     for resource in resources:
@@ -11645,6 +11704,14 @@ OFFERED_AS_RE = re.compile(r"\bfor your (?P<kind>[a-z ]+?) is the name the custo
                            r"(?P<offered>[a-z ]+)\.")
 
 
+@per_model
+def _offered_words(model: dict) -> list[tuple[str, str]]:
+    """Each word the documentation of an operation offers a thing under (`OFFERED_AS_RE`), with the thing's letters."""
+    return [(match.group("offered"), re.sub(r"[^a-z]", "", match.group("kind")))
+            for spec in model["operations"].values()
+            for match in [OFFERED_AS_RE.search(_lead_text(spec.get("documentation")))] if match]
+
+
 def with_offered_types(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
                        models: dict[str, dict]) -> list[dict]:
     """The resources, with each type of the action its vendors offer under another word (`OFFERED_AS_RE`), of a request
@@ -11652,9 +11719,8 @@ def with_offered_types(resources: list[dict], operation: str, types: list[str], 
     `ManagedRuleGroupStatement`, whose `Name` is "The name of the managed rule group". Its scope is the request's; its
     name and id stay open, as AWS's own refusals give it (`global/managedruleset/*/*`)."""
     found = list(resources)
-    offered = {match.group("offered"): kind for model in models.values() for spec in model["operations"].values()
-               for match in [OFFERED_AS_RE.search(_lead_text(spec.get("documentation")))] if match
-               for kind in types if kind in formats and re.sub(r"[^a-z]", "", match.group("kind")) == kind.lower()}
+    offered = {word: kind for model in models.values() for word, thing in _offered_words(model)
+               for kind in types if kind in formats and thing == kind.lower()}
     for path, shapes, nested in _nested_structures(models, operation) if offered else ():
         for holder in sorted(nested):
             for name, ref in shapes[holder].get("members", {}).items():
@@ -12457,11 +12523,10 @@ def with_nested_record_find(resources: list[dict], types: list[str], formats: di
     candidates: dict[str, set[str]] = {}
     for model in models.values():
         shapes = model["shapes"]
-        for shape_name, shape in shapes.items():
+        for shape_name in _structures_named(model, types):
             parents = [kind for kind in types if stem(shape_name) == stem(kind)]
-            fields = shape.get("members", {}) if shape.get("type") == "structure" else {}
-            if not parents or not any(kind_of(field) == "id" and stem(field) == stem(shape_name)
-                                      for field in fields):
+            fields = shapes[shape_name].get("members", {})
+            if not any(kind_of(field) == "id" and stem(field) == stem(shape_name) for field in fields):
                 continue
             for child_name, spec in fields.items():
                 child = shapes[spec["shape"]]
@@ -12521,20 +12586,27 @@ def with_find_scope(resources: list[dict], models: dict[str, dict], operation: s
 
 def requested_members(models: dict[str, dict]) -> set[str]:
     """Every top-level member of every request of the clients given."""
-    return {member for model in models.values() for spec in model["operations"].values() if "input" in spec
+    return set().union(*(_requested_members(model) for model in models.values()))
+
+
+@per_model
+def _requested_members(model: dict) -> set[str]:
+    return {member for spec in model["operations"].values() if "input" in spec
             for member in model["shapes"][spec["input"]["shape"]].get("members", {})}
 
 
 def things_named(models: dict[str, dict]) -> set[str]:
     """The stem of each thing a request of the clients given names by a name: a name member's own (`KeyName`), or,
     for a bare `Name`, what the operation is about (`CreateCatalog`)."""
-    things = set()
-    for model in models.values():
-        for operation, spec in model["operations"].items():
-            members = model["shapes"][spec["input"]["shape"]].get("members", {}) if "input" in spec else {}
-            things |= {stem(member) or stem(SUBJECT_RE.sub("", operation)) for member in members
-                       if kind_of(member) == "name"}
-    return things - {""}
+    return set().union(*(_things_named(model) for model in models.values()))
+
+
+@per_model
+def _things_named(model: dict) -> set[str]:
+    return {stem(member) or stem(SUBJECT_RE.sub("", operation))
+            for operation, spec in model["operations"].items() if "input" in spec
+            for member in model["shapes"][spec["input"]["shape"]].get("members", {})
+            if kind_of(member) == "name"} - {""}
 
 
 def found_keys(models: dict[str, dict], formats: dict[str, str]) -> dict[str, list[str]]:
@@ -12546,23 +12618,6 @@ def found_keys(models: dict[str, dict], formats: dict[str, str]) -> dict[str, li
     for model in models.values():
         found.update({kind: list(key) for kind, key in _found_keys(model, formats).items()})
     return found
-
-
-def per_model(read):
-    """`read(model, formats)`, a reading of one model alone, kept for the models read last: a namespace's operations
-    read the same models in turn (EC2's eight API versions for each of its operations). A model is held while its
-    reading is, so its `id` names no other."""
-    held: dict[tuple, tuple[dict, object]] = {}
-
-    @functools.wraps(read)
-    def cached(model: dict, formats: dict[str, str]):
-        key = (id(model), tuple(sorted(formats.items())))
-        if key not in held:
-            held[key] = (model, read(model, formats))
-            while len(held) > 64:
-                del held[next(iter(held))]
-        return held[key][1]
-    return cached
 
 
 @per_model
