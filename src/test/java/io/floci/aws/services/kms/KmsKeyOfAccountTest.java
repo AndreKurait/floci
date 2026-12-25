@@ -24,6 +24,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -300,6 +301,20 @@ class KmsKeyOfAccountTest {
         assertEquals(fresh.findKeyPolicy(managed).orElseThrow(), judgedBy);
         assertEquals(fresh.awsManagedKeyPolicy("alias/aws/redshift", OWNER, REGION), judgedBy);
         assertNotEquals(kept, judgedBy);
+    }
+
+    /** Every request of a service with such a key asks for its policy, so it is written once for each account and Region. */
+    @Test
+    void anAwsManagedKeysPolicyIsWrittenOnceForEachAccountAndRegion() {
+        KmsService fresh = new KmsService(new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, OWNER),
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, OWNER), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new RegionResolver(REGION, OWNER));
+        String policy = fresh.awsManagedKeyPolicy("alias/aws/dynamodb", OWNER, REGION);
+
+        assertSame(policy, fresh.awsManagedKeyPolicy("alias/aws/dynamodb", OWNER, REGION));
+        assertNotEquals(policy, fresh.awsManagedKeyPolicy("alias/aws/s3", OWNER, REGION));
+        assertNotEquals(policy, fresh.awsManagedKeyPolicy("alias/aws/dynamodb", "999988887777", REGION));
+        assertNotEquals(policy, fresh.awsManagedKeyPolicy("alias/aws/dynamodb", OWNER, "ap-south-1"));
     }
 
     /**
