@@ -266,6 +266,7 @@ from pathlib import Path
 
 import fetch_apigateway_conditions
 import fetch_autoscaling_conditions
+import fetch_autoscaling_subnet_conditions
 import fetch_autoscaling_traffic_conditions
 import fetch_bedrock_agentcore_conditions
 import fetch_bedrock_conditions
@@ -492,7 +493,10 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                      "fetcher": fetch_autoscaling_conditions},
                     {"model": "autoscaling",
                      "source": REPO_ROOT / "tools/aws/sources/autoscaling-traffic-condition-keys.json",
-                     "fetcher": fetch_autoscaling_traffic_conditions}],
+                     "fetcher": fetch_autoscaling_traffic_conditions},
+                    {"model": "autoscaling",
+                     "source": REPO_ROOT / "tools/aws/sources/autoscaling-subnet-condition-keys.json",
+                     "fetcher": fetch_autoscaling_subnet_conditions}],
     "bedrock-agentcore": [{"model": "bedrock-agentcore",
                            "source": REPO_ROOT / "tools/aws/sources/bedrock-agentcore-condition-keys.json",
                            "fetcher": fetch_bedrock_agentcore_conditions}],
@@ -3366,6 +3370,29 @@ def _named_reads(action: str, model: dict, operation: str, paths: list[str]) -> 
     return reads
 
 
+def member_separators(members: dict[str, dict[str, list[str]]]) -> dict[str, dict[str, str]]:
+    """The separator a request's string member is split on, where AWS documents the member's value as a list in one
+    string, by action and member: a vendored page gives it as the `separator` of the member's request paths. Each
+    separator must name a member the table reads its key from, so a source naming another is refused."""
+    found: dict[str, dict[str, str]] = {}
+    for granted in (grant for grants in CONDITION_SOURCES.values() for grant in grants):
+        document = json.loads(granted["source"].read_text(encoding="utf-8"))
+        for entry in document["keys"]:
+            for operation, read in entry.get("request", {}).items():
+                if "separator" not in read:
+                    continue
+                action = f"{granted['model']}:{operation}"
+                if action not in members:
+                    # An operation the table reads no members of (a partial table, as a test's) has no separator to give.
+                    continue
+                for path in read.get("paths", ()):
+                    if path not in members[action].get(entry["key"], []):
+                        raise ValueError(f"{action} splits {path} for {entry['key']}, which the table does not read it "
+                                         f"from")
+                    found.setdefault(action, {})[path] = read["separator"]
+    return {action: dict(sorted(read.items())) for action, read in sorted(found.items())}
+
+
 def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
@@ -3590,6 +3617,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                     f"{metadata['protocol']}/{metadata['apiVersion']}"] = value
     # An operation a vendored source gives the parameters of is read in no protocol botocore names.
     return {"members": {action: dict(sorted(read.items())) for action, read in sorted(members.items())},
+            "memberSeparators": member_separators(members),
             "memberShapes": {action: dict(sorted(read.items())) for action, read in sorted(shapes.items())},
             "memberTypes": {action: dict(sorted(read.items())) for action, read in sorted(types.items())},
             "omittedPlaces": {action: dict(sorted(read.items())) for action, read in sorted(omitted.items())},

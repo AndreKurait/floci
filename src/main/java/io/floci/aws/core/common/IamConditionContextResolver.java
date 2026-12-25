@@ -1863,9 +1863,16 @@ public class IamConditionContextResolver {
         BiFunction<String, String, JsonNode> documents = documents(entry, spelling);
         Function<String, List<String>> values = member -> {
             String input = RequestConditionKeys.inputMember(entry, member);
-            return json == null || unselected.contains(input) ? List.of()
-                    : memberValues(json, input, "boolean".equals(RequestConditionKeys.type(entry, member)),
-                            (ignored, text) -> documents.apply(member, text));
+            if (json == null || unselected.contains(input)) {
+                return List.of();
+            }
+            JsonNode held = jsonAt(json, input);
+            if (held.isArray() && RequestConditionKeys.memberSeparator(entry, member) != null) {
+                return separated(entry, member, listElements(held), true);
+            }
+            return separated(entry, member, memberValues(json, input,
+                    "boolean".equals(RequestConditionKeys.type(entry, member)),
+                    (ignored, text) -> documents.apply(member, text)), held.isString());
         };
         Function<String, Map<String, List<String>>> filled = member -> {
             String input = RequestConditionKeys.inputMember(entry, member);
@@ -2214,7 +2221,7 @@ public class IamConditionContextResolver {
         boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
         if ("query".equals(protocol) || "ec2".equals(protocol) || (cbor && IamActionRegistry.isQueryRequest(ctx))) {
             Map<String, String> form = formParameters(ctx);
-            body = member -> formValues(form, member);
+            body = member -> separated(entry, member, formValues(form, member), true);
         } else if ("rest-xml".equals(protocol)) {
             // A request sending no body sets none of its body's members and still sets its headers and query
             // string: a CreateBucket in us-east-1 sends no CreateBucketConfiguration, and its x-amz-acl is its
@@ -2235,9 +2242,17 @@ public class IamConditionContextResolver {
             }
             jsonBody = json;
             BiFunction<String, String, JsonNode> documents = documents(entry, spelling);
-            body = member -> json == null ? List.of()
-                    : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)),
-                            documents);
+            body = member -> {
+                if (json == null) {
+                    return List.of();
+                }
+                JsonNode held = jsonAt(json, member);
+                if (held.isArray() && RequestConditionKeys.memberSeparator(entry, member) != null) {
+                    return separated(entry, member, listElements(held), true);
+                }
+                return separated(entry, member, memberValues(json, member,
+                        "boolean".equals(RequestConditionKeys.type(entry, member)), documents), held.isString());
+            };
             filled = member -> json == null ? Map.of()
                     : filledValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
         } else {
@@ -2505,6 +2520,42 @@ public class IamConditionContextResolver {
             return keys.stream().allMatch(key -> Objects.equals(context == null ? null : context.get(key),
                     each.get(entry).get(key)));
         }
+    }
+
+    /**
+     * The values a request gives a member, split on the separator the table gives that member where the request holds it
+     * as one string ({@code text}): {@code a, b} and {@code a,b} both give {@code a} and {@code b}, each part stripped of
+     * the spaces about it, an empty part dropped.
+     */
+    static List<String> separated(String entry, String member, List<String> values, boolean text) {
+        String separator = text ? RequestConditionKeys.memberSeparator(entry, member) : null;
+        if (separator == null) {
+            return values;
+        }
+        return values.stream().flatMap(value -> Arrays.stream(value.split(Pattern.quote(separator), -1)))
+                .map(String::strip).filter(part -> !part.isEmpty()).toList();
+    }
+
+    /** The node a JSON body holds at {@code member}, a dotted path into it; a missing node where it holds none. */
+    private static JsonNode jsonAt(JsonNode json, String member) {
+        return json.at("/" + member.replace('.', '/'));
+    }
+
+    /**
+     * The values of a list a JSON body holds for a member with a separator: each value as text, the lists within it
+     * flattened, since a stack's {@code Fn::Split} is held in a list of its own. The stack joins them into the one string
+     * the API takes, so each one is split as that string is.
+     */
+    static List<String> listElements(JsonNode list) {
+        List<String> values = new ArrayList<>();
+        list.forEach(element -> {
+            if (element.isArray()) {
+                values.addAll(listElements(element));
+            } else if (element.isValueNode()) {
+                values.add(JsonNodes.asText(element));
+            }
+        });
+        return values;
     }
 
     /**
