@@ -394,6 +394,7 @@ REQUEST_TYPES = [
     'AWS::ApiGateway::Stage',
     'AWS::ApiGatewayV2::DomainName',
     'AWS::ApiGatewayV2::Stage',
+    'AWS::AutoScaling::AutoScalingGroup',
     'AWS::BedrockAgentCore::Runtime',
     'AWS::CodeBuild::Project',
     'AWS::ECS::CapacityProvider',

@@ -86,6 +86,7 @@ class CfnUpdatedValuesTest {
         boolean arn = keys.path("keyTypes").path(reading.getFirst()).path(0).asString("").endsWith("ARN");
         String form = switch (member) {
             case "SubnetMappings" -> "[{\"SubnetId\": \"%s\"}]";
+            case "TrafficSources" -> "[{\"Identifier\": \"%s\", \"Type\": \"elb\"}]";
             case "Targets" -> "[{\"Arn\": \"arn:aws:sqs:us-east-1:000000000000:%s\"}]";
             case "EventPattern#" -> "{\"source\": [\"%s\"]}";
             case "taskDefinition" -> "\"arn:aws:ecs:us-east-1:000000000000:task-definition/a:%s\"";

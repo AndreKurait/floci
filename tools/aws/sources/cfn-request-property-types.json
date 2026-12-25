@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-24",
+    "retrieved": "2026-12-25",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -11,6 +11,7 @@
     "AWS::ApiGateway::Stage": "AWS::ApiGateway::Stage",
     "AWS::ApiGatewayV2::DomainName": "AWS::ApiGatewayV2::DomainName",
     "AWS::ApiGatewayV2::Stage": "AWS::ApiGatewayV2::Stage",
+    "AWS::AutoScaling::AutoScalingGroup": "AWS::AutoScaling::AutoScalingGroup",
     "AWS::BedrockAgentCore::Runtime": "AWS::BedrockAgentCore::Runtime",
     "AWS::CodeBuild::Project": "AWS::CodeBuild::Project",
     "AWS::ECS::CapacityProvider": "AWS::ECS::CapacityProvider",
@@ -317,6 +318,493 @@
         "ThrottlingBurstLimit": "Integer",
         "DetailedMetricsEnabled": "Boolean",
         "ThrottlingRateLimit": "Double"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup": {
+      "type": "structure",
+      "members": {
+        "LifecycleHookSpecificationList": "AWS::AutoScaling::AutoScalingGroup.LifecycleHookSpecificationList",
+        "LoadBalancerNames": "AWS::AutoScaling::AutoScalingGroup.LoadBalancerNames",
+        "LaunchConfigurationName": "String",
+        "ServiceLinkedRoleARN": "String",
+        "AvailabilityZoneImpairmentPolicy": "AWS::AutoScaling::AutoScalingGroup/AvailabilityZoneImpairmentPolicy",
+        "TargetGroupARNs": "AWS::AutoScaling::AutoScalingGroup.TargetGroupARNs",
+        "AvailabilityZoneIds": "AWS::AutoScaling::AutoScalingGroup.AvailabilityZoneIds",
+        "Cooldown": "String",
+        "NotificationConfigurations": "AWS::AutoScaling::AutoScalingGroup.NotificationConfigurations",
+        "DesiredCapacity": "AWS::AutoScaling::AutoScalingGroup.DesiredCapacity",
+        "HealthCheckGracePeriod": "Integer",
+        "InstanceLifecyclePolicy": "AWS::AutoScaling::AutoScalingGroup/InstanceLifecyclePolicy",
+        "DefaultInstanceWarmup": "Integer",
+        "SkipZonalShiftValidation": "Boolean",
+        "NewInstancesProtectedFromScaleIn": "Boolean",
+        "LaunchTemplate": "AWS::AutoScaling::AutoScalingGroup/LaunchTemplateSpecification",
+        "MixedInstancesPolicy": "AWS::AutoScaling::AutoScalingGroup/MixedInstancesPolicy",
+        "VPCZoneIdentifier": "AWS::AutoScaling::AutoScalingGroup.VPCZoneIdentifier",
+        "Tags": "AWS::AutoScaling::AutoScalingGroup.Tags",
+        "Context": "String",
+        "CapacityRebalance": "Boolean",
+        "InstanceId": "String",
+        "AutoScalingGroupARN": "String",
+        "AvailabilityZones": "AWS::AutoScaling::AutoScalingGroup.AvailabilityZones",
+        "NotificationConfiguration": "AWS::AutoScaling::AutoScalingGroup/NotificationConfiguration",
+        "AvailabilityZoneDistribution": "AWS::AutoScaling::AutoScalingGroup/AvailabilityZoneDistribution",
+        "MetricsCollection": "AWS::AutoScaling::AutoScalingGroup.MetricsCollection",
+        "DeletionProtection": "String",
+        "InstanceMaintenancePolicy": "AWS::AutoScaling::AutoScalingGroup/InstanceMaintenancePolicy",
+        "MaxSize": "AWS::AutoScaling::AutoScalingGroup.MaxSize",
+        "MinSize": "AWS::AutoScaling::AutoScalingGroup.MinSize",
+        "TerminationPolicies": "AWS::AutoScaling::AutoScalingGroup.TerminationPolicies",
+        "AutoScalingGroupName": "String",
+        "TrafficSources": "AWS::AutoScaling::AutoScalingGroup.TrafficSources",
+        "DesiredCapacityType": "String",
+        "PlacementGroup": "String",
+        "CapacityReservationSpecification": "AWS::AutoScaling::AutoScalingGroup/CapacityReservationSpecification",
+        "HealthCheckType": "String",
+        "MaxInstanceLifetime": "Integer"
+      },
+      "required": [
+        "MinSize",
+        "MaxSize"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup.AvailabilityZoneIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup.AvailabilityZones": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup.DesiredCapacity": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "AWS::AutoScaling::AutoScalingGroup.LifecycleHookSpecificationList": {
+      "type": "list",
+      "member": "AWS::AutoScaling::AutoScalingGroup/LifecycleHookSpecification",
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup.LoadBalancerNames": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup.MaxSize": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "AWS::AutoScaling::AutoScalingGroup.MetricsCollection": {
+      "type": "list",
+      "member": "AWS::AutoScaling::AutoScalingGroup/MetricsCollection",
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup.MinSize": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "AWS::AutoScaling::AutoScalingGroup.NotificationConfigurations": {
+      "type": "list",
+      "member": "AWS::AutoScaling::AutoScalingGroup/NotificationConfiguration",
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup.Tags": {
+      "type": "list",
+      "member": "AWS::AutoScaling::AutoScalingGroup/TagProperty"
+    },
+    "AWS::AutoScaling::AutoScalingGroup.TargetGroupARNs": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup.TerminationPolicies": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup.TrafficSources": {
+      "type": "list",
+      "member": "AWS::AutoScaling::AutoScalingGroup/TrafficSourceIdentifier",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup.VPCZoneIdentifier": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup/AcceleratorCountRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/AcceleratorTotalMemoryMiBRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/AvailabilityZoneDistribution": {
+      "type": "structure",
+      "members": {
+        "CapacityDistributionStrategy": "String"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/AvailabilityZoneImpairmentPolicy": {
+      "type": "structure",
+      "members": {
+        "ZonalShiftEnabled": "Boolean",
+        "ImpairedZoneHealthCheckBehavior": "String"
+      },
+      "required": [
+        "ImpairedZoneHealthCheckBehavior",
+        "ZonalShiftEnabled"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/BaselineEbsBandwidthMbpsRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/BaselinePerformanceFactorsRequest": {
+      "type": "structure",
+      "members": {
+        "Cpu": "AWS::AutoScaling::AutoScalingGroup/CpuPerformanceFactorRequest"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/CapacityReservationIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/CapacityReservationResourceGroupArns": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/CapacityReservationSpecification": {
+      "type": "structure",
+      "members": {
+        "CapacityReservationPreference": "String",
+        "CapacityReservationTarget": "AWS::AutoScaling::AutoScalingGroup/CapacityReservationTarget"
+      },
+      "required": [
+        "CapacityReservationPreference"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/CapacityReservationTarget": {
+      "type": "structure",
+      "members": {
+        "CapacityReservationIds": "AWS::AutoScaling::AutoScalingGroup/CapacityReservationIds",
+        "CapacityReservationResourceGroupArns": "AWS::AutoScaling::AutoScalingGroup/CapacityReservationResourceGroupArns"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/CpuPerformanceFactorRequest": {
+      "type": "structure",
+      "members": {
+        "References": "AWS::AutoScaling::AutoScalingGroup/PerformanceFactorReferenceSetRequest"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/DistributionSegment": {
+      "type": "structure",
+      "members": {
+        "TargetCapacityTypes": "AWS::AutoScaling::AutoScalingGroup/DistributionSegment.TargetCapacityTypes"
+      },
+      "required": [
+        "TargetCapacityTypes"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/DistributionSegment.TargetCapacityTypes": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstanceLifecyclePolicy": {
+      "type": "structure",
+      "members": {
+        "RetentionTriggers": "AWS::AutoScaling::AutoScalingGroup/RetentionTriggers"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstanceMaintenancePolicy": {
+      "type": "structure",
+      "members": {
+        "MaxHealthyPercentage": "Integer",
+        "MinHealthyPercentage": "Integer"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements": {
+      "type": "structure",
+      "members": {
+        "InstanceGenerations": "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.InstanceGenerations",
+        "AcceleratorTypes": "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.AcceleratorTypes",
+        "MemoryGiBPerVCpu": "AWS::AutoScaling::AutoScalingGroup/MemoryGiBPerVCpuRequest",
+        "AcceleratorManufacturers": "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.AcceleratorManufacturers",
+        "VCpuCount": "AWS::AutoScaling::AutoScalingGroup/VCpuCountRequest",
+        "LocalStorage": "String",
+        "CpuManufacturers": "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.CpuManufacturers",
+        "BareMetal": "String",
+        "RequireHibernateSupport": "Boolean",
+        "MaxSpotPriceAsPercentageOfOptimalOnDemandPrice": "Integer",
+        "OnDemandMaxPricePercentageOverLowestPrice": "Integer",
+        "MemoryMiB": "AWS::AutoScaling::AutoScalingGroup/MemoryMiBRequest",
+        "LocalStorageTypes": "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.LocalStorageTypes",
+        "NetworkInterfaceCount": "AWS::AutoScaling::AutoScalingGroup/NetworkInterfaceCountRequest",
+        "ExcludedInstanceTypes": "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.ExcludedInstanceTypes",
+        "AllowedInstanceTypes": "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.AllowedInstanceTypes",
+        "AcceleratorCount": "AWS::AutoScaling::AutoScalingGroup/AcceleratorCountRequest",
+        "NetworkBandwidthGbps": "AWS::AutoScaling::AutoScalingGroup/NetworkBandwidthGbpsRequest",
+        "BaselinePerformanceFactors": "AWS::AutoScaling::AutoScalingGroup/BaselinePerformanceFactorsRequest",
+        "BaselineEbsBandwidthMbps": "AWS::AutoScaling::AutoScalingGroup/BaselineEbsBandwidthMbpsRequest",
+        "SpotMaxPricePercentageOverLowestPrice": "Integer",
+        "AcceleratorNames": "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.AcceleratorNames",
+        "AcceleratorTotalMemoryMiB": "AWS::AutoScaling::AutoScalingGroup/AcceleratorTotalMemoryMiBRequest",
+        "BurstablePerformance": "String",
+        "TotalLocalStorageGB": "AWS::AutoScaling::AutoScalingGroup/TotalLocalStorageGBRequest"
+      },
+      "required": [
+        "MemoryMiB",
+        "VCpuCount"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.AcceleratorManufacturers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.AcceleratorNames": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.AcceleratorTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.AllowedInstanceTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.CpuManufacturers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.ExcludedInstanceTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.InstanceGenerations": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements.LocalStorageTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstancesDistribution": {
+      "type": "structure",
+      "members": {
+        "OnDemandAllocationStrategy": "String",
+        "OnDemandBaseCapacity": "Integer",
+        "DistributionSegments": "AWS::AutoScaling::AutoScalingGroup/InstancesDistribution.DistributionSegments",
+        "OnDemandPercentageAboveBaseCapacity": "Integer",
+        "SpotInstancePools": "Integer",
+        "SpotAllocationStrategy": "String",
+        "SpotMaxPrice": "String"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/InstancesDistribution.DistributionSegments": {
+      "type": "list",
+      "member": "AWS::AutoScaling::AutoScalingGroup/DistributionSegment",
+      "minItems": 1,
+      "maxItems": 1,
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup/LaunchTemplate": {
+      "type": "structure",
+      "members": {
+        "LaunchTemplateSpecification": "AWS::AutoScaling::AutoScalingGroup/LaunchTemplateSpecification",
+        "Overrides": "AWS::AutoScaling::AutoScalingGroup/LaunchTemplate.Overrides"
+      },
+      "required": [
+        "LaunchTemplateSpecification"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/LaunchTemplate.Overrides": {
+      "type": "list",
+      "member": "AWS::AutoScaling::AutoScalingGroup/LaunchTemplateOverrides",
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup/LaunchTemplateOverrides": {
+      "type": "structure",
+      "members": {
+        "LaunchTemplateSpecification": "AWS::AutoScaling::AutoScalingGroup/LaunchTemplateSpecification",
+        "WeightedCapacity": "String",
+        "ImageId": "String",
+        "InstanceRequirements": "AWS::AutoScaling::AutoScalingGroup/InstanceRequirements",
+        "InstanceType": "String"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/LaunchTemplateSpecification": {
+      "type": "structure",
+      "members": {
+        "LaunchTemplateName": "String",
+        "Version": "String",
+        "LaunchTemplateId": "String"
+      },
+      "required": [
+        "Version"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/LifecycleHookSpecification": {
+      "type": "structure",
+      "members": {
+        "LifecycleHookName": "String",
+        "LifecycleTransition": "String",
+        "HeartbeatTimeout": "Integer",
+        "NotificationMetadata": "String",
+        "DefaultResult": "String",
+        "NotificationTargetARN": "String",
+        "RoleARN": "String"
+      },
+      "required": [
+        "LifecycleHookName",
+        "LifecycleTransition"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/MemoryGiBPerVCpuRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Double",
+        "Max": "Double"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/MemoryMiBRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/MetricsCollection": {
+      "type": "structure",
+      "members": {
+        "Metrics": "AWS::AutoScaling::AutoScalingGroup/MetricsCollection.Metrics",
+        "Granularity": "String"
+      },
+      "required": [
+        "Granularity"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/MetricsCollection.Metrics": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup/MixedInstancesPolicy": {
+      "type": "structure",
+      "members": {
+        "InstancesDistribution": "AWS::AutoScaling::AutoScalingGroup/InstancesDistribution",
+        "LaunchTemplate": "AWS::AutoScaling::AutoScalingGroup/LaunchTemplate"
+      },
+      "required": [
+        "LaunchTemplate"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/NetworkBandwidthGbpsRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Double",
+        "Max": "Double"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/NetworkInterfaceCountRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/NotificationConfiguration": {
+      "type": "structure",
+      "members": {
+        "TopicARN": "Json",
+        "NotificationTypes": "AWS::AutoScaling::AutoScalingGroup/NotificationConfiguration.NotificationTypes"
+      },
+      "required": [
+        "TopicARN"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/NotificationConfiguration.NotificationTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AutoScaling::AutoScalingGroup/PerformanceFactorReferenceRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceFamily": "String"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/PerformanceFactorReferenceSetRequest": {
+      "type": "list",
+      "member": "AWS::AutoScaling::AutoScalingGroup/PerformanceFactorReferenceRequest",
+      "uniqueItems": true
+    },
+    "AWS::AutoScaling::AutoScalingGroup/RetentionTriggers": {
+      "type": "structure",
+      "members": {
+        "TerminateHookAbandon": "String"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/TagProperty": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String",
+        "PropagateAtLaunch": "Boolean"
+      },
+      "required": [
+        "Value",
+        "Key",
+        "PropagateAtLaunch"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/TotalLocalStorageGBRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Double",
+        "Max": "Double"
+      }
+    },
+    "AWS::AutoScaling::AutoScalingGroup/TrafficSourceIdentifier": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Identifier": "String"
+      },
+      "required": [
+        "Identifier",
+        "Type"
+      ]
+    },
+    "AWS::AutoScaling::AutoScalingGroup/VCpuCountRequest": {
+      "type": "structure",
+      "members": {
+        "Min": "Integer",
+        "Max": "Integer"
       }
     },
     "AWS::BedrockAgentCore::Runtime": {
