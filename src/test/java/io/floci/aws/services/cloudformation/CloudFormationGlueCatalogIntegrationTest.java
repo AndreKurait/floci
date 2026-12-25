@@ -38,6 +38,7 @@ class CloudFormationGlueCatalogIntegrationTest {
     /** The catalog has one set of encryption settings, so the test for them has a catalog of its own. */
     private static final String ENCRYPTED_ACCOUNT = "482910573816";
     private static final String ROLLED_BACK_ACCOUNT = "482910573817";
+    private static final String KEPT_ACCOUNT = "482910573818";
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-catalog");
@@ -138,6 +139,31 @@ class CloudFormationGlueCatalogIntegrationTest {
         }
     }
 
+    /**
+     * The settings a stack set when it took them over are the stack's once the create is complete: a later update that
+     * only edits the resource's Metadata writes nothing, and when it is rolled back the settings stay as the stack set
+     * them, not as the catalog had them before the stack.
+     */
+    @Test
+    void anUpdateThatWritesNothingAndIsRolledBackKeepsTheSettingsTheStackSet() {
+        String name = stack.name() + "-kept";
+        String failing = CfnStackWaits.failingResourceAfter("Settings");
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), KEPT_ACCOUNT,
+                Region.US_EAST_1);
+             GlueClient catalog = AwsTestClients.create(GlueClient.builder(), KEPT_ACCOUNT, Region.US_EAST_1)) {
+            catalog.putDataCatalogEncryptionSettings(request -> request.dataCatalogEncryptionSettings(
+                    held("alias/found")));
+            CfnStackWaits.createStack(cfn, name, encryption("alias/stack", "", "first"), "CREATE_COMPLETE");
+            try {
+                CfnStackWaits.updateStack(cfn, name, encryption("alias/stack", failing, "second"),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertEncrypted("alias/stack", settings(catalog));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
+        }
+    }
+
     private static DataCatalogEncryptionSettings held(String key) {
         if (key == null) {
             return DataCatalogEncryptionSettings.builder().build();
@@ -231,13 +257,19 @@ class CloudFormationGlueCatalogIntegrationTest {
     }
 
     private static String encryption(String key, String more) {
+        return encryption(key, more, "none");
+    }
+
+    /** As above, with {@code note} as the Metadata of the settings, which no property change goes with. */
+    private static String encryption(String key, String more, String note) {
         return """
-                {"Resources": {"Settings": {"Type": "AWS::Glue::DataCatalogEncryptionSettings", "Properties": {
+                {"Resources": {"Settings": {"Type": "AWS::Glue::DataCatalogEncryptionSettings",
+                  "Metadata": {"note": "%3$s"}, "Properties": {
                     "CatalogId": {"Ref": "AWS::AccountId"}, "DataCatalogEncryptionSettings": {
                       "EncryptionAtRest": {"CatalogEncryptionMode": "SSE-KMS", "SseAwsKmsKeyId": "%1$s"},
                       "ConnectionPasswordEncryption": {"ReturnConnectionPasswordEncrypted": true,
                         "KmsKeyId": "%1$s"}}}}%2$s}}
-                """.formatted(key, more);
+                """.formatted(key, more, note);
     }
 
     private GlueClient glue() {
