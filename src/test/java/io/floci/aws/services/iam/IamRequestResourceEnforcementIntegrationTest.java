@@ -6799,6 +6799,33 @@ class IamRequestResourceEnforcementIntegrationTest {
         send(user, "network-firewall", NFW_API + "CreateFirewall", "1.0", request).statusCode(200);
     }
 
+    /**
+     * Network Firewall's CreateRuleGroup is checked on the rule group its {@code Type} and {@code RuleGroupName} give,
+     * and so are its tags: a grant on another name or on a stateless group of that name doesn't allow a stateful one.
+     */
+    @Test
+    void aRuleGroupIsCreatedAndTaggedOnTheOneItsTypeNames() {
+        User user = user("res-nfw-group");
+        String create = "network-firewall:CreateRuleGroup";
+        String tag = "network-firewall:TagResource";
+        String name = "res-nfw-group-" + suffix();
+        String groups = "arn:aws:network-firewall:" + REGION + ":" + ACCOUNT + ":";
+        String stateful = groups + "stateful-rulegroup/" + name;
+        String stateless = groups + "stateless-rulegroup/" + name;
+        String request = "{\"RuleGroupName\":\"" + name + "\",\"Type\":\"STATEFUL\",\"Capacity\":10,\"Tags\":"
+                + teamTag("blue") + "}";
+        for (String other : List.of(stateful + "-other", stateless)) {
+            user.policy(allowOn(create, other) + "," + allowOn(tag, "*"));
+            refusedJson(send(user, "network-firewall", NFW_API + "CreateRuleGroup", "1.0", request), create);
+            user.policy(allowOn(create, stateful) + "," + allowOn(tag, other));
+            refusedJson(send(user, "network-firewall", NFW_API + "CreateRuleGroup", "1.0", request), tag);
+        }
+        user.policy(allowOn(create, stateful) + "," + allowOn(tag, stateful));
+        cleanup.register(() -> adminJson("network-firewall", NFW_API + "DeleteRuleGroup", "1.0")
+                .body("{\"RuleGroupArn\":\"" + stateful + "\"}").post("/"));
+        send(user, "network-firewall", NFW_API + "CreateRuleGroup", "1.0", request).statusCode(200);
+    }
+
     /** A Network Firewall stateful rule group, deleted afterwards; its ARN. */
     private String ruleGroup() {
         String arn = adminJson("network-firewall", NFW_API + "CreateRuleGroup", "1.0")

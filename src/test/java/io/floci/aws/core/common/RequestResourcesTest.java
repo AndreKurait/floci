@@ -1253,6 +1253,13 @@ class RequestResourcesTest {
             bedrock-agentcore:CreateBrowser | TagResource | {'name':'b'} | browser-custom/*
             bedrock-agentcore:CreateCodeInterpreter | TagResource | {'name':'c'} | code-interpreter-custom/*
             controltower:EnableBaseline | TagResource | {'baselineVersion':'4.0'} | enabledbaseline/*
+            network-firewall:CreateRuleGroup | TagResource | {'RuleGroupName':'g','Type':'STATEFUL_DOMAIN'} |\
+            stateful-rulegroup/g
+            network-firewall:CreateRuleGroup | TagResource | {'RuleGroupName':'g','Type':'STATEFUL'} |\
+            stateful-rulegroup/g
+            network-firewall:CreateRuleGroup | TagResource | {'RuleGroupName':'g','Type':'STATELESS',\
+            'SourceMetadata':{'SourceArn':'arn:aws:network-firewall:us-east-1:111122223333:stateful-rulegroup/s'}} |\
+            stateless-rulegroup/g
             """)
     void aCreateIsTaggedOnWhatItMakes(String operation, String tagging, String body, String made) throws Exception {
         String namespace = operation.substring(0, operation.indexOf(':') + 1);

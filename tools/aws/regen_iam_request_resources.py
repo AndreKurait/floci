@@ -5851,6 +5851,34 @@ def _with_made(resources: list[dict], subject: str, formats: dict[str, str], rol
             for resource, is_made in zip(resources, made, strict=True)]
 
 
+def with_made_by_enum(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                      models: dict[str, dict]) -> list[dict]:
+    """The resources and what a create makes, `made`, where a value of its request says which of its action's types
+    that is: each is named as a value of one member's enum and the create's name past its verb, and has one variable,
+    which the member named after the create gives. Network Firewall's `CreateRuleGroup` makes a `StatefulRuleGroup` or a
+    `StatelessRuleGroup` of its `RuleGroupName`, as its `Type` says. A value that names none is of the kind of the one
+    whose words it starts with, as a `STATEFUL_DOMAIN` rule group is a stateful one."""
+    name = operation.split(":", 1)[1]
+    if not CREATING_RE.match(name) or any(resource.get("made") for resource in resources):
+        return resources
+    subject = CREATING_RE.sub("", name)
+    named = [path for member, path in sorted(request_members(models, name).items())
+             if member == path and stem(member) == stem(subject) and kind_of(member) == "name"]
+    for picker, values in sorted(enum_members(models, name).items()):
+        picks = {kind: [value] for value in sorted(values) for kind in types if kind in formats
+                 and kind.lower() == (value + subject).lower()}
+        for value in sorted(values - {named_by for own in picks.values() for named_by in own}):
+            for own in picks.values():
+                own += [value] if value.startswith(own[0] + "_") else []
+        variables = {kind: [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
+                     for kind in picks}
+        if len(picks) > 1 and len(named) == 1 and all(
+                len(own) == 1 and kind_of(own[0]) == "name" for own in variables.values()):
+            return resources + [{"type": kind, "fill": {variables[kind][0]: named[0]}, "when": {picker: own},
+                                 "made": True} for kind, own in sorted(picks.items())]
+    return resources
+
+
 def with_documented_creation(resources: list[dict], operation: str, types: list[str],
                              formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
     """A create whose name differs from its type can name it in the operation's opening sentence:
@@ -6827,6 +6855,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = by_client(operation, models, lambda read: read_resources(operation, types, formats, read), formats)
         resources = with_documented_creation(resources, operation, types, formats, models)
         resources = with_made(resources, operation, formats, models)
+        resources = with_made_by_enum(resources, operation, types, formats, models)
         resources = with_recorded_mints(resources, operation)
         resources = with_answered_token(resources, operation, types, models)
         resources = with_answered_iterator(resources, operation, types, models)

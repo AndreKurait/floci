@@ -8768,6 +8768,31 @@ def test_an_operation_enabling_one_type_makes_the_enabled_one():
     assert r.made_kinds("CreateBaseline", formats) == ["Baseline"]
 
 
+def test_a_create_whose_request_says_which_type_it_makes_makes_that_one():
+    # Network Firewall's CreateRuleGroup makes a rule group of the kind its `Type` says, named by its `RuleGroupName`.
+    arn = "arn:${Partition}:svc:${Region}:${Account}:"
+    formats = {"StatefulRuleGroup": arn + "stateful-rulegroup/${Name}",
+               "StatelessRuleGroup": arn + "stateless-rulegroup/${Name}"}
+    model = created_model("CreateRuleGroup", {"RuleGroupName": "String", "Type": "RuleGroupType"},
+                          "CreateRuleGroupResponse", {})
+    model["shapes"]["RuleGroupType"] = {"type": "string", "enum": ["STATEFUL", "STATEFUL_DOMAIN", "STATELESS"]}
+    source = {"types": sorted(formats), "arn": "SourceMetadata.SourceArn"}
+
+    def rows(types: list[str], name: str = "CreateRuleGroup", found: list[dict] | None = None) -> list[dict]:
+        models = {"svc": {**model, "operations": {name: model["operations"]["CreateRuleGroup"]}}}
+        return r.with_made_by_enum(found or [source], f"svc:{name}", types, formats, models)
+
+    assert rows(sorted(formats)) == [source, *(
+        {"type": kind, "fill": {"Name": "RuleGroupName"}, "when": {"Type": values}, "made": True}
+        for kind, values in (("StatefulRuleGroup", ["STATEFUL", "STATEFUL_DOMAIN"]),
+                             ("StatelessRuleGroup", ["STATELESS"])))]
+    # Not of one type alone, nor of an operation that makes none, nor where another rule says what it makes.
+    assert rows(["StatefulRuleGroup"]) == [source]
+    assert rows(sorted(formats), "UpdateRuleGroup") == [source]
+    told = [source, {"type": "StatefulRuleGroup", "fill": {}, "made": True}]
+    assert rows(sorted(formats), found=told) == told
+
+
 def test_an_operation_makes_the_resource_an_action_it_always_needs_acts_on():
     # DynamoDB's StartBulkPutItems is checked as dynamodb:BulkPutItems on its table, needs dynamodb:StartBulkOperation
     # on a bulk-operation, and answers the ARN of the one it starts.

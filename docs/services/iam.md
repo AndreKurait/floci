@@ -4468,6 +4468,9 @@ on `pg:<TargetDBParameterGroupIdentifier>`.
 A create named after resources AWS itself owns makes the caller's own type of them: Bedrock AgentCore's
 `CreateBrowser` has its tags checked on `browser-custom/*`, not on `aws:browser/*`.
 Control Tower's `EnableBaseline` makes an enabled baseline, `enabledbaseline/*`.
+Network Firewall's `CreateRuleGroup` is checked on the rule group its `Type` and `RuleGroupName` give,
+`stateful-rulegroup/<RuleGroupName>`, and on the one its `SourceMetadata` names, and its tags on the first
+alone.
 Where an AWS managed policy grants the tagging
 action on the path of the create's own request, the tags are checked on that: those of Amazon Managed Service for
 Prometheus's `CreateWorkspace` on `/workspaces`, as the policy
