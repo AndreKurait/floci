@@ -50,7 +50,7 @@ public class ServiceCallAuthorizer {
                                  Instance<ResourcePolicyProvider> resourcePolicyProviders) {
         this.config = config;
         this.evaluator = evaluator;
-        this.resourcePolicyProviders = resourcePolicyProviders;
+        this.resourcePolicyProviders = BeansOnce.of(resourcePolicyProviders);
     }
 
     /** Whether IAM is enforced: while it is not, every request is allowed. */
