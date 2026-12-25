@@ -529,7 +529,8 @@ class CognitoCfnProvisionerTest {
         ObjectNode now = mapper.createObjectNode().put("UserPoolName", "my-pool");
 
         provisioner.provision(resource(USER_POOL, "Pool"), now, ctx(POOL_ID, declaredBefore));
-        provisioner.provision(resource(USER_POOL, "Pool"), now, ctx(POOL_ID, now));
+        provisioner.provision(resource(USER_POOL, "Pool"), now,
+                ctx(POOL_ID, mapper.createObjectNode().put("UserPoolName", "earlier")));
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> requests = ArgumentCaptor.forClass(Map.class);
@@ -545,10 +546,11 @@ class CognitoCfnProvisionerTest {
     @Test
     void aUserPoolSettingTheUpdateStillDeclaresIsNotReset() {
         when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "my-pool"));
-        ObjectNode props = mapper.createObjectNode();
-        props.putObject("AdminCreateUserConfig").put("AllowAdminCreateUserOnly", true);
+        ObjectNode before = mapper.createObjectNode().put("UserPoolName", "earlier");
+        before.putObject("AdminCreateUserConfig").put("AllowAdminCreateUserOnly", true);
+        ObjectNode props = before.deepCopy().put("UserPoolName", "my-pool");
 
-        provisioner.provision(resource(USER_POOL, "Pool"), props, ctx(POOL_ID, props));
+        provisioner.provision(resource(USER_POOL, "Pool"), props, ctx(POOL_ID, before));
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);

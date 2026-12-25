@@ -1,9 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.efs.EfsClient;
@@ -16,8 +18,10 @@ import software.amazon.awssdk.services.s3.model.ExpirationStatus;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -101,6 +105,45 @@ class CloudFormationUnchangedSettingsIamIntegrationTest extends CloudFormationEn
         assertEquals("elastic", efs.describeFileSystems().fileSystems().getFirst().throughputModeAsString());
         assertEquals(outside, settings(efs, id));
         efs.close();
+    }
+
+    @Test
+    void aUserPoolKeepsTheSettingsThatAnUpdateLeaves() {
+        String template = resource("AWS::Cognito::UserPool", """
+                "UserPoolName":"kept","DeletionProtection":"ACTIVE","MfaConfiguration":"ON",
+                "EnabledMfas":["SOFTWARE_TOKEN_MFA"],"Policies":{"PasswordPolicy":{"MinimumLength":12}},
+                "UserPoolTags":{"team":"red"}""");
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        String id = cognito("ListUserPools", "\"MaxResults\":10").getString("UserPools[0].Id");
+        String pool = "\"UserPoolId\":\"" + id + "\"";
+        cognito("SetUserPoolMfaConfig", pool + ",\"MfaConfiguration\":\"OPTIONAL\","
+                + "\"SoftwareTokenMfaConfiguration\":{\"Enabled\":true}");
+        cognito("UpdateUserPool", pool + ",\"DeletionProtection\":\"INACTIVE\",\"MfaConfiguration\":\"OPTIONAL\","
+                + "\"Policies\":{\"PasswordPolicy\":{\"MinimumLength\":8}}");
+        List<String> outside = poolSettings(pool);
+
+        String retagged = template.replace("\"red\"", "\"blue\"");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("cognito-idp:TagResource")), retagged, "UPDATE_COMPLETE");
+        assertEquals(Map.of("team", "blue"), cognito("DescribeUserPool", pool).getMap("UserPool.UserPoolTags"));
+        assertEquals(outside, poolSettings(pool));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("cognito-idp:UpdateUserPool")),
+                retagged.replace("\"MinimumLength\":12", "\"MinimumLength\":14"), "UPDATE_COMPLETE");
+        assertEquals("OPTIONAL", cognito("GetUserPoolMfaConfig", pool).getString("MfaConfiguration"));
+        cognito("UpdateUserPool", pool + ",\"DeletionProtection\":\"INACTIVE\"");
+    }
+
+    private JsonPath cognito(String action, String members) {
+        return given().header("Authorization", EnforcementFixtures.auth(account, "cognito-idp"))
+                .header("X-Amz-Target", "AWSCognitoIdentityProviderService." + action)
+                .contentType("application/x-amz-json-1.1").body("{" + members + "}").post("/").then().statusCode(200)
+                .extract().jsonPath();
+    }
+
+    private List<String> poolSettings(String pool) {
+        JsonPath described = cognito("DescribeUserPool", pool);
+        return Stream.<Object>of(described.get("UserPool.DeletionProtection"), described.get("UserPool.Policies"),
+                cognito("GetUserPoolMfaConfig", pool).getMap("$")).map(Object::toString).toList();
     }
 
     private static List<String> settings(EfsClient efs, String id) {

@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -57,6 +58,16 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
     private static final String USER_POOL = "AWS::Cognito::UserPool";
     private static final String USER_POOL_CLIENT = "AWS::Cognito::UserPoolClient";
     private static final String USER_POOL_DOMAIN = "AWS::Cognito::UserPoolDomain";
+
+    /** The properties of a user pool that an update changes without UpdateUserPool, each by actions of its own. */
+    private static final String[] POOL_NOT_UPDATED = {"EmailAuthenticationMessage", "EmailAuthenticationSubject",
+            "EnabledMfas", "UserPoolTags", "WebAuthnFactorConfiguration", "WebAuthnRelyingPartyID",
+            "WebAuthnUserVerification"};
+    /** What {@link #applyEnabledMfas} makes the factors of a user pool from, by SetUserPoolMfaConfig. */
+    private static final List<String> POOL_FACTORS = List.of("EmailAuthenticationMessage",
+            "EmailAuthenticationSubject", "EnabledMfas", "MfaConfiguration");
+    /** What the SMS factor of a user pool shares with the pool, which UpdateUserPool changes. */
+    private static final List<String> POOL_SMS = List.of("SmsAuthenticationMessage", "SmsConfiguration");
 
     /**
      * Serialises the existence check and the create of a client whose id is derived from its name.
@@ -232,19 +243,29 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         }
 
         boolean enabledMfasManaged = declaresEnabledMfas(props, ctx) || ctx.previouslyDeclared("EnabledMfas");
+        Predicate<String> left = property -> ctx.leaves(USER_POOL, props, property);
+        boolean setsMfas = enabledMfasManaged && !POOL_FACTORS.stream().allMatch(left);
         UserPool pool;
         if (ctx.isUpdate()) {
             req.put("UserPoolId", ctx.priorPhysicalId());
             snapshot(r, cognitoService.userPoolSettings(ctx.priorPhysicalId()));
             putDefaultsOfDroppedSettings(req, ctx);
-            if (enabledMfasManaged && "ON".equals(req.get("MfaConfiguration"))) {
-                // Required MFA goes out together with its factors in applyEnabledMfas, so the pool
-                // never pairs it with the old factors.
+            Object mode = req.get("MfaConfiguration");
+            if (ctx.leavesAllBut(USER_POOL, props, POOL_NOT_UPDATED)) {
+                // The tags and the factors have actions of their own, so the settings stay as they are.
+                req.keySet().retainAll(Set.of("UserPoolId", "UserPoolTags"));
+            }
+            if (left.test("UserPoolTags")) {
+                req.remove("UserPoolTags");
+            }
+            if (enabledMfasManaged) {
                 req.remove("MfaConfiguration");
-            } else if (enabledMfasManaged) {
-                // Any other mode goes out here too: a pool takes one-time passwords as a first factor
-                // only once it no longer requires MFA.
-                req.putIfAbsent("MfaConfiguration", "OFF");
+                // Required MFA goes out together with its factors in applyEnabledMfas, so the pool never pairs
+                // it with the old factors. Any other mode goes out here too: a pool takes one-time passwords as
+                // a first factor only once it no longer requires MFA.
+                if (setsMfas && !"ON".equals(mode)) {
+                    req.put("MfaConfiguration", mode == null ? "OFF" : mode);
+                }
             }
             pool = cognitoService.updateUserPool(req, ctx.region());
         } else {
@@ -259,14 +280,21 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         // mints tokens with, so a template wiring it into a JWT authorizer validates locally.
         r.getAttributes().put("ProviderName", AwsEndpoints.host("cognito-idp", ctx.region()) + "/" + pool.getId());
         r.getAttributes().put("ProviderURL", cognitoService.getIssuer(pool.getId()));
-        if (enabledMfasManaged) {
+        boolean keepsFactors = enabledMfasManaged && !setsMfas && !POOL_SMS.stream().allMatch(left);
+        if (setsMfas || keepsFactors) {
             // The pool is already created or updated here, so a refused MFA configuration has to
             // undo that: a new pool is deleted, an updated one gets its snapshot back.
             String poolId = pool.getId();
             CfnRollback.guarded(r, ctx, !ctx.isUpdate(),
                     () -> delete(USER_POOL, poolId, ctx.region()),
                     () -> rollbackUpdate(r),
-                    () -> applyEnabledMfas(poolId, props, ctx));
+                    () -> {
+                        if (keepsFactors) {
+                            giveSmsFactorItsSender(pool);
+                        } else {
+                            applyEnabledMfas(poolId, props, ctx);
+                        }
+                    });
         }
     }
 
@@ -326,6 +354,14 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                 ? JsonNodes.asText(resolved.path("MfaConfiguration")) : null;
         cognitoService.replaceUserPoolMfaConfig(poolId, mfaConfiguration, softwareTokenEnabled,
                 smsMfaConfiguration, emailMfaConfiguration);
+    }
+
+    /** The SMS factor of a pool whose factors the update leaves takes the message and the sender the pool has now. */
+    private void giveSmsFactorItsSender(UserPool pool) {
+        if (pool.getSmsMfaConfiguration() != null && !"OFF".equals(pool.getMfaConfiguration())) {
+            cognitoService.replaceUserPoolMfaConfig(pool.getId(), pool.getMfaConfiguration(),
+                    pool.getSoftwareTokenMfaEnabled(), null, pool.getEmailMfaConfiguration());
+        }
     }
 
     private static void putIfText(Map<String, Object> target, String key, JsonNode value) {
