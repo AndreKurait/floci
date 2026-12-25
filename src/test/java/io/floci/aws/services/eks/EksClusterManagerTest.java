@@ -3,6 +3,8 @@ package io.floci.aws.services.eks;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.command.CreateContainerCmd;
+import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
@@ -11,6 +13,9 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.InspectVolumeCmd;
+import com.github.dockerjava.api.command.RenameContainerCmd;
+import com.github.dockerjava.api.command.StopContainerCmd;
+import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
@@ -29,13 +34,17 @@ import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
 import io.floci.aws.core.common.dns.DnsRecord;
+import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.ImageProvider;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -55,13 +64,17 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.BlockStorage;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ClusterOidcKey;
+import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
+import io.floci.aws.services.eks.model.KubeApiServerConfig;
+import io.floci.aws.services.eks.model.KubeSchedulerConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
@@ -76,6 +89,7 @@ import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.docker.FlociLabels;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.Response;
@@ -102,11 +116,14 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.InputStream;
+import java.net.BindException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.KeyPairGenerator;
+import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -120,6 +137,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -130,6 +148,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.IntPredicate;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
@@ -142,6 +161,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -203,6 +223,38 @@ class EksClusterManagerTest {
                 EksClusterManager.accessEntriesWebhookPath(cluster, "cn-north-1"));
         assertEquals("/_floci/eks/clusters/demo/authorization-webhook" + scope,
                 EksClusterManager.authorizationWebhookPath(cluster, "cn-north-1"));
+    }
+
+    // Catches: a cluster stored before its creator was recorded that locks its users out once its container is made
+    // again, with nothing in the log saying why or what lets them in.
+    @Test
+    void aClusterWithoutARecordedCreatorSaysWhoGetsIn() {
+        Cluster cluster = new Cluster();
+        cluster.setName("demo");
+        cluster.setAccessConfig(new AccessConfig("API_AND_CONFIG_MAP", true));
+
+        List<String> logged = creatorNotes(cluster, true);
+        assertEquals(1, logged.size(), logged::toString);
+        assertTrue(logged.getFirst().contains("EKS cluster demo ") && logged.getFirst().contains("CreateAccessEntry"),
+                logged::toString);
+        assertEquals(List.of(), creatorNotes(cluster, false));
+
+        cluster.setCreatorPrincipalArn("arn:aws:iam::123456789012:role/admin");
+        assertEquals(1, creatorNotes(cluster, true).size());
+        cluster.setCreatorPrincipalId("AROAEXAMPLE");
+        assertEquals(List.of(), creatorNotes(cluster, true));
+
+        cluster.setCreatorPrincipalArn(null);
+        for (AccessConfig access : Arrays.asList(null, new AccessConfig("CONFIG_MAP", true),
+                new AccessConfig("API", false))) {
+            cluster.setAccessConfig(access);
+            assertEquals(List.of(), creatorNotes(cluster, true));
+        }
+    }
+
+    private static List<String> creatorNotes(Cluster cluster, boolean iamEnforced) {
+        return LogCapture.formattedFromThisThread(EksClusterManager.class,
+                () -> EksClusterManager.noteMissingCreatorEntry(cluster, iamEnforced));
     }
 
     @Test
@@ -457,6 +509,29 @@ class EksClusterManagerTest {
     }
 
     @Test
+    void agentlessServerArgsDisableTheAgentAndKeepEveryOtherArg() {
+        List<String> agentless = EksClusterManager.buildServerArgs(true, false, "10.100.0.0/16", "10.42.0.0/16",
+                "10.0.1.5", true);
+        List<String> withAgent = EksClusterManager.buildServerArgs(true, false, "10.100.0.0/16", "10.42.0.0/16",
+                "10.0.1.5", false);
+
+        assertEquals("server", agentless.getFirst());
+        assertTrue(agentless.contains("--disable-agent"));
+        assertTrue(agentless.contains("--egress-selector-mode=disabled"));
+        // No k3s cloud controller: it would hold the scheduler back for a k3s node that never comes, and could end
+        // the server on its RBAC race. Floci initializes the EKS nodes that join.
+        assertTrue(agentless.contains("--disable-cloud-controller"));
+        assertFalse(withAgent.contains("--disable-agent"));
+        assertFalse(withAgent.contains("--disable-cloud-controller"));
+        List<String> withoutFlag = new ArrayList<>(agentless);
+        withoutFlag.remove("--disable-agent");
+        withoutFlag.remove("--disable-cloud-controller");
+        assertEquals(withAgent, withoutFlag);
+        assertEquals(withAgent, EksClusterManager.buildServerArgs(true, false, "10.100.0.0/16", "10.42.0.0/16",
+                "10.0.1.5"));
+    }
+
+    @Test
     void serverArgsRetainLocalStorageWhenDefaultStorageClassEnabled() {
         List<String> args = EksClusterManager.buildServerArgs(false, true, null, null);
 
@@ -523,12 +598,91 @@ class EksClusterManagerTest {
         // echo is what xargs runs.
         HelperShellFixture.linkHostTools(bin, List.of("grep", "mkdir", "xargs", "echo", "sed"));
         HelperShellFixture.writeTool(bin, "mount", "exit 0\n");
+        HelperShellFixture.writeTool(bin, "ip", "printf '%s\n' 'default via 192.0.2.1 dev eth0'\n");
         HelperShellFixture.writeTool(bin, "k3s", "printf '%s\\n' \"$@\" > '" + dir.resolve("k3s-args") + "'\n");
         String script = EksClusterManager.nodeEntrypointScript(
                 Files.writeString(dir.resolve("uid_map"), uidMap).toString(), cgroup.toString(),
                 bin.resolve("k3s").toString());
         return HelperShellFixture.run(new String[]{"sh", "-c", script, "floci-k3s", "server", "--disable=traefik"},
                 dir, Map.of("PATH", bin.toString()));
+    }
+
+    @Test
+    void anAgentlessControlPlanesEntrypointOnlyHandsOverToK3s() {
+        String script = EksClusterManager.AGENTLESS_ENTRYPOINT.get(2);
+
+        assertEquals(List.of("sh", "-c"), EksClusterManager.AGENTLESS_ENTRYPOINT.subList(0, 2));
+        assertTrue(script.startsWith(EksClusterManager.nodeIpFallback()), script);
+        assertTrue(script.endsWith("\nexec '/bin/k3s' \"$@\""), script);
+        // Nothing that needs a capability or a node: no mount, no cgroup move, no kubelet gate.
+        assertFalse(script.contains("mount"), script);
+        assertFalse(script.contains("cgroup"), script);
+        assertFalse(script.contains("kubelet-arg"), script);
+        assertFalse(script.contains("bash"), "the k3s image has no bash, only busybox sh");
+        // The agent's entrypoint keeps the same fallback.
+        assertTrue(EksClusterManager.RSHARE_ENTRYPOINT.get(2).startsWith(EksClusterManager.nodeIpFallback()));
+    }
+
+    @Test
+    void anAgentlessControlPlaneOnANetworkWithoutADefaultRouteRunsK3sOnItsOwnAddress(@TempDir Path dir)
+            throws Exception {
+        int exit = runAgentlessEntrypoint(dir, "", "172.29.250.5", Map.of());
+
+        assertEquals(0, exit, HelperShellFixture.output(dir));
+        // k3s advertises its API server on the node address it is given.
+        assertEquals(List.of("server", "--disable-agent", "--node-ip=172.29.250.5"),
+                Files.readAllLines(dir.resolve("k3s-args")), HelperShellFixture.output(dir));
+    }
+
+    @Test
+    void anAgentlessControlPlaneKeepsK3ssOwnChoiceWithADefaultRouteOrAGivenAddress(@TempDir Path dir)
+            throws Exception {
+        Path routed = Files.createDirectory(dir.resolve("routed"));
+        assertEquals(0, runAgentlessEntrypoint(routed, "default via 192.0.2.1 dev eth0", "172.29.250.5", Map.of()),
+                HelperShellFixture.output(routed));
+        assertEquals(List.of("server", "--disable-agent"), Files.readAllLines(routed.resolve("k3s-args")));
+
+        Path given = Files.createDirectory(dir.resolve("given"));
+        assertEquals(0, runAgentlessEntrypoint(given, "", "172.29.250.5", Map.of(), "--node-ip=10.0.0.9"),
+                HelperShellFixture.output(given));
+        assertEquals(List.of("server", "--disable-agent", "--node-ip=10.0.0.9"),
+                Files.readAllLines(given.resolve("k3s-args")));
+
+        Path environment = Files.createDirectory(dir.resolve("environment"));
+        assertEquals(0, runAgentlessEntrypoint(environment, "", "172.29.250.5", Map.of("K3S_NODE_IP", "10.0.0.9")),
+                HelperShellFixture.output(environment));
+        assertEquals(List.of("server", "--disable-agent"), Files.readAllLines(environment.resolve("k3s-args")));
+    }
+
+    @Test
+    void anAgentlessControlPlaneWithNoAddressAtAllFailsBeforeK3sStarts(@TempDir Path dir) throws Exception {
+        int exit = runAgentlessEntrypoint(dir, "", "", Map.of());
+
+        assertEquals(1, exit, HelperShellFixture.output(dir));
+        assertTrue(HelperShellFixture.output(dir).contains("floci: no node address on the isolated network"));
+        assertFalse(Files.exists(dir.resolve("k3s-args")));
+    }
+
+    /**
+     * Runs the agentless entrypoint as Floci starts it, behind a route table printing {@code defaultRoute} and a
+     * hostname answering {@code addresses}, handing over to a k3s that records its arguments.
+     */
+    private static int runAgentlessEntrypoint(Path dir, String defaultRoute, String addresses,
+                                              Map<String, String> environment, String... extraArgs) throws Exception {
+        Path bin = Files.createDirectory(dir.resolve("bin"));
+        HelperShellFixture.linkHostTools(bin, List.of("tr"));
+        HelperShellFixture.writeTool(bin, "ip", defaultRoute.isEmpty() ? "exit 0\n"
+                : "[ \"$1\" = -4 ] && printf '%s\\n' '" + defaultRoute + "' || exit 0\n");
+        HelperShellFixture.writeTool(bin, "hostname",
+                "[ \"$1\" = -i ] && printf '%s\\n' '" + addresses + "'\n");
+        HelperShellFixture.writeTool(bin, "k3s", "printf '%s\\n' \"$@\" > '" + dir.resolve("k3s-args") + "'\n");
+        List<String> command = new ArrayList<>(List.of("sh", "-c",
+                EksClusterManager.agentlessEntrypointScript(bin.resolve("k3s").toString()), "floci-k3s",
+                "server", "--disable-agent"));
+        command.addAll(List.of(extraArgs));
+        Map<String, String> env = new HashMap<>(environment);
+        env.put("PATH", bin.toString());
+        return HelperShellFixture.run(command.toArray(String[]::new), dir, env);
     }
 
     @Test
@@ -551,9 +705,15 @@ class EksClusterManagerTest {
         assertEquals(serverArgs, wrapped.subList(1, wrapped.size()));
     }
 
-    @Test
-    void startClusterLabelsContainerWithResourceIdentity() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void startClusterLabelsContainerWithResourceIdentity(boolean scoped) {
         EmulatorConfig config = Mockito.mock(EmulatorConfig.class);
+        if (scoped) {
+            EmulatorConfig.DockerConfig docker = Mockito.mock(EmulatorConfig.DockerConfig.class);
+            when(config.docker()).thenReturn(docker);
+            when(docker.resourceNamespace()).thenReturn(Optional.of("volume-test"));
+        }
         EmulatorConfig.ServicesConfig services = Mockito.mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.EksServiceConfig eks = Mockito.mock(EmulatorConfig.EksServiceConfig.class);
         when(config.services()).thenReturn(services);
@@ -592,12 +752,20 @@ class EksClusterManagerTest {
 
         manager.startCluster(cluster);
 
+        // Labelled whether or not a namespace is set, so the cluster's data volume is one this Floci can tell it created.
+        InOrder order = Mockito.inOrder(lifecycleManager);
+        order.verify(lifecycleManager).ensureVolume(eq(cluster.getDockerName()), argThat(labels ->
+                "eks".equals(labels.get("io.floci.service"))
+                        && "my-cluster".equals(labels.get("io.floci.resource-id"))));
+        order.verify(lifecycleManager).create(any());
+
         verify(builder).withLabels(Map.ofEntries(
                 Map.entry("io.floci", "aws"),
                 Map.entry("io.floci.service", "eks"),
                 Map.entry("io.floci.resource-id", "my-cluster"),
                 Map.entry("io.floci.account", "000000000000"),
                 Map.entry("io.floci.region", "us-east-1"),
+                Map.entry("io.floci.owner", scoped ? "volume-test/0" : "0"),
                 Map.entry("io.floci.eks.node-capacity", "m5.large:unbounded"),
                 Map.entry("io.floci.eks.default-storage-class", "false"),
                 Map.entry("io.floci.eks.shared-mounts", "true"),
@@ -672,6 +840,199 @@ class EksClusterManagerTest {
         assertEquals(List.of("floci-k3s", "server"), cmdCaptor.getValue().subList(0, 2));
     }
 
+    @Test
+    void anAgentlessControlPlaneStartsUnprivilegedWithoutItsAgentOrAHostPort() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.services().eks().defaultImage()).thenReturn("rancher/k3s:v1.36.0-k3s1");
+        when(config.services().eks().agentlessControlPlane()).thenReturn(true);
+        when(config.services().eks().endpointMode()).thenReturn("network");
+        ContainerDetector detector = Mockito.mock(ContainerDetector.class);
+        when(detector.isRunningInContainer()).thenReturn(true);
+
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class, Mockito.RETURNS_DEEP_STUBS);
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+        // A started container's info, as the real lifecycle manager always returns one; with Floci in a container the
+        // endpoint is read from it.
+        when(lifecycleManager.startCreated(any(), any())).thenReturn(new ContainerInfo("container-id", Map.of()));
+
+        ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+
+        EksClusterManager manager = EksClusterManagers.create(containerBuilder, lifecycleManager,
+                detector, Mockito.mock(PortAllocator.class),
+                Mockito.mock(DockerHostResolver.class), Mockito.mock(EcrRegistryManager.class),
+                config, new RegionResolver("us-east-1", "000000000000"));
+
+        Cluster cluster = new Cluster();
+        cluster.setName("my-cluster");
+
+        manager.startCluster(cluster);
+
+        verify(builder, never()).withPrivileged(Mockito.anyBoolean());
+        verify(builder).withCapDrop("ALL");
+        verify(builder).withNoNewPrivileges();
+        verify(builder, never()).withPortBinding(anyInt(), anyInt());
+        verify(builder, never()).withPortBinding(anyInt(), anyInt(), anyString());
+        verify(builder).withExposedPort(6443);
+        verify(builder).withEntrypoint(EksClusterManager.AGENTLESS_ENTRYPOINT);
+        verify(builder, never()).withEntrypoint(EksClusterManager.RSHARE_ENTRYPOINT);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> cmdCaptor = ArgumentCaptor.forClass(List.class);
+        verify(builder).withCmd(cmdCaptor.capture());
+        // After the unused $0 of the entrypoint's sh -c: the server args, as /bin/k3s takes them.
+        assertEquals(List.of("floci-k3s", "server"), cmdCaptor.getValue().subList(0, 2));
+        assertTrue(cmdCaptor.getValue().contains("--disable-agent"), cmdCaptor.getValue().toString());
+        assertTrue(cmdCaptor.getValue().contains("--disable-cloud-controller"), cmdCaptor.getValue().toString());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.forClass(Map.class);
+        verify(builder, atLeastOnce()).withLabels(labels.capture());
+        assertTrue(labels.getAllValues().stream().anyMatch(value ->
+                "true".equals(value.get(EksClusterManager.AGENTLESS_CONTROL_PLANE_LABEL))));
+    }
+
+    @Test
+    void anAgentlessControlPlanesContainerReachesDockerUnprivilegedWithNoCapabilityDeviceOrHostPort() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.services().eks().defaultImage()).thenReturn("rancher/k3s:v1.36.0-k3s1");
+        when(config.services().eks().agentlessControlPlane()).thenReturn(true);
+        when(config.services().eks().endpointMode()).thenReturn("network");
+        when(config.docker().logMaxSize()).thenReturn("10m");
+        when(config.docker().logMaxFile()).thenReturn("3");
+        when(config.docker().extraLabels()).thenReturn(List.of());
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(config.docker().imageRegistryBase()).thenReturn(Optional.empty());
+        ContainerDetector detector = Mockito.mock(ContainerDetector.class);
+        when(detector.isRunningInContainer()).thenReturn(true);
+        ContainerBuilder realBuilder = new ContainerBuilder(config, Mockito.mock(DockerHostResolver.class),
+                Mockito.mock(EmbeddedDnsServer.class));
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class, Mockito.RETURNS_DEEP_STUBS);
+        ArgumentCaptor<ContainerSpec> specs = ArgumentCaptor.forClass(ContainerSpec.class);
+        when(lifecycleManager.create(specs.capture())).thenReturn("container-id");
+        when(lifecycleManager.startCreated(any(), any())).thenReturn(new ContainerInfo("container-id", Map.of()));
+
+        EksClusterManager manager = EksClusterManagers.create(realBuilder, lifecycleManager, detector,
+                Mockito.mock(PortAllocator.class), Mockito.mock(DockerHostResolver.class),
+                Mockito.mock(EcrRegistryManager.class), config, new RegionResolver("us-east-1", "000000000000"));
+        Cluster cluster = new Cluster();
+        cluster.setName("my-cluster");
+
+        manager.startCluster(cluster);
+
+        ContainerSpec spec = specs.getValue();
+        assertFalse(spec.privileged());
+        assertEquals(List.of("ALL"), spec.linuxOptions().capDrop());
+        assertTrue(spec.linuxOptions().capAdd().isEmpty(), spec.linuxOptions().capAdd().toString());
+        assertTrue(spec.linuxOptions().noNewPrivileges());
+        assertTrue(spec.linuxOptions().devices().isEmpty());
+        assertTrue(spec.portBindings().isEmpty(), spec.portBindings().toString());
+        assertEquals(EksClusterManager.AGENTLESS_ENTRYPOINT, spec.entrypoint());
+        assertEquals(List.of("floci-k3s", "server"), spec.cmd().subList(0, 2));
+        assertTrue(spec.cmd().contains("--disable-agent"), spec.cmd().toString());
+        assertEquals("true", spec.labels().get(EksClusterManager.AGENTLESS_CONTROL_PLANE_LABEL));
+
+        HostConfig host = hostConfigOf(spec);
+        assertNotEquals(Boolean.TRUE, host.getPrivileged());
+        assertArrayEquals(new Capability[]{Capability.ALL}, host.getCapDrop());
+        assertTrue(host.getCapAdd() == null || host.getCapAdd().length == 0);
+        assertEquals(List.of("no-new-privileges:true"), host.getSecurityOpts());
+        assertTrue(host.getPortBindings() == null || host.getPortBindings().getBindings().isEmpty());
+        assertTrue(host.getDevices() == null || host.getDevices().length == 0);
+    }
+
+    /** The HostConfig Docker gets for {@code spec}, as the lifecycle manager builds it. */
+    private static HostConfig hostConfigOf(ContainerSpec spec) {
+        DockerClient docker = Mockito.mock(DockerClient.class);
+        CreateContainerCmd create = Mockito.mock(CreateContainerCmd.class, Mockito.RETURNS_SELF);
+        when(docker.createContainerCmd(anyString())).thenReturn(create);
+        CreateContainerResponse response = Mockito.mock(CreateContainerResponse.class);
+        when(response.getId()).thenReturn("container-id");
+        when(create.exec()).thenReturn(response);
+        ImageProvider images = Mockito.mock(ImageProvider.class);
+        when(images.ensureImageExists(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class);
+        EmulatorConfig.DockerConfig dockerConfig = Mockito.mock(EmulatorConfig.DockerConfig.class);
+        Mockito.lenient().when(config.docker()).thenReturn(dockerConfig);
+        Mockito.lenient().when(config.tls()).thenReturn(Mockito.mock(EmulatorConfig.TlsConfig.class));
+        Mockito.lenient().when(dockerConfig.resourceNamespace()).thenReturn(Optional.empty());
+        new ContainerLifecycleManager(docker, docker, images, Mockito.mock(ContainerDetector.class), config).create(spec);
+        ArgumentCaptor<HostConfig> host = ArgumentCaptor.forClass(HostConfig.class);
+        verify(create).withHostConfig(host.capture());
+        return host.getValue();
+    }
+
+    @Test
+    void anAgentlessControlPlaneIsRefusedWhenItsApiServerWouldNeedAHostPort() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.services().eks().defaultImage()).thenReturn("rancher/k3s:v1.36.0-k3s1");
+        when(config.services().eks().agentlessControlPlane()).thenReturn(true);
+        when(config.services().eks().endpointMode()).thenReturn("network");
+        ContainerDetector detector = Mockito.mock(ContainerDetector.class);
+        when(detector.isRunningInContainer()).thenReturn(false);
+
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class, Mockito.RETURNS_DEEP_STUBS);
+        ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        PortAllocator portAllocator = Mockito.mock(PortAllocator.class);
+        when(portAllocator.allocate(anyInt(), anyInt())).thenReturn(6501);
+
+        EksClusterManager manager = EksClusterManagers.create(containerBuilder, lifecycleManager,
+                detector, portAllocator,
+                Mockito.mock(DockerHostResolver.class), Mockito.mock(EcrRegistryManager.class),
+                config, new RegionResolver("us-east-1", "000000000000"));
+
+        Cluster cluster = new Cluster();
+        cluster.setName("my-cluster");
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> manager.startCluster(cluster));
+        assertTrue(refused.getMessage().contains("endpoint-mode network"), refused.getMessage());
+        verify(lifecycleManager, never()).create(any());
+        verify(lifecycleManager, never()).create(any(), anyString());
+        verify(portAllocator).release(6501);
+    }
+
+    @Test
+    void theDefaultControlPlaneStaysPrivilegedWithItsAgent() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.services().eks().defaultImage()).thenReturn("rancher/k3s:v1.36.0-k3s1");
+
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class, Mockito.RETURNS_DEEP_STUBS);
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+
+        ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+
+        EksClusterManager manager = EksClusterManagers.create(containerBuilder, lifecycleManager,
+                Mockito.mock(ContainerDetector.class), Mockito.mock(PortAllocator.class),
+                Mockito.mock(DockerHostResolver.class), Mockito.mock(EcrRegistryManager.class),
+                config, new RegionResolver("us-east-1", "000000000000"));
+
+        Cluster cluster = new Cluster();
+        cluster.setName("my-cluster");
+
+        manager.startCluster(cluster);
+
+        verify(builder).withPrivileged(true);
+        verify(builder, never()).withCapDrop("ALL");
+        verify(builder, never()).withNoNewPrivileges();
+        verify(builder).withEntrypoint(EksClusterManager.RSHARE_ENTRYPOINT);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> cmdCaptor = ArgumentCaptor.forClass(List.class);
+        verify(builder).withCmd(cmdCaptor.capture());
+        assertEquals(List.of("floci-k3s", "server"), cmdCaptor.getValue().subList(0, 2));
+        assertFalse(cmdCaptor.getValue().contains("--disable-agent"), cmdCaptor.getValue().toString());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.forClass(Map.class);
+        verify(builder, atLeastOnce()).withLabels(labels.capture());
+        assertTrue(labels.getAllValues().stream().noneMatch(value ->
+                value.containsKey(EksClusterManager.AGENTLESS_CONTROL_PLANE_LABEL)));
+    }
+
     /**
      * The manifest installs the CSIDriver as AWS does, and keeps the local-path provisioner, under a name of its own,
      * for the volumes it made before Floci ran the driver.
@@ -700,6 +1061,54 @@ class EksClusterManagerTest {
      * Auto Mode's capabilities are on together; the node carries the compute-type label unless the cluster turned
      * compute on after it was created (createdWithAutoMode false), or for one stored before Floci recorded it (empty).
      */
+    /**
+     * An Auto Mode cluster runs without k3s's CoreDNS and metrics-server Deployments only when every Auto Mode worker
+     * image it can launch is a guest VM serving cluster DNS on the node; a container worker, or an image that does not
+     * declare it, keeps both, and so does a cluster that is not Auto Mode's.
+     */
+    @ParameterizedTest
+    @CsvSource({"true,true,true,true", "true,true,false,false", "true,false,true,false", "false,true,true,false"})
+    void anAutoModeClusterWhoseWorkersServeClusterDnsRunsNoCoreDnsOrMetricsServerDeployment(
+            boolean autoMode, boolean declared, boolean bothGuestVms, boolean disabled) {
+        Ec2ImageCatalog catalog = new Ec2ImageCatalog();
+        boolean first = true;
+        for (String amiType : List.of("AL2023_x86_64_STANDARD", "AL2023_ARM_64_STANDARD")) {
+            Ec2ImageCatalog.CatalogImage image = EksAmiReleaseVersions.recommendedImage(catalog,
+                    EksService.DEFAULT_K8S_VERSION, amiType).orElseThrow();
+            image.kubeletRegistersNode = true;
+            image.guestVmMemoryOverheadMib = first || bothGuestVms ? 512 : null;
+            image.nodeLocalClusterDns = declared && (first || bothGuestVms);
+            first = false;
+        }
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.services().eks().defaultImage()).thenReturn("rancher/k3s:v1.30.0-k3s1");
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class, Mockito.RETURNS_DEEP_STUBS);
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+        ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EksClusterManager manager = EksClusterManagers.create(containerBuilder, lifecycleManager, config, catalog);
+        Cluster cluster = new Cluster();
+        cluster.setName("my-cluster");
+        cluster.setVersion(EksService.DEFAULT_K8S_VERSION);
+        cluster.setComputeConfig(new ComputeConfig(autoMode, List.of(), null));
+
+        manager.startCluster(cluster);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> cmd = ArgumentCaptor.forClass(List.class);
+        verify(builder).withCmd(cmd.capture());
+        assertEquals(disabled, cmd.getValue().contains("--disable=coredns"), cmd.getValue().toString());
+        assertEquals(disabled, cmd.getValue().contains("--disable=metrics-server"), cmd.getValue().toString());
+        assertEquals(disabled, manager.autoModeNodesServeClusterDns(cluster));
+    }
+
+    @Test
+    void noWorkerImageMeansTheClusterKeepsItsCoreDnsDeployment() {
+        assertFalse(EksClusterManager.servesClusterDns(Map.of()));
+    }
+
     @ParameterizedTest
     @CsvSource({"true,", "true,true", "true,false", "false,"})
     void aNodeOfAClusterWithAutoModeLoadBalancingStartsWithoutServiceLb(boolean loadBalancing,
@@ -804,13 +1213,13 @@ class EksClusterManagerTest {
 
     private static Container survivingContainer(String id) {
         return containerFromJson("{\"Id\":\"" + id + "\","
-                + "\"Labels\":{\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\"}}");
+                + "\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\"}}");
     }
 
     /** A surviving node started on the VPC pod network with {@code prefixes}. */
     private static Container survivingVpcPodNode(String id, String prefixes) {
         return containerFromJson("{\"Id\":\"" + id + "\","
-                + "\"Labels\":{\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\","
+                + "\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\","
                 + "\"io.floci.eks.pod-network\":\"vpc:" + prefixes + "\"}}");
     }
 
@@ -874,7 +1283,7 @@ class EksClusterManagerTest {
 
         private Container survivingContainerOwnedBy(String id, String accountId) {
             return containerFromJson("{\"Id\":\"" + id + "\","
-                    + "\"Labels\":{\"io.floci.account\":\"" + accountId + "\","
+                    + "\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.account\":\"" + accountId + "\","
                     + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\"}}");
         }
 
@@ -893,7 +1302,7 @@ class EksClusterManagerTest {
         }
 
         private Container survivorWithServiceLb(String id, String serviceLb) {
-            return containerFromJson("{\"Id\":\"" + id + "\",\"Labels\":{"
+            return containerFromJson("{\"Id\":\"" + id + "\",\"Labels\":{\"io.floci.service\":\"eks\","
                     + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\""
                     + (serviceLb == null ? "" : ",\"io.floci.eks.service-lb\":\"" + serviceLb + "\"") + "}}");
         }
@@ -910,12 +1319,37 @@ class EksClusterManagerTest {
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
             stubFreshStart("cid-new", 6440);
+            labelsAnswerAtOnce("cid-old");
+            labelsAnswerAtOnce("cid-new");
 
             Cluster cluster = computeCluster(true);
             manager.restoreCluster(cluster);
 
             assertEquals("cid-new", cluster.getContainerId());
-            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
+        }
+
+        /** A node started with other control plane settings is replaced on its volume; one that has them is kept. */
+        @ParameterizedTest
+        @CsvSource(value = {"NULL,true", "--kube-apiserver-arg=event-ttl=20m,true",
+                "--kube-apiserver-arg=event-ttl=10m,false"}, nullValues = "NULL")
+        void aSurvivorWithOtherControlPlaneSettingsIsReplaced(String started, boolean replaced) {
+            Container survivor = containerFromJson("{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\","
+                    + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\""
+                    + (started == null ? "" : ",\"io.floci.eks.control-plane-components\":\"" + started + "\"")
+                    + "}}");
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(survivor));
+            when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
+            stubFreshStart("cid-new", 6440);
+            Cluster cluster = cluster();
+            cluster.setKubeApiServerConfig(KubeApiServerConfig.DEFAULT.with(new KubeApiServerConfig("10m", null)));
+
+            manager.restoreCluster(cluster);
+
+            assertEquals(replaced ? "cid-new" : "cid-old", cluster.getContainerId());
+            assertEquals(!replaced, manager.runsControlPlaneComponents(cluster));
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         }
 
         /** A node that dials kubelets directly is kept, as is any node of a cluster without Auto Mode compute. */
@@ -926,12 +1360,21 @@ class EksClusterManagerTest {
                     egress)));
             when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
+            labelsAnswerAtOnce("cid-1");
 
             Cluster cluster = computeCluster(compute);
             manager.restoreCluster(cluster);
 
             assertEquals("cid-1", cluster.getContainerId());
             verify(lifecycleManager, never()).create(any());
+        }
+
+        /**
+         * A cluster with a compute config has its node's Auto Mode label set by a {@code kubectl} exec in
+         * {@code containerId}: it completes at once, rather than waiting out the exec's timeout on the mocked client.
+         */
+        private void labelsAnswerAtOnce(String containerId) {
+            ContainerExecStubs.completeEveryExec(dockerClient, containerId, 0L, "", "");
         }
 
         private Cluster computeCluster(boolean compute) {
@@ -942,7 +1385,7 @@ class EksClusterManagerTest {
         }
 
         private Container survivorWithEgress(String id, String egress) {
-            return containerFromJson("{\"Id\":\"" + id + "\",\"Labels\":{"
+            return containerFromJson("{\"Id\":\"" + id + "\",\"Labels\":{\"io.floci.service\":\"eks\","
                     + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\""
                     + (egress == null ? "" : ",\"io.floci.eks.egress-selector\":\"" + egress + "\"") + "}}");
         }
@@ -961,7 +1404,7 @@ class EksClusterManagerTest {
             manager.restoreCluster(cluster);
 
             assertEquals("cid-new", cluster.getContainerId());
-            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         }
 
         @ParameterizedTest
@@ -1005,7 +1448,7 @@ class EksClusterManagerTest {
             assertEquals(List.of("10.0.1.240/28", "10.0.1.224/28"), manager.runningPodPrefixes(cluster));
 
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
-                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.eks.pod-network\":\"flannel\"}}")));
+                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.pod-network\":\"flannel\"}}")));
             assertEquals(List.of(), manager.runningPodPrefixes(cluster));
 
             // Not found, as a failed Docker lookup is too: unknown, not k3s's network.
@@ -1121,6 +1564,189 @@ class EksClusterManagerTest {
             verify(lifecycleManager, times(2)).adopt("cid-1", List.of(6443), Optional.empty());
         }
 
+        /**
+         * An exit Floci didn't cause is logged with its code and the node's last lines, filtered, before anything
+         * else happens to the node; a stop Floci made reads no log.
+         */
+        @Test
+        void anUnexpectedExitIsLoggedWithItsCodeAndTheNodesFilteredLastLines() {
+            Cluster cluster = adoptedNode("cid-1");
+            when(lifecycleManager.probeContainer("cid-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
+            when(lifecycleManager.lastLogLines(eq("cid-1"), eq(EksNodeLogTail.MAX_LINES), any()))
+                    .thenReturn("Starting k3s\nUsing join token K10abc123::server:s3cr3t\nfatal: apiserver exited");
+
+            List<String> logged = LogCapture.captureFromThisThread(EksClusterManager.class,
+                    () -> manager.onNodeContainerExit(cluster, "cid-1", 2)).stream()
+                    .map(LogCapture::formatted).toList();
+
+            String exit = logged.stream().filter(line -> line.contains("without Floci stopping it")).findFirst()
+                    .orElseThrow(() -> new AssertionError("no exit line in " + logged));
+            assertTrue(exit.contains("exited (code 2)"), exit);
+            assertTrue(exit.contains("Starting k3s\n" + EksNodeLogTail.WITHHELD + "\nfatal: apiserver exited"), exit);
+            assertFalse(logged.stream().anyMatch(line -> line.contains("s3cr3t")), logged::toString);
+
+            Cluster stopped = adoptedNode("cid-2");
+            manager.stopCluster(stopped);
+            manager.onNodeContainerExit(stopped, "cid-2", 137);
+            verify(lifecycleManager, never()).lastLogLines(eq("cid-2"), anyInt(), any());
+        }
+
+        /**
+         * A never-ready cluster's node that exits is made again on fresh data: its container goes, then the data volume
+         * this Floci made for this cluster, and a node starts on a new volume with the same identity.
+         */
+        @Test
+        void aNeverReadyClustersExitedNodeIsMadeAgainOnFreshData() {
+            Cluster cluster = neverReadyNode("cid-1");
+            Map<String, String> identity = manager.dataVolumeIdentity(cluster);
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(identity));
+            stubFreshStart("cid-new", 6440);
+
+            EksClusterManager.NodeExitOutcome outcome =
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), cluster);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.RECREATED, outcome);
+            InOrder order = inOrder(lifecycleManager);
+            order.verify(lifecycleManager).removeIfExistsStrict("cid-1");
+            order.verify(lifecycleManager).removeOwnedVolumeStrict("floci-eks-demo");
+            ArgumentCaptor<Map<String, String>> created = ArgumentCaptor.captor();
+            order.verify(lifecycleManager).ensureVolume(eq("floci-eks-demo"), created.capture());
+            assertTrue(created.getValue().entrySet().containsAll(manager.dataVolumeIdentity(cluster).entrySet()),
+                    "the check matches the labels the volume is made with: " + created.getValue());
+            verify(lifecycleManager, times(1)).adopt("cid-1", List.of(6443), Optional.empty());
+            assertEquals("cid-new", cluster.getContainerId());
+        }
+
+        /** A volume under the cluster's name that isn't this Floci's one for this cluster is kept, and so is the node. */
+        @ParameterizedTest
+        @ValueSource(strings = {"io.floci.resource-id", "io.floci.owner"})
+        void aDataVolumeThatIsNotThisClustersOwnIsKeptAndTheNodeLeftStopped(String label) {
+            Cluster cluster = neverReadyNode("cid-1");
+            Map<String, String> other = new LinkedHashMap<>(manager.dataVolumeIdentity(cluster));
+            assertTrue(other.containsKey(label), other::toString);
+            other.put(label, "someone-else");
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(other));
+            stubFreshStart("cid-new", 6440);
+
+            EksClusterManager.NodeExitOutcome outcome =
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), cluster);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.LEFT_STOPPED, outcome);
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        /** A CREATING cluster finalized before, as a restored one is, starts again on its data. */
+        @Test
+        void aClusterFinalizedBeforeStartsAgainOnItsData() {
+            Cluster cluster = neverReadyNode("cid-1");
+            cluster.setCertificateAuthority(new CertificateAuthority("ca-data"));
+
+            EksClusterManager.NodeExitOutcome outcome =
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), cluster);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.RESTARTED, outcome);
+            verify(lifecycleManager, times(2)).adopt("cid-1", List.of(6443), Optional.empty());
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+        }
+
+        /** Fresh starts take the same budget as restarts: the exit after them leaves the node stopped. */
+        @Test
+        void aNeverReadyNodeThatKeepsExitingIsLeftStopped() {
+            Cluster cluster = neverReadyNode("cid-1");
+            Map<String, String> identity = manager.dataVolumeIdentity(cluster);
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(identity));
+            when(lifecycleManager.probeContainer("cid-new")).thenReturn(ContainerLiveness.NOT_RUNNING);
+            stubFreshStart("cid-new", 6440);
+            String exited = "cid-1";
+            for (int i = 0; i < EksClusterManager.MAX_NODE_RESTARTS; i++) {
+                assertEquals(EksClusterManager.NodeExitOutcome.RECREATED,
+                        manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, exited, 1), cluster));
+                exited = cluster.getContainerId();
+            }
+
+            assertEquals(EksClusterManager.NodeExitOutcome.LEFT_STOPPED,
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, exited, 1), cluster));
+            verify(lifecycleManager, times(EksClusterManager.MAX_NODE_RESTARTS)).create(any());
+        }
+
+        /**
+         * A late exit of a cluster deleted and created again under its name is the old one's: the new cluster's node and
+         * data volume are left alone, and no node is created a second time.
+         */
+        @Test
+        void aLateExitOfAClusterDeletedAndCreatedAgainLeavesTheNewOneAlone() {
+            Cluster deleted = neverReadyNode("cid-1");
+            Map<String, String> identity = manager.dataVolumeIdentity(deleted);
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(identity));
+            manager.stopCluster(deleted);
+            Cluster createdAgain = cluster();
+            createdAgain.setStatus(ClusterStatus.CREATING);
+            stubFreshStart("cid-2", 6440);
+            manager.startCluster(createdAgain);
+
+            EksClusterManager.NodeExitOutcome outcome =
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(deleted, "cid-1", 1), createdAgain);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.IGNORED, outcome);
+            assertEquals("cid-2", createdAgain.getContainerId());
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+            verify(lifecycleManager, never()).removeIfExistsStrict("cid-2");
+            verify(lifecycleManager, times(1)).create(any());
+        }
+
+        /**
+         * The cluster's record, read again under its capacity lock, decides: an exit of a container it doesn't name as
+         * the node removes and starts nothing, even when the cluster the exit captured still looks never ready.
+         */
+        @Test
+        void anExitOfAContainerTheRecordDoesNotNameTouchesNothing() {
+            Cluster cluster = neverReadyNode("cid-1");
+            Map<String, String> identity = manager.dataVolumeIdentity(cluster);
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(identity));
+            stubFreshStart("cid-new", 6440);
+            Cluster record = cluster();
+            record.setStatus(ClusterStatus.CREATING);
+            record.setContainerId("cid-2");
+
+            List<String> logged = LogCapture.capture(EksClusterManager.class, () -> assertEquals(
+                    EksClusterManager.NodeExitOutcome.IGNORED,
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), record)))
+                    .stream().map(LogCapture::formatted).toList();
+
+            assertTrue(logged.stream().anyMatch(line -> line.contains("names node container cid-2")),
+                    logged::toString);
+            verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+            verify(lifecycleManager, never()).create(any());
+            verify(lifecycleManager, times(1)).adopt("cid-1", List.of(6443), Optional.empty());
+        }
+
+        /** A record finalized since the exit was seen starts the node again on its data, whatever the exit captured. */
+        @Test
+        void aNodeWhoseRecordWasFinalizedStartsAgainOnItsData() {
+            Cluster cluster = neverReadyNode("cid-1");
+            Cluster record = cluster();
+            record.setStatus(ClusterStatus.CREATING);
+            record.setContainerId("cid-1");
+            record.setCertificateAuthority(new CertificateAuthority("ca-data"));
+
+            EksClusterManager.NodeExitOutcome outcome =
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), record);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.RESTARTED, outcome);
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        private Cluster neverReadyNode(String containerId) {
+            Cluster cluster = adoptedNode(containerId);
+            cluster.setStatus(ClusterStatus.CREATING);
+            cluster.setCertificateAuthority(null);
+            when(lifecycleManager.probeContainer(containerId)).thenReturn(ContainerLiveness.NOT_RUNNING);
+            return cluster;
+        }
+
         /** A node Floci let go of, as at a shutdown that leaves it running, isn't started again when it exits. */
         @Test
         void aDetachedNodeIsNotStartedAgain() {
@@ -1233,7 +1859,7 @@ class EksClusterManagerTest {
         @Test
         void restoreClusterPreservesDefaultStorageClassLabelFromSurvivingContainer() {
             Container container = containerFromJson("{\"Id\":\"cid-new\","
-                    + "\"Labels\":{\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\","
+                    + "\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\","
                     + "\"io.floci.eks.default-storage-class\":\"false\"}}");
             when(lifecycleManager.findByName("floci-eks-demo"))
                     .thenReturn(Optional.of(container));
@@ -1298,7 +1924,7 @@ class EksClusterManagerTest {
         private void restoreSurvivorOn(String networks) {
             when(containerBuilder.resolveDockerNetwork(Optional.empty())).thenReturn(Optional.of("floci_default"));
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
-                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\"},"
+                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\"},"
                             + "\"NetworkSettings\":{\"Networks\":{" + networks + "}}}")));
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
@@ -1308,7 +1934,7 @@ class EksClusterManagerTest {
         void replacesASurvivorStartedBeforeItsMountsWereShared() {
             // Created by an earlier Floci: no shared-mounts label, so its node's mounts are private.
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
-                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.eks.node-capacity\":\"m5.large:unbounded\"}}")));
+                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\"}}")));
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
             stubFreshStart("cid-new", 6440);
@@ -1320,6 +1946,45 @@ class EksClusterManagerTest {
             verify(dockerClient).stopContainerCmd("cid-old");
             // The replacement is started behind the entrypoint that shares the node's mounts.
             verify(containerBuilder.newContainer("rancher/k3s:v1.30.0-k3s1")).withEntrypoint(EksClusterManager.RSHARE_ENTRYPOINT);
+        }
+
+        @Test
+        void replacesAPrivilegedSurvivorOnceTheControlPlaneIsAgentless() {
+            // Started privileged with its agent, which agentless-control-plane now turns off: replaced, not adopted.
+            when(config.services().eks().agentlessControlPlane()).thenReturn(true);
+            when(config.services().eks().endpointMode()).thenReturn("network");
+            when(containerDetector.isRunningInContainer()).thenReturn(true);
+            restoreSurvivorOn("\"floci_default\":{\"IPAddress\":\"172.18.0.4\"}");
+            stubFreshStart("cid-new", 6440);
+
+            Cluster cluster = cluster();
+            manager.restoreCluster(cluster);
+
+            assertEquals("cid-new", cluster.getContainerId());
+            verify(dockerClient).stopContainerCmd("cid-old");
+            verify(builder, never()).withPrivileged(true);
+            verify(builder).withCapDrop("ALL");
+            verify(builder).withNoNewPrivileges();
+            verify(builder).withEntrypoint(EksClusterManager.AGENTLESS_ENTRYPOINT);
+        }
+
+        @Test
+        void replacesAnAgentlessSurvivorOnceTheControlPlaneRunsItsAgentAgain() {
+            // Started with agentless-control-plane, which is off now: it has no node, so it is replaced.
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
+                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\","
+                            + "\"io.floci.eks.shared-mounts\":\"true\","
+                            + "\"io.floci.eks.agentless-control-plane\":\"true\"}}")));
+            when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
+            stubFreshStart("cid-new", 6440);
+
+            Cluster cluster = cluster();
+            manager.restoreCluster(cluster);
+
+            assertEquals("cid-new", cluster.getContainerId());
+            verify(dockerClient).stopContainerCmd("cid-old");
+            verify(containerBuilder.newContainer("rancher/k3s:v1.30.0-k3s1")).withPrivileged(true);
         }
 
         @Test
@@ -1369,7 +2034,7 @@ class EksClusterManagerTest {
 
         private void restoreSurvivorWithMirror(String mirrorLabel) {
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
-                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.eks.node-capacity\":\"m5.large:unbounded\","
+                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\","
                             + "\"io.floci.eks.shared-mounts\":\"true\",\"io.floci.eks.registry-mirror\":\""
                             + mirrorLabel + "\"}}")));
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
@@ -1397,7 +2062,7 @@ class EksClusterManagerTest {
         void adoptsASurvivorCreatedForTheConfiguredEndpointHost() {
             when(config.services().eks().endpointHost()).thenReturn(Optional.of("aws.example.test"));
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
-                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\","
+                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\","
                             + "\"io.floci.eks.endpoint-host\":\"aws.example.test\"}}")));
             when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6512)));
@@ -1413,7 +2078,7 @@ class EksClusterManagerTest {
         @Test
         void recreatesASurvivorCreatedForAnotherEndpointHostWhenTheHostIsUnset() {
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
-                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\","
+                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\","
                             + "\"io.floci.eks.endpoint-host\":\"aws.example.test\"}}")));
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
@@ -1448,7 +2113,7 @@ class EksClusterManagerTest {
         void replacesASurvivorMadeForTheEndpointHostWhenItsCapacityChanged() {
             when(config.services().eks().endpointHost()).thenReturn(Optional.of("aws.example.test"));
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
-                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.eks.node-capacity\":\"t3.small:unbounded\","
+                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"t3.small:unbounded\","
                             + "\"io.floci.eks.endpoint-host\":\"aws.example.test\"}}")));
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
@@ -1473,14 +2138,14 @@ class EksClusterManagerTest {
             manager.restoreCluster(cluster);
 
             assertEquals("cid-new", cluster.getContainerId());
-            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         }
 
         @Test
         void aSurvivorSizedFromTheConfiguredTypeIsKept() {
             when(config.services().eks().nodeInstanceType()).thenReturn(Optional.of("t2.2xlarge"));
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
-                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.eks.node-capacity\":\"m5.large@t2.2xlarge:unbounded\","
+                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large@t2.2xlarge:unbounded\","
                     + "\"io.floci.eks.shared-mounts\":\"true\"}}")));
             when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
@@ -1498,7 +2163,7 @@ class EksClusterManagerTest {
             when(config.services().eks().endpointMode()).thenReturn("network");
             when(config.services().eks().endpointHost()).thenReturn(Optional.of("aws.example.test"));
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
-                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\"}}")));
+                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\"}}")));
             when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6512)));
 
@@ -1510,9 +2175,9 @@ class EksClusterManagerTest {
         }
 
         @Test
-        void recreatesAnOldSurvivorWithoutCapacityLimits() {
+        void recreatesASurvivorWithoutCapacityLimits() {
             when(lifecycleManager.findByName("floci-eks-demo"))
-                    .thenReturn(Optional.of(containerFromJson("{\"Id\":\"cid-old\"}")));
+                    .thenReturn(Optional.of(containerFromJson("{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\"}}")));
             when(lifecycleManager.adopt("cid-old", List.of(6443), Optional.empty()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
             stubFreshStart("cid-new", 6440);
@@ -1526,11 +2191,137 @@ class EksClusterManagerTest {
             verify(dockerClient).stopContainerCmd("cid-old");
         }
 
+        /**
+         * A pre-upgrade node without any Floci label (the old survivor this test once recreated) is not adopted:
+         * Floci cannot tell it from a user's container. Restore fails with the remedy, and nothing is removed.
+         */
+        @Test
+        void anOldSurvivorWithoutFlociLabelsIsRefusedAndKept() {
+            when(lifecycleManager.findByName("floci-aws-eks-demo"))
+                    .thenReturn(Optional.of(containerFromJson("{\"Id\":\"cid-old\"}")));
+
+            Cluster cluster = cluster();
+            IllegalStateException error = assertThrows(IllegalStateException.class, () -> manager.restoreCluster(cluster));
+
+            assertTrue(error.getMessage().contains("predates Floci's labels"), error.getMessage());
+            assertTrue(error.getMessage().contains("floci.docker.resource-namespace"), error.getMessage());
+            assertSurvivorUntouched("cid-old");
+        }
+
+        @Test
+        void aUsersContainerUnderTheClusterNameIsNotAdopted() {
+            when(lifecycleManager.findByName("floci-aws-eks-demo")).thenReturn(Optional.of(containerFromJson(
+                    "{\"Id\":\"cid-user\",\"Labels\":{\"com.example.team\":\"payments\"}}")));
+
+            assertThrows(IllegalStateException.class, () -> manager.restoreCluster(cluster()));
+
+            assertSurvivorUntouched("cid-user");
+        }
+
+        @Test
+        void anotherFlociServicesContainerUnderTheClusterNameIsNotAdopted() {
+            when(lifecycleManager.findByName("floci-aws-eks-demo")).thenReturn(Optional.of(containerFromJson(
+                    "{\"Id\":\"cid-rds\",\"Labels\":{\"io.floci.service\":\"rds\"}}")));
+
+            assertThrows(IllegalStateException.class, () -> manager.restoreCluster(cluster()));
+
+            assertSurvivorUntouched("cid-rds");
+        }
+
+        @Test
+        void anotherFlociDeploymentsNodeIsNotAdopted() {
+            when(lifecycleManager.findByName("floci-aws-eks-demo")).thenReturn(Optional.of(containerFromJson(
+                    "{\"Id\":\"cid-other\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.owner\":\"9999\","
+                            + "\"floci_owner_port\":\"9999\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\"}}")));
+
+            IllegalStateException error = assertThrows(IllegalStateException.class, () -> manager.restoreCluster(cluster()));
+
+            assertTrue(error.getMessage().contains("another Floci deployment"), error.getMessage());
+            assertSurvivorUntouched("cid-other");
+        }
+
+        @Test
+        void thisDeploymentsOwnedNodeIsAdopted() {
+            // Read before the stubbing: ownerIdentity reads the config mock.
+            String owner = ContainerStorageHelper.ownerIdentity(config);
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
+                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.owner\":\""
+                            + owner + "\",\"floci_owner_port\":\""
+                            + owner + "\","
+                            + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\"}}")));
+            when(lifecycleManager.adopt("cid-1", List.of(6443), Optional.empty()))
+                    .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
+
+            Cluster cluster = cluster();
+            manager.restoreCluster(cluster);
+
+            assertEquals("cid-1", cluster.getContainerId());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        @Test
+        void aScopedRestoreAdoptsOnlyANodeOfItsNamespace() {
+            EmulatorConfig.DockerConfig docker = Mockito.mock(EmulatorConfig.DockerConfig.class);
+            when(config.docker()).thenReturn(docker);
+            when(docker.resourceNamespace()).thenReturn(Optional.of("isolated"));
+            when(lifecycleManager.findByName("floci-aws-isolated-eks-demo")).thenReturn(Optional.of(containerFromJson(
+                    "{\"Id\":\"cid-ns\",\"Labels\":{\"io.floci.service\":\"eks\",\"" + FlociLabels.RESOURCE_NAMESPACE
+                            + "\":\"elsewhere\"}}")));
+            Cluster cluster = cluster();
+            cluster.setDockerName("floci-aws-isolated-eks-demo");
+
+            assertThrows(IllegalStateException.class, () -> manager.restoreCluster(cluster));
+
+            assertSurvivorUntouched("cid-ns");
+        }
+
+        /**
+         * Restore used to remove a survivor it could not adopt, by the ID findByName gave it. A foreign
+         * survivor never gets that far: refused before the adoption, it is kept even when adopting it would fail.
+         */
+        @Test
+        void aForeignSurvivorWhoseAdoptionWouldFailIsKeptNotRemoved() {
+            when(lifecycleManager.findByName("floci-aws-eks-demo")).thenReturn(Optional.of(containerFromJson(
+                    "{\"Id\":\"cid-user\",\"Labels\":{\"com.example.team\":\"payments\"}}")));
+            when(lifecycleManager.adopt(anyString(), any(), any())).thenThrow(new RuntimeException("would not start"));
+            stubFreshStart("cid-new", 6440);
+
+            assertThrows(IllegalStateException.class, () -> manager.restoreCluster(cluster()));
+
+            assertSurvivorUntouched("cid-user");
+            verify(lifecycleManager, never()).removeIfExistsStrict("cid-user");
+        }
+
+        /** This Floci's own survivor that cannot be adopted is still removed by its ID and recreated. */
+        @Test
+        void thisFlocisSurvivorWhoseAdoptionFailsIsRemovedByIdAndRecreated() {
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(survivingContainer("cid-1")));
+            when(lifecycleManager.adopt(anyString(), any(), any())).thenThrow(new RuntimeException("would not start"));
+            stubFreshStart("cid-new", 6440);
+
+            Cluster cluster = cluster();
+            manager.restoreCluster(cluster);
+
+            verify(lifecycleManager).removeIfExistsStrict("cid-1");
+            assertEquals("cid-new", cluster.getContainerId());
+        }
+
+        /** Restore refused it: never adopted, started, stopped, replaced or removed. */
+        private void assertSurvivorUntouched(String id) {
+            verify(lifecycleManager, never()).adopt(anyString(), any(), any());
+            verify(lifecycleManager, never()).create(any());
+            verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+            verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), Mockito.anyBoolean());
+            verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), Mockito.anyInt(), Mockito.anyBoolean());
+            verify(dockerClient, never()).stopContainerCmd(id);
+            verify(dockerClient, never()).renameContainerCmd(id);
+        }
+
         @ParameterizedTest
         @ValueSource(booleans = {false, true})
         void restoresOldSurvivorWhenCapacityReplacementFails(boolean firstCleanupFails) {
             when(lifecycleManager.findByName("floci-eks-demo"))
-                    .thenReturn(Optional.of(containerFromJson("{\"Id\":\"cid-old\"}")));
+                    .thenReturn(Optional.of(containerFromJson("{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\"}}")));
             when(lifecycleManager.adopt("cid-old", List.of(6443), Optional.empty()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
             when(lifecycleManager.create(any())).thenReturn("cid-new");
@@ -1538,8 +2329,8 @@ class EksClusterManagerTest {
             RuntimeException cleanup = new IllegalStateException("temporary removal failure");
             when(lifecycleManager.startCreated(any(), any())).thenThrow(startup);
             if (firstCleanupFails) {
-                Mockito.doThrow(cleanup).doNothing().when(lifecycleManager)
-                        .removeIfExistsStrict("floci-eks-demo", true);
+                Mockito.doThrow(cleanup).when(lifecycleManager)
+                        .removeIfFlociCreatedExistsStrict(eq("floci-eks-demo"), eq(true), any());
             }
 
             Cluster cluster = cluster();
@@ -1547,16 +2338,11 @@ class EksClusterManagerTest {
 
             assertEquals("cid-old", cluster.getContainerId());
             assertEquals(6440, cluster.getHostPort());
-            InOrder order = Mockito.inOrder(lifecycleManager, dockerClient);
-            order.verify(lifecycleManager).removeIfExists("floci-eks-demo");
-            order.verify(lifecycleManager).startCreated(any(), any());
-            order.verify(lifecycleManager, Mockito.times(2)).removeIfExistsStrict("floci-eks-demo", true);
-            order.verify(dockerClient).renameContainerCmd("cid-old");
-            verify(lifecycleManager).removeIfExists("floci-eks-demo");
-            assertEquals(firstCleanupFails ? 1 : 0, startup.getSuppressed().length);
-            if (firstCleanupFails) {
-                assertEquals(cleanup, startup.getSuppressed()[0]);
-            }
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-eks-demo"), eq(true), any());
+            // The failed replacement goes by its ID, at its own cleanup and at the rollback; nothing goes by name.
+            verify(lifecycleManager, Mockito.times(firstCleanupFails ? 0 : 2)).removeIfExistsStrict("cid-new", true);
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-eks-demo", true);
+            verify(lifecycleManager, Mockito.times(firstCleanupFails ? 0 : 1)).create(any());
             verify(dockerClient).stopContainerCmd("cid-old");
             verify(portAllocator, never()).allocate(6440, 6499);
         }
@@ -1580,7 +2366,7 @@ class EksClusterManagerTest {
             assertEquals("cid-new", cluster.getContainerId());
             assertEquals("https://localhost:6441", cluster.getEndpoint());
             verify(dockerClient).stopContainerCmd("cid-old");
-            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         }
 
         @ParameterizedTest
@@ -1596,6 +2382,22 @@ class EksClusterManagerTest {
 
             assertEquals("cid-1", cluster.getContainerId());
             verify(lifecycleManager, never()).create(any());
+        }
+
+        @Test
+        void anAgentlessControlPlaneIsNotRestartedForANodeGroupsCapacity() {
+            // It runs no node of its own: the node group's instances size their own kubelets.
+            when(config.services().eks().agentlessControlPlane()).thenReturn(true);
+            Cluster cluster = cluster();
+            cluster.setDockerName("floci-eks-demo");
+            cluster.setContainerId("cid-old");
+            cluster.setNodeInstanceType("t3.medium");
+
+            assertTrue(manager.restartForNodeCapacity(cluster, "m5.large"));
+
+            assertEquals("cid-old", cluster.getContainerId());
+            verify(lifecycleManager, never()).create(any());
+            verify(dockerClient, never()).stopContainerCmd(anyString());
         }
 
         @Test
@@ -1617,8 +2419,10 @@ class EksClusterManagerTest {
             verify(portAllocator, never()).allocate(6440, 6499);
             verify(portAllocator, never()).release(6441);
             verify(dockerClient).stopContainerCmd("cid-old");
-            verify(lifecycleManager, Mockito.times(2))
-                    .removeIfExistsStrict("floci-aws-eks-capacity-backup.demo", true);
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-eks-capacity-backup.demo"), eq(true), any());
+            verify(lifecycleManager).removeIfExistsStrict("cid-old", true);
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-eks-capacity-backup.demo", true);
         }
 
         @Test
@@ -1666,7 +2470,8 @@ class EksClusterManagerTest {
             cluster.setContainerId("cid-1");
             cluster.setHostPort(6441);
             Mockito.doThrow(new IllegalStateException("Docker cleanup failed")).doNothing()
-                    .when(lifecycleManager).removeIfExistsStrict("floci-aws-eks-capacity-backup.demo", true);
+                    .when(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                            eq("floci-aws-eks-capacity-backup.demo"), eq(true), any());
 
             assertThrows(IllegalStateException.class, () -> manager.stopCluster(cluster));
             manager.stopCluster(cluster);
@@ -1709,10 +2514,35 @@ class EksClusterManagerTest {
             assertTrue(other.getName().matches(EksService.CLUSTER_NAME_REGEX));
             assertFalse("foo.capacity-backup".matches(EksService.CLUSTER_NAME_REGEX));
             assertEquals("floci-eks-foo-capacity-backup", manager.clusterResourceName(other));
-            verify(lifecycleManager, Mockito.times(3))
-                    .removeIfExistsStrict("floci-aws-eks-capacity-backup.foo", true);
+            verify(lifecycleManager, Mockito.times(2)).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-eks-capacity-backup.foo"), eq(true), any());
+            verify(lifecycleManager).removeIfExistsStrict("cid-foo", true);
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-eks-capacity-backup.foo", true);
             verify(lifecycleManager, never()).removeIfExistsStrict(other.getDockerName(), true);
+            verify(lifecycleManager, never()).removeIfFlociCreatedExistsStrict(eq(other.getDockerName()), eq(true), any());
             verify(lifecycleManager, never()).stopAndRemoveStrict("cid-other", null, 5, true);
+        }
+
+        /** Without a namespace, a capacity backup goes only when Floci created it; a user's container is kept. */
+        @Test
+        void deletingAClusterRemovesItsCapacityBackupOnlyWhenFlociCreatedIt() {
+            Cluster cluster = cluster();
+            cluster.setDockerName("floci-eks-demo");
+            cluster.setContainerId("cid-1");
+
+            manager.stopCluster(cluster);
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Predicate<Map<String, String>>> createdByFloci = ArgumentCaptor.forClass(Predicate.class);
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-eks-capacity-backup.demo"), eq(true), createdByFloci.capture());
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-eks-capacity-backup.demo", true);
+            String owner = ContainerStorageHelper.ownerIdentity(config);
+            assertTrue(createdByFloci.getValue().test(Map.of(ContainerStorageHelper.SERVICE_LABEL, "eks",
+                    ContainerStorageHelper.OWNER_LABEL, owner)));
+            assertFalse(createdByFloci.getValue().test(Map.of("com.example.team", "payments")));
+            assertFalse(createdByFloci.getValue().test(Map.of(ContainerStorageHelper.SERVICE_LABEL, "eks",
+                    ContainerStorageHelper.OWNER_LABEL, owner + "9")));
         }
 
         @ParameterizedTest
@@ -1733,7 +2563,9 @@ class EksClusterManagerTest {
             manager.stopCluster(cluster);
 
             verify(lifecycleManager).stopAndRemoveStrict("cid-numeric", null, 5, true);
-            verify(lifecycleManager).removeIfExistsStrict("floci-aws-eks-capacity-backup.999999999999", true);
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-eks-capacity-backup.999999999999"), eq(true), any());
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-eks-capacity-backup.999999999999", true);
             verify(lifecycleManager, never()).removeIfExistsStrict(otherDockerName, true);
         }
 
@@ -1754,8 +2586,10 @@ class EksClusterManagerTest {
             assertTrue(manager.restartForNodeCapacity(cluster, "m5.large"));
 
             assertEquals("cid-new", cluster.getContainerId());
-            verify(lifecycleManager, Mockito.times(2))
-                    .removeIfExistsStrict("floci-aws-eks-capacity-backup.999999999999", true);
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-eks-capacity-backup.999999999999"), eq(true), any());
+            verify(lifecycleManager).removeIfExistsStrict("cid-numeric", true);
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-eks-capacity-backup.999999999999", true);
             verify(dockerClient.renameContainerCmd("cid-numeric"))
                     .withName("floci-aws-eks-capacity-backup.999999999999");
             verify(lifecycleManager, never()).removeIfExistsStrict(otherDockerName, true);
@@ -1779,10 +2613,40 @@ class EksClusterManagerTest {
 
             manager.stopCluster(cluster);
 
-            verify(lifecycleManager).removeIfExistsStrict(
+            verify(lifecycleManager).removeIfOwnedExistsStrict(
+                    "floci-aws-isolated-eks-capacity-backup." + qualifiedName, true, "isolated");
+            verify(lifecycleManager, never()).removeIfExistsStrict(
                     "floci-aws-isolated-eks-capacity-backup." + qualifiedName, true);
             verify(lifecycleManager, never()).removeIfExistsStrict(cluster.getDockerName() + ".capacity-backup", true);
             assertEquals("floci-aws-isolated-eks-" + qualifiedName, cluster.getDockerName());
+        }
+
+        @Test
+        void replacingScopedClusterChecksBackupOwnershipBeforeAndRemovesTheRenamedNodeById() {
+            when(config.defaultAccountId()).thenReturn("000000000000");
+            EmulatorConfig.DockerConfig docker = Mockito.mock(EmulatorConfig.DockerConfig.class);
+            when(config.docker()).thenReturn(docker);
+            when(docker.resourceNamespace()).thenReturn(Optional.of("isolated"));
+            stubFreshStart("cid-new", 6441);
+            Cluster cluster = cluster();
+            cluster.setAccountId("000000000000");
+            cluster.setDockerName(manager.clusterResourceName(cluster));
+            cluster.setContainerId("cid-old");
+            cluster.setHostPort(6441);
+            cluster.setNodeInstanceType("t3.medium");
+
+            assertTrue(manager.restartForNodeCapacity(cluster, "m5.large"));
+
+            assertEquals("cid-new", cluster.getContainerId());
+            // Before the replacement, ownership of whatever holds the backup name is checked; after it, the backup
+            // is the old node this call renamed, and it goes by that ID.
+            verify(lifecycleManager).removeIfOwnedExistsStrict(
+                    "floci-aws-isolated-eks-capacity-backup.demo", true, "isolated");
+            verify(lifecycleManager).removeIfExistsStrict("cid-old", true);
+            verify(lifecycleManager, never()).removeIfExistsStrict(
+                    "floci-aws-isolated-eks-capacity-backup.demo", true);
+            verify(dockerClient.renameContainerCmd("cid-old"))
+                    .withName("floci-aws-isolated-eks-capacity-backup.demo");
         }
 
         @Test
@@ -1806,25 +2670,28 @@ class EksClusterManagerTest {
             assertEquals("https://localhost:6441", cluster.getEndpoint());
             verify(portAllocator, never()).allocate(6440, 6499);
             verify(portAllocator, never()).release(6441);
-            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         }
 
         @Test
         void backupCleanupFailureKeepsTheNewNodeRunning() {
             when(lifecycleManager.findByName("floci-eks-demo"))
-                    .thenReturn(Optional.of(containerFromJson("{\"Id\":\"cid-old\"}")));
+                    .thenReturn(Optional.of(containerFromJson("{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\"}}")));
             when(lifecycleManager.adopt("cid-old", List.of(6443), Optional.empty()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
             stubFreshStart("cid-new", 6440);
-            Mockito.doNothing().doThrow(new IllegalStateException("Docker cleanup failed"))
-                    .when(lifecycleManager).removeIfExistsStrict("floci-aws-eks-capacity-backup.demo", true);
+            Mockito.doThrow(new IllegalStateException("Docker cleanup failed"))
+                    .when(lifecycleManager).removeIfExistsStrict("cid-old", true);
 
             Cluster cluster = cluster();
             manager.restoreCluster(cluster);
 
             assertEquals("cid-new", cluster.getContainerId());
             verify(lifecycleManager, Mockito.times(1)).adopt("cid-old", List.of(6443), Optional.empty());
-            verify(lifecycleManager, never()).removeIfExistsStrict("floci-eks-demo", true);
+            InOrder order = Mockito.inOrder(lifecycleManager);
+            order.verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-eks-demo"), eq(true), any());
+            order.verify(lifecycleManager).startCreated(eq("cid-new"), any());
+            order.verify(lifecycleManager, never()).removeIfExistsStrict("floci-eks-demo", true);
         }
 
         @Test
@@ -1867,8 +2734,8 @@ class EksClusterManagerTest {
             manager.restoreCluster(cluster);
 
             assertEquals("cid-new", cluster.getContainerId());
-            // startCluster removes the broken survivor before reusing its name.
-            verify(lifecycleManager).removeIfExists("floci-eks-demo");
+            // startCluster clears the name, only of a container Floci created, before reusing it.
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-eks-demo"), eq(true), any());
         }
 
         @Test
@@ -1925,8 +2792,9 @@ class EksClusterManagerTest {
             manager.restoreCluster(cluster);
 
             InOrder order = inOrder(lifecycleManager, portAllocator);
-            order.verify(lifecycleManager).removeIfExistsStrict("floci-eks-demo");
+            order.verify(lifecycleManager).removeIfExistsStrict("cid-1");
             order.verify(portAllocator).allocateIfFree(6457);
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-eks-demo");
             assertEquals("cid-new", cluster.getContainerId());
             assertEquals("https://localhost:6457", cluster.getEndpoint());
             verify(portAllocator, never()).allocate(6440, 6499);
@@ -1990,10 +2858,11 @@ class EksClusterManagerTest {
          * A network-mode endpoint names the container's own API server port, 6443, which says nothing
          * about the host port the container had, so it is not asked for even inside the range.
          */
-        @Test
-        void recreatingAMissingContainerInNetworkModeDoesNotAskForTheEndpointsContainerPort() {
+        @ParameterizedTest
+        @ValueSource(strings = {"network", "NETWORK"})
+        void recreatingAMissingContainerInNetworkModeDoesNotAskForTheEndpointsContainerPort(String mode) {
             when(containerDetector.isRunningInContainer()).thenReturn(true);
-            when(config.services().eks().endpointMode()).thenReturn("network");
+            when(config.services().eks().endpointMode()).thenReturn(mode);
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.empty());
             stubFreshStart("cid-new", 6440);
             Cluster cluster = cluster();
@@ -2003,7 +2872,8 @@ class EksClusterManagerTest {
 
             assertEquals(6440, cluster.getHostPort());
             assertEquals("https://" + cluster.getDockerName() + ":6443", cluster.getEndpoint());
-            verify(builder).withPortBinding(6443, 6440);
+            verify(builder).withExposedPort(6443);
+            verify(builder, never()).withPortBinding(anyInt(), anyInt());
             verify(portAllocator, never()).allocateIfFree(6443);
         }
 
@@ -2032,7 +2902,7 @@ class EksClusterManagerTest {
 
             verify(lifecycleManager).stopAndRemoveStrict("cid-1", null, 5, true);
             // The volume must survive so restoreCluster can bring the workloads back.
-            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         }
 
         @Test
@@ -2041,11 +2911,26 @@ class EksClusterManagerTest {
             cluster.setDockerName("floci-eks-demo");
             cluster.setContainerId("cid-new");
             Mockito.doThrow(new IllegalStateException("Docker cleanup failed"))
-                    .when(lifecycleManager).removeIfExistsStrict("floci-aws-eks-capacity-backup.demo", true);
+                    .when(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                            eq("floci-aws-eks-capacity-backup.demo"), eq(true), any());
 
             assertThrows(IllegalStateException.class, () -> manager.stopCluster(cluster));
 
             verify(lifecycleManager).stopAndRemoveStrict("cid-new", null, 5, true);
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
+        }
+
+        @Test
+        void stopClusterKeepsADataVolumeThisFlociDidNotCreateAndStillStops() {
+            when(storage.mode()).thenReturn("memory");
+            when(lifecycleManager.removeOwnedVolume("floci-aws-eks-demo")).thenReturn(false);
+
+            Cluster cluster = cluster();
+            cluster.setContainerId("cid-1");
+            manager.stopCluster(cluster);
+
+            verify(lifecycleManager).stopAndRemoveStrict("cid-1", null, 5, true);
+            verify(lifecycleManager).removeOwnedVolume("floci-aws-eks-demo");
             verify(lifecycleManager, never()).removeVolume(anyString());
         }
 
@@ -2058,7 +2943,7 @@ class EksClusterManagerTest {
             manager.stopCluster(cluster);
 
             verify(lifecycleManager).stopAndRemoveStrict("cid-1", null, 5, true);
-            verify(lifecycleManager).removeVolume("floci-aws-eks-demo");
+            verify(lifecycleManager).removeOwnedVolume("floci-aws-eks-demo");
         }
 
         @Test
@@ -2149,6 +3034,39 @@ class EksClusterManagerTest {
         }
 
         @Test
+        void aPreRenameNameHeldByAUsersContainerIsNeverClaimed() {
+            when(config.defaultAccountId()).thenReturn("000000000000");
+            when(lifecycleManager.findByName("floci-eks-999999999999.demo")).thenReturn(Optional.of(containerFromJson(
+                    "{\"Id\":\"cid-user\",\"Labels\":{\"com.example.team\":\"payments\"}}")));
+            stubFreshStart("cid-new", 6440);
+
+            Cluster cluster = cluster();
+            cluster.setAccountId("999999999999");
+            manager.restoreCluster(cluster);
+
+            assertEquals("floci-aws-eks-999999999999.demo", cluster.getDockerName());
+            assertEquals("cid-new", cluster.getContainerId());
+            verify(lifecycleManager, never()).adopt(eq("cid-user"), any(), any());
+            verify(dockerClient, never()).stopContainerCmd("cid-user");
+        }
+
+        @Test
+        void aLegacyNameWithTheRightAccountButNoFlociServiceLabelIsNeverClaimed() {
+            when(config.defaultAccountId()).thenReturn("000000000000");
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
+                    "{\"Id\":\"cid-legacy\",\"Labels\":{\"io.floci.account\":\"999999999999\"}}")));
+            when(lifecycleManager.findByName("floci-eks-999999999999.demo")).thenReturn(Optional.empty());
+            stubFreshStart("cid-new", 6440);
+
+            Cluster cluster = cluster();
+            cluster.setAccountId("999999999999");
+            manager.restoreCluster(cluster);
+
+            assertEquals("floci-aws-eks-999999999999.demo", cluster.getDockerName());
+            verify(lifecycleManager, never()).adopt(eq("cid-legacy"), any(), any());
+        }
+
+        @Test
         void legacyNamedContainerOfAnotherAccountIsNeverClaimed() {
             // The legacy container belongs to whoever's label it carries. A different account's
             // restored cluster must start fresh under its qualified name, leaving the survivor
@@ -2166,7 +3084,7 @@ class EksClusterManagerTest {
             assertEquals("floci-aws-eks-999999999999.demo", cluster.getDockerName());
             assertEquals("cid-new", cluster.getContainerId());
             verify(lifecycleManager, never()).adopt(anyString(), any(), any());
-            verify(lifecycleManager, never()).removeIfExists("floci-eks-demo");
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-eks-demo", true);
         }
 
         @Test
@@ -2186,7 +3104,7 @@ class EksClusterManagerTest {
 
             assertEquals("floci-aws-eks-999999999999.demo", cluster.getDockerName());
             verify(lifecycleManager, never()).adopt(anyString(), any(), any());
-            verify(lifecycleManager, never()).removeIfExists("floci-eks-demo");
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-eks-demo", true);
         }
 
         @Test
@@ -2220,7 +3138,38 @@ class EksClusterManagerTest {
             manager.startCluster(cluster);
 
             assertEquals("floci-aws-eks-999999999999.demo", cluster.getDockerName());
-            verify(lifecycleManager).removeIfExists("floci-aws-eks-999999999999.demo");
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-eks-999999999999.demo"), eq(true), any());
+        }
+
+        /**
+         * Without a namespace, a start clears its fixed name only of a node this deployment created: the labels it
+         * stamps on its own node pass the check, while a user's container or another Floci's node does not.
+         */
+        @Test
+        void anUnscopedStartRemovesItsOwnLeftoverNodeAndRefusesAForeignOne() {
+            stubFreshStart("cid-new", 6440);
+            Cluster cluster = cluster();
+
+            manager.startCluster(cluster);
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Predicate<Map<String, String>>> createdByFloci = ArgumentCaptor.forClass(Predicate.class);
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                    eq(cluster.getDockerName()), eq(true), createdByFloci.capture());
+            verify(lifecycleManager, never()).removeIfExistsStrict(cluster.getDockerName(), true);
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.forClass(Map.class);
+            verify(builder).withLabels(labels.capture());
+            Map<String, String> ownNode = ContainerStorageHelper.CONTAINER_LABEL_ALIASES
+                    .withLegacyAliases(new LinkedHashMap<>(labels.getValue()));
+            Map<String, String> anotherFlocisNode = new LinkedHashMap<>(labels.getValue());
+            anotherFlocisNode.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config) + "9");
+
+            assertTrue(createdByFloci.getValue().test(ownNode), ownNode.toString());
+            assertFalse(createdByFloci.getValue().test(Map.of("com.example.team", "payments")));
+            assertFalse(createdByFloci.getValue().test(
+                    ContainerStorageHelper.CONTAINER_LABEL_ALIASES.withLegacyAliases(anotherFlocisNode)));
         }
     }
 
@@ -2808,6 +3757,22 @@ class EksClusterManagerTest {
         }
 
         @Test
+        void anAgentlessControlPlaneIsNotRecordedAsANodeInstance() {
+            when(eks.agentlessControlPlane()).thenReturn(true);
+            Cluster cluster = new Cluster();
+            cluster.setName("agentless-cluster");
+            ResourcesVpcConfig vpcConfig = new ResourcesVpcConfig();
+            vpcConfig.setVpcId("vpc-12345678");
+            vpcConfig.setSubnetIds(List.of("subnet-87654321"));
+            cluster.setResourcesVpcConfig(vpcConfig);
+
+            manager.registerClusterNodeInstance(cluster, "container-agentless");
+
+            assertNull(manager.getRegisteredClusterNodeInstance(cluster));
+            assertTrue(manager.listInstances("000000000000", null).isEmpty());
+        }
+
+        @Test
         void registerClusterNodeInstanceRegistersWithoutImds() {
             Cluster cluster = new Cluster();
             cluster.setName("no-imds-cluster");
@@ -3154,7 +4119,11 @@ class EksClusterManagerTest {
     @Nested
     class ConfigurePodIdentityForward {
 
+        /** The Pod Identity server's port, where the forwards go: never the API's 4566. */
+        private static final int POD_IDENTITY_PORT = 9170;
+
         private EmulatorConfig config;
+        private EksPodIdentityServer podIdentityServer;
         private EmulatorConfig.EksServiceConfig eks;
         private EmulatorConfig.TlsConfig tls;
         private ContainerLifecycleManager lifecycleManager;
@@ -3223,6 +4192,46 @@ class EksClusterManagerTest {
                     dockerHostResolver, Mockito.mock(EcrRegistryManager.class),
                     config, Mockito.mock(RegionResolver.class), null);
             manager.setAddonService(addons);
+            podIdentityServer = Mockito.mock(EksPodIdentityServer.class);
+            when(podIdentityServer.start()).thenReturn(CompletableFuture.completedFuture(null));
+            when(podIdentityServer.port()).thenReturn(POD_IDENTITY_PORT);
+            manager.podIdentityServer(podIdentityServer);
+        }
+
+        /** A server that cannot listen leaves the address forwarded nowhere: never to the API's port. */
+        @Test
+        void aPodIdentityServerThatCannotListenRemovesTheForwardRatherThanTargetTheApi() {
+            when(podIdentityServer.start()).thenReturn(
+                    CompletableFuture.failedFuture(new BindException("Address already in use")));
+
+            manager.configurePodIdentityForward(cluster(), "cid-1");
+
+            assertEquals(1, capturedCmds.size(), "only the removal runs");
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityRemoveCommand(), capturedCmds.get(0));
+        }
+
+        /**
+         * In a container, the forward targets Floci's own address on the node's network: a Docker host override
+         * names where other hosts reach Floci through a published port, which the Pod Identity port never is.
+         */
+        @Test
+        void inAContainerTheForwardTargetsFlocisAddressOnTheNodesNetworkNotTheHostOverride() {
+            ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+            when(containerBuilder.resolveDockerNetwork(any())).thenReturn(Optional.of("floci-net"));
+            when(dockerHostResolver.resolve()).thenReturn("192.0.2.10");
+            when(dockerHostResolver.attachedAddressOn("floci-net")).thenReturn(Optional.of("172.20.0.5"));
+            EksClusterManager inContainer = EksClusterManagers.create(
+                    containerBuilder, lifecycleManager,
+                    Mockito.mock(ContainerDetector.class), Mockito.mock(PortAllocator.class),
+                    dockerHostResolver, Mockito.mock(EcrRegistryManager.class),
+                    config, Mockito.mock(RegionResolver.class), null);
+            inContainer.setAddonService(addons);
+            inContainer.podIdentityServer(podIdentityServer);
+
+            inContainer.configurePodIdentityForward(cluster(), "cid-1");
+
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "172.20.0.5", POD_IDENTITY_PORT),
+                    capturedCmds.get(0));
         }
 
         private Cluster cluster() {
@@ -3231,14 +4240,48 @@ class EksClusterManagerTest {
             return cluster;
         }
 
+        /**
+         * A worker off its VPC network, told the Docker host, reaches the Pod Identity server at Floci's own address on
+         * the network such a worker is launched on: a Docker host override names a published port, which the Pod
+         * Identity port never is.
+         */
+        @Test
+        void aWorkerOffItsVpcNetworkReachesTheServerAtFlocisAddressNotTheHostOverride() {
+            ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+            when(containerBuilder.resolveDockerNetwork(any())).thenReturn(Optional.of("floci-net"));
+            when(dockerHostResolver.resolve()).thenReturn("192.0.2.10");
+            when(dockerHostResolver.attachedAddressOn("floci-net")).thenReturn(Optional.of("172.20.0.5"));
+            EksClusterManager inContainer = EksClusterManagers.create(
+                    containerBuilder, lifecycleManager,
+                    Mockito.mock(ContainerDetector.class), Mockito.mock(PortAllocator.class),
+                    dockerHostResolver, Mockito.mock(EcrRegistryManager.class),
+                    config, Mockito.mock(RegionResolver.class), null);
+            inContainer.setAddonService(addons);
+            inContainer.podIdentityServer(podIdentityServer);
+            Cluster cluster = cluster();
+            cluster.setArn("arn:aws:eks:eu-central-1:000000000000:cluster/test-cluster");
+            inContainer.markRunning(cluster);
+
+            inContainer.instanceNetworkReady(workerNode("i-worker1", "test-cluster", "000000000000", "eu-central-1"),
+                    "192.0.2.10");
+
+            awaitCommands(1);
+            String script = capturedCmds.get(0)[2];
+            assertTrue(script.contains("HOST='172.20.0.5'"), script);
+            assertFalse(script.contains("192.0.2.10"), script);
+        }
+
         @Test
         void forwardsThePodIdentityAddressToFlociWhileTheAgentIsInstalled() {
             manager.configurePodIdentityForward(cluster(), "cid-1");
 
             assertEquals(1, capturedCmds.size());
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
             String script = capturedCmds.get(0)[2];
+            assertTrue(script.contains("TARGET=\"$ADDR:" + POD_IDENTITY_PORT + "\""),
+                    "the forward targets the Pod Identity server's port");
+            assertFalse(script.contains(":4566\""), "the forward never targets the API's port");
             assertFalse(script.contains("install"), "nothing is installed in the node");
             assertFalse(script.contains("nohup socat"), "no relay is started in the node");
             assertFalse(script.contains("169.254.169.254"), "pod identity forwarding must not route IMDS traffic");
@@ -3252,7 +4295,7 @@ class EksClusterManagerTest {
             manager.configurePodIdentityForward(cluster, "cid-1");
 
             assertEquals(1, capturedCmds.size());
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand("10.244.0.0/16", "floci-host", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand("10.244.0.0/16", "floci-host", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
         }
 
@@ -3281,7 +4324,7 @@ class EksClusterManagerTest {
             manager.configurePodIdentityForward(cluster, "cid-1");
 
             assertEquals(2, capturedCmds.size());
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
             assertArrayEquals(EksPodNetworkRouting.buildPodIdentityRemoveCommand(), capturedCmds.get(1));
         }
@@ -3301,7 +4344,7 @@ class EksClusterManagerTest {
             manager.autoModeComputeTurnedOn(cluster);
 
             assertEquals(1, capturedCmds.size());
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
             verify(dockerClient, times(1)).execCreateCmd("worker-i-mng");
         }
@@ -3324,7 +4367,7 @@ class EksClusterManagerTest {
             manager.autoModeComputeTurnedOn(cluster);
 
             assertEquals(1, capturedCmds.size());
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
         }
 
@@ -3366,7 +4409,7 @@ class EksClusterManagerTest {
             manager.configurePodIdentityForward(cluster, "cid-1");
 
             assertEquals(1, capturedCmds.size());
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
         }
 
@@ -3402,7 +4445,7 @@ class EksClusterManagerTest {
             manager.podIdentityAgentChanged(stale);
 
             assertEquals(1, capturedCmds.size());
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
         }
 
@@ -3437,7 +4480,7 @@ class EksClusterManagerTest {
             manager.podIdentityAgentChanged(cluster);
 
             assertEquals(2, capturedCmds.size());
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
             assertArrayEquals(EksPodNetworkRouting.buildPodIdentityRemoveCommand(), capturedCmds.get(1));
             verify(dockerClient, Mockito.times(2)).execCreateCmd("cid-1");
@@ -3489,7 +4532,7 @@ class EksClusterManagerTest {
             }
 
             assertEquals(2, capturedCmds.size());
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
             assertArrayEquals(EksPodNetworkRouting.buildPodIdentityRemoveCommand(), capturedCmds.get(1));
         }
@@ -3500,7 +4543,7 @@ class EksClusterManagerTest {
             when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON)))
                     .thenThrow(new IllegalStateException("store unavailable"));
 
-            List<LogRecord> records = LogCapture.capture(EksClusterManager.class,
+            List<LogRecord> records = LogCapture.captureFromThisThread(EksClusterManager.class,
                     () -> manager.configurePodIdentityForward(cluster(), "cid-1"));
 
             assertTrue(capturedCmds.isEmpty());
@@ -3547,7 +4590,7 @@ class EksClusterManagerTest {
                     "10.10.0.2");
 
             awaitCommands(1);
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
             verify(dockerClient).execCreateCmd("worker-i-worker1");
         }
@@ -3563,7 +4606,7 @@ class EksClusterManagerTest {
             manager.instanceNetworkReady(autoModeNode, "10.10.0.2");
 
             awaitCommands(1);
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
             verify(dockerClient).execCreateCmd("worker-i-auto");
         }
@@ -3602,7 +4645,8 @@ class EksClusterManagerTest {
             Ec2Service ec2 = Mockito.mock(Ec2Service.class);
             when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt()))
                     .thenReturn(Optional.of(new ContainerExec.Result(0, "", "", false)));
-            when(ec2.flociHostFor(any())).thenReturn("10.10.0.2");
+            when(ec2.flociHostFor(any())).thenReturn("floci");
+            when(ec2.addressFor(any(), eq("floci"))).thenReturn("10.10.0.2");
             manager.setEc2Service(ec2);
             Instance worker = workerNode("i-vpc", "test-cluster", "000000000000", "eu-central-1");
 
@@ -3610,7 +4654,7 @@ class EksClusterManagerTest {
             manager.instanceNetworkReady(worker, "floci-host");
 
             verify(ec2, timeout(10_000)).runInInstanceNetworkNamespace(worker,
-                    EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566)[2], 30);
+                    EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", POD_IDENTITY_PORT)[2], 30);
             assertTrue(capturedCmds.isEmpty(), "nothing runs in the instance's own container");
         }
 
@@ -3620,6 +4664,7 @@ class EksClusterManagerTest {
             runningCluster();
             Ec2Service ec2 = Mockito.mock(Ec2Service.class);
             when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt())).thenReturn(Optional.empty());
+            when(ec2.addressFor(any(), anyString())).thenAnswer(call -> call.getArgument(1));
             when(ec2.flociHostFor(any())).thenThrow(new IllegalStateException("container gone"));
             manager.setEc2Service(ec2);
 
@@ -3627,7 +4672,7 @@ class EksClusterManagerTest {
                     "10.10.0.2");
 
             awaitCommands(1);
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
         }
 
@@ -3648,14 +4693,16 @@ class EksClusterManagerTest {
             manager.markRunning(cluster);
 
             awaitCommands(1);
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566),
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
             verify(dockerClient).execCreateCmd("worker-i-early");
         }
 
         /**
          * On the VPC pod network a worker's pods may take addresses from the cluster VPC's range, so its forward takes
-         * requests from that range as well as the cluster's pod CIDR.
+         * requests from that range as well as the cluster's pod CIDR, on every interface but the one holding the
+         * worker's own address in the VPC. A worker with a second interface has no one such interface, and takes the
+         * pod CIDR's requests alone.
          */
         @Test
         void aWorkerOnTheVpcPodNetworkTakesRequestsFromTheClustersVpcToo() {
@@ -3671,16 +4718,75 @@ class EksClusterManagerTest {
             Ec2Service ec2 = Mockito.mock(Ec2Service.class);
             when(ec2.effectiveVpcCidr(anyString(), anyString(), eq("vpc-1"))).thenReturn(Optional.of("10.0.0.0/16"));
             when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt())).thenReturn(Optional.empty());
+            when(ec2.addressFor(any(), anyString())).thenAnswer(call -> call.getArgument(1));
             when(ec2.flociHostFor(any())).thenReturn("10.10.0.2");
             manager.setEc2Service(ec2);
             manager.markRunning(cluster);
 
-            manager.instanceNetworkReady(workerNode("i-vpc", "test-cluster", "000000000000", "eu-central-1"),
-                    "10.10.0.2");
+            Instance worker = workerNode("i-vpc", "test-cluster", "000000000000", "eu-central-1");
+            worker.setPrivateIpAddress("10.0.1.40");
+            worker.getNetworkInterfaces().add(new InstanceNetworkInterface());
+            manager.instanceNetworkReady(worker, "10.10.0.2");
 
             awaitCommands(1);
-            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(
-                    EksPodNetworkRouting.DEFAULT_POD_CIDR + ",10.0.0.0/16", "10.10.0.2", 4566), capturedCmds.get(0));
+            assertArrayEquals(EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand(
+                    EksPodNetworkRouting.DEFAULT_POD_CIDR, "10.0.0.0/16", "10.0.1.40", "10.10.0.2", POD_IDENTITY_PORT),
+                    capturedCmds.get(0));
+            String script = capturedCmds.get(0)[2];
+            assertTrue(script.contains("awk -v ip='10.0.1.40' "), script);
+            assertTrue(script.contains("! -i \"$DEVICE\" -s " + EksPodNetworkRouting.DEFAULT_POD_CIDR + ",10.0.0.0/16 "),
+                    script);
+
+            // An interface attached to the worker reaches the manager as its namespace coming up does.
+            worker.getNetworkInterfaces().add(new InstanceNetworkInterface());
+            manager.instanceNetworkReady(worker, "10.10.0.2");
+
+            awaitCommands(2);
+            assertArrayEquals(EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand(
+                    EksPodNetworkRouting.DEFAULT_POD_CIDR, "10.0.0.0/16", null, "10.10.0.2", POD_IDENTITY_PORT),
+                    capturedCmds.get(1));
+            assertFalse(capturedCmds.get(1)[2].contains(" -i "), capturedCmds.get(1)[2]);
+            assertFalse(capturedCmds.get(1)[2].contains(",10.0.0.0/16"), capturedCmds.get(1)[2]);
+        }
+
+        /**
+         * A node Auto Mode launched, which forwards without the add-on, gets the rule a node of a cluster with the
+         * add-on gets: Auto Mode decides only whether the node forwards, never what the forward takes, so the VPC
+         * interface stays left out and the rewrite stays the Pod Identity address's port 80 alone.
+         */
+        @Test
+        void anAutoModeWorkerOnTheVpcPodNetworkGetsTheSameRuleAsAnAddonWorker() {
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+            when(eks.vpcPodNetwork()).thenReturn(true);
+            Cluster cluster = cluster();
+            cluster.setArn("arn:aws:eks:eu-central-1:000000000000:cluster/test-cluster");
+            ResourcesVpcConfig vpcConfig = new ResourcesVpcConfig();
+            vpcConfig.setVpcId("vpc-1");
+            vpcConfig.setSubnetIds(List.of("subnet-1"));
+            cluster.setResourcesVpcConfig(vpcConfig);
+            cluster.setNodePrivateIp("10.0.1.25");
+            cluster.setNodePodPrefixes(new ArrayList<>(List.of("10.0.1.224/28")));
+            Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+            when(ec2.effectiveVpcCidr(anyString(), anyString(), eq("vpc-1"))).thenReturn(Optional.of("10.0.0.0/16"));
+            when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt())).thenReturn(Optional.empty());
+            when(ec2.addressFor(any(), anyString())).thenAnswer(call -> call.getArgument(1));
+            when(ec2.flociHostFor(any())).thenReturn("10.10.0.2");
+            manager.setEc2Service(ec2);
+            manager.markRunning(cluster);
+
+            Instance worker = workerNode("i-auto", "test-cluster", "000000000000", "eu-central-1");
+            worker.getTags().add(new Tag(EksAutoModeCompute.MANAGED_LAUNCH_TAG, EksAutoModeCompute.MANAGED_LAUNCH));
+            worker.setPrivateIpAddress("10.0.1.40");
+            worker.getNetworkInterfaces().add(new InstanceNetworkInterface());
+            manager.instanceNetworkReady(worker, "10.10.0.2");
+
+            awaitCommands(1);
+            assertArrayEquals(EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand(
+                    EksPodNetworkRouting.DEFAULT_POD_CIDR, "10.0.0.0/16", "10.0.1.40", "10.10.0.2", POD_IDENTITY_PORT),
+                    capturedCmds.get(0));
+            String script = capturedCmds.get(0)[2];
+            assertTrue(script.contains("! -i \"$DEVICE\" -s " + EksPodNetworkRouting.DEFAULT_POD_CIDR
+                    + ",10.0.0.0/16 -d 169.254.170.23/32 -p tcp --dport 80 -j DNAT"), script);
         }
 
         /**
@@ -3713,6 +4819,7 @@ class EksClusterManagerTest {
             Cluster cluster = runningCluster();
             Ec2Service ec2 = Mockito.mock(Ec2Service.class);
             when(ec2.runInInstanceNetworkNamespace(any(), anyString(), anyInt())).thenReturn(Optional.empty());
+            when(ec2.addressFor(any(), anyString())).thenAnswer(call -> call.getArgument(1));
             when(ec2.flociHostFor(any())).thenReturn("floci-host");
             manager.setEc2Service(ec2);
             manager.instanceNetworkReady(workerNode("i-w", "test-cluster", "000000000000", "eu-central-1"), "floci-host");
@@ -3724,7 +4831,7 @@ class EksClusterManagerTest {
             awaitCommands(3);
             verify(dockerClient, Mockito.times(2)).execCreateCmd("worker-i-w");
             assertTrue(capturedCmds.stream().anyMatch(c -> Arrays.equals(c,
-                    EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566))));
+                    EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", POD_IDENTITY_PORT))));
         }
 
         /**
@@ -3856,7 +4963,7 @@ class EksClusterManagerTest {
             when(inspectExec.exec()).thenReturn(inspectResponse);
             when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
 
-            List<LogRecord> records = LogCapture.capture(EksClusterManager.class,
+            List<LogRecord> records = LogCapture.captureFromThisThread(EksClusterManager.class,
                     () -> manager.configurePodIdentityForward(cluster(), "cid-1"));
 
             List<LogRecord> warnings = records.stream()
@@ -3931,6 +5038,141 @@ class EksClusterManagerTest {
                     config, regionResolver, null, oidcService, null, null, nodeGroupStorage);
         }
 
+        /** The label follows the signing keys' outcome, absent when they failed or IRSA signing is off. */
+        @ParameterizedTest
+        @CsvSource({"true,false,true", "true,true,false", "false,false,false"})
+        void theSignerLabelIsSetOnlyWhenTheNodeGotTheSigningKeys(boolean irsa, boolean keysFail, boolean labelled,
+                                                                 @TempDir Path tempDir) {
+            when(eks.irsaSigningKey()).thenReturn(irsa);
+            when(eks.dataPath()).thenReturn(tempDir.toString());
+            String issuer = "https://oidc.eks.us-east-1.amazonaws.com/id/TESTISSUER";
+            ClusterOidcKey key = new ClusterOidcKey(issuer, "kid-1", "pubKeyBase64", "privKeyBase64");
+            when(oidcService.ensureKeyForAccount(anyString(), anyString(), anyString())).thenReturn(key);
+            if (keysFail) {
+                when(oidcService.exportSigningKeyPem(key)).thenThrow(new IllegalStateException("no key"));
+            } else {
+                when(oidcService.exportSigningKeyPem(key))
+                        .thenReturn("-----BEGIN PRIVATE KEY-----\npriv\n-----END PRIVATE KEY-----\n");
+            }
+            when(oidcService.exportPublicKeyPem(key)).thenReturn("-----BEGIN PUBLIC KEY-----\npub\n-----END PUBLIC KEY-----\n");
+            Cluster cluster = new Cluster();
+            cluster.setName("my-cluster");
+            cluster.setIdentity(new ClusterIdentity(new OidcIdentity(issuer)));
+
+            manager.startCluster(cluster);
+
+            // The builder's labels are the created container's: it hands them to Docker as they are.
+            verify(builder, labelled ? times(1) : never()).withLabel(EksClusterManager.SA_TOKEN_SIGNER_LABEL, "oidc");
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<String>> cmd = ArgumentCaptor.forClass(List.class);
+            verify(builder).withCmd(cmd.capture());
+            assertEquals(labelled, cmd.getValue().contains(
+                    "--kube-controller-manager-arg=service-account-private-key-file=/etc/sa-signing-key.pem"));
+        }
+
+        /**
+         * The expected key ID comes from a read-only look-up of the key the issuer names, only for a node
+         * labelled as signing with it, and never mints or stores a key.
+         */
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        void theSignerKeyIdIsReadOnlyAndOnlyForALabelledNode(boolean labelled) throws Exception {
+            when(eks.irsaSigningKey()).thenReturn(true);
+            String issuer = "https://oidc.eks.us-east-1.amazonaws.com/id/TESTISSUER";
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            RSAPublicKey publicKey = (RSAPublicKey) generator.generateKeyPair().getPublic();
+            when(oidcService.findVerificationKey(issuer)).thenReturn(Optional.of(publicKey));
+            InspectContainerCmd inspect = Mockito.mock(InspectContainerCmd.class);
+            InspectContainerResponse response = Mockito.mock(InspectContainerResponse.class, Mockito.RETURNS_DEEP_STUBS);
+            when(response.getConfig().getLabels()).thenReturn(labelled
+                    ? Map.of(EksClusterManager.SA_TOKEN_SIGNER_LABEL, "oidc") : Map.of());
+            when(inspect.exec()).thenReturn(response);
+            when(dockerClient.inspectContainerCmd("cid-1")).thenReturn(inspect);
+            Cluster cluster = new Cluster();
+            cluster.setName("my-cluster");
+            cluster.setContainerId("cid-1");
+            cluster.setIdentity(new ClusterIdentity(new OidcIdentity(issuer)));
+
+            Optional<String> keyId = manager.saTokenSignerKeyId(cluster);
+
+            assertEquals(labelled ? Optional.of(EksClusterManager.kubernetesKeyId(publicKey.getEncoded()))
+                    : Optional.empty(), keyId);
+            verify(oidcService, never()).ensureKeyForAccount(anyString(), anyString(), anyString());
+            verify(oidcService, never()).ensureKey(anyString(), anyString());
+        }
+
+        /** Kubernetes' keyIDFromPublicKey: base64url(SHA-256(PKIX DER)), here checked against openssl's answer. */
+        @Test
+        void theKeyIdIsTheOneKubernetesDerivesFromTheSigningKey() {
+            byte[] subjectPublicKeyInfo = Base64.getDecoder().decode(
+                    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtnaI1QwimhxmmMP6yshNevSLQRnSbmCQQ0uH0hLnccHdLqerZvsoiFi/" +
+                    "gzvizjjGOXETRqMdB2zA5pbOEssOjvkotlCTrLkF0Ds5ou+GAX1SN5m78buaJe3gPk7JYS7oLM51toQqx30vaCXpEhehaxlZz8gs" +
+                    "XlhhtJgiihkqYawMLG5n8UDQo6a8SPErMwZ2A0i43I5FGSnAGxuF8Vs2ffdmTGk9LbON8daf8kryfKEix/QwxzRSLTo/otnNsLe2" +
+                    "wLYZdP5z3IRXWPTOKFGWmo/AR6vJ5aJJSyR1m5ecAbhDEDj+Gl8fVPLmH/wXbwnCjGND6ISQWdMrDNL0+xpqaQIDAQAB");
+            // openssl pkey -pubout -outform DER | openssl dgst -sha256 -binary | base64url, unpadded.
+            assertEquals("dmJQIbVSU4ulFTJgT2u75ZgtjegYDuq9GVRzdnztPWQ",
+                    EksClusterManager.kubernetesKeyId(subjectPublicKeyInfo));
+        }
+
+        /**
+         * A surviving node from before its controller manager signed token Secrets with the OIDC key is replaced on its
+         * data volume while IRSA signing applies, the old one kept stopped under the backup name until the new one runs,
+         * on the old port; a labelled survivor, or any survivor without IRSA signing, is adopted.
+         */
+        @ParameterizedTest
+        @CsvSource(value = {"true,NULL,false,true", "true,oidc,false,false", "false,NULL,false,false",
+                            // No signing keys for this restore, so no replacement at every restart.
+                            "true,NULL,true,false"}, nullValues = "NULL")
+        void restoreReplacesASurvivorWhoseControllerManagerSignsWithK3sOwnKey(boolean irsa, String signer,
+                                                                             boolean keysFail, boolean replaced,
+                                                                             @TempDir Path tempDir) {
+            when(eks.irsaSigningKey()).thenReturn(irsa);
+            when(eks.dataPath()).thenReturn(tempDir.toString());
+            String issuer = "https://oidc.eks.us-east-1.amazonaws.com/id/TESTISSUER";
+            ClusterOidcKey key = new ClusterOidcKey(issuer, "kid-1", "pubKeyBase64", "privKeyBase64");
+            when(oidcService.ensureKeyForAccount(anyString(), anyString(), anyString())).thenReturn(key);
+            if (keysFail) {
+                when(oidcService.exportSigningKeyPem(key)).thenThrow(new IllegalStateException("no key"));
+            } else {
+                when(oidcService.exportSigningKeyPem(key))
+                        .thenReturn("-----BEGIN PRIVATE KEY-----\npriv\n-----END PRIVATE KEY-----\n");
+            }
+            when(oidcService.exportPublicKeyPem(key)).thenReturn("-----BEGIN PUBLIC KEY-----\npub\n-----END PUBLIC KEY-----\n");
+            when(lifecycleManager.findByName("floci-eks-my-cluster")).thenReturn(Optional.of(containerFromJson(
+                    "{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\","
+                            + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\","
+                            + "\"io.floci.eks.shared-mounts\":\"true\""
+                            + (signer == null ? "" : ",\"io.floci.eks.sa-token-signer\":\"" + signer + "\"")
+                            + "}}")));
+            when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6447)));
+            RenameContainerCmd rename = Mockito.mock(RenameContainerCmd.class, Mockito.RETURNS_SELF);
+            when(dockerClient.renameContainerCmd(anyString())).thenReturn(rename);
+            when(dockerClient.stopContainerCmd(anyString())).thenReturn(Mockito.mock(StopContainerCmd.class,
+                    Mockito.RETURNS_SELF));
+            when(lifecycleManager.create(any())).thenReturn("cid-new");
+            when(lifecycleManager.startCreated(any(), any())).thenReturn(new ContainerInfo("cid-new", Map.of()));
+            Cluster cluster = new Cluster();
+            cluster.setName("my-cluster");
+            cluster.setIdentity(new ClusterIdentity(new OidcIdentity(issuer)));
+
+            manager.restoreCluster(cluster);
+
+            if (replaced) {
+                assertEquals("cid-new", cluster.getContainerId());
+                verify(dockerClient).renameContainerCmd("cid-old");
+                verify(dockerClient).stopContainerCmd("cid-old");
+                verify(lifecycleManager, never()).removeOwnedVolume(anyString());
+                verify(builder).withNamedVolume(anyString(), eq(EksClusterManager.K3S_DATA_DIR));
+                verify(builder).withLabel(EksClusterManager.SA_TOKEN_SIGNER_LABEL, "oidc");
+                assertEquals(6447, cluster.getHostPort(), "the replacement keeps the endpoint's port");
+            } else {
+                assertEquals("cid-old", cluster.getContainerId());
+                verify(lifecycleManager, never()).create(any());
+            }
+        }
+
         @Test
         void buildIrsaServerArgsProducesCorrectFlagsAndAudiences() {
             String issuer = "https://oidc.eks.us-west-2.amazonaws.com/id/MYISSUER";
@@ -3976,6 +5218,8 @@ class EksClusterManagerTest {
             assertTrue(cmd.contains("--kube-apiserver-arg=service-account-issuer=" + issuer));
             assertTrue(cmd.contains("--kube-apiserver-arg=service-account-issuer=https://kubernetes.default.svc.cluster.local"));
             assertTrue(cmd.contains("--kube-apiserver-arg=api-audiences=https://kubernetes.default.svc.cluster.local,sts.amazonaws.com"));
+            // The node says its controller manager signs token Secrets with the OIDC key, which restore reads.
+            verify(builder).withLabel(EksClusterManager.SA_TOKEN_SIGNER_LABEL, "oidc");
 
             Path keysDir = manager.resolveKeysDir(cluster);
             Path privFile = keysDir.resolve(EksClusterManager.SA_SIGNING_KEY_FILE);
@@ -4155,7 +5399,7 @@ class EksClusterManagerTest {
 
             Container container = Mockito.mock(Container.class);
             when(container.getId()).thenReturn("surviving-container-id");
-            when(container.getLabels()).thenReturn(Map.of(
+            when(container.getLabels()).thenReturn(Map.of("io.floci.service", "eks",
                     "io.floci.eks.node-capacity", "m5.large:unbounded"));
             when(lifecycleManager.findByName("floci-eks-my-cluster")).thenReturn(Optional.of(container));
             when(lifecycleManager.adopt(anyString(), any(), any())).thenReturn(
@@ -5284,34 +6528,40 @@ class EksClusterManagerTest {
             cluster.setExplicitVersion(true);
 
             cluster.setVersion("1.28");
-            assertEquals("rancher/k3s:v1.28.15-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.28.15-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.29");
-            assertEquals("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.30");
-            assertEquals("rancher/k3s:v1.30.10-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.30.10-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.31");
-            assertEquals("rancher/k3s:v1.31.5-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.31.5-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.32");
-            assertEquals("rancher/k3s:v1.32.2-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.32.2-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.33");
-            assertEquals("rancher/k3s:v1.33.1-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.33.1-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.34");
-            assertEquals("rancher/k3s:v1.34.1-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.34.1-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.35");
-            assertEquals("rancher/k3s:v1.35.0-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.35.0-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.36");
-            assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.37");
-            assertEquals("rancher/k3s:v1.37.0-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.37.0-k3s1", manager.resolveClusterImage(cluster));
+        }
+
+        private static void assertPinnedK3sImage(String tagReference, String image) {
+            String prefix = tagReference + "@sha256:";
+            assertTrue(image.startsWith(prefix) && image.length() == prefix.length() + 64,
+                    "expected " + tagReference + " pinned by a sha256 digest, got " + image);
         }
 
         @Test
@@ -5336,7 +6586,7 @@ class EksClusterManagerTest {
             assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setExplicitVersion(true);
-            assertEquals("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(cluster));
+            assertPinnedK3sImage("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(cluster));
         }
 
         @Test
@@ -5364,7 +6614,7 @@ class EksClusterManagerTest {
 
             Cluster reloadedExplicit = mapper.readValue(jsonExplicit, Cluster.class);
             assertTrue(reloadedExplicit.isExplicitVersion());
-            assertEquals("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(reloadedExplicit));
+            assertPinnedK3sImage("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(reloadedExplicit));
 
             // Cluster without explicit version
             Cluster unversioned = new Cluster();
@@ -5378,6 +6628,24 @@ class EksClusterManagerTest {
             Cluster reloadedUnversioned = mapper.readValue(jsonUnversioned, Cluster.class);
             assertFalse(reloadedUnversioned.isExplicitVersion());
             assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(reloadedUnversioned));
+        }
+
+        @Test
+        void aClusterWhoseVersionWasUpdatedKeepsItsImageAcrossARestart() {
+            // Catches: a restart that starts a newer or an older k3s on the data volume of the one before.
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
+            Cluster updated = new Cluster();
+            updated.setVersion("1.31");
+            updated.setExplicitVersion(true);
+            updated.setK3sVersion(updated.runningVersion());
+            updated.setVersion("1.32");
+            assertPinnedK3sImage("rancher/k3s:v1.31.5-k3s1", manager.resolveClusterImage(
+                    mapper.readValue(mapper.writeValueAsString(updated), Cluster.class)));
+
+            Cluster unversioned = new Cluster();
+            unversioned.setK3sVersion("1.29");
+            unversioned.setVersion("1.30");
+            assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(unversioned));
         }
 
         @Test
@@ -5426,8 +6694,37 @@ class EksClusterManagerTest {
             cluster.setVersion("1.30");
 
             assertThrows(RuntimeException.class, () -> manager.startCluster(cluster));
-            verify(lifecycleManager).removeIfExists("floci-aws-eks-fail-cluster");
-            verify(lifecycleManager).removeIfExistsStrict("floci-aws-eks-fail-cluster", true);
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-aws-eks-fail-cluster"), eq(true), any());
+            verify(lifecycleManager).removeIfExistsStrict("container-id", true);
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-eks-fail-cluster", true);
+        }
+
+        @Test
+        void startFailurePreservesItsCleanupFailure() {
+            RuntimeException startup = new RuntimeException("Container failed to boot");
+            RuntimeException cleanup = new RuntimeException("Docker refused removal");
+            when(lifecycleManager.startCreated(any(), any())).thenThrow(startup);
+            Mockito.doThrow(cleanup).when(lifecycleManager).removeIfExistsStrict("container-id", true);
+
+            Cluster cluster = new Cluster();
+            cluster.setName("fail-cluster");
+            cluster.setVersion("1.30");
+
+            assertSame(startup, assertThrows(RuntimeException.class, () -> manager.startCluster(cluster)));
+            assertEquals(List.of(cleanup), Arrays.asList(startup.getSuppressed()));
+        }
+
+        @Test
+        void staleContainerRemovalFailurePreventsReplacement() {
+            RuntimeException cleanup = new RuntimeException("Docker refused removal");
+            Mockito.doThrow(cleanup).when(lifecycleManager)
+                    .removeIfFlociCreatedExistsStrict(eq("floci-aws-eks-fail-cluster"), eq(true), any());
+            Cluster cluster = new Cluster();
+            cluster.setName("fail-cluster");
+            cluster.setVersion("1.30");
+
+            assertSame(cleanup, assertThrows(RuntimeException.class, () -> manager.startCluster(cluster)));
+            verify(lifecycleManager, never()).create(any());
         }
     }
 
@@ -5608,6 +6905,26 @@ class EksClusterManagerTest {
             order.verify(spyManager).execInContainerForResult("container-1", new String[]{"kubectl", "label", "node",
                     node, "--overwrite", "eks.amazonaws.com/compute-type-"}, 15);
             verify(spyManager, times(2)).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        /**
+         * An agentless control plane has no node of its own: nothing labels or taints one that never registers
+         * (observed: "nodes … not found"), and its workers' nodes are left to Auto Mode's pass.
+         */
+        @Test
+        void anAgentlessControlPlanesMissingNodeIsNeitherLabelledNorTainted() {
+            when(eks.agentlessControlPlane()).thenReturn(true);
+            EksClusterManager spyManager = Mockito.spy(manager);
+            doReturn(new ContainerExec.Result(0L, "", "", false)).when(spyManager)
+                    .execInContainerForResult(anyString(), any(), anyInt());
+            Cluster cluster = cluster();
+            cluster.setComputeConfig(new ComputeConfig(true, List.of(), null));
+
+            spyManager.applyComputeLabel(cluster, "container-1");
+            spyManager.applyControlPlaneTaint(cluster, "container-1");
+            spyManager.applyControlPlaneTaint(cluster, "container-1", List.of(), Map.of(), Map.of());
+
+            verify(spyManager, never()).execInContainerForResult(anyString(), any(), anyInt());
         }
 
         /**
@@ -5931,7 +7248,7 @@ class EksClusterManagerTest {
 
         private Cluster adoptSurvivingCluster() {
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
-                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.eks.node-capacity\":\"m5.large:unbounded\","
+                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.service\":\"eks\",\"io.floci.eks.node-capacity\":\"m5.large:unbounded\","
                             + "\"io.floci.eks.shared-mounts\":\"true\"}}")));
             when(lifecycleManager.adopt("cid-1", List.of(6443), Optional.empty()))
                     .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6512)));
@@ -6416,7 +7733,7 @@ class EksClusterManagerTest {
         void restoreClusterAttachesLogsForAdoptedContainer() {
             Container container = Mockito.mock(Container.class);
             when(container.getId()).thenReturn("adopted-container-id-12345678901234567890");
-            when(container.getLabels()).thenReturn(Map.of(
+            when(container.getLabels()).thenReturn(Map.of("io.floci.service", "eks",
                     "io.floci.eks.node-capacity", "m5.large:unbounded"));
             when(lifecycleManager.findByName("floci-eks-prod-cluster")).thenReturn(Optional.of(container));
             when(lifecycleManager.adopt(anyString(), any(), any())).thenReturn(
@@ -6509,6 +7826,39 @@ class EksClusterManagerTest {
             assertTrue(cmd.contains("--kube-apiserver-arg=audit-log-maxsize=100"));
 
             verify(dockerClient, atLeastOnce()).copyArchiveToContainerCmd("container-id-123456789012345678901234567890");
+            verify(copyCmd).withRemotePath("/etc");
+        }
+
+        // Catches: control plane settings k3s is not started with, a scheduler told to read a file that was not
+        // copied, and settings placed after the caller's own arguments, which they would then override.
+        @Test
+        void aClusterWithControlPlaneSettingsStartsWithThemAndItsSchedulerFile(@TempDir Path tempDir) {
+            when(eks.dataPath()).thenReturn(tempDir.toString());
+            DockerClient dockerClient = Mockito.mock(DockerClient.class);
+            CopyArchiveToContainerCmd copyCmd = Mockito.mock(CopyArchiveToContainerCmd.class, Mockito.RETURNS_SELF);
+            when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+            when(dockerClient.copyArchiveToContainerCmd(anyString())).thenReturn(copyCmd);
+            Cluster cluster = new Cluster();
+            cluster.setName("tuned-cluster");
+            cluster.setKubeApiServerConfig(KubeApiServerConfig.DEFAULT.with(new KubeApiServerConfig("10m", null)));
+            cluster.setKubeSchedulerConfig(KubeSchedulerConfig.scoring("MostAllocated", null));
+            cluster.setClusterArgs(List.of("--kube-apiserver-arg=event-ttl=5m"));
+
+            manager.startCluster(cluster);
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<String>> cmdCaptor = ArgumentCaptor.forClass(List.class);
+            verify(builder).withCmd(cmdCaptor.capture());
+            List<String> cmd = cmdCaptor.getValue();
+            assertTrue(cmd.contains("--kube-scheduler-arg=config=/etc/floci-kube-scheduler.yaml"), cmd.toString());
+            int own = cmd.indexOf("--kube-apiserver-arg=event-ttl=10m");
+            assertTrue(own >= 0 && own < cmd.indexOf("--kube-apiserver-arg=event-ttl=5m"), cmd.toString());
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.forClass(Map.class);
+            verify(builder).withLabels(labels.capture());
+            assertEquals("--kube-apiserver-arg=event-ttl=10m "
+                            + "--kube-scheduler-arg=config=/etc/floci-kube-scheduler.yaml MostAllocated",
+                    labels.getValue().get(EksClusterManager.COMPONENTS_LABEL));
             verify(copyCmd).withRemotePath("/etc");
         }
 
@@ -6928,6 +8278,25 @@ class EksClusterManagerTest {
             manager.joinInstance(cluster, inst);
             assertEquals(Map.of(inst.getInstanceId(), "us-east-1"), cluster.getJoinedInstanceIds());
             assertEquals(List.of(inst, inst), notifications);
+            verify(manager, never()).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"ami-systemd-guest", "ami-simulated-worker", "ami-unknown"})
+        void anAgentlessControlPlaneGetsNoNodeOrRenewalForAnImageWithoutItsOwnKubelet(String imageId) {
+            when(config.services().eks().agentlessControlPlane()).thenReturn(true);
+            Cluster cluster = clusterNamed("agentless-cluster", "agentless-container");
+            Instance inst = createInstance("i-simulated", "us-east-1a", "t3.medium", "x86_64", "10.0.1.52");
+            inst.setImageId(imageId);
+            doReturn(new ContainerExec.Result(0L, "", "", false)).when(manager)
+                    .execInContainerForResult(anyString(), any(), anyInt());
+
+            manager.joinInstance(cluster, inst);
+            manager.registerAllJoinedNodes(cluster, "recreated-container");
+            manager.renewRegisteredNodes(cluster);
+
+            // Joined, so its instance stays the cluster's, but no Node, Ready status or Lease is made for it.
+            assertTrue(manager.isInstanceJoined(cluster, inst.getInstanceId()));
             verify(manager, never()).execInContainerForResult(anyString(), any(), anyInt());
         }
 
@@ -7608,6 +8977,33 @@ class EksClusterManagerTest {
         }
 
         /**
+         * The name every caller is given is for callers alone. With the setting on and the name given, the endpoint
+         * the cluster stores is the one it stored before, which is what Floci's own clients of the cluster dial, and
+         * its API server's address in the VPC is still the node's: nothing of Floci's own connects to the name.
+         */
+        @Test
+        void theEndpointsFlocisOwnClientsDialAreNotTheNameEveryCallerIsGiven() {
+            TlsProxyServer proxy = Mockito.mock(TlsProxyServer.class);
+            when(proxy.routesServerNamesOn443()).thenReturn(true);
+            manager.setTlsProxyServer(proxy);
+            when(config.services().eks().embeddedDns()).thenReturn(true);
+            when(containerBuilder.embeddedDnsServerIpReachableOn(Optional.empty()))
+                    .thenReturn(Optional.of("172.18.0.2"));
+            Cluster cluster = startPrivateNode("own-clients");
+            cluster.getResourcesVpcConfig().setEndpointPublicAccess(true);
+            String stored = cluster.getEndpoint();
+            when(config.services().eks().reportEndpointName()).thenReturn(true);
+
+            String name = manager.endpointNameForEveryCaller(cluster).orElseThrow();
+
+            assertEquals("https://" + PRIVATE_ID + ".gr7.us-east-1.eks.amazonaws.com", name);
+            assertNotNull(stored);
+            assertNotEquals(name, stored);
+            assertEquals(stored, cluster.getEndpoint(), "giving the name leaves the stored endpoint as it was");
+            assertEquals(Optional.of("https://10.0.1.25:6443"), manager.vpcApiServerEndpoint(cluster));
+        }
+
+        /**
          * With public and private access on and Floci's port 443 routing server names, the endpoint's name answers the
          * node's address in the cluster's VPC and the address the query reached Floci's DNS on anywhere else, as EKS
          * answers public clients with its public endpoint; without the route, or with public access off, every client
@@ -7794,6 +9190,35 @@ class EksClusterManagerTest {
             manager.endpointAccessChanged(narrowed);
             cluster.setNodePrivateIp(null);
             assertNull(route.getValue().resolve(443, host, false, "203.0.113.9"));
+        }
+
+        /**
+         * An IPv4 client a listener of both families reports as an IPv4-mapped IPv6 address ({@code ::ffff:a.b.c.d})
+         * is read as its IPv4 address: a list's IPv4 blocks decide it, and an IPv6 block never admits it.
+         */
+        @Test
+        void anIpv4ClientSpelledAsAMappedIpv6AddressIsCheckedAsItsIpv4Address() {
+            String host = PRIVATE_ID + ".gr7.us-east-1.eks.amazonaws.com";
+            TlsProxyServer proxy = Mockito.mock(TlsProxyServer.class);
+            manager.setTlsProxyServer(proxy);
+            Cluster cluster = startPrivateNode("mapped-client");
+            ArgumentCaptor<TlsProxyServer.ServerNameRoute> route =
+                    ArgumentCaptor.forClass(TlsProxyServer.ServerNameRoute.class);
+            verify(proxy, times(1)).routeOwnedServerNames(any(), route.capture());
+            cluster.getResourcesVpcConfig().setEndpointPublicAccess(true);
+            TlsProxyServer.ServerNameTarget served =
+                    new TlsProxyServer.ServerNameTarget("localhost", 6440, cluster.getArn());
+
+            cluster.getResourcesVpcConfig().setPublicAccessCidrs(List.of("0.0.0.0/0"));
+            assertEquals(served, route.getValue().resolve(443, host, false, "::ffff:198.51.100.7"));
+            cluster.getResourcesVpcConfig().setPublicAccessCidrs(List.of("203.0.113.0/24"));
+            assertEquals(served, route.getValue().resolve(443, host, false, "::ffff:203.0.113.9"));
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED,
+                    route.getValue().resolve(443, host, false, "::ffff:198.51.100.7"));
+            cluster.getResourcesVpcConfig().setPublicAccessCidrs(List.of("::/0"));
+            assertEquals(TlsProxyServer.ServerNameTarget.REFUSED,
+                    route.getValue().resolve(443, host, false, "::ffff:198.51.100.7"));
+            assertEquals(served, route.getValue().resolve(443, host, false, "2001:db8::7"));
         }
 
         /**
@@ -8045,10 +9470,17 @@ class EksClusterManagerTest {
             assertNull(cluster.getNodePrivateIp());
             assertEquals("cid-bridge", cluster.getContainerId());
             verify(ec2Service).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-1", "10.0.1.25");
-            verify(lifecycleManager).removeIfExistsStrict("floci-aws-eks-first-launch-fallback", true);
+            InOrder cleanup = Mockito.inOrder(lifecycleManager);
+            cleanup.verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-eks-first-launch-fallback"), eq(true), any());
+            cleanup.verify(lifecycleManager).create(any());
+            cleanup.verify(lifecycleManager).removeIfExistsStrict("cid-vpc", true);
+            cleanup.verify(lifecycleManager).create(any());
+            cleanup.verify(lifecycleManager).startCreated(eq("cid-bridge"), any());
             verify(lifecycleManager, Mockito.times(2)).create(any());
             verify(lifecycleManager).startCreated(eq("cid-bridge"), any());
             verify(lifecycleManager, never()).startCreated(eq("cid-vpc"), any());
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-eks-first-launch-fallback", true);
 
             @SuppressWarnings("unchecked")
             ArgumentCaptor<List<String>> cmdCaptor = ArgumentCaptor.forClass(List.class);
@@ -8100,7 +9532,12 @@ class EksClusterManagerTest {
 
             assertEquals("10.0.1.25", cluster.getNodePrivateIp());
             verify(ec2Service, never()).releaseVpcPrivateIp(anyString(), anyString(), anyString(), anyString());
-            verify(lifecycleManager).removeIfExistsStrict("floci-aws-eks-restore-attach-fail", true);
+            InOrder cleanup = Mockito.inOrder(lifecycleManager);
+            cleanup.verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-eks-restore-attach-fail"), eq(true), any());
+            cleanup.verify(lifecycleManager).create(any());
+            cleanup.verify(lifecycleManager).removeIfExistsStrict("cid-recreated", true);
+            verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-eks-restore-attach-fail", true);
             verify(lifecycleManager, Mockito.times(1)).create(any());
             verify(lifecycleManager, never()).startCreated(anyString(), any());
         }
@@ -8382,6 +9819,10 @@ class EksClusterManagerTest {
             cluster.setNodePrivateIp("10.0.1.25");
             cluster.setNodePodPrefixes(List.of("10.0.1.224/28"));
             manager.restoreCluster(cluster);
+            // Built before the stubbing it answers: inspectWithLabels stubs a mock of its own.
+            InspectContainerResponse survivorInspect = inspectWithLabels("cid-survivor",
+                    survivingVpcPodNode("cid-survivor", "10.0.1.224/28").getLabels());
+            when(dockerClient.inspectContainerCmd("cid-survivor").exec()).thenReturn(survivorInspect);
 
             assertFalse(manager.restartForNodeCapacity(cluster, "m5.large"));
 
@@ -8389,6 +9830,49 @@ class EksClusterManagerTest {
             assertEquals(List.of("10.0.1.224/28"), cluster.getNodePodPrefixes());
             verify(ec2Service).releaseVpcPrefix("000000000000", "us-east-1", "subnet-1", "10.0.1.192/28");
             verify(ec2Service, never()).releaseVpcPrefix("000000000000", "us-east-1", "subnet-1", "10.0.1.224/28");
+        }
+
+        /**
+         * A capacity replacement reads the labels of the node it replaces from that node's ID, not from
+         * whatever holds the name when it looks. A failed replacement then keeps the old node's own prefixes.
+         */
+        @Test
+        void aFailedReplacementKeepsThePrefixesOfTheNodeItReplacedNotOfANameHolder() {
+            vpcPodNetworkOn();
+            when(lifecycleManager.findByName("floci-eks-survivor"))
+                    .thenReturn(Optional.of(survivingVpcPodNode("cid-survivor", "10.0.1.224/28")));
+            when(lifecycleManager.adopt(eq("cid-survivor"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-survivor", Map.of(), Map.of(6443, 6440)));
+            when(ec2Service.reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-1", "10.0.1.25")).thenReturn(true);
+            when(ec2Service.reserveVpcPrefixes("000000000000", "us-east-1", "subnet-1", List.of("10.0.1.224/28")))
+                    .thenReturn(List.of("10.0.1.224/28"));
+            when(ec2Service.allocateVpcPrefixes("000000000000", "us-east-1", "subnet-1", 1))
+                    .thenReturn(List.of("10.0.1.192/28"));
+            when(lifecycleManager.create(any())).thenReturn("cid-new");
+            when(lifecycleManager.startCreated(eq("cid-new"), any())).thenThrow(new RuntimeException("replacement failed"));
+            Cluster cluster = vpcCluster("survivor", "vpc-1", List.of("subnet-1"));
+            cluster.setDockerName("floci-eks-survivor");
+            cluster.setNodePrivateIp("10.0.1.25");
+            cluster.setNodePodPrefixes(List.of("10.0.1.224/28"));
+            manager.restoreCluster(cluster);
+            // The old node, by its ID, still carries its own prefixes; something else now answers to the name.
+            // Built before the stubbing it answers: inspectWithLabels stubs a mock of its own.
+            InspectContainerResponse survivorInspect = inspectWithLabels("cid-survivor",
+                    survivingVpcPodNode("cid-survivor", "10.0.1.224/28").getLabels());
+            when(dockerClient.inspectContainerCmd("cid-survivor").exec()).thenReturn(survivorInspect);
+            when(lifecycleManager.findByName("floci-eks-survivor"))
+                    .thenReturn(Optional.of(survivingVpcPodNode("cid-holder", "10.0.1.160/28")));
+
+            assertFalse(manager.restartForNodeCapacity(cluster, "m5.large"));
+
+            assertEquals(List.of("10.0.1.224/28"), cluster.getNodePodPrefixes());
+        }
+
+        private InspectContainerResponse inspectWithLabels(String id, Map<String, String> labels) {
+            InspectContainerResponse inspect = Mockito.mock(InspectContainerResponse.class, Mockito.RETURNS_DEEP_STUBS);
+            when(inspect.getId()).thenReturn(id);
+            when(inspect.getConfig().getLabels()).thenReturn(labels);
+            return inspect;
         }
 
         /** Restores a cluster whose surviving node carries {@code podNetwork}; whether it was replaced. */
@@ -8577,7 +10061,7 @@ class EksClusterManagerTest {
             assertEquals("10.0.1.25", deserialized.getNodePrivateIp());
 
             EksService eksService = Mockito.mock(EksService.class);
-            when(eksService.createCluster(any(), any())).thenReturn(cluster);
+            when(eksService.createCluster(any(), any(), any())).thenReturn(cluster);
             when(eksService.requireClusterInRequestRegion("wire-cluster")).thenReturn(cluster);
             when(eksService.deleteClusterInRequestRegion("wire-cluster")).thenReturn(cluster);
 
@@ -8591,7 +10075,7 @@ class EksClusterManagerTest {
                     null);
 
             for (Response response : List.of(
-                    controller.createCluster(mapper.createObjectNode()),
+                    controller.createCluster(null, mapper.createObjectNode()),
                     controller.describeCluster("wire-cluster"),
                     controller.deleteCluster("wire-cluster"))) {
                 @SuppressWarnings("unchecked")

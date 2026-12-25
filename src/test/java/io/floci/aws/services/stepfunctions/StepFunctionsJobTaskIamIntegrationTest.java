@@ -240,6 +240,38 @@ class StepFunctionsJobTaskIamIntegrationTest {
     }
 
     /**
+     * The role the task runs as is the user submitting the job run, so it needs the key the run's logs are encrypted
+     * with, as that user does.
+     */
+    @Test
+    void aJobRunNeedsTheUseOfTheKeyItsLogsAreEncryptedWith() throws Exception {
+        String key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), auth(ACCOUNT, "kms"),
+                "alias/sfn-jobs-" + UUID.randomUUID());
+        Target plain = startJobRunTarget();
+        Map<String, Object> arguments = new LinkedHashMap<>(plain.arguments());
+        arguments.put("ConfigurationOverrides", Map.of("MonitoringConfiguration", Map.of("S3MonitoringConfiguration",
+                Map.of("LogUri", "s3://sfn-jobs-logs/", "EncryptionKeyArn", key))));
+        Target target = new Target(plain.integration(), plain.error(), plain.resourceArn(), arguments,
+                plain.reached(), plain.notReached(), plain.actions());
+
+        String withoutTheKey = role(STATES_TRUST, target.grant());
+        Response refused = terminal(start(machine(jsonPathTask(target, null), withoutTheKey), "{}"));
+
+        assertFailed(refused, target.error());
+        String cause = refused.jsonPath().getString("cause");
+        assertTrue(cause.contains("kms:GenerateDataKey") && cause.contains(key), cause);
+        target.notReached().check();
+
+        Map<String, Object> run = Map.of("Effect", "Allow",
+                "Action", List.of("emr-serverless:StartJobRun", "iam:PassRole"), "Resource", List.of(ANY_RESOURCE));
+        Response allowed = terminal(start(machine(jsonPathTask(target, null), role(STATES_TRUST, policy(List.of(run,
+                Map.of("Effect", "Allow", "Action", List.of("kms:GenerateDataKey", "kms:Decrypt"),
+                        "Resource", List.of(key)))))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        target.reached().check();
+    }
+
+    /**
      * A task started from a definition with a task role passes it to ECS, as a direct {@code RunTask} does, so the role
      * the task runs as needs {@code iam:PassRole} on it beside {@code ecs:RunTask}, which the CDK grants.
      */
@@ -550,6 +582,56 @@ class StepFunctionsJobTaskIamIntegrationTest {
                 deniedOnCluster(family, cluster + "-other"))), "{}"));
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
         assertEquals(1, runningTasks(cluster).size());
+    }
+
+    /**
+     * A runTask naming its task definition and its cluster in each spelling runs the PascalCase ones, as "parameters in
+     * Step Functions are expressed in PascalCase", and is checked on them.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRunTaskIsCheckedOnWhatItRuns(boolean pascalCaseFirst) throws Exception {
+        String family = family();
+        String cluster = ecsCluster();
+        String otherFamily = family();
+        String otherCluster = ecsCluster();
+        Map<String, Object> pascalCase = Map.of("Cluster", cluster, "TaskDefinition", family);
+        Map<String, Object> arguments = new LinkedHashMap<>(pascalCaseFirst ? pascalCase : Map.of());
+        arguments.putAll(Map.of("cluster", otherCluster, "taskDefinition", otherFamily));
+        arguments.putAll(pascalCase);
+        Map<String, Object> task = task("ecs:runTask", arguments);
+
+        for (String policy : List.of(allowedOnCluster(otherFamily, otherCluster), allowedOnCluster(family, otherCluster),
+                allowedOnCluster(otherFamily, cluster))) {
+            assertFailed(terminal(start(machine(task, role(STATES_TRUST, policy)), "{}")), "ECS.AccessDeniedException");
+        }
+        assertEquals(List.of(), runningTasks(cluster));
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST, allowedOnCluster(family, cluster))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertTrue(allowed.jsonPath().getString("output").contains(taskDefinitionArn(family, 1)), allowed.asString());
+        assertEquals(1, runningTasks(cluster).size());
+        assertEquals(List.of(), runningTasks(otherCluster));
+    }
+
+    /** A cluster a runTask names in lowerCamelCase alone is the one it is checked with and the one it runs on. */
+    @Test
+    void aRunTaskRunsOnTheClusterItIsCheckedWith() throws Exception {
+        String family = family();
+        String cluster = ecsCluster();
+        Map<String, Object> task = task("ecs:runTask", Map.of("cluster", cluster, "TaskDefinition", family));
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST, allowedOnCluster(family, cluster))), "{}"));
+
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertEquals(1, runningTasks(cluster).size());
+    }
+
+    /** {@code ecs:RunTask} on the family's first revision, on {@code cluster} alone. */
+    private static String allowedOnCluster(String family, String cluster) {
+        return policy(List.of(Map.of("Effect", "Allow", "Action", List.of("ecs:RunTask"),
+                "Resource", List.of(taskDefinitionArn(family, 1)), "Condition", Map.of("ArnEquals", Map.of("ecs:cluster",
+                        "arn:aws:ecs:" + REGION + ":" + ACCOUNT + ":cluster/" + cluster)))));
     }
 
     /** {@code ecs:RunTask} on the family's first revision, with a Deny of it on {@code cluster}. */
@@ -1098,6 +1180,10 @@ class StepFunctionsJobTaskIamIntegrationTest {
             }
             ecs("DeleteCluster", Map.of("cluster", name)).then().statusCode(200);
         });
+        String instance = ecs("RegisterContainerInstance", Map.of("cluster", name)).then().statusCode(200)
+                .extract().path("containerInstance.containerInstanceArn");
+        cleanup.register(() -> ecs("DeregisterContainerInstance",
+                Map.of("cluster", name, "containerInstance", instance, "force", true)).then().statusCode(200));
         return name;
     }
 

@@ -783,4 +783,24 @@ class RdsIntegrationReplicatorTest {
         drainer.join(5000);
         assertTrue(drainDone.await(5, TimeUnit.SECONDS));
     }
+
+    @Test
+    void purgingAnAccountEndsItsReplicationWhileTheIntegrationIsStillRecorded() throws InterruptedException {
+        CountDownLatch polled = new CountDownLatch(1);
+        when(integrations.isReplicating(integration, "orders", "orders_dw", LOAD_ID)).thenAnswer(invocation -> {
+            polled.countDown();
+            return true;
+        });
+        Thread[] worker = new Thread[1];
+        RdsIntegrationReplicator waiting = new RdsIntegrationReplicator(integrations, sources, writer, false,
+                task -> worker[0] = Thread.ofVirtual().start(task), Duration.ofMinutes(1), Duration.ofMinutes(1));
+        waiting.start(integration, "orders", "orders_dw", LOAD_ID);
+        assertTrue(polled.await(5, TimeUnit.SECONDS));
+
+        waiting.purgeAccount("222222222222");
+        assertFalse(worker[0].join(Duration.ofMillis(100)));
+
+        waiting.purgeAccount("000000000000");
+        assertTrue(worker[0].join(Duration.ofSeconds(5)));
+    }
 }

@@ -17,22 +17,26 @@ import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerExec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -44,6 +48,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -128,10 +133,13 @@ class EksAutoModeIngressesTest {
             new EksAutoModeKubectl(clusterManager));
     private final List<LoadBalancer> lbs = new ArrayList<>();
     private final List<TargetGroup> groups = new ArrayList<>();
+    private final AtomicInteger lbsMade = new AtomicInteger();
     private final AtomicInteger groupsMade = new AtomicInteger();
+    private final AtomicInteger rulesMade = new AtomicInteger();
     /** The VPC prefixes the running node hands its pods: none, k3s's own network, unless a test says otherwise. */
     private List<String> podPrefixes = List.of();
     private final List<Rule> rules = new ArrayList<>();
+    private final Map<String, List<Listener>> listeners = new HashMap<>();
     private final Map<String, Map<String, String>> tags = new HashMap<>();
     private final Map<String, Subnet> subnetDetails = new HashMap<>();
 
@@ -194,23 +202,23 @@ class EksAutoModeIngressesTest {
                 eq(Map.of(EksAutoModeElb.CLUSTER_TAG, "prod", EksAutoModeIngresses.STACK_TAG, "shop/front",
                         EksAutoModeIngresses.RESOURCE_TAG, "shop/front-api:8080")));
         // Without the VPC pod network target type ip is served as instance: front forwards to api and web, and
-        // leaves out its ClusterIP route, plain and pods to web: four target groups, each with the node.
+        // answers 503 on its ClusterIP route, plain and pods to web: four target groups, each with the node.
         verify(elb, times(4)).registerTargets(eq(REGION), anyString(),
                 argThat(targets -> "i-0node".equals(targets.getFirst().getId())));
         verify(elb, never()).createTargetGroup(any(), any(), any(), any(), anyInt(), any(), eq("ip"), any(), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any());
-        ArgumentCaptor<List<Action>> defaults = ArgumentCaptor.forClass(List.class);
         verify(elb, times(3)).createListener(eq(REGION), anyString(), eq("HTTP"), eq(80), isNull(), isNull(),
-                defaults.capture(), isNull(), any());
-        Action notFound = defaults.getAllValues().getFirst().getFirst();
+                argThat(actions -> "503".equals(actions.getFirst().getFixedResponseStatusCode())), isNull(), any());
+        Action notFound = defaultAction(lbs.getFirst());
         assertEquals(List.of("fixed-response", "404", "text/plain"), List.of(notFound.getType(),
                 notFound.getFixedResponseStatusCode(), notFound.getFixedResponseContentType()));
         ArgumentCaptor<List<RuleCondition>> conditions = ArgumentCaptor.forClass(List.class);
-        verify(elb).createRule(eq(REGION), anyString(), conditions.capture(), eq(1), anyList(), any());
+        verify(elb).createRule(eq(REGION), anyString(), conditions.capture(), eq(2), anyList(), any());
         assertEquals(List.of("host-header", "path-pattern"),
                 conditions.getValue().stream().map(RuleCondition::getField).toList());
         assertEquals(List.of("/api", "/api/*"), conditions.getValue().get(1).getValues());
-        verify(elb).createRule(eq(REGION), anyString(), anyList(), eq(2), anyList(), any());
+        assertEquals(List.of("shop.example.com [/hidden] 503", "shop.example.com [/api, /api/*] forward",
+                "shop.example.com [/*] forward"), routing());
         verify(clusterManager).execInContainerForResult(eq("k3s-prod"), argThat(cmd -> List.of(cmd).equals(List.of(
                 "kubectl", "patch", "ingress", "front", "-n", "shop", "--subresource=status", "--type=merge", "-p",
                 "{\"metadata\":{\"uid\":\"uid-front\"},\"status\":{\"loadBalancer\":{\"ingress\":[{\"hostname\":\""
@@ -403,11 +411,11 @@ class EksAutoModeIngressesTest {
         objects(cluster, INGRESSES);
         holdElb();
         ingresses.reconcile(cluster, REGION, node(), podPrefixes);
-        verify(elb, times(2)).createRule(any(), any(), any(), anyInt(), any(), any());
+        verify(elb, times(3)).createRule(any(), any(), any(), anyInt(), any(), any());
 
         ingresses.reconcile(cluster, REGION, node(), podPrefixes);
 
-        verify(elb, times(2)).createRule(any(), any(), any(), anyInt(), any(), any());
+        verify(elb, times(3)).createRule(any(), any(), any(), anyInt(), any(), any());
         verify(elb, never()).deleteRule(any(), any());
     }
 
@@ -453,6 +461,150 @@ class EksAutoModeIngressesTest {
                 json(SERVICES)).stream().filter(EksAutoModeIngresses.AlbIngress::held).count());
     }
 
+    // Catches: an Ingress that asks for a login or limits its callers served to everybody.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "auth-type|oidc", "auth-type|cognito", "auth-type|None", "auth-type|", "inbound-cidrs|10.0.0.0/8",
+        "inbound-cidrs|10.0.0.0/8, 192.168.0.0/16", "inbound-cidrs|::/0", "inbound-cidrs|0.0.0.0/01", "inbound-cidrs|",
+        "security-group-prefix-lists|pl-00000000", "security-groups|sg-0123", "wafv2-acl-arn|arn:aws:wafv2:acl",
+        "wafv2-acl-name|acl", "waf-acl-id|acl", "web-acl-id|acl", "mutual-authentication|[{'port': 443, 'mode': 'verify'}]",
+        "mutual-authentication|[{'port': 443, 'mode': 'off'}, {'port': 8443, 'mode': 'passthrough'}]",
+        "mutual-authentication|[{'port': 443, 'mode': 'off', 'Mode': 'verify'}]", "mutual-authentication|[{'port': 443}]",
+        "mutual-authentication|[{'port': 443, 'mode': 'off'}", "mutual-authentication|{'port': 443, 'mode': 'off'}",
+        "mutual-authentication|[{'port': 443, 'mode': 'off'}] [{'port': 443, 'mode': 'verify'}]",
+        "mutual-authentication|[null]", "mutual-authentication|[]", "mutual-authentication|",
+        "jwt-validation|{'issuer': 'https://issuer.example.com'}",
+        "conditions.web|[{'field':'source-ip','sourceIpConfig':{'values':['10.0.0.0/8']}}]",
+        "actions.blocked|{'type':'fixed-response','fixedResponseConfig':{'statusCode':'403'}}", "actions.blocked|{",
+        "actions.blocked|{'redirectConfig':{}}", "actions.blocked|{'type':'forward','Type':'fixed-response'}"})
+    void anIngressThatLimitsItsCallersIsNotServedAndTheOthersAre(String annotation, String value) {
+        Cluster cluster = cluster();
+        String limited = annotated(annotation, value == null ? "" : value);
+        objects(cluster, limited);
+        holdElb();
+
+        List<LogRecord> logged = LogCapture.captureFromThisThread(EksAutoModeIngresses.class, () -> {
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        });
+
+        assertEquals(List.of(albName(cluster, "shop/plain"), albName(cluster, "shop/pods")), albNames());
+        assertEquals(List.of("Ingress shop/front of EKS cluster prod is not served: it limits who gets through its load "
+                + "balancer, which Floci doesn't apply: annotation alb.ingress.kubernetes.io/" + annotation),
+                LogCapture.warnings(logged));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {"auth-type|none", "auth-idp-oidc|{}", "tags|a=b",
+        "inbound-cidrs|0.0.0.0/0", "inbound-cidrs|10.0.0.0/8, 0.0.0.0/0,::/0",
+        "mutual-authentication|[{'port': 443, 'mode': 'off'}, {'port': 8443, 'mode': 'off'}]",
+        "actions.web|{'Type':'redirect','RedirectConfig':{'Port':'443'}}", "actions.web|{'type':'forward'}"})
+    void anIngressWhoseAnnotationsLimitNobodyIsServed(String annotation, String value) {
+        Cluster cluster = cluster();
+        objects(cluster, annotated(annotation, value));
+        holdElb();
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        assertEquals(List.of(albName(cluster, "shop/front"), albName(cluster, "shop/plain"), albName(cluster, "shop/pods")),
+                albNames());
+    }
+
+    // Catches: an Ingress that still serves everybody after it got a limit, also while its class's params are gone.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aServedIngressThatGetsALimitLosesItsLoadBalancerUntilTheLimitIsGone(boolean classParams) {
+        Cluster cluster = cluster();
+        objects(cluster, INGRESSES);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        String front = albArn(cluster, "shop/front");
+        assertEquals(4, groups.size());
+        objects(cluster, annotated("auth-type", "oidc"));
+        if (!classParams) {
+            when(clusterManager.execInContainerForResult(eq("k3s-prod"),
+                    argThat(cmd -> cmd.length > 2 && "ingressclassparams".equals(cmd[2])), anyInt()))
+                    .thenReturn(new ContainerExec.Result(0, "{\"items\": []}", "", false));
+        }
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        verify(elb).deleteListener(REGION, "arn:listener-" + front);
+        assertEquals(List.of(albName(cluster, "shop/plain"), albName(cluster, "shop/pods")), albNames());
+        assertEquals(2, groups.size());
+
+        objects(cluster, INGRESSES);
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        assertEquals(List.of(albName(cluster, "shop/plain"), albName(cluster, "shop/pods"), albName(cluster, "shop/front")),
+                albNames());
+        assertEquals(4, groups.size());
+    }
+
+    // Catches: a limited Ingress left with its load balancer by a pass that can't read the node's pod network, and one
+    // whose load balancer can't be deleted now that keeps it, or keeps the others from being served.
+    @Test
+    void aLimitedIngressLosesItsLoadBalancerWhateverElseFails() {
+        Cluster cluster = cluster();
+        objects(cluster, INGRESSES);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        String front = albArn(cluster, "shop/front");
+        objects(cluster, annotated("inbound-cidrs", "10.0.0.0/8"));
+        doThrow(new AwsException("OperationNotPermitted", "deletion protection", 400)).doAnswer(inv ->
+                lbs.removeIf(lb -> lb.getLoadBalancerArn().equals(front))).when(elb).deleteLoadBalancer(REGION, front);
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        verify(elb).deleteListener(REGION, "arn:listener-" + front);
+        verify(elb, times(3)).createLoadBalancer(any(), any(), any(), any(), any(), any(), any(), any());
+        ingresses.reconcile(cluster, REGION, node(), null);
+
+        assertEquals(List.of(albName(cluster, "shop/plain"), albName(cluster, "shop/pods")), albNames());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {"inboundCIDRs|['10.0.0.0/8']|true", "prefixListsIDs|['pl-1']|true",
+        "PrefixListsIDs|['pl-1']|true", "namespaceSelector|{'matchLabels':{'environment':'prod'}}|true",
+        "wafv2AclArn|'arn:aws:wafv2:acl'|true", "wafv2AclName|'acl'|true", "inboundCIDRs|[]|false",
+        "inboundCIDRs|['10.0.0.0/8','0.0.0.0/0']|false", "inboundCIDRs|['::/0']|true", "inboundCIDRs|'10.0.0.0/8'|true",
+        "namespaceSelector|{}|false", "namespaceSelector|null|false", "group|{'name':'shared'}|false"})
+    void anIngressOfAClassThatLimitsItsCallersIsNotServed(String field, String value, boolean limited) throws Exception {
+        String params = PARAMS.replace("\"scheme\"", "\"" + field + "\": " + value.replace('\'', '"') + ", \"scheme\"");
+
+        List<List<String>> limits = limits(INGRESSES, params, SERVICES);
+
+        assertEquals(List.of(limited ? List.of("IngressClassParams field " + field) : List.of(), List.of(), List.of()), limits);
+    }
+
+    // Catches: a login asked for on a backend's Service, where the controller reads it too, left out unsaid.
+    @ParameterizedTest
+    @CsvSource({"oidc,true", "none,false"})
+    void anIngressWhoseServiceAsksForALoginIsNotServed(String type, boolean limited) throws Exception {
+        String services = SERVICES.replace("\"name\": \"api\"}", "\"name\": \"api\", \"annotations\": "
+                + "{\"alb.ingress.kubernetes.io/auth-type\": \"" + type + "\"}}");
+
+        List<List<String>> limits = limits(INGRESSES, PARAMS, services);
+
+        assertEquals(List.of(limited ? List.of("annotation alb.ingress.kubernetes.io/auth-type of Service shop/api")
+                : List.of(), List.of(), List.of()), limits);
+    }
+
+    // Catches: an Ingress of a group served to everybody, where the group's one load balancer on AWS has a limit.
+    @Test
+    void aLimitOfTheSharedLoadBalancerHoldsForTheWholeGroup() throws Exception {
+        String group = PARAMS.replace("\"scheme\"", "\"group\": {\"name\": \"shared\"}, \"scheme\"");
+        String all = annotated("wafv2-acl-arn", "acl").replace("\"spec\": {\"defaultBackend\"",
+                "\"spec\": {\"ingressClassName\": \"alb\", \"defaultBackend\"");
+        String acl = "annotation alb.ingress.kubernetes.io/wafv2-acl-arn";
+
+        assertEquals(List.of(List.of(acl), List.of(acl + " of Ingress shop/front in its group"), List.of()),
+                limits(all, group, SERVICES));
+        assertEquals(List.of(List.of(acl), List.of(), List.of()), limits(all, PARAMS, SERVICES));
+        // A login holds for its own Ingress's routes.
+        assertEquals(List.of(List.of("annotation alb.ingress.kubernetes.io/auth-type"), List.of(), List.of()),
+                limits(all.replace("wafv2-acl-arn", "auth-type"), group, SERVICES));
+    }
+
     @Test
     void anIngressElbV2RefusesLeavesTheOthersServed() throws Exception {
         Cluster cluster = cluster();
@@ -467,6 +619,268 @@ class EksAutoModeIngressesTest {
 
         verify(elb).createLoadBalancer(eq(REGION), eq(EksAutoModeElb.resourceName(cluster, EksAutoModeIngresses.KIND, "shop/plain", "")),
                 anyString(), eq("application"), anyString(), anyList(), anyList(), any());
+    }
+
+    // Catches: an Ingress whose other hosts lose their rules to one ELBv2 refuses, or are unserved while rules change.
+    @Test
+    void aHostElbV2RefusesIsLeftOutAndTheOtherHostsStayServed() throws Exception {
+        String ingress = """
+                {"items": [{"metadata": {"namespace": "shop", "name": "store"},
+                  "spec": {"ingressClassName": "alb", "rules": [
+                    {"host": "old.example.com", "http": {"paths": [
+                      {"path": "/", "pathType": "Prefix",
+                       "backend": {"service": {"name": "web", "port": {"number": 80}}}}]}},
+                    {"host": "a.example.com", "http": {"paths": [
+                      {"path": "/", "pathType": "Prefix",
+                       "backend": {"service": {"name": "web", "port": {"number": 80}}}}]}}]}}]}""";
+        Cluster cluster = cluster();
+        objects(cluster, ingress);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        objects(cluster, ingress.replace("old.example.com", "localhost"));
+
+        List<LogRecord> logged = LogCapture.captureFromThisThread(EksAutoModeIngresses.class, () -> {
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        });
+
+        assertEquals(List.of("a.example.com"), rules.stream()
+                .map(rule -> rule.getConditions().getFirst().getValues().getFirst()).toList());
+        InOrder order = inOrder(elb);
+        order.verify(elb).createRule(any(), any(), any(), eq(3), any(), any());
+        order.verify(elb, times(2)).deleteRule(any(), any());
+        verify(elb, times(3)).createRule(any(), any(), any(), anyInt(), any(), any());
+        assertEquals(List.of("Ingress shop/store of EKS cluster prod leaves out a route for host localhost: Condition "
+                + "value 'localhost' contains a character that is not valid"), LogCapture.warnings(logged));
+    }
+
+    // Catches: the requests of a route that isn't served taken by the backend of a wider one, or that left unsaid.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+        "'service': {'name': 'gone', 'port': {'number': 80}} | its routes to Service gone port 80, which isn't there",
+        "'service': {'name': 'web', 'port': {'number': 81}} | its routes to Service web port 81, which isn't there",
+        "'service': {'name': 'web', 'port': {'name': 'https'}} | its routes to Service web port https, which isn't there",
+        "'service': {'name': 'internal', 'port': {'number': 80}} | its routes to Service internal port 80: it has no "
+                + "NodePort, and without the VPC pod network (FLOCI_SERVICES_EKS_VPC_POD_NETWORK) Floci's load balancers "
+                + "reach the node, not its pods",
+        "'service': {'name': 'move', 'port': {'name': 'use-annotation'}} | its routes to the custom action of annotation "
+                + "alb.ingress.kubernetes.io/actions.move, which Floci doesn't apply",
+        "'resource': {'apiGroup': 'example.com', 'kind': 'Bucket', 'name': 'b'} | its routes to a resource, which Floci "
+                + "doesn't serve"})
+    void aRouteThatIsNotServedAnswers503InsteadOfAWiderOne(String backend, String why) throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, store("/admin", backend));
+        holdElb();
+
+        List<LogRecord> logged = LogCapture.captureFromThisThread(EksAutoModeIngresses.class, () -> {
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        });
+
+        assertEquals(List.of("shop.example.com [/admin, /admin/*] 503", "shop.example.com [/*] forward"), routing());
+        verify(elb, times(2)).createRule(any(), any(), any(), anyInt(), any(), any());
+        assertEquals(List.of("Ingress shop/store of EKS cluster prod answers 503 on " + why), LogCapture.warnings(logged));
+    }
+
+    @Test
+    void aRouteFollowsItsServiceAsItGoesAndComesBack() throws Exception {
+        Cluster cluster = cluster();
+        String ingress = store("/api", "'service': {'name': 'api', 'port': {'number': 8080}}");
+        objects(cluster, ingress);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        assertEquals(List.of("shop.example.com [/api, /api/*] forward", "shop.example.com [/*] forward"), routing());
+        assertEquals(2, groups.size());
+
+        objects(cluster, ingress, SLICES, SERVICES.replace("\"name\": \"api\"", "\"name\": \"renamed\""));
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        assertEquals(List.of("shop.example.com [/api, /api/*] 503", "shop.example.com [/*] forward"), routing());
+        assertEquals(1, groups.size());
+        // The wider one of the old rules goes first, so it never takes the requests of the narrower one.
+        InOrder order = inOrder(elb);
+        order.verify(elb).deleteRule(REGION, "arn:rule-2");
+        order.verify(elb).deleteRule(REGION, "arn:rule-1");
+
+        objects(cluster, ingress);
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        assertEquals(List.of("shop.example.com [/api, /api/*] forward", "shop.example.com [/*] forward"), routing());
+        assertEquals(2, groups.size());
+    }
+
+    @Test
+    void aDefaultBackendThatIsNotThereAnswers503() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, """
+                {"items": [{"metadata": {"namespace": "shop", "name": "store"},
+                  "spec": {"ingressClassName": "alb", "defaultBackend":
+                    {"service": {"name": "gone", "port": {"number": 80}}}}}]}""");
+        holdElb();
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        assertEquals("fixed-response", defaultAction(lbs.getFirst()).getType());
+        assertEquals("503", defaultAction(lbs.getFirst()).getFixedResponseStatusCode());
+    }
+
+    // Catches: a new listener forwarding to the default backend what a rule that isn't there yet sends elsewhere.
+    @Test
+    void aNewListenerAnswers503UntilItsRulesAreThere() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, defaultAndPath("web", "/admin"));
+        holdElb();
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        InOrder order = inOrder(elb);
+        order.verify(elb).createListener(any(), any(), any(), eq(80), any(), any(), argThat(actions ->
+                "fixed-response".equals(actions.getFirst().getType())
+                        && "503".equals(actions.getFirst().getFixedResponseStatusCode())), any(), any());
+        order.verify(elb).createRule(any(), any(), any(), anyInt(), any(), any());
+        order.verify(elb).modifyListener(any(), any(), any(), any(), any(), any(),
+                argThat(actions -> "forward".equals(actions.getFirst().getType())), any());
+        order.verify(elb, never()).createRule(any(), any(), any(), anyInt(), any(), any());
+        assertEquals("forward", defaultAction(lbs.getFirst()).getType());
+    }
+
+    @Test
+    void aNewListenerWhoseRulesElbV2RefusesKeepsAnswering503UntilItTakesThem() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, defaultAndPath("web", "/admin"));
+        holdElb();
+        AtomicInteger refusals = new AtomicInteger(2);
+        when(elb.createRule(any(), any(), any(), anyInt(), any(), any())).thenAnswer(inv -> {
+            if (refusals.getAndDecrement() > 0) {
+                throw new AwsException("TooManyRules", "refused", 400);
+            }
+            return new Rule();
+        });
+
+        for (int pass = 0; pass < 2; pass++) {
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+            verify(elb, never()).modifyListener(any(), any(), any(), any(), any(), any(), any(), any());
+            assertEquals("503", defaultAction(lbs.getFirst()).getFixedResponseStatusCode());
+        }
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        assertEquals("forward", defaultAction(lbs.getFirst()).getType());
+    }
+
+    // Catches: a new default backend getting the requests of a new rule before it is there, or of an old one once gone.
+    @Test
+    void aNewDefaultBackendTakesOverAfterTheNewRulesAndBeforeTheOldOnesGo() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, defaultAndPath("web", "/old"));
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        String web = defaultAction(lbs.getFirst()).getTargetGroupArn();
+        String old = rules.getFirst().getRuleArn();
+        clearInvocations(elb);
+        objects(cluster, defaultAndPath("api", "/new"));
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        InOrder order = inOrder(elb);
+        order.verify(elb).createRule(any(), any(), any(), anyInt(), any(), any());
+        order.verify(elb).modifyListener(any(), any(), any(), any(), any(), any(),
+                argThat(actions -> !web.equals(actions.getFirst().getTargetGroupArn())), any());
+        order.verify(elb).deleteRule(REGION, old);
+        assertEquals(List.of("/new", "/new/*"), rules.getFirst().getConditions().getFirst().getValues());
+        assertEquals(1, rules.size());
+    }
+
+    // Catches: working rules or a working default lost to a change ELBv2 refuses half of.
+    @Test
+    void aDefaultBackendElbV2RefusesLeavesTheOldRules() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, defaultAndPath("web", "/old"));
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        List<Rule> old = List.copyOf(rules);
+        doThrow(new AwsException("TargetGroupNotFound", "refused", 400)).when(elb).modifyListener(any(), any(), any(),
+                any(), any(), any(), any(), any());
+        objects(cluster, defaultAndPath("api", "/new"));
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        assertEquals(old, rules);
+    }
+
+    /** An Ingress whose default backend is {@code service} and whose {@code path} goes to the other of web and api. */
+    private static String defaultAndPath(String service, String path) {
+        String web = "{\"service\": {\"name\": \"web\", \"port\": {\"number\": 80}}}";
+        String api = "{\"service\": {\"name\": \"api\", \"port\": {\"number\": 8080}}}";
+        return """
+                {"items": [{"metadata": {"namespace": "shop", "name": "store"},
+                  "spec": {"ingressClassName": "alb", "defaultBackend": %s, "rules": [{"http": {"paths": [
+                    {"path": "%s", "pathType": "Prefix", "backend": %s}]}}]}}]}""".formatted(
+                "web".equals(service) ? web : api, path, "web".equals(service) ? api : web);
+    }
+
+    // A rule takes at most 128 characters: the longest beginning of the path keeps a wider route from its requests.
+    @Test
+    void aPathTooLongForARuleAnswers503ForAllThatBeginsAsItDoes() throws Exception {
+        Cluster cluster = cluster();
+        String path = "/" + "a".repeat(127);
+        objects(cluster, store(path, "'service': {'name': 'api', 'port': {'number': 8080}}"));
+        holdElb();
+
+        List<LogRecord> logged = LogCapture.captureFromThisThread(EksAutoModeIngresses.class, () -> {
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        });
+
+        // The path itself fits; its pattern for what is below it doesn't.
+        String beginning = path.substring(0, 127) + "*";
+        assertEquals(List.of("shop.example.com [" + path + ", " + beginning + "] 503", "shop.example.com [/*] forward"),
+                routing());
+        verify(elb, times(2)).createRule(any(), any(), any(), anyInt(), any(), any());
+        assertEquals(List.of("Ingress shop/store of EKS cluster prod answers 503 for host shop.example.com on " + path + ", "
+                + beginning + ": Condition value for 'path-pattern' cannot contain more than 128 characters"),
+                LogCapture.warnings(logged));
+    }
+
+    /** An Ingress of one host with this path's backend, {@code '} standing for a double quote, and web for the rest. */
+    private static String store(String path, String backend) {
+        return """
+                {"items": [{"metadata": {"namespace": "shop", "name": "store", "annotations":
+                    {"alb.ingress.kubernetes.io/actions.move": "{\\"type\\": \\"redirect\\"}"}},
+                  "spec": {"ingressClassName": "alb", "rules": [{"host": "shop.example.com", "http": {"paths": [
+                    {"path": "/", "pathType": "Prefix",
+                     "backend": {"service": {"name": "web", "port": {"number": 80}}}},
+                    {"path": "%s", "pathType": "Prefix", "backend": {%s}}]}}]}}]}""".formatted(path,
+                backend.replace('\'', '"'));
+    }
+
+    /** The rules by priority: the host and paths each matches, and {@code forward} or the status it answers. */
+    private List<String> routing() {
+        return rules.stream().sorted(Comparator.comparingInt((Rule rule) -> Integer.parseInt(rule.getPriority())))
+                .map(rule -> {
+                    Action action = rule.getActions().getFirst();
+                    return rule.getConditions().getFirst().getValues().getFirst() + " "
+                            + rule.getConditions().get(1).getValues() + " " + ("fixed-response".equals(action.getType())
+                            ? action.getFixedResponseStatusCode() : action.getType());
+                }).toList();
+    }
+
+    // Catches: the working rules deleted, or some of the new ones left beside them, when ELBv2 refuses one.
+    @Test
+    void aRuleThatElbV2RefusesLeavesTheOldRules() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, INGRESSES);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        List<Rule> old = List.copyOf(rules);
+        objects(cluster, INGRESSES.replace("shop.example.com", "new.example.com"));
+        doThrow(new AwsException("TooManyRules", "refused", 400)).when(elb).createRule(any(), any(), any(), eq(6),
+                any(), any());
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        verify(elb).createRule(any(), any(), any(), eq(5), any(), any());
+        InOrder order = inOrder(elb);
+        order.verify(elb).deleteRule(REGION, "arn:rule-5");
+        order.verify(elb).deleteRule(REGION, "arn:rule-4");
+        assertEquals(old, rules);
     }
 
     @Test
@@ -821,8 +1235,12 @@ class EksAutoModeIngressesTest {
     }
 
     private void objects(Cluster cluster, String ingressList, String slices) {
+        objects(cluster, ingressList, slices, SERVICES);
+    }
+
+    private void objects(Cluster cluster, String ingressList, String slices, String services) {
         Map<String, String> lists = Map.of("ingresses", ingressList, "ingressclasses", CLASSES,
-                "ingressclassparams", PARAMS, "services", SERVICES, "endpointslices", slices);
+                "ingressclassparams", PARAMS, "services", services, "endpointslices", slices);
         when(clusterManager.execInContainerForResult(eq(cluster.getContainerId()),
                 argThat(cmd -> cmd.length > 2 && "get".equals(cmd[1])), anyInt())).thenAnswer(inv -> {
                     String[] cmd = inv.getArgument(1);
@@ -847,7 +1265,8 @@ class EksAutoModeIngressesTest {
         when(elb.createLoadBalancer(anyString(), anyString(), anyString(), anyString(), anyString(), anyList(),
                 anyList(), any())).thenAnswer(inv -> {
                     LoadBalancer lb = new LoadBalancer();
-                    lb.setLoadBalancerArn("arn:lb-" + (lbs.size() + 1));
+                    int number = lbsMade.incrementAndGet();
+                    lb.setLoadBalancerArn("arn:lb-" + number);
                     lb.setLoadBalancerName(inv.getArgument(1));
                     lb.setType(inv.getArgument(3));
                     lb.setScheme(inv.getArgument(2));
@@ -858,7 +1277,7 @@ class EksAutoModeIngressesTest {
                         zones.add(zone);
                     }
                     lb.setAvailabilityZones(zones);
-                    lb.setDnsName("lb-" + (lbs.size() + 1) + ".elb.test");
+                    lb.setDnsName("lb-" + number + ".elb.test");
                     lbs.add(lb);
                     tags.put(lb.getLoadBalancerArn(), inv.getArgument(7));
                     return lb;
@@ -886,9 +1305,10 @@ class EksAutoModeIngressesTest {
                     .anyMatch(g -> g.getId().equals(t.getId()) && Objects.equals(g.getPort(), t.getPort())));
             return null;
         }).when(elb).deregisterTargets(anyString(), anyString(), anyList());
+        doAnswer(inv -> lbs.removeIf(lb -> lb.getLoadBalancerArn().equals(inv.getArgument(1))))
+                .when(elb).deleteLoadBalancer(anyString(), anyString());
         doAnswer(inv -> groups.removeIf(g -> g.getTargetGroupArn().equals(inv.getArgument(1))))
                 .when(elb).deleteTargetGroup(anyString(), anyString());
-        Map<String, List<Listener>> listeners = new HashMap<>();
         when(elb.createListener(anyString(), anyString(), anyString(), anyInt(), any(), any(), anyList(), any(), any()))
                 .thenAnswer(inv -> {
                     Listener listener = new Listener();
@@ -898,11 +1318,17 @@ class EksAutoModeIngressesTest {
                     listeners.computeIfAbsent(inv.getArgument(1), k -> new ArrayList<>()).add(listener);
                     return listener;
                 });
+        doAnswer(inv -> {
+            listeners.values().stream().flatMap(List::stream)
+                    .filter(listener -> listener.getListenerArn().equals(inv.getArgument(1)))
+                    .forEach(listener -> listener.setDefaultActions(inv.getArgument(6)));
+            return null;
+        }).when(elb).modifyListener(anyString(), anyString(), any(), any(), any(), any(), anyList(), any());
         when(elb.describeListeners(anyString(), anyString(), isNull()))
                 .thenAnswer(inv -> List.copyOf(listeners.getOrDefault(inv.getArgument(1), List.of())));
         when(elb.createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any())).thenAnswer(inv -> {
             Rule rule = new Rule();
-            rule.setRuleArn("arn:rule-" + (rules.size() + 1));
+            rule.setRuleArn("arn:rule-" + rulesMade.incrementAndGet());
             rule.setListenerArn(inv.getArgument(1));
             rule.setPriority(String.valueOf((int) inv.getArgument(3)));
             rule.setConditions(inv.getArgument(2));
@@ -910,8 +1336,14 @@ class EksAutoModeIngressesTest {
             rules.add(rule);
             return rule;
         });
+        doAnswer(inv -> rules.removeIf(rule -> rule.getRuleArn().equals(inv.getArgument(1))))
+                .when(elb).deleteRule(anyString(), anyString());
         when(elb.describeRules(anyString(), anyString(), isNull())).thenAnswer(inv -> rules.stream()
                 .filter(rule -> rule.getListenerArn().equals(inv.getArgument(1))).toList());
+    }
+
+    private Action defaultAction(LoadBalancer lb) {
+        return listeners.get(lb.getLoadBalancerArn()).getFirst().getDefaultActions().getFirst();
     }
 
     private static Instance node() {
@@ -947,6 +1379,31 @@ class EksAutoModeIngressesTest {
         subnet.setAvailabilityZone(zone);
         subnet.setTags(List.of(new Tag(role, value)));
         subnetDetails.put(id, subnet);
+    }
+
+    /** {@link #INGRESSES} with one more annotation on front; {@code '} in its value stands for a double quote. */
+    private static String annotated(String annotation, String value) {
+        return INGRESSES.replace("\"alb.ingress.kubernetes.io/healthcheck-path\"", "\"alb.ingress.kubernetes.io/"
+                + annotation + "\": \"" + value.replace("'", "\\\"") + "\", \"alb.ingress.kubernetes.io/healthcheck-path\"");
+    }
+
+    /** What limits front, plain and pods, in this order. */
+    private static List<List<String>> limits(String ingressList, String params, String services) throws Exception {
+        return EksAutoModeIngresses.albIngresses(json(ingressList), json(CLASSES), json(params), json(services)).stream()
+                .map(EksAutoModeIngresses.AlbIngress::limits).toList();
+    }
+
+    private static String albName(Cluster cluster, String stack) {
+        return EksAutoModeElb.resourceName(cluster, EksAutoModeIngresses.KIND, stack, "");
+    }
+
+    private List<String> albNames() {
+        return lbs.stream().map(LoadBalancer::getLoadBalancerName).toList();
+    }
+
+    private String albArn(Cluster cluster, String stack) {
+        return lbs.stream().filter(lb -> albName(cluster, stack).equals(lb.getLoadBalancerName())).findFirst()
+                .orElseThrow().getLoadBalancerArn();
     }
 
     private static String plainIngress(String scheme, boolean backend) {

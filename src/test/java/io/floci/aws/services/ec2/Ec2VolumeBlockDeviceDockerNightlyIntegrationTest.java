@@ -1,25 +1,36 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
+import io.floci.aws.services.ec2.Ec2VolumeBlockDeviceManager.IoCounters;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Snapshot;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.services.ec2.model.VolumeModification;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
+import io.floci.aws.testing.TestImages;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
+import io.quarkus.test.InjectMock;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
@@ -27,21 +38,44 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.retry.RetryPolicy;
+import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
+import software.amazon.awssdk.services.autoscaling.model.AutoScalingGroup;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.when;
 
 /**
  * EBS volumes backed by real storage: attaching one gives a running instance container a block
@@ -56,7 +90,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
 
-    @Inject
+    @InjectSpy
     Ec2Service ec2Service;
 
     @Inject
@@ -69,10 +103,25 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
     ContainerBuilder containerBuilder;
 
     @Inject
+    ContainerDetector containerDetector;
+
+    @Inject
     DockerClient dockerClient;
 
     @Inject
     EmulatorConfig config;
+
+    @Inject
+    CloudWatchMetricsService cloudWatch;
+
+    @Inject
+    Ec2OwnUsage usage;
+
+    @InjectMock
+    AmiImageResolver images;
+
+    @TestHTTPResource
+    URI endpoint;
 
     private static final Logger LOG = Logger.getLogger(Ec2VolumeBlockDeviceDockerNightlyIntegrationTest.class);
 
@@ -83,7 +132,7 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
 
     @BeforeEach
     void checkPrerequisites() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for EC2 volume block device tests");
     }
 
@@ -148,29 +197,21 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         containersToClean.clear();
     }
 
-    private boolean isDockerAvailable() {
-        if (dockerClient == null) {
-            return false;
-        }
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
+    private Instance createRunningTestInstance(String suffix) {
+        return createRunningTestInstance(suffix, Map.of());
     }
 
-    private Instance createRunningTestInstance(String suffix) {
+    private Instance createRunningTestInstance(String suffix, Map<String, String> readOnlyBinds) {
         String containerName = "floci-test-instance-" + suffix;
-        ContainerSpec spec = containerBuilder.newContainer("alpine:3.21")
+        ContainerBuilder.Builder container = containerBuilder.newContainer("alpine:3.21")
                 .withName(containerName)
                 .withPrivileged(true)
                 // PID 1 gets no default SIGTERM handler, so a bare "sleep 3600" sits out the whole
                 // grace period of every stop: 30 seconds when stopInstances stops it, 2 in cleanup.
-                .withEntrypoint(List.of("sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"))
-                .build();
+                .withEntrypoint(List.of("sh", "-c", "trap 'exit 0' TERM; sleep 3600 & wait"));
+        readOnlyBinds.forEach(container::withReadOnlyBind);
 
-        String containerId = lifecycleManager.createAndStart(spec).containerId();
+        String containerId = lifecycleManager.createAndStart(container.build()).containerId();
         containersToClean.add(containerId);
         execIn(containerId, "apk add --no-cache e2fsprogs");
 
@@ -210,6 +251,422 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
     }
 
     @Test
+    void sdkManagedVolumeBootsMountedGrowsAndSurvivesHelperRestart(@TempDir Path directory) throws Exception {
+        Files.writeString(directory.resolve("Dockerfile"), """
+                FROM %s
+                ENTRYPOINT ["sh", "-ec", "test -b /dev/sdf; findmnt -n -o FSTYPE /data | grep -qx ext4; printf mounted > /data/first-boot; exec sleep 2147483647"]
+                """.formatted(TestImages.DEBIAN));
+        String image = dockerClient.buildImageCmd(directory.toFile()).start().awaitImageId();
+        when(images.resolveImage(anyString())).thenReturn(new ResolvedAmiImage(image, "image", false, null,
+                List.of(new Ec2ImageCatalog.VolumeMount("sdf", "/data", "ext4"))));
+        try (Ec2Client sdk = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                .build()) {
+            String instanceId = sdk.runInstances(request -> request.imageId("ami-managed-volume")
+                    .instanceType("t3.micro").minCount(1).maxCount(1)
+                    .blockDeviceMappings(mapping -> mapping.deviceName("/dev/sdf")
+                            .ebs(ebs -> ebs.volumeType("gp3").volumeSize(1).deleteOnTermination(true))))
+                    .instances().getFirst().instanceId();
+            instancesToClean.add(instanceId);
+            Instance instance = ec2Service.describeInstances("us-east-1", List.of(instanceId), Map.of())
+                    .getFirst().getInstances().getFirst();
+            try {
+                await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+                    assertEquals("running", sdk.describeInstances(request -> request.instanceIds(instanceId))
+                            .reservations().getFirst().instances().getFirst().state().nameAsString());
+                    assertNotNull(instance.getDockerContainerId());
+                    assertEquals("mounted", successfulOutput(instance, "cat /data/first-boot"));
+                });
+                String volumeId = sdk.describeInstances(request -> request.instanceIds(instanceId))
+                        .reservations().getFirst().instances().getFirst().blockDeviceMappings().stream()
+                        .filter(mapping -> "/dev/sdf".equals(mapping.deviceName()))
+                        .findFirst().orElseThrow().ebs().volumeId();
+                String uuid = successfulOutput(instance, "blkid -s UUID -o value /dev/sdf");
+                assertEquals(successfulOutput(instance, "basename $(findmnt -n -o SOURCE /data)"),
+                        writtenSectors(instance).replaceFirst(" .*", ""));
+                String before = successfulOutput(instance, "stat -f -c '%b %S' /data");
+                assertFalse(Boolean.TRUE.equals(dockerClient.inspectContainerCmd(instance.getDockerContainerId())
+                        .exec().getHostConfig().getPrivileged()));
+                successfulOutput(instance, "printf retained-data > /data/document");
+
+                assertEquals("completed", sdk.modifyVolume(request -> request.volumeId(volumeId).size(2))
+                        .volumeModification().modificationStateAsString());
+                assertEquals("2147483648", successfulOutput(instance, "blockdev --getsize64 /dev/sdf"));
+                assertEquals(before, successfulOutput(instance, "stat -f -c '%b %S' /data"),
+                        "EC2 block growth must not perform the guest's filesystem resize");
+                ContainerExec.Result denied = execIn(instance.getDockerContainerId(),
+                        "setpriv --bounding-set=-sys_resource resize2fs /dev/sdf");
+                assertTrue(denied.exitCode() != 0, "Online ext4 growth must require SYS_RESOURCE");
+                assertTrue(denied.summary().contains("Permission denied")
+                                || denied.summary().contains("Operation not permitted"),
+                        denied.summary());
+                assertEquals(before, successfulOutput(instance, "stat -f -c '%b %S' /data"));
+                successfulOutput(instance, "resize2fs $(readlink -f /dev/sdf)");
+                assertFalse(before.equals(successfulOutput(instance, "stat -f -c '%b %S' /data")));
+                assertEquals(uuid, successfulOutput(instance, "blkid -s UUID -o value /dev/sdf"));
+                assertEquals("retained-data", successfulOutput(instance, "cat /data/document"));
+
+                sdk.stopInstances(request -> request.instanceIds(instanceId));
+                await().atMost(Duration.ofSeconds(60)).until(() -> "stopped".equals(instance.getState().getName()));
+                volumeBlockDeviceManager.stopManagedContainers();
+                sdk.startInstances(request -> request.instanceIds(instanceId));
+                await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                    assertEquals("running", instance.getState().getName());
+                    assertEquals(uuid, successfulOutput(instance, "blkid -s UUID -o value /dev/sdf"));
+                    assertEquals("retained-data", successfulOutput(instance, "cat /data/document"));
+                });
+
+                sdk.terminateInstances(request -> request.instanceIds(instanceId));
+                await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                    assertEquals("terminated", instance.getState().getName());
+                    Ec2Exception missing = assertThrows(Ec2Exception.class,
+                            () -> sdk.describeVolumes(request -> request.volumeIds(volumeId)));
+                    assertEquals("InvalidVolume.NotFound", missing.awsErrorDetails().errorCode());
+                });
+                String helper = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
+                assertEquals(0, execIn(helper, "test ! -e /volumes/" + volumeId + ".raw").exitCode());
+                assertThrows(NotFoundException.class,
+                        () -> dockerClient.inspectVolumeCmd(
+                                ContainerStorageHelper.resourceName(config, "ec2", null, volumeId)).exec());
+            } finally {
+                sdk.terminateInstances(request -> request.instanceIds(instanceId));
+                await().atMost(Duration.ofSeconds(60)).until(() -> "terminated".equals(instance.getState().getName()));
+            }
+        } finally {
+            dockerClient.removeImageCmd(image).exec();
+        }
+    }
+
+    @Test
+    void aVolumesMetricsAreWhatItsInstanceDidWithIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        Instance instance = createRunningTestInstance(suffix);
+        Volume volume = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null, null);
+        volumesToClean.add(volume.getVolumeId());
+        ec2Service.attachVolume("us-east-1", volume.getVolumeId(), instance.getInstanceId(), "/dev/sdf");
+        // Hours before the started publisher's samples, which go to the same place.
+        Instant minute = Instant.now().truncatedTo(ChronoUnit.MINUTES).minus(Duration.ofHours(3));
+        EbsVolumeMetricsPublisher publisher = new EbsVolumeMetricsPublisher(ec2Service, volumeBlockDeviceManager,
+                cloudWatch, config);
+
+        publisher.publish(minute.plusSeconds(1));
+        assertEquals(0, execIn(instance.getDockerContainerId(),
+                "dd if=/dev/zero of=/dev/sdf bs=1M count=8 conv=fsync").exitCode());
+        publisher.publish(minute.plusSeconds(61));
+
+        assertEquals(8 * 1024 * 1024, metric("VolumeWriteBytes", volume.getVolumeId(), minute));
+        assertTrue(metric("VolumeWriteOps", volume.getVolumeId(), minute) > 0);
+        // Such a write can take less than a tick of the kernel's clock.
+        assertEquals(60, metric("VolumeIdleTime", volume.getVolumeId(), minute), 5);
+        assertEquals(60, metric("VolumeIdleTime", instance.getRootVolumeId(), minute));
+    }
+
+    /** In its own /proc/diskstats, which Docker lays over that of the Docker host. */
+    @Test
+    void anInstanceSeesItsOwnVolumesAmongTheDisksOfTheDockerHost() {
+        Assumptions.assumeTrue(Files.exists(Path.of("/sys/fs/cgroup/cgroup.controllers")), "needs cgroup v2");
+        List<Instance> instances = new ArrayList<>();
+        try {
+            for (int each = 0; each < 2; each++) {
+                String suffix = UUID.randomUUID().toString().substring(0, 8);
+                Map<String, String> files = usage.files("i-" + suffix, null, null, 0, List.of());
+                Instance instance = createRunningTestInstance(suffix, files);
+                instances.add(instance);
+                usage.follow(instance.getInstanceId(), instance.getDockerContainerId(), false);
+            }
+            List<String> volumeIds = new ArrayList<>();
+            for (Instance instance : instances) {
+                String volumeId = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null,
+                        null).getVolumeId();
+                volumesToClean.add(volumeId);
+                volumeIds.add(volumeId);
+                assertEquals("", writtenSectors(instance));
+                ec2Service.attachVolume("us-east-1", volumeId, instance.getInstanceId(), "/dev/sdf");
+            }
+            Instance writes = instances.getFirst();
+            successfulOutput(writes, "dd if=/dev/zero of=/dev/sdf bs=1M count=8 conv=fsync");
+
+            Map<String, IoCounters> counted = volumeBlockDeviceManager.ioCounters();
+            for (int each = 0; each < 2; each++) {
+                Instance instance = instances.get(each);
+                IoCounters own = counted.get(volumeIds.get(each));
+                await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
+                        own.device() + " " + own.writtenBytes() / 512, writtenSectors(instance)));
+            }
+            assertTrue(counted.get(volumeIds.getFirst()).writtenBytes() >= 8 * 1024 * 1024);
+
+            ec2Service.detachVolume("us-east-1", volumeIds.getFirst(), writes.getInstanceId(), "/dev/sdf", false);
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals("", writtenSectors(writes)));
+            Instance other = instances.getLast();
+            assertEquals(1, writtenSectors(other).lines().count());
+            ec2Service.attachVolume("us-east-1", volumeIds.getFirst(), other.getInstanceId(), "/dev/sdg");
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(
+                    () -> assertEquals(2, writtenSectors(other).lines().count()));
+            assertEquals("", writtenSectors(writes));
+        } finally {
+            instances.forEach(instance -> {
+                lifecycleManager.removeIfExists(instance.getDockerContainerId());
+                usage.forget(instance.getInstanceId());
+            });
+        }
+    }
+
+    /** A line for each loop device that the instance sees: its name, and the sectors written to it. */
+    private String writtenSectors(Instance instance) {
+        return successfulOutput(instance, "awk '$3 ~ /^loop/ { print $3, $10 }' /proc/diskstats");
+    }
+
+    private double metric(String name, String volumeId, Instant minute) {
+        return cloudWatch.getMetricStatistics("AWS/EBS", name, List.of(new Dimension("VolumeId", volumeId)), minute,
+                minute.plusSeconds(60), 60, List.of("Sum"), null, "us-east-1").getFirst().sum();
+    }
+
+    /**
+     * Floci formats the volume, which on AWS the guest does with its own mkfs. Amazon Linux 2's resize2fs opens no file
+     * system with a feature that came after it.
+     */
+    @Test
+    void anAmazonLinux2GuestGrowsItsVolumeWithItsOwnTool(@TempDir Path directory) throws Exception {
+        Files.writeString(directory.resolve("Dockerfile"), """
+                FROM %s
+                RUN yum install -y -q e2fsprogs util-linux
+                ENTRYPOINT ["sh", "-ec", "printf retained-data > /data/document; exec sleep 2147483647"]
+                """.formatted(TestImages.AMAZON_LINUX_2));
+        String image = dockerClient.buildImageCmd(directory.toFile()).start().awaitImageId();
+        when(images.resolveImage(anyString())).thenReturn(new ResolvedAmiImage(image, "image", false, null,
+                List.of(new Ec2ImageCatalog.VolumeMount("sdf", "/data", "ext4"))));
+        try (Ec2Client sdk = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                .build()) {
+            String instanceId = sdk.runInstances(request -> request.imageId("ami-managed-volume")
+                    .instanceType("t3.micro").minCount(1).maxCount(1)
+                    .blockDeviceMappings(mapping -> mapping.deviceName("/dev/sdf")
+                            .ebs(ebs -> ebs.volumeType("gp3").volumeSize(1).deleteOnTermination(true))))
+                    .instances().getFirst().instanceId();
+            instancesToClean.add(instanceId);
+            Instance instance = ec2Service.describeInstances("us-east-1", List.of(instanceId), Map.of())
+                    .getFirst().getInstances().getFirst();
+            try {
+                await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+                    assertEquals("running", instance.getState().getName());
+                    assertNotNull(instance.getDockerContainerId());
+                    assertEquals("retained-data", successfulOutput(instance, "cat /data/document"));
+                });
+                String volumeId = sdk.describeInstances(request -> request.instanceIds(instanceId))
+                        .reservations().getFirst().instances().getFirst().blockDeviceMappings().stream()
+                        .filter(mapping -> "/dev/sdf".equals(mapping.deviceName()))
+                        .findFirst().orElseThrow().ebs().volumeId();
+                long before = Long.parseLong(successfulOutput(instance, "stat -f -c %b /data"));
+
+                sdk.modifyVolume(request -> request.volumeId(volumeId).size(2));
+                successfulOutput(instance, "resize2fs $(readlink -f /dev/sdf)");
+
+                long after = Long.parseLong(successfulOutput(instance, "stat -f -c %b /data"));
+                assertTrue(after > before * 3 / 2, before + " blocks before, " + after + " after");
+                assertEquals("retained-data", successfulOutput(instance, "cat /data/document"));
+            } finally {
+                sdk.terminateInstances(request -> request.instanceIds(instanceId));
+                await().atMost(Duration.ofSeconds(60)).until(() -> "terminated".equals(instance.getState().getName()));
+            }
+        } finally {
+            dockerClient.removeImageCmd(image).exec();
+        }
+    }
+
+    private String successfulOutput(Instance instance, String command) {
+        ContainerExec.Result result = execIn(instance.getDockerContainerId(), command);
+        assertEquals(0, result.exitCode(), result.summary());
+        return result.stdout().trim();
+    }
+
+    @Test
+    void sdkRefusedFleetRemovesRetainedVolumesAfterMountedGuestTeardown(@TempDir Path directory) throws Exception {
+        Files.writeString(directory.resolve("Dockerfile"), """
+                FROM %s
+                ENTRYPOINT ["sh", "-ec", "test -b /dev/sdf; findmnt -n /data; exec sleep 2147483647"]
+                """.formatted(TestImages.DEBIAN));
+        String image = dockerClient.buildImageCmd(directory.toFile()).start().awaitImageId();
+        when(images.resolveImage(anyString())).thenReturn(new ResolvedAmiImage(image, "image", false, null,
+                List.of(new Ec2ImageCatalog.VolumeMount("sdf", "/data", "ext4"))));
+        List<Instance> attempted = new CopyOnWriteArrayList<>();
+        List<String> launchVolumes = new CopyOnWriteArrayList<>();
+        doAnswer(call -> {
+            List<Instance> admitted = call.getArgument(1);
+            attempted.addAll(admitted);
+            for (Instance instance : admitted) {
+                launchVolumes.addAll(ec2Service.instanceVolumeAttachments("us-east-1", instance.getInstanceId())
+                        .stream().map(VolumeAttachment::getVolumeId).toList());
+            }
+            if (attempted.size() > 1) {
+                // Model capacity disappearing after the first accepted instance really mounts its volume.
+                Instance first = attempted.getFirst();
+                await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                    assertEquals("running", first.getState().getName());
+                    assertEquals("ext4", successfulOutput(first, "findmnt -n -o FSTYPE /data"));
+                });
+                throw new AwsException("InsufficientInstanceCapacity", "capacity lost during fleet launch", 500);
+            }
+            return call.callRealMethod();
+        }).when(ec2Service).acquireCapacity(anyString(), anyList());
+        try (Ec2Client ec2 = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .overrideConfiguration(options -> options.retryPolicy(RetryPolicy.none())).build()) {
+            String template = ec2.createLaunchTemplate(request -> request
+                    .launchTemplateName("volume-rollback-" + UUID.randomUUID())
+                    .launchTemplateData(data -> data.imageId("ami-managed-rollback-volume").instanceType("t3.micro")
+                            .blockDeviceMappings(mapping -> mapping.deviceName("/dev/sdf")
+                                    .ebs(ebs -> ebs.volumeSize(1).volumeType("gp3").deleteOnTermination(false)))))
+                    .launchTemplate().launchTemplateId();
+            try {
+                Ec2Exception refused = assertThrows(Ec2Exception.class, () -> ec2.createFleet(request ->
+                        request.type("instant").targetCapacitySpecification(capacity ->
+                                        capacity.totalTargetCapacity(2).defaultTargetCapacityType("on-demand"))
+                                .launchTemplateConfigs(launch -> launch.launchTemplateSpecification(spec ->
+                                        spec.launchTemplateId(template).version("1")))));
+                assertEquals("InsufficientInstanceCapacity", refused.awsErrorDetails().errorCode());
+                assertEquals(2, attempted.size());
+                assertEquals(4, launchVolumes.size());
+                await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                    assertTrue(attempted.stream().allMatch(instance ->
+                            "terminated".equals(instance.getState().getName())));
+                    assertTrue(dockerClient.listContainersCmd().withShowAll(true)
+                            .withAncestorFilter(List.of(image)).exec().isEmpty());
+                    for (String volume : launchVolumes) {
+                        Ec2Exception missing = assertThrows(Ec2Exception.class,
+                                () -> ec2.describeVolumes(request -> request.volumeIds(volume)));
+                        assertEquals("InvalidVolume.NotFound", missing.awsErrorDetails().errorCode());
+                        assertThrows(NotFoundException.class, () -> dockerClient.inspectVolumeCmd(
+                                ContainerStorageHelper.resourceName(config, "ec2", null, volume)).exec());
+                    }
+                });
+            } finally {
+                ec2.deleteLaunchTemplate(request -> request.launchTemplateId(template));
+                for (Instance instance : attempted) {
+                    instancesToClean.add(instance.getInstanceId());
+                    ec2.terminateInstances(request -> request.instanceIds(instance.getInstanceId()));
+                }
+                volumesToClean.addAll(launchVolumes);
+                await().atMost(Duration.ofSeconds(60)).until(() -> dockerClient.listContainersCmd()
+                        .withShowAll(true).withAncestorFilter(List.of(image)).exec().isEmpty());
+            }
+        } finally {
+            doCallRealMethod().when(ec2Service).acquireCapacity(anyString(), anyList());
+            dockerClient.removeImageCmd(image).exec();
+        }
+    }
+
+    @Test
+    void sdkForceDeletesAutoScalingGroupWithMountedVolumes(@TempDir Path directory) throws Exception {
+        String name = "volume-delete-" + UUID.randomUUID();
+        Files.writeString(directory.resolve("Dockerfile"), """
+                FROM %s
+                ENTRYPOINT ["sh", "-ec", "test -b /dev/sdf; findmnt -n /data; exec sleep 2147483647"]
+                """.formatted(TestImages.DEBIAN));
+        String image = dockerClient.buildImageCmd(directory.toFile()).start().awaitImageId();
+        when(images.resolveImage(anyString())).thenReturn(new ResolvedAmiImage(image, "image", false, null,
+                List.of(new Ec2ImageCatalog.VolumeMount("sdf", "/data", "ext4"))));
+        StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
+                AwsBasicCredentials.create("test", "test"));
+        try (Ec2Client ec2 = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+             AutoScalingClient asg = AutoScalingClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                     .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder()).build()) {
+            asg.createLaunchConfiguration(request -> request.launchConfigurationName(name)
+                    .imageId("ami-managed-asg-volume").instanceType("t3.micro")
+                    .blockDeviceMappings(mapping -> mapping.deviceName("/dev/sdf")
+                            .ebs(ebs -> ebs.volumeSize(1).volumeType("gp3").deleteOnTermination(true))));
+            try {
+                asg.createAutoScalingGroup(request -> request.autoScalingGroupName(name)
+                        .launchConfigurationName(name).minSize(0).maxSize(4).desiredCapacity(4)
+                        .availabilityZones("us-east-1a"));
+                await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+                    AutoScalingGroup group = asg.describeAutoScalingGroups(request -> request.autoScalingGroupNames(name))
+                            .autoScalingGroups().getFirst();
+                    assertEquals(4, group.instances().size());
+                    assertTrue(group.instances().stream().allMatch(member -> "InService".equals(
+                            member.lifecycleStateAsString())));
+                });
+                List<String> ids = asg.describeAutoScalingGroups(request -> request.autoScalingGroupNames(name))
+                        .autoScalingGroups().getFirst().instances().stream().map(member -> member.instanceId())
+                        .toList();
+                instancesToClean.addAll(ids);
+                List<String> volumes = ec2.describeInstances(request -> request.instanceIds(ids)).reservations()
+                        .stream().flatMap(reservation -> reservation.instances().stream())
+                        .flatMap(instance -> instance.blockDeviceMappings().stream())
+                        .filter(mapping -> "/dev/sdf".equals(mapping.deviceName()))
+                        .map(mapping -> mapping.ebs().volumeId()).toList();
+                assertEquals(4, volumes.size());
+
+                asg.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
+
+                await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                    assertTrue(asg.describeAutoScalingGroups(request -> request.autoScalingGroupNames(name))
+                            .autoScalingGroups().isEmpty());
+                    assertTrue(ec2.describeInstances(request -> request.instanceIds(ids)).reservations().stream()
+                            .flatMap(reservation -> reservation.instances().stream())
+                            .allMatch(instance -> "terminated".equals(instance.state().nameAsString())));
+                    assertTrue(dockerClient.listContainersCmd().withShowAll(true)
+                            .withAncestorFilter(List.of(image)).exec().isEmpty());
+                    for (String volume : volumes) {
+                        Ec2Exception missing = assertThrows(Ec2Exception.class,
+                                () -> ec2.describeVolumes(request -> request.volumeIds(volume)));
+                        assertEquals("InvalidVolume.NotFound", missing.awsErrorDetails().errorCode());
+                        assertThrows(NotFoundException.class, () -> dockerClient.inspectVolumeCmd(
+                                ContainerStorageHelper.resourceName(config, "ec2", null, volume)).exec());
+                    }
+                });
+            } finally {
+                if (!asg.describeAutoScalingGroups(request -> request.autoScalingGroupNames(name))
+                        .autoScalingGroups().isEmpty()) {
+                    asg.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
+                }
+                asg.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+                await().atMost(Duration.ofSeconds(60)).until(() -> dockerClient.listContainersCmd()
+                        .withShowAll(true).withAncestorFilter(List.of(image)).exec().isEmpty());
+            }
+        } finally {
+            dockerClient.removeImageCmd(image).exec();
+        }
+    }
+
+    @Test
+    void runInstancesMountsDataBeforeTheFirstUserDataCommand() {
+        when(images.resolveImage(anyString())).thenReturn(new ResolvedAmiImage(
+                TestImages.DEBIAN, ResolvedAmiImage.DEFAULT_RUNTIME, false, null,
+                List.of(new Ec2ImageCatalog.VolumeMount("xvdf", "/data", "ext4"))));
+        LaunchTemplateData.BlockDeviceMapping data = new LaunchTemplateData.BlockDeviceMapping();
+        data.setDeviceName("/dev/xvdf");
+        LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
+        ebs.setVolumeSize(1);
+        ebs.setVolumeType("gp3");
+        data.setEbs(ebs);
+        Instance instance = ec2Service.runInstances("us-east-1", "ami-first-boot-data", "t3.micro",
+                1, 1, null, List.of(), null, null, List.of(),
+                "#!/bin/sh\nif test -b /dev/xvdf && findmnt -n -o FSTYPE /data | grep -qx ext4; "
+                        + "then echo ready; else echo missing; fi > /root/first-boot-data\n",
+                null, null, null, 0, null, null, null, null, false, null, null, List.of(data))
+                .getInstances().getFirst();
+        instancesToClean.add(instance.getInstanceId());
+        try {
+            await().atMost(Duration.ofSeconds(45)).untilAsserted(() -> {
+                assertEquals("running", instance.getState().getName());
+                assertNotNull(instance.getDockerContainerId());
+                ContainerExec.Result result = execIn(instance.getDockerContainerId(), "cat /root/first-boot-data");
+                assertEquals(0, result.exitCode(), result.summary());
+                assertEquals("ready", result.stdout().trim());
+            });
+            assertFalse(Boolean.TRUE.equals(dockerClient.inspectContainerCmd(instance.getDockerContainerId())
+                    .exec().getHostConfig().getPrivileged()));
+        } finally {
+            ec2Service.terminateInstances("us-east-1", List.of(instance.getInstanceId()));
+            await().atMost(Duration.ofSeconds(30)).until(() -> "terminated".equals(instance.getState().getName()));
+        }
+    }
+
+    @Test
     void volumeAttachedProducesUsableBlockDeviceOfCorrectSize() {
         String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         Instance instance = createRunningTestInstance(suffix);
@@ -238,7 +695,7 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         assertEquals(0, mkfs.exitCode(), "mkfs.ext4 should succeed: " + mkfs.summary());
 
         ContainerExec.Result mountAndWrite = execIn(targetContainerId,
-                "mkdir -p /mnt/vol && mount /dev/xvdf /mnt/vol && echo 'floci-ebs-test-data' > /mnt/vol/test.txt && cat /mnt/vol/test.txt && umount /mnt/vol");
+                "mkdir -p /mnt/vol && mount -t ext4 /dev/xvdf /mnt/vol && echo 'floci-ebs-test-data' > /mnt/vol/test.txt && cat /mnt/vol/test.txt && umount /mnt/vol");
         assertEquals(0, mountAndWrite.exitCode(), "Mount, write, read and umount should succeed: " + mountAndWrite.summary());
         assertTrue(mountAndWrite.stdout().contains("floci-ebs-test-data"));
     }
@@ -276,6 +733,131 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
     }
 
     @Test
+    void failedLoopDetachPreservesBackingDataAndVolumeUntilDeletionRetry() {
+        Volume volume = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125,
+                null, List.of(new Tag("Owner", "retained")));
+        String volumeId = volume.getVolumeId();
+        volumesToClean.add(volumeId);
+        String helper = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
+        String raw = "/volumes/" + volumeId + ".raw";
+        String realLosetup = execIn(helper, "command -v losetup").stdout().trim();
+        ContainerExec.Result allocated = execIn(helper,
+                "printf keep-data | dd of=" + raw + " conv=notrunc 2>/dev/null; "
+                        + "loop=$(losetup -f); losetup \"$loop\" " + raw + " && printf '%s' \"$loop\"");
+        assertEquals(0, allocated.exitCode(), allocated.summary());
+        String loop = allocated.stdout().trim();
+        assertTrue(loop.matches("/dev/loop[0-9]+"));
+        String injected = "/usr/local/bin/losetup";
+        boolean removeInjected = false;
+        try {
+            assertEquals(0, execIn(helper, "test ! -e " + injected).exitCode());
+            removeInjected = true;
+            ContainerExec.Result installed = execIn(helper,
+                    "test ! -e " + injected + " && mkdir -p /usr/local/bin && printf '%s\\n' '#!/bin/sh' "
+                            + "'if [ \"$1\" = \"-d\" ]; then exit 1; fi' "
+                            + "'exec " + realLosetup + " \"$@\"' > " + injected + " && chmod 755 " + injected);
+            assertEquals(0, installed.exitCode(), installed.summary());
+            assertEquals(injected, execIn(helper, "command -v losetup").stdout().trim());
+
+            AwsException failure = null;
+            try {
+                ec2Service.deleteVolume("us-east-1", volumeId);
+            } catch (AwsException error) {
+                failure = error;
+            }
+            AwsException deletionFailure = failure;
+            ContainerExec.Result retained = execIn(helper, "head -c 9 " + raw);
+            assertAll(
+                    () -> {
+                        assertNotNull(deletionFailure, "A failed loop detach must fail DeleteVolume");
+                        assertEquals("InternalError", deletionFailure.getErrorCode());
+                        assertEquals(500, deletionFailure.getHttpStatus());
+                    },
+                    () -> assertEquals("keep-data", retained.stdout(), retained.summary()),
+                    () -> assertTrue(ec2Service.describeVolumes("us-east-1", List.of(), Map.of()).stream()
+                            .anyMatch(current -> volumeId.equals(current.getVolumeId()))),
+                    () -> assertEquals(1, ec2Service.describeTags("us-east-1",
+                            Map.of("resource-id", List.of(volumeId))).size()));
+
+            assertEquals(0, execIn(helper, "rm " + injected).exitCode());
+            ec2Service.deleteVolume("us-east-1", volumeId);
+            volumesToClean.remove(volumeId);
+            assertEquals(0, execIn(helper, "test ! -e " + raw).exitCode());
+            assertFalse(ec2Service.describeVolumes("us-east-1", List.of(), Map.of()).stream()
+                    .anyMatch(current -> volumeId.equals(current.getVolumeId())));
+            assertTrue(ec2Service.describeTags("us-east-1", Map.of("resource-id", List.of(volumeId))).isEmpty());
+        } finally {
+            if (removeInjected) {
+                execIn(helper, "rm -f " + injected);
+            }
+            ContainerExec.Result binding = execIn(helper, realLosetup + " " + loop);
+            if (binding.stdout().contains(raw)) {
+                assertEquals(0, execIn(helper, realLosetup + " -d " + loop).exitCode());
+            }
+        }
+    }
+
+    @Test
+    void busyLoopDeletionFailsPromptlyAndCannotDeleteDataAfterReturning() {
+        Volume volume = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125,
+                null, List.of(new Tag("Owner", "busy-loop")));
+        String volumeId = volume.getVolumeId();
+        volumesToClean.add(volumeId);
+        String helper = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
+        String raw = "/volumes/" + volumeId + ".raw";
+        ContainerExec.Result allocated = execIn(helper,
+                "printf keep-data | dd of=" + raw + " conv=notrunc 2>/dev/null; "
+                        + "loop=$(losetup -f); losetup \"$loop\" " + raw + " && printf '%s' \"$loop\"");
+        assertEquals(0, allocated.exitCode(), allocated.summary());
+        String loop = allocated.stdout().trim();
+        assertTrue(loop.matches("/dev/loop[0-9]+"));
+        ContainerExec.Result held = execIn(helper,
+                "sh -c 'exec 9<" + loop + "; exec sleep 180' </dev/null >/dev/null 2>&1 & echo $!");
+        assertEquals(0, held.exitCode(), held.summary());
+        String holder = held.stdout().trim();
+        assertTrue(holder.matches("[0-9]+"));
+        try {
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                    assertEquals(loop, execIn(helper, "readlink /proc/" + holder + "/fd/9").stdout().trim()));
+            long started = System.nanoTime();
+            AwsException failure = assertThrows(AwsException.class,
+                    () -> ec2Service.deleteVolume("us-east-1", volumeId));
+            Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+            assertEquals("InternalError", failure.getErrorCode());
+            assertEquals(500, failure.getHttpStatus());
+            assertEquals("keep-data", execIn(helper, "head -c 9 " + raw).stdout());
+
+            assertEquals(0, execIn(helper, "kill " + holder).exitCode());
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    !execIn(helper, "losetup " + loop).stdout().contains(raw));
+            assertAll(
+                    () -> assertTrue(elapsed.compareTo(Duration.ofSeconds(10)) < 0,
+                            "A busy loop must fail without waiting for the 30-second exec timeout: " + elapsed),
+                    () -> await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(3)).untilAsserted(() ->
+                            assertEquals("keep-data", execIn(helper, "head -c 9 " + raw).stdout(),
+                                    "A returned failure must not leave a process that later removes the data")),
+                    () -> assertTrue(ec2Service.describeVolumes("us-east-1", List.of(), Map.of()).stream()
+                            .anyMatch(current -> volumeId.equals(current.getVolumeId()))),
+                    () -> assertEquals(1, ec2Service.describeTags("us-east-1",
+                            Map.of("resource-id", List.of(volumeId))).size()));
+
+            ec2Service.deleteVolume("us-east-1", volumeId);
+            volumesToClean.remove(volumeId);
+            assertEquals(0, execIn(helper, "test ! -e " + raw).exitCode());
+            assertFalse(ec2Service.describeVolumes("us-east-1", List.of(), Map.of()).stream()
+                    .anyMatch(current -> volumeId.equals(current.getVolumeId())));
+            assertTrue(ec2Service.describeTags("us-east-1", Map.of("resource-id", List.of(volumeId))).isEmpty());
+        } finally {
+            if (loop.equals(execIn(helper, "readlink /proc/" + holder + "/fd/9").stdout().trim())) {
+                assertEquals(0, execIn(helper, "kill " + holder).exitCode());
+            }
+            if (execIn(helper, "losetup " + loop).stdout().contains(raw)) {
+                assertEquals(0, execIn(helper, "losetup -d " + loop).exitCode());
+            }
+        }
+    }
+
+    @Test
     void secondAttachWhileAttachedFailsAndReAttachPreservesData() {
         String suffix1 = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         String suffix2 = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
@@ -295,7 +877,7 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
 
         // Format and write data on instance1
         ContainerExec.Result formatAndWrite = execIn(instance1.getDockerContainerId(),
-                "mkfs.ext4 -F /dev/xvdf && mkdir -p /mnt/vol1 && mount /dev/xvdf /mnt/vol1 && echo 'persisted-payload' > /mnt/vol1/hello.txt && umount /mnt/vol1");
+                "mkfs.ext4 -F /dev/xvdf && mkdir -p /mnt/vol1 && mount -t ext4 /dev/xvdf /mnt/vol1 && echo 'persisted-payload' > /mnt/vol1/hello.txt && umount /mnt/vol1");
         assertEquals(0, formatAndWrite.exitCode(), formatAndWrite.summary());
 
         // Detach from instance1
@@ -306,7 +888,7 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
 
         // Verify device exists on instance2 and data is preserved
         ContainerExec.Result verifyData = execIn(instance2.getDockerContainerId(),
-                "mkdir -p /mnt/vol2 && mount /dev/xvdg /mnt/vol2 && cat /mnt/vol2/hello.txt && umount /mnt/vol2");
+                "mkdir -p /mnt/vol2 && mount -t ext4 /dev/xvdg /mnt/vol2 && cat /mnt/vol2/hello.txt && umount /mnt/vol2");
         assertEquals(0, verifyData.exitCode(), "Data should be preserved across detach and re-attach: " + verifyData.summary());
         assertTrue(verifyData.stdout().contains("persisted-payload"));
     }
@@ -448,27 +1030,6 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
     }
 
     @Test
-    void volumeALaunchCreatesIsABlockDeviceByTheTimeTheInstanceRuns() {
-        LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
-        ebs.setVolumeSize(1);
-        ebs.setDeleteOnTermination(true);
-        LaunchTemplateData.BlockDeviceMapping data = new LaunchTemplateData.BlockDeviceMapping();
-        data.setDeviceName("/dev/sdf");
-        data.setEbs(ebs);
-        Instance instance = ec2Service.runInstances("us-east-1", "ami-alpine", "t3.micro", 1, 1, null, List.of(),
-                null, null, List.of(), null, null, null, null, 0, null, null, null, null, false, null, null,
-                List.of(data), false, null, null).getInstances().getFirst();
-        try {
-            ec2Service.awaitContainerLaunch(instance);
-
-            ContainerExec.Result checkDev = execIn(instance.getDockerContainerId(), "test -b /dev/sdf || test -L /dev/sdf");
-            assertEquals(0, checkDev.exitCode(), "Block device should exist once the instance runs: " + checkDev.summary());
-        } finally {
-            ec2Service.terminateInstances("us-east-1", List.of(instance.getInstanceId()));
-        }
-    }
-
-    @Test
     void attachVolumeGracefullyDegradesWhenContainerNotRunning() {
         String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         Instance instance = new Instance();
@@ -586,6 +1147,74 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         ContainerExec.Result checkSize = execIn(helperName, "stat -c %s /volumes/" + volume.getVolumeId() + ".raw");
         assertEquals(0, checkSize.exitCode());
         assertEquals("2147483648", checkSize.stdout().trim());
+    }
+
+    /**
+     * A killed Floci detaches nothing, and removing its containers and its storage deletes the volumes' files while
+     * loop devices are bound to them. The next Floci releases those devices and no others: one whose file is there
+     * stays, one of somebody else's deleted file too, and one still open goes when it is closed.
+     */
+    @Test
+    void theNextFlociReleasesTheLoopDevicesOfVolumesDeletedUnderAKilledOne() {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        Instance instance = createRunningTestInstance(suffix);
+        String guest = instance.getDockerContainerId();
+        String helper = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
+        String deleted = attachedVolume(instance, "/dev/xvdf");
+        String open = attachedVolume(instance, "/dev/xvdg");
+        String kept = attachedVolume(instance, "/dev/xvdh");
+        String deletedLoop = loopOf(helper, deleted);
+        String openLoop = loopOf(helper, open);
+        String keptLoop = loopOf(helper, kept);
+        String reader = execIn(guest, "sleep 180 </dev/xvdg >/dev/null 2>&1 & echo $!").stdout().trim();
+        assertTrue(reader.matches("[0-9]+"), reader);
+        String foreignLoop = execIn(helper, "file=/volumes/foreign.img; truncate -s 1M $file; "
+                + "loop=$(losetup -f | cut -d' ' -f1); [ -b $loop ] || mknod $loop b 7 ${loop#/dev/loop}; "
+                + "losetup $loop $file && rm $file && echo $loop").stdout().trim();
+        assertTrue(foreignLoop.matches("/dev/loop[0-9]+"), foreignLoop);
+        try {
+            assertEquals(0, execIn(helper, "rm /volumes/" + deleted + ".raw /volumes/" + open + ".raw").exitCode());
+            dockerClient.removeContainerCmd(helper).withForce(true).exec();
+
+            new Ec2VolumeBlockDeviceManager(dockerClient, containerBuilder, lifecycleManager, containerDetector, config)
+                    .prepareHelper();
+
+            assertAll(
+                    () -> assertFalse(isBound(helper, deletedLoop), "nothing uses the deleted volume's device"),
+                    () -> assertTrue(isBound(helper, keptLoop), "its file is there"),
+                    () -> assertTrue(isBound(helper, foreignLoop), "its deleted file was not a volume's"),
+                    () -> assertTrue(isBound(helper, openLoop), "the instance still reads it"));
+            assertEquals(0, execIn(guest, "kill " + reader).exitCode());
+            await().atMost(Duration.ofSeconds(10)).until(() -> !isBound(helper, openLoop));
+        } finally {
+            for (String loop : List.of(deletedLoop, openLoop, foreignLoop)) {
+                execIn(helper, "losetup -d " + loop);
+            }
+        }
+        // In its own order, a deletion leaves no device either.
+        ec2Service.detachVolume("us-east-1", kept, instance.getInstanceId(), "/dev/xvdh", false);
+        ec2Service.deleteVolume("us-east-1", kept);
+        volumesToClean.remove(kept);
+        assertFalse(isBound(helper, keptLoop));
+    }
+
+    private String attachedVolume(Instance instance, String device) {
+        String volumeId = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null, null)
+                .getVolumeId();
+        volumesToClean.add(volumeId);
+        ec2Service.attachVolume("us-east-1", volumeId, instance.getInstanceId(), device);
+        return volumeId;
+    }
+
+    private String loopOf(String helper, String volumeId) {
+        String loop = execIn(helper, "losetup -j /volumes/" + volumeId + ".raw | cut -d: -f1").stdout().trim();
+        assertTrue(loop.matches("/dev/loop[0-9]+"), loop);
+        return loop;
+    }
+
+    private boolean isBound(String helper, String loop) {
+        String device = loop.substring("/dev/".length());
+        return execIn(helper, "test -e /sys/block/" + device + "/loop/backing_file").exitCode() == 0;
     }
 
     @Test
@@ -771,52 +1400,6 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         ContainerExec.Result deleted = execIn(helperName, "test ! -e " + snapshotFile
                 + " && test ! -e /volumes/snapshots/" + copyId + ".raw.zst");
         assertEquals(0, deleted.exitCode(), "DeleteSnapshot should delete the snapshot's data");
-    }
-
-    @Test
-    void aVolumeALaunchMakesFromASnapshotHasItsDataByTheTimeTheInstanceRuns() throws Exception {
-        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
-        Instance writer = createRunningTestInstance(suffix);
-        Volume source = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null, null);
-        volumesToClean.add(source.getVolumeId());
-        ec2Service.attachVolume("us-east-1", source.getVolumeId(), writer.getInstanceId(), "/dev/xvdf");
-        // Raw, not through a file system: the launched instance may not mount.
-        ContainerExec.Result written = execIn(writer.getDockerContainerId(),
-                "printf launch-payload | dd of=/dev/xvdf bs=1 seek=1048576 conv=notrunc");
-        assertEquals(0, written.exitCode(), written.summary());
-        String snapshotId = ec2Service.createSnapshot("us-east-1", source.getVolumeId(), null, List.of(), false)
-                .getSnapshotId();
-        ec2Service.awaitEbsDataCopies();
-
-        LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
-        ebs.setSnapshotId(snapshotId);
-        ebs.setDeleteOnTermination(true);
-        LaunchTemplateData.BlockDeviceMapping data = new LaunchTemplateData.BlockDeviceMapping();
-        data.setDeviceName("/dev/sdf");
-        data.setEbs(ebs);
-        Instance instance = ec2Service.runInstances("us-east-1", "ami-alpine", "t3.micro", 1, 1, null, List.of(),
-                null, null, List.of(), null, null, null, null, 0, null, null, null, null, false, null, null,
-                List.of(data), false, null, null).getInstances().getFirst();
-        try {
-            ec2Service.awaitContainerLaunch(instance);
-
-            ContainerExec.Result device = execIn(instance.getDockerContainerId(), "test -b /dev/sdf || test -L /dev/sdf");
-            assertEquals(0, device.exitCode(), "Block device should exist once the instance runs: " + device.summary());
-            // Read from the backing file the device is bound to: the instance's own user may not open the device.
-            String launched = ec2Service.describeVolumes("us-east-1", null, Map.of()).stream()
-                    .filter(volume -> volume.getAttachments().stream().anyMatch(attachment ->
-                            instance.getInstanceId().equals(attachment.getInstanceId())
-                                    && "/dev/sdf".equals(attachment.getDevice())))
-                    .map(Volume::getVolumeId).findFirst().orElseThrow();
-            String helperName = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
-            ContainerExec.Result read = execIn(helperName,
-                    "dd if=/volumes/" + launched + ".raw bs=1 skip=1048576 count=14 2>/dev/null");
-            assertEquals(0, read.exitCode(), read.summary());
-            assertEquals("launch-payload", read.stdout().trim());
-        } finally {
-            ec2Service.terminateInstances("us-east-1", List.of(instance.getInstanceId()));
-            ec2Service.deleteSnapshot("us-east-1", snapshotId, false);
-        }
     }
 
     private Snapshot snapshot(String snapshotId) {

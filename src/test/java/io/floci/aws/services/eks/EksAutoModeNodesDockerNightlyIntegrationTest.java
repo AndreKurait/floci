@@ -88,6 +88,9 @@ class EksAutoModeNodesDockerNightlyIntegrationTest {
                 LOG.warnv("Failed to stop the test cluster: {0}", e.getMessage());
             }
             try {
+                // What DeleteCluster's Auto Mode cleanup does, which deleteClusterForAccount (the stored record only)
+                // does not: the instances, then each instance profile with its role removed first.
+                RequestScopes.runAs(ACCOUNT, REGION, () -> compute.clusterDeleted(cluster, REGION));
                 eksService.deleteClusterForAccount(ACCOUNT, cluster.getName());
             } catch (Exception e) {
                 LOG.warnv("Failed to delete the test cluster: {0}", e.getMessage());
@@ -114,6 +117,10 @@ class EksAutoModeNodesDockerNightlyIntegrationTest {
         ResourcesVpcConfig network = new ResourcesVpcConfig();
         network.setSubnetIds(List.of(subnet));
         cluster.setResourcesVpcConfig(network);
+        // Recorded before its node starts, as CreateCluster records a cluster: a node that exits by itself meanwhile is
+        // then made again, where one of a cluster EksService doesn't know of is taken for a deleted cluster's.
+        cluster.setStatus(ClusterStatus.CREATING);
+        eksService.putClusterForAccount(ACCOUNT, cluster);
         EksTestNode node = EksTestNode.start(dockerClient, eksClusterManager, cluster, Duration.ofSeconds(90));
         cluster.setStatus(ClusterStatus.ACTIVE);
         eksService.putClusterForAccount(ACCOUNT, cluster);

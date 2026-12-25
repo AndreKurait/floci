@@ -50,6 +50,8 @@ class MwaaWebProxyRestApiTest {
     private HttpServer backend;
     private MwaaWebProxy proxy;
     private final List<ApiCall> apiCalls = new CopyOnWriteArrayList<>();
+    /** The bodies of the sign-ins, read before {@link #signIn} answers them: a request's body is read once. */
+    private final List<String> signIns = new CopyOnWriteArrayList<>();
     private volatile Consumer<HttpServerRequest> api = req -> req.response().end("{\"dags\":[],\"total_entries\":0}");
     private volatile Consumer<HttpServerRequest> signIn = MwaaWebProxyRestApiTest::acceptSignIn;
 
@@ -74,15 +76,16 @@ class MwaaWebProxyRestApiTest {
     }
 
     private void fakeAirflow(HttpServerRequest req) {
-        if ("/auth/token".equals(req.path()) || "/login/".equals(req.path())) {
-            signIn.accept(req);
-        } else {
-            req.body().onSuccess(body -> {
+        req.body().onSuccess(body -> {
+            if ("/auth/token".equals(req.path()) || "/login/".equals(req.path())) {
+                signIns.add(body.toString());
+                signIn.accept(req);
+            } else {
                 apiCalls.add(new ApiCall(req.method() + " " + req.uri(), req.getHeader("Authorization"),
                         req.getHeader("Cookie"), req.getHeader("Content-Type"), body.toString()));
                 api.accept(req);
-            });
-        }
+            }
+        });
     }
 
     private static void acceptSignIn(HttpServerRequest req) {
@@ -161,11 +164,8 @@ class MwaaWebProxyRestApiTest {
 
     @Test
     void aCallersFirstCallMakesTheirAirflowUserWithTheRolesTheyAreAllowed() throws Exception {
-        List<JsonNode> signIns = new CopyOnWriteArrayList<>();
-        signIn = req -> req.body().onSuccess(body -> {
-            signIns.add(json(body.toString()));
-            req.response().setStatusCode(201).end("{\"access_token\":\"token-" + signIns.size() + "\"}");
-        });
+        signIn = req -> req.response().setStatusCode(201)
+                .end("{\"access_token\":\"token-" + signIns.size() + "\"}");
         api = usersApi(404, "[]", 200);
         startProxy("3.3.1", LONG);
 
@@ -179,9 +179,9 @@ class MwaaWebProxyRestApiTest {
         assertEquals("assumed-role:Dev:ana@example.com", made.path("username").stringValue());
         assertEquals("ana@example.com", made.path("first_name").stringValue());
         assertEquals(List.of("Op", "Viewer"), rolesOf(apiCalls.get(1)));
-        assertEquals("admin", signIns.get(0).path("username").stringValue());
-        assertEquals(made.path("username"), signIns.get(1).path("username"));
-        assertEquals(made.path("password"), signIns.get(1).path("password"));
+        assertEquals("admin", json(signIns.get(0)).path("username").stringValue());
+        assertEquals(made.path("username"), json(signIns.get(1)).path("username"));
+        assertEquals(made.path("password"), json(signIns.get(1)).path("password"));
         assertNotEquals("s3cret", made.path("password").stringValue());
     }
 

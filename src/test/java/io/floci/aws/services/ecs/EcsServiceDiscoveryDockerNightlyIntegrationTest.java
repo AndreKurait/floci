@@ -12,11 +12,13 @@ import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.EcsTask;
+import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.floci.core.docker.ContainerExec;
@@ -32,8 +34,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
+import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -79,7 +82,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for the ECS service discovery test");
     }
 
@@ -97,9 +100,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
 
         String taskArn = null;
         try {
-            // The reconciler is what launches a service's tasks. Driving one tick keeps the test
-            // off the five second timer rather than polling for the container to show up.
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
 
             List<String> taskArns = ecsService.listTasks(clusterName, null, null, null, REGION);
             assertEquals(1, taskArns.size(), "the reconciler must launch the service's task");
@@ -176,7 +177,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
 
         boolean deleted = false;
         try {
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
             List<String> taskArns = ecsService.listTasks(clusterName, null, null, null, REGION);
             assertEquals(1, taskArns.size(), "the reconciler must launch the service's task");
             EcsTask task = ecsService.describeTasks(clusterName, taskArns, REGION).getFirst();
@@ -247,7 +248,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             for (String name : List.of("orders", "payments")) {
                 services.add(createAliasEndpoint(clusterName, namespaceName, name, 8080));
             }
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
             // A client-only service in the namespace: its task resolves both aliases through its proxy.
             CreateServiceRequest client = createServiceRequest(clusterName,
                     registerTaskDefinition(unique("client")), null);
@@ -255,7 +256,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             client.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName));
             ecsService.createService(client, REGION);
             services.add("client-svc");
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
 
             EcsTask clientTask = runningTask(clusterName, "client-svc");
             String clientContainer = clientTask.getContainers().getFirst().getDockerId();
@@ -292,7 +293,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         List<String> services = new ArrayList<>();
         try {
             services.add(createAliasEndpoint(clusterName, namespaceName, "orders", 80));
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
 
             ContainerDefinition clientApp = new ContainerDefinition();
             clientApp.setName(CONTAINER_NAME);
@@ -300,15 +301,18 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             clientApp.setCommand(List.of("sh", "-c", "trap 'exit 0' TERM; sleep 120 & wait"));
             TaskDefinition bridge = ecsService.registerTaskDefinition(unique("client"), List.of(clientApp),
                     NetworkMode.bridge, null, null, null, null, null, REGION);
+            // A bridge task runs on the EC2 launch type, which places it on one of the cluster's container instances.
+            ecsService.registerContainerInstance(clusterName, null, null, REGION);
             CreateServiceRequest client = new CreateServiceRequest();
             client.setCluster(clusterName);
             client.setServiceName("client-svc");
             client.setTaskDefinition(bridge.getTaskDefinitionArn());
+            client.setLaunchType(LaunchType.EC2);
             client.setDesiredCount(1);
             client.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName));
             ecsService.createService(client, REGION);
             services.add("client-svc");
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
 
             EcsTask clientTask = runningTask(clusterName, "client-svc");
             String clientContainer = clientTask.getContainers().getFirst().getDockerId();
@@ -382,6 +386,15 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         return name + "-svc";
     }
 
+    /** Has the scheduler start the cluster's tasks now, not at its next tick, and waits until each runs or failed. */
+    private void startServiceTasks(String clusterName) {
+        ecsService.reconcile();
+        for (String taskArn : ecsService.listTasks(clusterName, null, null, null, REGION)) {
+            awaitLastStatus(() -> ecsService.describeTasks(clusterName, List.of(taskArn), REGION).getFirst(),
+                    EcsTask::getLastStatus, Duration.ofSeconds(60), "RUNNING", "STOPPED");
+        }
+    }
+
     /** The task of service {@code serviceName}, which must be running. */
     private EcsTask runningTask(String clusterName, String serviceName) {
         EcsTask task = ecsService.describeTasks(clusterName,
@@ -402,6 +415,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         request.setServiceName(ECS_SERVICE_NAME);
         request.setTaskDefinition(taskDef.getTaskDefinitionArn());
         request.setDesiredCount(1);
+        request.setLaunchType(LaunchType.FARGATE);
         request.setNetworkConfiguration(networkConfiguration);
         if (cloudMapSvc != null) {
             request.setServiceRegistries(List.of(Map.of(
@@ -429,18 +443,5 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         String namespaceId = operation.getTargets().get("NAMESPACE");
         return cloudMapService.createService(CLOUD_MAP_SERVICE_NAME, namespaceId, null, null,
                 null, null, null, null, Map.of(), REGION);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (RuntimeException e) {
-            return false;
-        }
     }
 }

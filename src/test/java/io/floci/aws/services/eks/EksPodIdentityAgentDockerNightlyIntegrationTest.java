@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ClusterStatus;
@@ -59,6 +60,9 @@ class EksPodIdentityAgentDockerNightlyIntegrationTest {
     private static final String CREDENTIALS_URL = "http://169.254.170.23/v1/credentials";
     private static final Duration API_SERVER_TIMEOUT = Duration.ofSeconds(90);
     private static final Duration POD_TIMEOUT = Duration.ofSeconds(120);
+
+    @Inject
+    EmulatorConfig emulatorConfig;
 
     @Inject
     DockerClient dockerClient;
@@ -190,28 +194,29 @@ class EksPodIdentityAgentDockerNightlyIntegrationTest {
     }
 
     private void createAgent(String clusterName) {
-        given().header("Authorization", auth()).contentType("application/json")
+        given().port(emulatorConfig.port()).header("Authorization", auth()).contentType("application/json")
                 .body(Map.of("addonName", EksPodIdentityWebhook.POD_IDENTITY_ADDON, "addonVersion", "v1.4.0-eksbuild.3"))
                 .post("/clusters/" + clusterName + "/addons")
                 .then().statusCode(200);
     }
 
     private void deleteAgent(String clusterName, boolean preserve) {
-        given().header("Authorization", auth()).queryParam("preserve", preserve)
+        given().port(emulatorConfig.port()).header("Authorization", auth()).queryParam("preserve", preserve)
                 .delete("/clusters/" + clusterName + "/addons/" + EksPodIdentityWebhook.POD_IDENTITY_ADDON)
                 .then().statusCode(200);
     }
 
     /**
-     * One rule in each chain, both to the same Floci address on its port, and a pod on the pod
-     * network and the node itself, where a {@code hostNetwork} pod's requests come from, both get
-     * the association's credentials.
+     * One rule in each chain, both to the same Floci address on the Pod Identity server's port, never
+     * the API's, and a pod on the pod network and the node itself, where a {@code hostNetwork} pod's
+     * requests come from, both get the association's credentials.
      */
     private void assertForwarded(String token) {
         List<String> rules = podIdentityRules();
         assertEquals(2, rules.size(), "expected one PREROUTING and one OUTPUT rule, got: " + rules);
         String target = rules.get(0).substring(rules.get(0).indexOf("--to-destination ") + "--to-destination ".length());
-        assertTrue(target.endsWith(":4595"), target);
+        assertTrue(target.endsWith(":" + emulatorConfig.services().eks().podIdentityPort()), target);
+        assertFalse(target.endsWith(":" + emulatorConfig.port()), target);
         assertEquals(List.of(
                 "-A PREROUTING -s 10.42.0.0/16 -d 169.254.170.23/32 -p tcp -m tcp --dport 80 -j DNAT --to-destination " + target,
                 "-A OUTPUT -d 169.254.170.23/32 -p tcp -m tcp --dport 80 -j DNAT --to-destination " + target), rules);

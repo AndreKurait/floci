@@ -46,6 +46,7 @@ class EcsReferenceServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {NAME, ARN})
     void itsNameAndItsArnNameIt(String reference) {
+        assertEquals(1, ecs.listTasks(CLUSTER, null, null, reference, REGION).size());
         ecs.updateService(CLUSTER, reference, null, 0, null, REGION);
         assertEquals(0, stored().getDesiredCount());
         ecs.replaceServiceDeploymentConfiguration(CLUSTER, reference, Map.of("maximumPercent", 150), REGION);
@@ -71,6 +72,7 @@ class EcsReferenceServiceTest {
         assertNotFound("", () -> ecs.deleteService(CLUSTER, reference, true, REGION));
         assertNotFound("Service not found.",
                 () -> ecs.replaceServiceDeploymentConfiguration(CLUSTER, reference, Map.of(), REGION));
+        assertEquals(List.of(), ecs.listTasks(CLUSTER, null, null, reference, REGION));
 
         assertEquals("ACTIVE", stored().getStatus());
         assertEquals(1, stored().getDesiredCount());

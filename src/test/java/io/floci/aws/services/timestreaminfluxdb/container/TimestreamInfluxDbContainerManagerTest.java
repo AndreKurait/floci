@@ -1,8 +1,10 @@
 package io.floci.aws.services.timestreaminfluxdb.container;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.RestartContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -11,10 +13,13 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.timestreaminfluxdb.container.TimestreamInfluxDbContainerManager.InfluxDbEndpoint;
 import io.floci.aws.services.timestreaminfluxdb.container.TimestreamInfluxDbContainerManager.InfluxDbSetup;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
+import io.floci.aws.testing.SideBySideStops;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.RetryingTarCopier;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,16 +28,20 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,11 +49,13 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -59,6 +70,7 @@ class TimestreamInfluxDbContainerManagerTest {
     private ContainerBuilder.Builder builder;
     private PortAllocator portAllocator;
     private TimestreamInfluxDbContainerManager manager;
+    private EmulatorConfig config;
     private EmulatorConfig.StorageConfig storage;
     private EmulatorConfig.TimestreamInfluxDbServiceConfig influx;
 
@@ -72,7 +84,7 @@ class TimestreamInfluxDbContainerManagerTest {
         portAllocator = mock(PortAllocator.class);
         when(portAllocator.allocate(8086, 8185)).thenReturn(8090);
 
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         influx = mock(EmulatorConfig.TimestreamInfluxDbServiceConfig.class);
         storage = mock(EmulatorConfig.StorageConfig.class);
@@ -112,6 +124,33 @@ class TimestreamInfluxDbContainerManagerTest {
     }
 
     @Test
+    void startMountsTheDataAndConfigVolumesOnlyWhenThisFlociOwnsThem() {
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-id",
+                Map.of(8086, new EndpointInfo("localhost", 8090))));
+
+        manager.start("abc1234567", "floci-aws-timestream-influxdb-abc1234567", "000000000000", "us-east-1",
+                new InfluxDbSetup("admin", "password123", "acme", "metrics"), Map.of());
+
+        verify(lifecycleManager).ensureOwnedVolume("floci-aws-timestream-influxdb-abc1234567", Map.of());
+        verify(lifecycleManager).ensureOwnedVolume("floci-aws-timestream-influxdb-abc1234567-config", Map.of());
+        verify(lifecycleManager, never()).ensureVolume(anyString());
+    }
+
+    @Test
+    void aConfigVolumeThatIsNotThisFlocisFailsTheStartAndReleasesThePort() {
+        doThrow(new IllegalStateException("held by a volume Floci did not create"))
+                .when(lifecycleManager).ensureOwnedVolume("floci-aws-timestream-influxdb-abc1234567-config", Map.of());
+
+        assertThrows(IllegalStateException.class, () -> manager.start("abc1234567",
+                "floci-aws-timestream-influxdb-abc1234567", "000000000000", "us-east-1",
+                new InfluxDbSetup("admin", "password123", "acme", "metrics"), Map.of()));
+
+        verify(builder, never()).withNamedVolume(eq("floci-aws-timestream-influxdb-abc1234567-config"), anyString());
+        verify(lifecycleManager, never()).createAndStart(any());
+        verify(portAllocator).release(8090);
+    }
+
+    @Test
     void startRunsImageSetupPublishesTheHttpPortAndLabelsTheContainer() {
         when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-id",
                 Map.of(8086, new EndpointInfo("localhost", 8090))));
@@ -134,7 +173,8 @@ class TimestreamInfluxDbContainerManagerTest {
                 "io.floci.service", "timestream-influxdb",
                 "io.floci.resource-id", "abc1234567",
                 "io.floci.account", "000000000000",
-                "io.floci.region", "us-east-1"));
+                "io.floci.region", "us-east-1",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)));
     }
 
     @Test
@@ -183,8 +223,8 @@ class TimestreamInfluxDbContainerManagerTest {
 
         manager.removeStorage("floci-timestream-influxdb-abc1234567");
 
-        verify(lifecycleManager).removeVolume("floci-timestream-influxdb-abc1234567");
-        verify(lifecycleManager).removeVolume("floci-timestream-influxdb-abc1234567-config");
+        verify(lifecycleManager).removeOwnedVolume("floci-timestream-influxdb-abc1234567");
+        verify(lifecycleManager).removeOwnedVolume("floci-timestream-influxdb-abc1234567-config");
     }
 
     @Test
@@ -197,6 +237,158 @@ class TimestreamInfluxDbContainerManagerTest {
 
         verify(lifecycleManager).stopAndRemove("container-id", null);
         verify(portAllocator).release(8090);
+    }
+
+    @Test
+    void theTeardownStopsTheContainersSideBySide() {
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("container-1", Map.of(8086, new EndpointInfo("localhost", 8090))),
+                new ContainerInfo("container-2", Map.of(8086, new EndpointInfo("localhost", 8091))));
+        manager.start("abc1234567", "volume-1", "000000000000", "us-east-1", null, Map.of());
+        manager.start("abc7654321", "volume-2", "000000000000", "us-east-1", null, Map.of());
+        SideBySideStops stops = new SideBySideStops(2);
+        doAnswer(stops).when(lifecycleManager).stopAndRemove(anyString(), any());
+
+        manager.stopManagedContainers();
+
+        stops.assertBegunTogether();
+        verify(lifecycleManager).stopAndRemove("container-1", null);
+        verify(lifecycleManager).stopAndRemove("container-2", null);
+    }
+
+    // Catches: a closed account's databases stay up, or another account's, another Floci's or an unlabelled container
+    // goes with them, or the port of a removed one stays taken.
+    @Test
+    void removingAnAccountsContainersLeavesEveryOther() {
+        when(portAllocator.allocate(8086, 8185)).thenReturn(8090, 8091);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("own", Map.of(8086, new EndpointInfo("localhost", 8090))),
+                new ContainerInfo("of-another-account", Map.of(8086, new EndpointInfo("localhost", 8091))));
+        manager.start("abc1234567", "volume-1", "000000000000", "us-east-1", null, Map.of());
+        manager.start("abc7654321", "volume-2", "111111111111", "us-east-1", null, Map.of());
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
+        verify(builder, Mockito.times(2)).withLabels(labels.capture());
+        Map<String, String> ofAnotherFloci = new HashMap<>(labels.getAllValues().get(0));
+        ofAnotherFloci.put(ContainerStorageHelper.OWNER_LABEL, "another-floci/1");
+        listing(List.of(
+                container("own", labels.getAllValues().get(0)),
+                container("of-another-account", labels.getAllValues().get(1)),
+                container("of-another-floci", ofAnotherFloci),
+                container("unlabelled", Map.of(ContainerStorageHelper.SERVICE_LABEL, "timestream-influxdb"))));
+
+        manager.removeContainers("000000000000");
+
+        verify(lifecycleManager).removeIfExistsStrict("own", true);
+        verify(lifecycleManager, Mockito.times(1)).removeIfExistsStrict(anyString(), anyBoolean());
+        verify(portAllocator).release(8090);
+        verify(portAllocator, never()).release(8091);
+    }
+
+    // Catches: the port of a container that is still there is given to another database.
+    @Test
+    void aContainerThatCannotBeRemovedKeepsItsPortUntilItIsGone() {
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("left",
+                Map.of(8086, new EndpointInfo("localhost", 8090))));
+        manager.start("abc1234567", "volume-1", "000000000000", "us-east-1", null, Map.of());
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
+        verify(builder).withLabels(labels.capture());
+        listing(List.of(container("left", labels.getValue())));
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(lifecycleManager).removeIfExistsStrict("left", true);
+
+        assertThrows(IllegalStateException.class, () -> manager.removeContainers("000000000000"));
+        verify(portAllocator, never()).release(8090);
+        manager.removeContainers("000000000000");
+
+        verify(portAllocator).release(8090);
+    }
+
+    // Catches: a container the teardown could not remove, which a reset then takes for gone.
+    @Test
+    void aResetRemovesWhatTheTeardownLeftOfEveryAccountAndFailsWhileOneStays() {
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("first", Map.of(8086, new EndpointInfo("localhost", 8090))),
+                new ContainerInfo("second", Map.of(8086, new EndpointInfo("localhost", 8091))));
+        manager.start("abc1234567", "volume-1", "000000000000", "us-east-1", null, Map.of());
+        manager.start("abc7654321", "volume-2", "111111111111", "us-east-1", null, Map.of());
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
+        verify(builder, Mockito.times(2)).withLabels(labels.capture());
+        listing(List.of(container("first", labels.getAllValues().get(0)),
+                container("second", labels.getAllValues().get(1))));
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(lifecycleManager).removeIfExistsStrict("first", true);
+        manager.stopManagedContainers();
+
+        assertThrows(IllegalStateException.class, () -> manager.removeAllContainers());
+        manager.removeAllContainers();
+        manager.removeAllContainers();
+
+        verify(lifecycleManager, Mockito.times(2)).removeIfExistsStrict("first", true);
+        verify(lifecycleManager, Mockito.times(1)).removeIfExistsStrict("second", true);
+    }
+
+    // Catches: a purge in a deployment that runs no InfluxDB asks for Docker, and never finishes without it.
+    @Test
+    void removingTheContainersOfAnAccountThatStartedNoneAsksNothingOfDocker() {
+        manager.removeContainers("000000000000");
+
+        verify(lifecycleManager, never()).getDockerClient();
+    }
+
+    @Test
+    void theStrictRemovalOfStorageFailsWhenAVolumeStays() {
+        when(storage.mode()).thenReturn("memory");
+        doThrow(new IllegalStateException("volume in use"))
+                .when(lifecycleManager).removeOwnedVolumeStrict("volume-1-config");
+
+        assertThrows(IllegalStateException.class, () -> manager.removeStorageStrict("volume-1"));
+
+        verify(lifecycleManager).removeOwnedVolumeStrict("volume-1");
+    }
+
+    // Catches: a volume left behind without a word, or a warning for one the policy keeps anyway.
+    @Test
+    void theVolumesNobodyCouldLookForAreNamedOnlyWhenADeleteRemovesThem() {
+        when(storage.mode()).thenReturn("memory", "persistent");
+
+        assertEquals(List.of("volume-1", "volume-1-config"), warnedVolumes());
+        assertEquals(List.of(), warnedVolumes());
+    }
+
+    private List<String> warnedVolumes() {
+        return LogCapture.formattedFromThisThread(ContainerStorageHelper.class,
+                        () -> manager.warnStorageNotLookedFor("volume-1")).stream()
+                .map(text -> text.substring(text.lastIndexOf(' ') + 1)).toList();
+    }
+
+    @Test
+    void theStrictDeletionOfABackupDeletesItsFilesAndFailsWhenOneStays(@TempDir Path temporary) throws Exception {
+        backupArchives(temporary);
+        Path directory = temporary.resolve("timestream-influxdb/backups");
+
+        manager.deleteBackupArtifactsStrict("backup-1");
+
+        try (Stream<Path> left = Files.list(directory)) {
+            assertEquals(List.of(), left.toList());
+        }
+        // A directory that is not empty stands in for a file that cannot be deleted.
+        Files.createDirectories(directory.resolve("backup-1.tar/held"));
+        assertThrows(UncheckedIOException.class, () -> manager.deleteBackupArtifactsStrict("backup-1"));
+    }
+
+    private static Container container(String id, Map<String, String> labels) {
+        Container container = mock(Container.class);
+        when(container.getId()).thenReturn(id);
+        when(container.getLabels()).thenReturn(labels);
+        return container;
+    }
+
+    private void listing(List<Container> containers) {
+        ListContainersCmd command = mock(ListContainersCmd.class, Mockito.RETURNS_SELF);
+        when(command.exec()).thenReturn(containers);
+        DockerClient docker = mock(DockerClient.class);
+        when(docker.listContainersCmd()).thenReturn(command);
+        when(lifecycleManager.getDockerClient()).thenReturn(docker);
     }
 
     @Test

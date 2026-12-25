@@ -11,6 +11,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.core.docker.ContainerExec;
@@ -22,11 +23,11 @@ import org.mockito.Mockito;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -44,16 +45,15 @@ import static org.mockito.Mockito.when;
 class EksClusterVpcRoutesTest {
 
     private static final String CONTAINER_ID = "container-id-123456789012345678901234567890";
-    /** The Docker host, which the node must resolve. */
-    private static final List<String> FLOCI_HOSTS = List.of("172.17.0.1");
-    /** The test endpoint's host, {@link EksTestEndpoints#dockerHostEndpoint()}: guarded when the node resolves it. */
-    private static final List<String> IF_RESOLVABLE = List.of("host.docker.internal");
+    /** The Docker host's. {@link EksTestEndpoints#dockerHostEndpoint()}'s host has none unless a test gives it one. */
+    private static final List<String> FLOCI_ADDRESSES = List.of("172.17.0.1");
     private static final String[] RECORD_REMOVAL = {"rm", "-f", EksVpcRouteProgramming.LEGACY_ROUTES_FILE};
 
     private EksClusterManager manager;
     private Ec2Service ec2;
     private SecurityGroupFirewallManager firewall;
     private Cluster cluster;
+    private DockerHostResolver dockerHost;
     private EmulatorConfig.EksServiceConfig eks;
     private ContainerBuilder containerBuilder;
     private DockerClient dockerClient;
@@ -62,7 +62,7 @@ class EksClusterVpcRoutesTest {
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
-        DockerHostResolver dockerHost = Mockito.mock(DockerHostResolver.class);
+        dockerHost = Mockito.mock(DockerHostResolver.class);
         when(dockerHost.resolve()).thenReturn("172.17.0.1");
         EksClusterManagers.Mocked mocked = EksClusterManagers.mocked(CONTAINER_ID, dockerHost);
         manager = mocked.manager();
@@ -77,6 +77,8 @@ class EksClusterVpcRoutesTest {
         manager.firewallManagerInstance = Mockito.mock(jakarta.enterprise.inject.Instance.class);
         when(manager.firewallManagerInstance.get()).thenReturn(firewall);
         when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(result(0, ""));
+        when(firewall.addressesOf(anyString(), eq(CONTAINER_ID), any())).thenAnswer(lookup ->
+                Stream.of(lookup.getArgument(0, String.class)).filter(VpcRoutes::isValidIpv4Address).toList());
         doReturn(result(0, "")).when(manager).execInContainerForResult(eq(CONTAINER_ID), any(), anyInt());
 
         cluster = new Cluster();
@@ -99,6 +101,24 @@ class EksClusterVpcRoutesTest {
         verify(manager, times(1)).execInContainerForResult(eq(CONTAINER_ID), any(), anyInt());
     }
 
+    /** Floci answers at that address too, and dials the node's VPC address from it. */
+    @Test
+    void aBlackholeInsideTheVpcSparesFlocisOwnAddressOnTheVpcsNetwork() {
+        found("");
+        Route toNat = new Route("10.0.0.0/24", null, "CreateRoute");
+        toNat.setNatGatewayId("nat-1");
+        tables(toNat);
+        when(ec2.isInsideVpc(any(), any(), eq("vpc-1"), eq("10.0.0.0/24"))).thenReturn(true);
+        when(ec2.vpcNetworkName(any(), any(), eq("vpc-1"))).thenReturn(Optional.of("vpc-net"));
+        when(dockerHost.attachedAddressOn("vpc-net")).thenReturn(Optional.of("10.0.0.2"));
+
+        manager.configureVpcRoutes(cluster, CONTAINER_ID);
+
+        verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(
+                List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.0.0.0/24", null)), List.of("10.0.0.0/24"),
+                FLOCI_ADDRESSES, List.of("10.0.0.2")), 30);
+    }
+
     @Test
     void routesAreProgrammedWithTheGuardAndAnEarlierFlocisRoutesAreDeletedOnce() {
         found("10.99.0.0/16\n");
@@ -110,8 +130,9 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(cluster, CONTAINER_ID);
 
         verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(due,
-                List.of("10.99.0.0/16", "10.100.0.0/16"), FLOCI_HOSTS, IF_RESOLVABLE), 30);
-        verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(due, List.of(), FLOCI_HOSTS, IF_RESOLVABLE), 30);
+                List.of("10.99.0.0/16", "10.100.0.0/16"), FLOCI_ADDRESSES), 30);
+        verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(due, List.of(),
+                FLOCI_ADDRESSES), 30);
         verify(manager, times(1)).execInContainerForResult(eq(CONTAINER_ID), eq(RECORD_REMOVAL), anyInt());
     }
 
@@ -255,7 +276,7 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         when(lifecycleManager.probeContainer(CONTAINER_ID)).thenReturn(ContainerLiveness.UNKNOWN);
 
-        manager.restartExitedNode(new EksClusterManager.NodeExit(peered, CONTAINER_ID, 137));
+        manager.restartExitedNode(new EksClusterManager.NodeExit(peered, CONTAINER_ID, 137), peered);
 
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "left stopped");
         manager.configureVpcRoutes(peered, CONTAINER_ID);
@@ -279,8 +300,8 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         assertEquals(1, manager.programmedVpcRoutes(peered).orElseThrow().size());
         when(dockerClient.stopContainerCmd(CONTAINER_ID).exec()).thenThrow(new RuntimeException("stop failed"));
-        doThrow(new RuntimeException("remove failed")).when(lifecycleManager)
-                .removeIfExistsStrict(eq(peered.getDockerName()), anyBoolean());
+        when(dockerClient.renameContainerCmd(CONTAINER_ID).withName(peered.getDockerName()).exec())
+                .thenThrow(new RuntimeException("rename back failed"));
 
         assertThrows(IllegalStateException.class, () -> manager.restartForNodeCapacity(peered, null));
 
@@ -351,8 +372,52 @@ class EksClusterVpcRoutesTest {
 
         verify(firewall, times(2)).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(
                 List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10")),
-                List.of("10.99.0.0/16", "10.100.0.0/16"), FLOCI_HOSTS, IF_RESOLVABLE), 30);
+                List.of("10.99.0.0/16", "10.100.0.0/16"), FLOCI_ADDRESSES), 30);
         verify(manager, never()).execInContainerForResult(eq(CONTAINER_ID), eq(RECORD_REMOVAL), anyInt());
+    }
+
+    @Test
+    void aNodeGivenHostDockerInternalHasItsAddressGuarded() {
+        when(eks.dockerNetwork()).thenReturn(Optional.of("cluster-net"));
+        when(firewall.addressesOf("host.docker.internal", CONTAINER_ID, "cluster-net"))
+                .thenReturn(List.of("172.19.0.1"));
+        found("");
+        tables(throughInstance("10.100.0.0/16"));
+
+        manager.configureVpcRoutes(cluster, CONTAINER_ID);
+
+        verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(
+                List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10")),
+                List.of("10.100.0.0/16"), List.of("172.17.0.1", "172.19.0.1")), 30);
+    }
+
+    /** The node is on its cluster's network and its VPC's, and Docker's resolver answers a container name from either. */
+    @Test
+    void aContainerNameOfFlocisHasBothItsAddressesGuarded() {
+        when(dockerHost.resolve()).thenReturn("floci");
+        when(ec2.vpcNetworkName(any(), any(), eq("vpc-1"))).thenReturn(Optional.of("vpc-net"));
+        when(dockerHost.attachedAddressOn("vpc-net")).thenReturn(Optional.of("10.0.0.2"));
+        when(firewall.addressesOf("floci", CONTAINER_ID, null)).thenReturn(List.of("172.18.0.2"));
+        found("");
+        tables(throughInstance("10.0.0.0/24"));
+
+        manager.configureVpcRoutes(cluster, CONTAINER_ID);
+
+        verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(
+                List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.0.0.0/24", "172.18.0.10")),
+                List.of("10.0.0.0/24"), List.of("172.18.0.2", "10.0.0.2"), List.of("10.0.0.2")), 30);
+    }
+
+    @Test
+    void aFailedLookupChangesNoRoute() {
+        when(firewall.addressesOf("host.docker.internal", CONTAINER_ID, null))
+                .thenThrow(new IllegalStateException("docker is down"));
+        found("");
+        tables(throughInstance("10.100.0.0/16"));
+
+        manager.configureVpcRoutes(cluster, CONTAINER_ID);
+
+        verify(firewall, never()).runInNamespace(anyString(), anyString(), anyInt());
     }
 
     @Test
@@ -368,7 +433,7 @@ class EksClusterVpcRoutesTest {
         // The test endpoint names no host with embedded DNS, which the guard fails closed on.
         verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(
                 List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10")),
-                List.of("10.100.0.0/16"), List.of("172.17.0.1", "", "172.18.0.53"), IF_RESOLVABLE), 30);
+                List.of("10.100.0.0/16"), List.of("172.17.0.1", "", "172.18.0.53")), 30);
     }
 
     @Test
@@ -381,7 +446,7 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(cluster, CONTAINER_ID);
 
         verify(firewall).runInNamespace(CONTAINER_ID,
-                EksVpcRouteProgramming.script(List.of(), List.of("10.99.0.0/16"), FLOCI_HOSTS, IF_RESOLVABLE), 30);
+                EksVpcRouteProgramming.script(List.of(), List.of("10.99.0.0/16"), FLOCI_ADDRESSES), 30);
     }
 
     @Test
@@ -393,7 +458,7 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(cluster, CONTAINER_ID);
 
         verify(firewall, times(1)).runInNamespace(CONTAINER_ID,
-                EksVpcRouteProgramming.script(List.of(), List.of(), FLOCI_HOSTS, IF_RESOLVABLE), 30);
+                EksVpcRouteProgramming.script(List.of(), List.of(), FLOCI_ADDRESSES), 30);
     }
 
     /** A running cluster with an ARN, which looks its route targets up in its own account, in {@link #CONTAINER_ID}. */
