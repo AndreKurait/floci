@@ -260,7 +260,7 @@ public class SesExportJobService implements Resettable {
             if (current.isEmpty() || current.get().isTerminal()) {
                 return false;
             }
-            ExportJob job = current.get();
+            ExportJob job = copy(current.get());
             job.setJobStatus(status);
             job.setObjectKey(objectKey);
             job.setErrorMessage(error);
@@ -410,9 +410,18 @@ public class SesExportJobService implements Resettable {
                         "Cannot cancel an export job that has a <" + job.getJobStatus()
                                 + "> status.", 400);
             }
-            job.setJobStatus(ExportJob.STATUS_CANCELLED);
-            exportJobStore.put(key(region, jobId), job);
+            ExportJob cancelled = copy(job);
+            cancelled.setJobStatus(ExportJob.STATUS_CANCELLED);
+            exportJobStore.put(key(region, jobId), cancelled);
         }
+    }
+
+    /**
+     * A job is handed out as it is stored, so a change is made to a copy that is stored once it is complete: a
+     * response never shows COMPLETED without the URL of the object.
+     */
+    private ExportJob copy(ExportJob job) {
+        return objectMapper.convertValue(job, ExportJob.class);
     }
 
     /**

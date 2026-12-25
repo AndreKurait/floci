@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -133,6 +134,33 @@ class SesExportJobServiceTest {
         ExportJob stored = service.getExportJob(REGION, job.getJobId());
         assertEquals(ExportJob.STATUS_COMPLETED, stored.getJobStatus());
         verify(s3Service, never()).deleteObject(anyString(), anyString());
+    }
+
+    @Test
+    void aJobThatIsBeingAnsweredDoesNotEndUnderTheAnswer() {
+        String jobId = createJob().getJobId();
+        ExportJob answered = service.getExportJob(REGION, jobId);
+
+        tasks.forEach(Runnable::run);
+
+        assertEquals(ExportJob.STATUS_PROCESSING, answered.getJobStatus());
+        assertNull(answered.getObjectKey());
+        ExportJob ended = service.getExportJob(REGION, jobId);
+        assertEquals(ExportJob.STATUS_COMPLETED, ended.getJobStatus());
+        assertNotNull(ended.getObjectKey());
+        assertNotNull(ended.getCompletedTimestamp());
+        assertEquals(answered.getCreatedTimestamp(), ended.getCreatedTimestamp());
+    }
+
+    @Test
+    void aJobThatIsBeingAnsweredIsNotCancelledUnderTheAnswer() {
+        String jobId = createJob().getJobId();
+        ExportJob answered = service.getExportJob(REGION, jobId);
+
+        service.cancelExportJob(REGION, jobId);
+
+        assertEquals(ExportJob.STATUS_PROCESSING, answered.getJobStatus());
+        assertEquals(ExportJob.STATUS_CANCELLED, service.getExportJob(REGION, jobId).getJobStatus());
     }
 
     @Test

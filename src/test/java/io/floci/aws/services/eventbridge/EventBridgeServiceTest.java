@@ -22,6 +22,7 @@ import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.PartitionMatrix;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
@@ -125,6 +126,49 @@ class EventBridgeServiceTest {
 
         assertEquals(ReplayState.CANCELLING, cancelled.getState());
         verify(replayDispatcherMock).requestCancel(replay.getReplayArn());
+    }
+
+    @Test
+    void aReplayThatIsBeingAnsweredDoesNotEndUnderTheAnswer() {
+        storeRunningReplay();
+        Replay answered = service.describeReplay("shared", REGION);
+
+        service.updateReplayState("shared", ReplayState.COMPLETED, REGION);
+
+        assertEquals(ReplayState.RUNNING, answered.getState());
+        assertNull(answered.getReplayEndTime());
+        Replay ended = service.describeReplay("shared", REGION);
+        assertEquals(ReplayState.COMPLETED, ended.getState());
+        assertNotNull(ended.getReplayEndTime());
+        assertEquals(answered.getReplayArn(), ended.getReplayArn());
+    }
+
+    @Test
+    void aCancelDoesNotReplaceTheStateTheReplayEndsIn() throws InterruptedException {
+        Replay replay = storeRunningReplay();
+        Thread worker = new Thread(() -> service.updateReplayState("shared", ReplayState.CANCELLED, REGION));
+        when(replayDispatcherMock.requestCancel(replay.getReplayArn())).thenAnswer(invocation -> {
+            // The worker sees the cancellation and ends the replay before cancelReplay has gone on.
+            worker.start();
+            ThreadStates.awaitBlockedOrDone(worker);
+            return true;
+        });
+
+        service.cancelReplay("shared", REGION);
+        worker.join();
+
+        Replay ended = service.describeReplay("shared", REGION);
+        assertEquals(ReplayState.CANCELLED, ended.getState());
+        assertNotNull(ended.getReplayEndTime());
+    }
+
+    private Replay storeRunningReplay() {
+        Replay replay = new Replay();
+        replay.setReplayName("shared");
+        replay.setReplayArn("arn:aws:events:us-east-1:000000000000:replay/shared");
+        replay.setState(ReplayState.RUNNING);
+        replayStore.put("replay:" + REGION + ":shared", replay);
+        return replay;
     }
 
     // ──────────────────────────── Event Buses ────────────────────────────

@@ -133,6 +133,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private final TargetDispatcher dispatcher;
     private final ResourceGroupsTaggingService resourceGroupsTaggingService;
     private final ReplayDispatcher replayDispatcher;
+    private final Object replayLock = new Object();
     private final AppSyncTargetValidator appSyncTargetValidator;
     private final EventBridgeTargetLookup targetLookup;
     private final Clock clock;
@@ -3420,21 +3421,20 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public Replay cancelReplay(String replayName, String region) {
         String key = replayKey(region, replayName);
-        Replay replay = replayStore.get(key)
-                .orElseThrow(() -> EventBridgeErrors.replayNotFound(replayName));
-        if (replay.getState() != ReplayState.RUNNING && replay.getState() != ReplayState.STARTING) {
-            throw EventBridgeErrors.replayNotCancellable(replayName);
+        synchronized (replayLock) {
+            Replay replay = describeReplay(replayName, region);
+            if (replay.getState() != ReplayState.RUNNING && replay.getState() != ReplayState.STARTING) {
+                throw EventBridgeErrors.replayNotCancellable(replayName);
+            }
+            if (!replayDispatcher.requestCancel(replay.getReplayArn())) {
+                return replay;
+            }
+            Replay cancelling = copy(replay);
+            cancelling.setState(ReplayState.CANCELLING);
+            cancelling.setStateReason("Cancellation requested.");
+            replayStore.put(key, cancelling);
+            return cancelling;
         }
-        boolean signalled = replayDispatcher.requestCancel(replay.getReplayArn());
-        if (!signalled) {
-            // already completed between check and cancel
-            replay = replayStore.get(key).orElse(replay);
-        } else {
-            replay.setState(ReplayState.CANCELLING);
-            replay.setStateReason("Cancellation requested.");
-            replayStore.put(key, replay);
-        }
-        return replay;
     }
 
     public List<Replay> listReplays(String namePrefix, String eventSourceArn,
@@ -3473,16 +3473,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private void updateReplayStateForAccount(String accountId, String replayName,
                                              ReplayState state, String region) {
-        String key = replayKey(region, replayName);
-        getInAccount(replayStore, accountId, key).ifPresent(r -> {
-            r.setState(state);
+        changeReplay(accountId, replayName, region, replay -> {
+            replay.setState(state);
             if (state == ReplayState.COMPLETED || state == ReplayState.CANCELLED
                     || state == ReplayState.FAILED) {
-                r.setReplayEndTime(clock.instant());
+                replay.setReplayEndTime(clock.instant());
             }
-            putInAccount(replayStore, accountId, key, r);
-            LOG.debugv("Replay {0} transitioned to {1}", replayName, state);
         });
+        LOG.debugv("Replay {0} transitioned to {1}", replayName, state);
     }
 
     void updateReplayLastReplayed(String replayName, Instant eventTime, String region) {
@@ -3491,11 +3489,27 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private void updateReplayLastReplayedForAccount(String accountId, String replayName,
                                                     Instant eventTime, String region) {
+        changeReplay(accountId, replayName, region, replay -> replay.setEventLastReplayedTime(eventTime));
+    }
+
+    /**
+     * Stores a changed copy of the replay. A replay is handed out as it is stored, so one that a response is written
+     * from never shows an end state without its end time. Under the lock a cancel takes, which could otherwise put
+     * CANCELLING over the state the replay has just ended in.
+     */
+    private void changeReplay(String accountId, String replayName, String region, Consumer<Replay> change) {
         String key = replayKey(region, replayName);
-        getInAccount(replayStore, accountId, key).ifPresent(r -> {
-            r.setEventLastReplayedTime(eventTime);
-            putInAccount(replayStore, accountId, key, r);
-        });
+        synchronized (replayLock) {
+            getInAccount(replayStore, accountId, key).ifPresent(replay -> {
+                Replay changed = copy(replay);
+                change.accept(changed);
+                putInAccount(replayStore, accountId, key, changed);
+            });
+        }
+    }
+
+    private Replay copy(Replay replay) {
+        return objectMapper.convertValue(replay, Replay.class);
     }
 
     // ──────────────────────────── Storage key helpers ────────────────────────────
