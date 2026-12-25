@@ -43,6 +43,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Builds {@link AslExecutor} for tests, naming only the collaborators a test uses.
@@ -360,6 +361,10 @@ final class AslExecutorFixture {
         }
 
         AslExecutor build() {
+            // With a Vertx, the constructor reads the TLS settings for the HTTP Task client; a plain mock has none.
+            if (vertx != null && config.tls() == null) {
+                when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
+            }
             return new AslExecutor(lambdaExecutor,
                     targetResolver != null ? targetResolver : new LambdaTargetResolver(functionStore, null),
                     dynamoDb, dynamoDbJsonHandler, sqsJsonHandler, snsJsonHandler, cloudFormationHandler,
