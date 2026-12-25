@@ -88,6 +88,34 @@ public class JobRun {
 
     public JobRun() {}
 
+    /** A copy that later changes to {@code source} leave alone. */
+    public JobRun(JobRun source) {
+        this.id = source.id;
+        this.attempt = source.attempt;
+        this.previousRunId = source.previousRunId;
+        this.triggerName = source.triggerName;
+        this.jobName = source.jobName;
+        this.jobMode = source.jobMode;
+        this.jobRunQueuingEnabled = source.jobRunQueuingEnabled;
+        this.startedOn = source.startedOn;
+        this.lastModifiedOn = source.lastModifiedOn;
+        this.completedOn = source.completedOn;
+        this.jobRunState = source.jobRunState;
+        this.arguments = source.arguments;
+        this.errorMessage = source.errorMessage;
+        this.allocatedCapacity = source.allocatedCapacity;
+        this.executionTime = source.executionTime;
+        this.timeout = source.timeout;
+        this.maxCapacity = source.maxCapacity;
+        this.workerType = source.workerType;
+        this.numberOfWorkers = source.numberOfWorkers;
+        this.securityConfiguration = source.securityConfiguration;
+        this.logGroupName = source.logGroupName;
+        this.notificationProperty = source.notificationProperty;
+        this.glueVersion = source.glueVersion;
+        this.executionClass = source.executionClass;
+    }
+
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
 

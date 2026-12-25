@@ -160,6 +160,40 @@ class GlueScriptRunTest {
         assertTrue(ended.getErrorMessage().contains("code 3"));
     }
 
+    // A response is written from the run a request was given while the script's thread ends the run: one that changed
+    // underneath it would read FAILED without its error message.
+    @Test
+    void aRunThatWasReadStaysAsItWasReadWhenItsScriptEnds() {
+        createJob("etl", "glueetl", SCRIPT, null, null);
+        runner.outcome = GlueScriptRunner.Outcome.exitedWith(3);
+        JobRun started = service.startJobRun("etl", null, new JobRun(), null, "wr_1");
+        List<JobRun> read = List.of(started, service.getJobRun("etl", started.getId()),
+                service.getJobRuns("etl", null, null).items().getFirst(), service.runsInWorkflowRun("wr_1").getFirst());
+
+        runQueued();
+
+        assertEquals("FAILED", state("etl", started.getId()));
+        for (JobRun run : read) {
+            assertEquals("RUNNING", run.getJobRunState());
+            assertNull(run.getErrorMessage());
+            assertNull(run.getCompletedOn());
+        }
+    }
+
+    @Test
+    void aQueuedRunThatWasStartedStaysAsItWasReadWhenItsScriptStarts() {
+        createJob("etl", "glueetl", SCRIPT, null, null);
+        JobRun queuing = new JobRun();
+        queuing.setJobRunQueuingEnabled(true);
+        service.startJobRun("etl", null, queuing);
+        JobRun waiting = service.startJobRun("etl", null, queuing);
+
+        runQueued();
+
+        assertEquals("RUNNING", state("etl", waiting.getId()));
+        assertEquals("WAITING", waiting.getJobRunState());
+    }
+
     @Test
     void failsTheRunWhenTheScriptCouldNotStart() {
         createJob("etl", "glueetl", SCRIPT, null, null);

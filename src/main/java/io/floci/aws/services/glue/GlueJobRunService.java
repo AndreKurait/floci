@@ -49,7 +49,9 @@ import java.util.concurrent.RejectedExecutionException;
  *
  * <p>Every public method is synchronized: the store has no atomic compare and set, so admitting a
  * run (count the live runs, check the limit, write the run), stopping one, settling one and
- * removing a deleted job's runs must not interleave.
+ * removing a deleted job's runs must not interleave. They return copies of the runs: a script's thread ends
+ * its run while a response is written from one, which would read SUCCEEDED or FAILED without its completion
+ * time and error message.
  */
 @ApplicationScoped
 public class GlueJobRunService implements Resettable, AccountPurgeable {
@@ -229,13 +231,13 @@ public class GlueJobRunService implements Resettable, AccountPurgeable {
         if (queuedWaiting) {
             waiting.put(run.getId(), regionResolver.getAccountId());
             LOG.infov("Queued Glue job run {0} for job {1} in WAITING", run.getId(), jobName);
-            return run;
+            return new JobRun(run);
         }
         if (script) {
             launch(run, job, arguments);
         }
         LOG.infov("Started Glue job run {0} for job {1}", run.getId(), jobName);
-        return settle(run);
+        return new JobRun(settle(run));
     }
 
     public synchronized JobRun getJobRun(String jobName, String runId) {
@@ -243,7 +245,7 @@ public class GlueJobRunService implements Resettable, AccountPurgeable {
         if (runId == null) {
             throw new AwsException("InvalidInputException", "RunId is required.", 400);
         }
-        return settle(findRun(jobName, runId));
+        return new JobRun(settle(findRun(jobName, runId)));
     }
 
     public synchronized GlueService.Page<JobRun> getJobRuns(String jobName, Integer maxResults,
@@ -255,7 +257,7 @@ public class GlueJobRunService implements Resettable, AccountPurgeable {
         }
         List<JobRun> runs = new ArrayList<>();
         for (JobRun run : runsOf(jobName)) {
-            runs.add(settle(run));
+            runs.add(new JobRun(settle(run)));
         }
         runs.sort(Comparator.comparing(JobRun::getStartedOn).reversed().thenComparing(JobRun::getId));
         return glueService.paginate(runs, maxResults, nextToken);
@@ -348,7 +350,7 @@ public class GlueJobRunService implements Resettable, AccountPurgeable {
         List<JobRun> runs = new ArrayList<>();
         for (JobRun run : runStore.scan(key -> true)) {
             if (workflowRunId.equals(bookkeepingOf(run.getId()).getWorkflowRunId())) {
-                runs.add(settle(run));
+                runs.add(new JobRun(settle(run)));
             }
         }
         runs.sort(Comparator.comparing(JobRun::getStartedOn).thenComparing(JobRun::getId));
