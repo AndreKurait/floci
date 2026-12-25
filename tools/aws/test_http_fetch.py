@@ -1,6 +1,7 @@
 import io
 import socket
 import urllib.error
+from datetime import datetime
 
 import pytest
 
@@ -60,6 +61,18 @@ def test_retry_after_as_a_date_or_an_unreadable_value(value, waited):
     opener, sleeps = Scripted(http(503, {"Retry-After": value}), b"ok"), []
     assert fetch(opener, sleeps) == b"ok"
     assert sleeps == [waited]
+
+
+def test_a_retry_after_date_to_come_is_waited_for(monkeypatch):
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2023, 11, 14, 22, 13, 20, tzinfo=tz)
+
+    monkeypatch.setattr(http_fetch, "datetime", Now)
+    opener, sleeps = Scripted(http(503, {"Retry-After": "Tue, 14 Nov 2023 22:13:30 GMT"}), b"ok"), []
+    assert fetch(opener, sleeps) == b"ok"
+    assert sleeps == [10.0]
 
 
 def test_the_wait_doubles_from_one_second_and_stops_at_the_cap():
@@ -184,6 +197,20 @@ def test_a_failed_fetch_never_reads_as_a_match_in_a_verify_run(capsys):
     assert status == 2
     assert "matches" not in captured.out
     assert captured.err.count("\n") == 1 and "could not fetch" in captured.err
+
+
+def test_every_try_carries_the_headers_given():
+    sent = []
+
+    def opener(request, timeout):
+        sent.append((request.get_header("User-agent"), request.get_header("Accept"), timeout))
+        if len(sent) == 1:
+            raise http(429)
+        return io.BytesIO(b"{}")
+
+    get(URL, headers={"User-Agent": "floci-test", "Accept": "application/json"}, timeout=30, open_url=opener,
+        sleep=lambda seconds: None)
+    assert sent == [("floci-test", "application/json", 30)] * 2
 
 
 class Clock:
