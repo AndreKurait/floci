@@ -176,10 +176,8 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
                 .put("description", held.getDescription()).put("sourceDestCheck", held.isSourceDestCheck())
                 .put("primaryIpv6", held.isPrimaryIpv6());
         groupIds(held).forEach(snapshot.putArray("groups")::add);
-        secondaries(held).forEach(snapshot.putArray("privateIpAddresses")::add);
-        held.getIpv4Prefixes().forEach(snapshot.putArray("ipv4Prefixes")::add);
-        held.getIpv6Addresses().forEach(snapshot.putArray("ipv6Addresses")::add);
-        held.getIpv6Prefixes().forEach(snapshot.putArray("ipv6Prefixes")::add);
+        moves.ipv4().note(snapshot, "ipv4", "privateIpAddresses", secondaries(held), held.getIpv4Prefixes());
+        moves.ipv6().note(snapshot, "ipv6", "ipv6Addresses", held.getIpv6Addresses(), held.getIpv6Prefixes());
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
@@ -231,7 +229,7 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
             return new Wanted(prefixes.named(), prefixes.count());
         }
 
-        /** Those of a snapshot; one of an earlier release lacks what its update left alone. */
+        /** Those of a snapshot, which lacks what its update left alone. */
         static Wanted before(JsonNode snapshot, String field) {
             List<String> held = texts(snapshot.path(field));
             return new Wanted(held, held.isEmpty() && snapshot.has(field) ? 0 : null);
@@ -282,6 +280,27 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
 
         boolean gives() {
             return !given.isEmpty() || !givenPrefixes.isEmpty();
+        }
+
+        /** Notes what the interface had, if this changes it, and which ways it went. */
+        void note(ObjectNode snapshot, String family, String addresses, List<String> held,
+                  List<String> heldPrefixes) {
+            if (takes() || gives()) {
+                held.forEach(snapshot.putArray(addresses)::add);
+                heldPrefixes.forEach(snapshot.putArray(family + "Prefixes")::add);
+                snapshot.putObject(family).put("takes", takes()).put("gives", gives());
+            }
+        }
+
+        /**
+         * This move as the undo of the one {@code noted}: it takes only if that one gave and gives only if that one
+         * took, as the rollback asks for no more. What came or went outside the stack since stays so.
+         */
+        Move undoing(JsonNode noted) {
+            boolean gave = JsonNodes.asBoolean(noted.path("gives"), true);
+            boolean took = JsonNodes.asBoolean(noted.path("takes"), true);
+            return new Move(gave ? stale : List.of(), gave ? stalePrefixes : List.of(),
+                    took ? given : PrefixRequest.NONE, took ? givenPrefixes : PrefixRequest.NONE);
         }
     }
 
@@ -349,11 +368,13 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
             }
             String description = CfnRollback.snapshotText(before, "description");
             NetworkInterface held = networkInterface(region, id);
+            AddressMoves back = new WantedAddresses(Wanted.before(before, "privateIpAddresses"),
+                    Wanted.before(before, "ipv4Prefixes"), Wanted.before(before, "ipv6Addresses"),
+                    Wanted.before(before, "ipv6Prefixes")).moves(held);
             settle(region, held, texts(before.path("groups")), description == null ? "" : description,
                     before.path("sourceDestCheck").booleanValue(),
-                    new WantedAddresses(Wanted.before(before, "privateIpAddresses"),
-                            Wanted.before(before, "ipv4Prefixes"), Wanted.before(before, "ipv6Addresses"),
-                            Wanted.before(before, "ipv6Prefixes")).moves(held));
+                    new AddressMoves(back.ipv4().undoing(before.path("ipv4")),
+                            back.ipv6().undoing(before.path("ipv6"))));
             Ec2Tags.restoreOwned(ec2, region, id, r, TAG_KEYS_ATTR, before);
             publish(r, networkInterface(region, id));
         }

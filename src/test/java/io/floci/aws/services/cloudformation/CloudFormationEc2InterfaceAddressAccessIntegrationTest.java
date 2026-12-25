@@ -22,6 +22,8 @@ import static io.floci.aws.testing.Ec2Ipv6Fixtures.subnetPrefix;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
@@ -108,6 +110,44 @@ class CloudFormationEc2InterfaceAddressAccessIntegrationTest extends CloudFormat
         assertEquals(before, held(id));
     }
 
+    @Test
+    void anUndoTakesNothingWhereTheUpdateGaveNothing() {
+        String properties = "\"SecondaryPrivateIpAddressCount\":%s,\"Tags\":[{\"Key\":\"stage\",\"Value\":\"%s\"}]";
+        String id = made(properties.formatted(2, "one"));
+        List<String> before = privateAddresses(id);
+        // The update takes the tag away with which its caller may give addresses.
+        assertUndoRefused(deployer(allow("ec2:UnassignPrivateIpAddresses", "ec2:CreateTags"), """
+                {"Effect": "Allow", "Action": "ec2:AssignPrivateIpAddresses", "Resource": "*",
+                 "Condition": {"StringEquals": {"aws:ResourceTag/stage": "one"}}}"""),
+                port(properties.formatted(1, "two")), "ec2:AssignPrivateIpAddresses");
+        ec2.assignPrivateIpAddresses(request -> request.networkInterfaceId(id).privateIpAddresses("10.0.1.99"));
+        ec2.assignIpv6Addresses(request -> request.networkInterfaceId(id).ipv6AddressCount(1));
+
+        continueRollback(deployer(allow("ec2:AssignPrivateIpAddresses", "ec2:CreateTags")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        List<String> after = privateAddresses(id);
+        assertThat(after, hasItems(before.toArray(String[]::new)));
+        assertThat(after, hasItem("10.0.1.99"));
+        assertEquals(before.size() + 1, after.size());
+        assertEquals(1, networkInterface(id).ipv6Addresses().size());
+    }
+
+    @Test
+    void anUndoGivesNothingWhereTheUpdateTookNothing() {
+        String counts = "\"SecondaryPrivateIpAddressCount\":%s,\"Ipv6AddressCount\":1";
+        String id = made(counts.formatted(1));
+        String former = privateAddresses(id).getLast();
+        assertUndoRefused(deployer(allow("ec2:AssignPrivateIpAddresses")), port(counts.formatted(2)),
+                "ec2:UnassignPrivateIpAddresses");
+        String formerIpv6 = networkInterface(id).ipv6Addresses().getFirst().ipv6Address();
+        ec2.unassignPrivateIpAddresses(request -> request.networkInterfaceId(id).privateIpAddresses(former));
+        ec2.unassignIpv6Addresses(request -> request.networkInterfaceId(id).ipv6Addresses(formerIpv6));
+
+        continueRollback(deployer(allow("ec2:UnassignPrivateIpAddresses")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(networkInterface(id).privateIpAddress()), privateAddresses(id));
+        assertEquals(List.of(), networkInterface(id).ipv6Addresses());
+    }
+
     /** Neither someone who may only give addresses nor one who may not take them takes them. */
     private void assertNotTaken(String properties, String unassign, String before, String id) {
         for (String[] rights : List.of(new String[] {allow(unassign.replace("Unassign", "Assign"))},
@@ -130,6 +170,11 @@ class CloudFormationEc2InterfaceAddressAccessIntegrationTest extends CloudFormat
 
     private Map<String, String> deployer(String... statements) {
         return caller(STACKS_ONLY, String.join(",", statements));
+    }
+
+    private List<String> privateAddresses(String id) {
+        return networkInterface(id).privateIpAddresses().stream()
+                .map(NetworkInterfacePrivateIpAddress::privateIpAddress).toList();
     }
 
     private NetworkInterface networkInterface(String id) {
