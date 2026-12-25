@@ -257,19 +257,20 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                     priorBus != null ? priorBus : attributesBefore.get("EventBusName"), ctx.accountId());
         }
         boolean replaced = ctx.isUpdate() && !sameRuleBackend(physicalId, priorPhysicalId);
-        boolean replacementPreexisting = replaced && eventBridgeService.ruleExists(ruleName, busName, ctx.region());
         boolean exists = eventBridgeService.ruleExists(ruleName, busName, ctx.region());
         if (!exists) {
             ctx.requireCreate(r, props);
+        } else if (replaced || !ctx.isUpdate()) {
+            // PutRule writes over a rule of the same name, which this resource did not make.
+            throw CfnExceptions.alreadyExists(r.getResourceType(), physicalId);
         }
         // Read before putRule, which changes the stored rule in place.
-        JsonNode settingsBefore = exists && ctx.isUpdate()
+        JsonNode settingsBefore = exists
                 ? MAPPER.valueToTree(eventBridgeService.describeRule(ruleName, busName, ctx.region())) : null;
         // CloudFormation makes no call for what the update leaves: the rule's role is not checked again, and what
         // was changed outside the stack stays.
-        boolean kept = exists && !replaced;
-        boolean leavesTargets = kept && ctx.leaves(r.getResourceType(), props, "Targets");
-        Rule rule = kept && ctx.leavesAllBut(r.getResourceType(), props, "Targets", "Tags")
+        boolean leavesTargets = exists && ctx.leaves(r.getResourceType(), props, "Targets");
+        Rule rule = exists && ctx.leavesAllBut(r.getResourceType(), props, "Targets", "Tags")
                 ? eventBridgeService.describeRule(ruleName, busName, ctx.region())
                 : eventBridgeService.putRule(ruleName, busName, eventPattern, scheduleExpression,
                         state, description, roleArn, exists ? Map.of() : ctx.resolveTags(props, "Tags"),
@@ -289,8 +290,10 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         if (ctx.isUpdate()) {
-            ReplacementCleanup.record(r, ctx.withPriorPhysicalId(priorPhysicalId), attributesBefore,
-                    replaced, !replacementPreexisting);
+            ReplacementCleanup.record(r, ctx.withPriorPhysicalId(priorPhysicalId), attributesBefore, replaced);
+        } else {
+            // The new rule goes again when one of its targets is refused.
+            r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         }
         try {
             if (ctx.isUpdate()) {
@@ -306,6 +309,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 // PutRule leaves the tags of a rule that is there.
                 MovedTags.move(r, props, ctx, rule.getArn(), this::tagCalls);
             }
+            r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
         } catch (RuntimeException updateFailure) {
             if (ctx.mayUndo(r)) {
                 restoreTargetsAfterFailedUpdate(r, updateFailure);

@@ -36,7 +36,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -71,8 +73,12 @@ class EventsCfnProvisionerTest {
     private final CfnResourceAccess access = mock(CfnResourceAccess.class);
     private final EventsCfnProvisioner provisioner =
             new EventsCfnProvisioner(events, busKeys, operationCaller, access);
+    private final Set<String> madeRules = new HashSet<>();
+    /** The physical ID of the rule an update starts from, null for a create. */
+    private String priorRule;
 
     private ProvisionContext ctx(String priorPhysicalId) {
+        priorRule = priorPhysicalId;
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
@@ -104,11 +110,18 @@ class EventsCfnProvisionerTest {
     }
 
     private void stubPutRule() {
-        when(events.ruleExists(anyString(), any(), anyString())).thenReturn(true);
+        when(events.ruleExists(anyString(), any(), anyString())).thenAnswer(inv -> {
+            String name = inv.getArgument(0);
+            return madeRules.contains(name)
+                    || priorRule != null && (priorRule.equals(name) || priorRule.endsWith("|" + name));
+        });
         Rule rule = new Rule();
         rule.setArn(RULE_ARN);
         when(events.putRule(anyString(), any(), any(), any(), any(), any(), any(), any(), anyString()))
-                .thenReturn(rule);
+                .thenAnswer(inv -> {
+                    madeRules.add(inv.getArgument(0));
+                    return rule;
+                });
         when(events.describeRule(anyString(), any(), anyString())).thenReturn(rule);
     }
 
@@ -160,6 +173,7 @@ class EventsCfnProvisionerTest {
     private ProvisionContext importing(String value, ObjectNode props, String priorPhysicalId) {
         CloudFormationTemplateEngine engine = ctx(null).engine();
         when(engine.resolve(props.get("Description"))).thenReturn(value);
+        priorRule = priorPhysicalId;
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId, event -> {}, props);
     }
 
@@ -1408,7 +1422,7 @@ class EventsCfnProvisionerTest {
         StackResource r = priorRule(true);
         ReplacementCleanup.recordOrphan(r, "old-bus|orders", r.getResourceType(), REGION);
         String alias = "arn:aws:events:us-west-2:111122223333:event-bus/old-bus";
-        when(events.ruleExists("orders", alias, REGION)).thenReturn(true);
+        when(events.ruleExists("orders", alias, REGION)).thenReturn(false, true);
         when(events.ruleExists("orders", "old-bus", REGION)).thenReturn(true);
         when(events.ruleExists("original", "old-bus", REGION)).thenReturn(true);
         provisioner.provision(r, ruleProps().put("EventBusName", alias), ctx(r.getPhysicalId()));
@@ -1420,19 +1434,41 @@ class EventsCfnProvisionerTest {
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
-    @Test
-    void rollbackPreservesAPreexistingDestinationRule() {
+    // Catches: PutRule and PutTargets that write over a rule of the name which somebody else made.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRuleSomebodyElseMadeIsNotWrittenOver(boolean renamed) {
         stubPutRule();
-        StackResource r = priorRule(true);
         when(events.ruleExists("orders", null, REGION)).thenReturn(true);
-        when(events.listTargetsByRule("orders", null, REGION)).thenReturn(List.of(storedTarget("keep")));
-        provisioner.provision(r, ruleProps("keep"), ctx(r.getPhysicalId()));
+        StackResource r = renamed ? priorRule(true) : resource("AWS::Events::Rule", "Rule");
+        String before = r.getPhysicalId();
 
-        assertTrue(provisioner.rollbackUpdate(r));
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, ruleProps("keep"), ctx(before)));
 
-        assertEquals("old-bus|original", r.getPhysicalId());
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("Resource of type 'AWS::Events::Rule' with identifier 'orders' already exists.",
+                refused.getMessage());
+        assertEquals(before, r.getPhysicalId());
+        verify(events, never()).putRule(anyString(), any(), any(), any(), any(), any(), any(), any(), anyString());
+        verify(events, never()).putTargets(anyString(), any(), any(), anyString());
+        verify(events, never()).removeTargets(anyString(), any(), any(), anyString());
         verify(events, never()).deleteRule(anyString(), any(), anyString());
-        verify(events).restoreAcceptedTargets(eq("orders"), any(), any(), eq(REGION));
+    }
+
+    // Catches: a new rule left behind under its name, which the next create of the stack is then refused.
+    @Test
+    void aNewRuleWhoseTargetsAreRefusedIsTheStacksToDelete() {
+        stubPutRule();
+        AwsException failure = new AwsException("ValidationException", "Too many targets", 400);
+        when(events.putTargets(anyString(), any(), any(), anyString())).thenThrow(failure);
+        StackResource r = resource("AWS::Events::Rule", "Rule");
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> provisioner.provision(r, ruleProps("keep"), ctx(null))));
+
+        assertEquals("orders", r.getPhysicalId());
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
     }
 
     private StackResource priorRule(boolean customBus) {
