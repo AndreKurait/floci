@@ -2958,6 +2958,9 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         if (linux.memorySwappiness() != null) {
             hostConfig.withMemorySwappiness(linux.memorySwappiness());
         }
+        if (linux.oomScoreAdj() != null) {
+            hostConfig.withOomScoreAdj(linux.oomScoreAdj());
+        }
 
 
         // CPU quota and weight
