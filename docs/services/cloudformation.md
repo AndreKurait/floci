@@ -715,6 +715,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   [`CreateBucket`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html) needs `s3:PutBucketAcl` for
   any `AccessControl` but `Private`. A create and an update that changes it are checked with the canned ACL the bucket
   gets as `s3:x-amz-acl`, `public-read` for `PublicRead`.
+  [`CreateSecret`](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_CreateSecret.html) with
+  `ReplicaRegions` needs `secretsmanager:ReplicateSecretToRegions`. A rotation schedule is checked as the `RotateSecret`
+  it makes, with its function, its rules and `RotateImmediatelyOnUpdate`.
 - What a resource is joined to counts the same where AWS has an action to add it and one to take it away: the
   `SshPublicKeys` of a Transfer user, the `Targets` of a target group, the `AssociatedRoles` of a database, the `Users`
   of a broker or the `VPCs` of a hosted zone. A create needs that action too where its own request does not take the
@@ -766,7 +769,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   an S3 table bucket, vector bucket or vector index with its encryption, a CodeBuild project with its environment,
   sources, artifacts, cache, logs, VPC settings and batch role, an ECS service, an AgentCore runtime and a Lambda
   network connector with their subnets, and an ECS cluster or service with its capacity providers. So is one of a
-  property that AWS documents as that member under another name: a certificate with its `CertificateExport`.
+  property that AWS documents as that member under another name: a certificate with its `CertificateExport`, a
+  secret with the Regions of its `ReplicaRegions`.
   A list counts entry by entry however the template gives it, as text or by `Fn::Split` too.
 - An update is checked with the new value of each such property that it changes, before anything is changed: a function
   URL with its `AuthType`, an ECS service with its `EnableExecuteCommand` and `TaskDefinition`, a load balancer with its

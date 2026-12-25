@@ -98,6 +98,30 @@ class CloudFormationSecretReplicaIamIntegrationTest {
         assertEquals(first, replicaKey());
     }
 
+    /** The permission to copy a secret, and a condition on where to, hold for the Regions a stack copies one to. */
+    @Test
+    void aSecretIsCopiedOnlyToTheRegionsItsCallerMayCopyItTo() {
+        String replicate = "secretsmanager:ReplicateSecretToRegions";
+        for (String denied : List.of(statement("Deny", replicate, "*"), """
+                {"Effect": "Deny", "Action": "%s", "Resource": "*", "Condition": {
+                  "ForAnyValue:StringEquals": {"secretsmanager:AddReplicaRegions": "%s"}}}"""
+                .formatted(replicate, REPLICA_REGION), """
+                {"Effect": "Deny", "Action": "secretsmanager:CreateSecret", "Resource": "*", "Condition": {
+                  "ForAnyValue:StringEquals": {"secretsmanager:AddReplicaRegions": "%s"}}}"""
+                .formatted(REPLICA_REGION))) {
+            allow(STACKS + "," + KEYS + "," + denied);
+            caller.createStack(request -> request.stackName(name).templateBody(template()));
+            CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
+            CfnStackWaits.deleteStack(root, name);
+        }
+        allow(STACKS + "," + KEYS + "," + """
+                {"Effect": "Deny", "Action": "secretsmanager:*", "Resource": "*", "Condition": {
+                  "ForAnyValue:StringEquals": {"secretsmanager:AddReplicaRegions": "eu-west-1"}}}""");
+        caller.createStack(request -> request.stackName(name).templateBody(template()));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+        assertEquals(StatusType.IN_SYNC, status().status());
+    }
+
     private String key(String description) {
         return RequestScopes.callAs(ACCOUNT, REPLICA_REGION,
                 () -> kms.createKey(description, REPLICA_REGION).getArn());
@@ -117,6 +141,13 @@ class CloudFormationSecretReplicaIamIntegrationTest {
 
     private String replicaKey() {
         return replicas.describeSecret(request -> request.secretId(name)).kmsKeyId();
+    }
+
+    private String template() {
+        return """
+                {"Resources": {"Secret": {"Type": "AWS::SecretsManager::Secret", "Properties": {"Name": "%s",
+                 "SecretString": "value", "ReplicaRegions": [{"Region": "%s"}]}}}}
+                """.formatted(name, REPLICA_REGION);
     }
 
     private String template(String key) {

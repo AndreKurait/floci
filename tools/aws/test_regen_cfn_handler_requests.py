@@ -154,13 +154,21 @@ def test_every_type_that_names_what_a_condition_key_reads_inside_a_structure_has
 
 
 @pytest.mark.parametrize("resource_type, call, member, given", [
-    ("AWS::CertificateManager::Certificate", "acm:RequestCertificate", "Options.Export", "CertificateExport")])
+    ("AWS::CertificateManager::Certificate", "acm:RequestCertificate", "Options.Export", "CertificateExport"),
+    ("AWS::SecretsManager::Secret", "secretsmanager:CreateSecret", "AddReplicaRegions", "ReplicaRegions")])
 def test_a_page_gives_the_property_that_a_member_a_condition_key_reads_is_not_named_as(resource_type, call, member,
                                                                                        given):
     needed = json.loads(r.OUTPUT.read_text())["types"][resource_type]["needs"]["create"]
     assert next(need for need in needed if need["call"] == call)["conditions"][member] == given
     assert member not in r.said_apart(resource_type, r.CREATE, set())
-    assert not r.said_apart(resource_type, r.UPDATE, {member})
+    assert not r.said_apart(resource_type, r.DELETE, {member})
+
+
+def test_a_create_needs_the_action_a_page_gives_a_property_its_request_takes_too():
+    entry = json.loads(r.OUTPUT.read_text())["types"]["AWS::SecretsManager::Secret"]
+    assert entry["creating"] == {"ReplicaRegions": [{
+        "action": "secretsmanager:ReplicateSecretToRegions", "call": "secretsmanager:ReplicateSecretToRegions",
+        "conditions": {"AddReplicaRegions": "ReplicaRegions"}}]}
 
 
 def test_a_stacks_load_balancer_is_checked_with_its_subnets_and_security_groups():

@@ -81,13 +81,34 @@ class CloudFormationRotationScheduleIntegrationTest extends CloudFormationEnforc
         described().body("RotationEnabled", not(equalTo(true)));
     }
 
+    @Test
+    void aScheduleIsCheckedWithItsFunctionAndWhetherItRotatesAtOnce() {
+        Map<String, String> caller = caller(STACKS_ONLY, """
+                {"Effect":"Allow","Action":"secretsmanager:RotateSecret","Resource":"*","Condition":{
+                 "ArnEquals":{"secretsmanager:RotationLambdaARN":"%s"},
+                 "Bool":{"secretsmanager:RotateImmediately":"false","secretsmanager:ModifyRotationRules":"true"}}}"""
+                .formatted(function), invoke("*"));
+        String later = template(",\"RotateImmediatelyOnUpdate\":false");
+
+        assertCreateRefused(caller, template(",\"RotateImmediatelyOnUpdate\":true"), "secretsmanager:RotateSecret",
+                ":secret:" + secret);
+        assertCreateRefused(caller, later.replace(function, function + "-other"), "secretsmanager:RotateSecret",
+                ":secret:" + secret);
+        deploy("CreateStack", caller, later, "CREATE_COMPLETE");
+        described().body("RotationEnabled", equalTo(true)).body("RotationLambdaARN", equalTo(function));
+    }
+
     private static String invoke(String functionArn) {
         return "{\"Effect\":\"Allow\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"" + functionArn + "\"}";
     }
 
     private String template() {
+        return template("");
+    }
+
+    private String template(String more) {
         return resource("AWS::SecretsManager::RotationSchedule", "\"SecretId\":\"" + secret
-                + "\",\"RotationLambdaARN\":\"" + function + "\",\"RotationRules\":{\"AutomaticallyAfterDays\":7}");
+                + "\",\"RotationLambdaARN\":\"" + function + "\",\"RotationRules\":{\"AutomaticallyAfterDays\":7}" + more);
     }
 
     private ValidatableResponse described() {

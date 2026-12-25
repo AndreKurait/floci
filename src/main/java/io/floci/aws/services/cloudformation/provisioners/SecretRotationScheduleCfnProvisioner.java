@@ -72,6 +72,10 @@ public class SecretRotationScheduleCfnProvisioner implements CfnResourceProvisio
             rotate(arn, function, props, ctx);
             if (update) {
                 ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
+                if (ctx.priorProperties() != null) {
+                    snapshot.set("immediately", ctx.priorEngine().resolveNodeOmittingNoValue(
+                            ctx.priorProperties().get("RotateImmediatelyOnUpdate")));
+                }
                 snapshot.set("settings", MAPPER.valueToTree(earlier));
                 r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
             }
@@ -89,7 +93,7 @@ public class SecretRotationScheduleCfnProvisioner implements CfnResourceProvisio
                     ctx.resolveOptional(written, "Duration"), ctx.resolveOptional(written, "ScheduleExpression"));
         }
         String immediately = ctx.resolveOptional(props, "RotateImmediatelyOnUpdate");
-        requireRotate(arn, ctx.region());
+        requireRotate(arn, function, rules, immediately, ctx.region());
         secrets.rotateSecret(arn, null, function, rules, immediately == null || Boolean.parseBoolean(immediately),
                 ctx.region(), functionArn -> access.require("lambda:Invoke",
                         MAPPER.createObjectNode().put("FunctionName", functionArn), ctx.region()));
@@ -103,8 +107,19 @@ public class SecretRotationScheduleCfnProvisioner implements CfnResourceProvisio
         }
     }
 
-    private void requireRotate(String arn, String region) {
-        access.require("secretsmanager:RotateSecret", secretRequest(arn), region);
+    private void requireRotate(String arn, String function, Secret.RotationRules rules, String immediately,
+                               String region) {
+        ObjectNode request = secretRequest(arn);
+        if (function != null) {
+            request.put("RotationLambdaARN", function);
+        }
+        if (rules != null) {
+            request.set("RotationRules", MAPPER.valueToTree(rules));
+        }
+        if (immediately != null) {
+            request.put("RotateImmediately", Boolean.parseBoolean(immediately));
+        }
+        access.require("secretsmanager:RotateSecret", request, region);
     }
 
     private static ObjectNode secretRequest(String arn) {
@@ -136,9 +151,10 @@ public class SecretRotationScheduleCfnProvisioner implements CfnResourceProvisio
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
         if (snapshot != null) {
             String region = CfnRollback.snapshotText(snapshot, "region");
-            requireRotate(resource.getPhysicalId(), region);
-            secrets.restoreRotation(resource.getPhysicalId(),
-                    MAPPER.treeToValue(snapshot.path("settings"), RotationSettings.class), region);
+            RotationSettings earlier = MAPPER.treeToValue(snapshot.path("settings"), RotationSettings.class);
+            requireRotate(resource.getPhysicalId(), earlier.functionArn(), earlier.rules(),
+                    CfnRollback.snapshotText(snapshot, "immediately"), region);
+            secrets.restoreRotation(resource.getPhysicalId(), earlier, region);
             resource.getAttributes().remove(SNAPSHOT_ATTR);
         }
         return true;

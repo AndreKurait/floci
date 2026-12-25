@@ -914,6 +914,11 @@ PAGES = {
     ("AWS::RDS::DBCluster", UPDATE): reference("rds", by(
         "rds:ModifyDBCluster", "EnableCloudwatchLogsExports", "MasterUserSecret", "PerformanceInsightsEnabled")
         | GLOBAL_CLUSTER, **CLUSTER_ROLES),
+    # "To add replica Regions, you must also have secretsmanager:ReplicateSecretToRegions."
+    ("AWS::SecretsManager::Secret", CREATE): {
+        "page": "https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_CreateSecret.html",
+        "writes": {"ReplicaRegions": ("secretsmanager:ReplicateSecretToRegions",)},
+        "reads": {"AddReplicaRegions": "ReplicaRegions"}},
     # "Allow export of your certificate by specifying the ENABLED option."
     ("AWS::CertificateManager::Certificate", CREATE): {
         "page": TEMPLATE.format("certificatemanager-certificate"), "reads": {"Options.Export": "CertificateExport"}},
@@ -939,7 +944,7 @@ PAGES = {
         "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
                 "aws-resource-eks-nodegroup.html", "writes": {"ForceUpdateEnabled": ()}},
     ("AWS::Cognito::UserPool", UPDATE): USER_POOL,
-    ("AWS::SecretsManager::Secret", UPDATE): SECRET,
+    ("AWS::SecretsManager::Secret", UPDATE): SECRET | {"reads": {"AddReplicaRegions": "ReplicaRegions"}},
     ("AWS::ApplicationAutoScaling::ScalableTarget", UPDATE): SCALABLE_TARGET,
     ("AWS::ElastiCache::CacheCluster", UPDATE): reference("elasticache", CACHE_SETTINGS),
     ("AWS::ElastiCache::ReplicationGroup", UPDATE): reference("elasticache", CACHE_USERS),
@@ -1477,7 +1482,7 @@ class Needs:
         said = PAGES.get((resource_type, CREATE), {}).get("writes", {})
         found: dict[str, list[dict]] = {}
         for each in self.properties[resource_type]:
-            if each in aside or any(self.has_member(resource_type, call, each) for call in made):
+            if each in aside or each not in said and any(self.has_member(resource_type, call, each) for call in made):
                 continue
             for action in self.writing(resource_type, CREATE):
                 call = next((call for call in self.calls_of(resource_type, action) or [action]

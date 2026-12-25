@@ -34712,6 +34712,7 @@
             "Name": "Name"
           },
           "conditions": {
+            "AddReplicaRegions": "ReplicaRegions",
             "Description": "Description",
             "KmsKeyId": "KmsKeyId",
             "Type": "Type"
@@ -34742,6 +34743,7 @@
               "Name": "Name"
             },
             "conditions": {
+              "AddReplicaRegions": "ReplicaRegions",
               "Description": "Description",
               "KmsKeyId": "KmsKeyId",
               "Type": "Type"
@@ -34767,6 +34769,9 @@
             "call": "secretsmanager:ReplicateSecretToRegions",
             "members": {
               "SecretId": "Id"
+            },
+            "changed": {
+              "AddReplicaRegions": "ReplicaRegions"
             }
           },
           {
@@ -34820,6 +34825,17 @@
       "drops": {
         "secretsmanager:RemoveRegionsFromReplication": [
           "ReplicaRegions"
+        ]
+      },
+      "creating": {
+        "ReplicaRegions": [
+          {
+            "action": "secretsmanager:ReplicateSecretToRegions",
+            "call": "secretsmanager:ReplicateSecretToRegions",
+            "conditions": {
+              "AddReplicaRegions": "ReplicaRegions"
+            }
+          }
         ]
       }
     },
