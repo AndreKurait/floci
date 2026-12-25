@@ -925,7 +925,7 @@ public class RamService implements StoredResourceArns {
                     if (!ACCOUNT_ID_PRINCIPAL.matcher(principal).matches()) {
                         return isSharingEnabledForOrganizationOf(ownerAccountId)
                                 && isMemberOfSameOrganization(ownerAccountId, callerAccountId)
-                                && isOrganizationPrincipalVisible(principal, callerAccountId);
+                                && isOrganizationPrincipalVisible(principal, ownerAccountId, callerAccountId);
                     }
                     if (!principal.equals(callerAccountId)) {
                         return false;
@@ -990,12 +990,18 @@ public class RamService implements StoredResourceArns {
                     && isMemberOfSameOrganization(share.getOwningAccountId(), callerAccountId);
         }
 
-        return isOrganizationPrincipalVisible(principal, callerAccountId);
+        return isOrganizationPrincipalVisible(principal, share.getOwningAccountId(), callerAccountId);
     }
 
-    private boolean isOrganizationPrincipalVisible(String principal, String callerAccountId) {
+    /**
+     * Whether a share's organization or OU principal reaches the caller: the caller is in that organization, in the OU
+     * when it is one, and so is the owner, as a share can name only the organization of its owner and organization
+     * membership dynamically affects access to it. A share whose owner left the organization is no longer shared with
+     * it, however many of its accounts remain, which is how its use already reads. The one answer for listing and use.
+     */
+    private boolean isOrganizationPrincipalVisible(String principal, String ownerAccountId, String callerAccountId) {
         String[] resource = organizationResource(principal);
-        if (resource == null) {
+        if (resource == null || !isInOrganizationOf(ownerAccountId, principal)) {
             return false;
         }
         Organization organization = findOrganizationForCaller(callerAccountId);

@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
@@ -57,6 +58,7 @@ class RamServiceTest {
     private static final String OWNER = "111111111111";
     private static final String ACCEPTER = "222222222222";
     private static final String OU_ARN = "arn:aws:organizations::000000000000:ou/o-abc123/ou-root-infra";
+    private static final String ORGANIZATION_ARN = "arn:aws:organizations::000000000000:organization/o-abc123";
     private static final String TGW_ARN = "arn:aws:ec2:us-east-1:111111111111:transit-gateway/tgw-0abc";
     private static final String OUTSIDER = "333333333333";
 
@@ -312,6 +314,31 @@ class RamServiceTest {
         assertUse(false);
 
         service.updateResourceShare(share.getResourceShareArn(), null, true, OWNER, "us-east-1");
+        assertUse(true);
+    }
+
+    // Catches: a share that lists the organization or one of its OUs that its members still see, list and read the
+    // contents of after its owner left the organization, where its use already asks the owner's organization too. The
+    // RAM user guide says a share can name only the organization of its owner and that a change of organization
+    // membership dynamically affects access; it does not say what a share is once its owner leaves, so that the share
+    // is no longer shared is Floci's reading.
+    @ParameterizedTest
+    @CsvSource({ORGANIZATION_ARN + ", true", ORGANIZATION_ARN + ", false", OU_ARN + ", true", OU_ARN + ", false"})
+    void aShareForTheOrganizationIsNotSeenOnceItsOwnerLeftIt(String principal, boolean joinedAnother) {
+        String share = service.createResourceShare("organization", List.of(principal), List.of(TGW_ARN), true,
+                "us-east-1", OWNER).getResourceShareArn();
+        service.enableSharingWithAwsOrganization(OWNER);
+        assertUse(true);
+
+        elsewhere.put(OWNER, joinedAnother ? "o-other1" : "");
+
+        assertUse(false);
+        assertEquals(1, service.getResourceShares(OWNER, "SELF", "us-east-1").size());
+        assertEquals(1, service.listPrincipals(OWNER, "SELF", List.of(), "us-east-1").size());
+        assertEquals(1, associations(OWNER, "us-east-1", "PRINCIPAL", null, List.of(share), null, null, null, null)
+                .items().size());
+
+        elsewhere.remove(OWNER);
         assertUse(true);
     }
 
