@@ -98,6 +98,15 @@ final class RequestConditionKeys {
         return values;
     }
 
+    /**
+     * The separator a request's string value of {@code member} of {@code action} is split on, where AWS documents the
+     * member as a comma-separated list in one string (the table's {@code memberSeparators}); null for none.
+     */
+    static String memberSeparator(String action, String member) {
+        JsonNode separator = TABLE.path("memberSeparators").path(action).path(member);
+        return separator.isString() ? JsonNodes.asText(separator) : null;
+    }
+
     /** The dotted paths of the request members that carry {@code key} for {@code action}; empty when none. */
     static List<String> members(String action, String key) {
         List<String> members = new ArrayList<>();

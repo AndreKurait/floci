@@ -3384,7 +3384,8 @@
               "MaxSize": "MaxSize",
               "MinSize": "MinSize",
               "TargetGroupARNs[]": "TargetGroupARNs",
-              "TrafficSources": "TrafficSources"
+              "TrafficSources": "TrafficSources",
+              "VPCZoneIdentifier": "VPCZoneIdentifier"
             },
             "requestTags": true
           }
@@ -3399,7 +3400,8 @@
             "changed": {
               "LaunchConfigurationName": "LaunchConfigurationName",
               "MaxSize": "MaxSize",
-              "MinSize": "MinSize"
+              "MinSize": "MinSize",
+              "VPCZoneIdentifier": "VPCZoneIdentifier"
             }
           },
           {
