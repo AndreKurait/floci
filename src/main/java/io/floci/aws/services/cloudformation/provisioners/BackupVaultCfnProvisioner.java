@@ -94,6 +94,9 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             BackupVault existing = findVault(name, ctx.region());
             if (existing != null) {
                 rejectIfChanged("EncryptionKeyArn", existing.getEncryptionKeyArn(), encryptionKeyArn);
+                if (!carriesLock(existing, settings)) {
+                    requireLock(r, name, settings, ctx);
+                }
                 boolean policyRemoved = ctx.changes(TYPE, props).dropped().contains(ACCESS_POLICY);
                 r.getAttributes().put(SNAPSHOT,
                         snapshot(existing, settings, tags, policyRemoved, ctx.region()).toString());
@@ -104,6 +107,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         ctx.requireCreate(r, props);
+        requireLock(r, name, settings, ctx);
         BackupVault created = backupService.createBackupVault(name, encryptionKeyArn,
                 UUID.randomUUID().toString(), tags, ctx.region());
         try {
@@ -117,6 +121,24 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             // The vault the update started from is gone, so this one is the update's to undo.
             CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT);
         }
+    }
+
+    /** Requires what locking the vault as {@code settings} have it needs, before anything is written. */
+    private static void requireLock(StackResource r, String name, Settings settings, ProvisionContext ctx) {
+        if (!settings.locked()) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("BackupVaultName", name);
+        if (settings.minRetentionDays() != null) {
+            request.put("MinRetentionDays", settings.minRetentionDays());
+        }
+        if (settings.maxRetentionDays() != null) {
+            request.put("MaxRetentionDays", settings.maxRetentionDays());
+        }
+        if (settings.changeableForDays() != null) {
+            request.put("ChangeableForDays", settings.changeableForDays());
+        }
+        ctx.requireUpdateCall(r, "backup:PutBackupVaultLockConfiguration", request);
     }
 
     /**

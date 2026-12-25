@@ -475,6 +475,29 @@ class CloudFormationHandlerAccessIntegrationTest {
         CfnStackWaits.updateStack(deployer, stack, bucket("Private"), "UPDATE_COMPLETE");
     }
 
+    /** A policy on the days a vault keeps its backups holds for the lock a stack puts on one. */
+    @Test
+    void aVaultIsLockedOnlyForTheDaysItsCallerMayChoose() {
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": "backup:PutBackupVaultLockConfiguration", "Resource": "*",
+                  "Condition": {"NumericLessThan": {"backup:MinRetentionDays": "10"}}}""");
+
+        CfnStackWaits.createStack(deployer, stack, vault(7), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "backup:PutBackupVaultLockConfiguration");
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, vault(30), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, vault(5), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "backup:PutBackupVaultLockConfiguration");
+        CfnStackWaits.updateStack(deployer, stack, vault(20), "UPDATE_COMPLETE");
+    }
+
+    private String vault(int minRetentionDays) {
+        return """
+                {"Resources": {"Vault": {"Type": "AWS::Backup::BackupVault", "Properties": {
+                  "BackupVaultName": "%s", "LockConfiguration": {"MinRetentionDays": %d}}}}}"""
+                .formatted(stack, minRetentionDays);
+    }
+
     private String bucket(String accessControl) {
         return """
                 {"Resources": {"Bucket": {"Type": "AWS::S3::Bucket", "Properties": {

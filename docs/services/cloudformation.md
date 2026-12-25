@@ -773,6 +773,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   secret with the Regions of its `ReplicaRegions`. An EventBridge rule is checked with what its `EventPattern` matches,
   as `events:source` and `events:detail-type`.
   A list counts entry by entry however the template gives it, as text or by `Fn::Split` too.
+- The lock of a backup vault is checked with its days, as `backup:MinRetentionDays`, `backup:MaxRetentionDays` and
+  `backup:ChangeableForDays`, on a create and on an update that changes it.
 - An update is checked with the new value of each such property that it changes, before anything is changed: a function
   URL with its `AuthType`, an ECS service with its `EnableExecuteCommand` and `TaskDefinition`, a load balancer with its
   `Subnets` and `SecurityGroups`, and a Lambda function with those of its `VpcConfig` and its `Layers`. Where one action
