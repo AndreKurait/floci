@@ -4670,7 +4670,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * denied access to the requested resource") and the one SDKs raise as {@code AuthorizationErrorException},
      * and {@code AccessDenied} for every other service.
      */
-    private static String queryAccessDeniedCode(String credentialScope) {
+    public static String queryAccessDeniedCode(String credentialScope) {
         return "sns".equals(credentialScope) ? "AuthorizationError" : "AccessDenied";
     }
 
