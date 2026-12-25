@@ -26,10 +26,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * A member of an organization that launches into a subnet another member shares with it, or makes a security group in
- * that subnet's VPC, is checked on the ARNs of the owner's subnet and VPC, the account that owns them, as a resource
- * policy of the owner would name them, and on the keys of what its request uses or makes: the interface of a launch
- * and the member's group in it hold the owner's subnet and VPC, and the VPC's own keys are read in its owner's account.
+ * A member of an organization that launches into a subnet another member shares with it, makes a network interface in
+ * it, or makes a security group in that subnet's VPC, is checked on the ARNs of the owner's subnet and VPC, the account
+ * that owns them, as a resource policy of the owner would name them, and on the keys of what its request uses or
+ * makes: the interface of a launch and the member's group in it hold the owner's subnet and VPC, and the VPC's own keys
+ * are read in its owner's account.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -148,6 +149,48 @@ class Ec2RamSharedSubnetIamIntegrationTest {
                 "ec2:ResourceTag/env", "prod"))));
         assertEquals(ANSWER_CREATED, group(user(ALLOWED, denyWhenEquals("ec2:CreateSecurityGroup", vpcs,
                 "ec2:ResourceTag/env", "test"))));
+    }
+
+    @Test
+    void aDenyOnTheOwnersSubnetRefusesAnInterfaceAndOneOnTheMembersOwnArnDoesNot() {
+        assertEquals(ANSWER_REFUSED, anInterface(user(ALLOWED,
+                deny("ec2:CreateNetworkInterface", arn(OWNER, "subnet", subnet)))));
+        assertEquals(ANSWER_CREATED, anInterface(user(ALLOWED,
+                deny("ec2:CreateNetworkInterface", arn(member, "subnet", subnet)))));
+    }
+
+    @Test
+    void anAllowOnTheOwnersSubnetIsWhatAnInterfaceNeeds() {
+        String others = allowOthersThan("subnet");
+
+        assertEquals(ANSWER_REFUSED, anInterface(user(others)));
+        assertEquals(ANSWER_REFUSED, anInterface(user(others,
+                allow("ec2:CreateNetworkInterface", arn(member, "subnet", subnet)))));
+        assertEquals(ANSWER_CREATED, anInterface(user(others,
+                allow("ec2:CreateNetworkInterface", arn(OWNER, "subnet", subnet)))));
+    }
+
+    @Test
+    void theVpcKeyOfTheSubnetAndOfTheGroupOfAnInterfaceNamesTheOwnersVpc() {
+        for (String type : new String[] {"subnet", "security-group"}) {
+            String resources = "arn:aws:ec2:*:*:" + type + "/*";
+            assertEquals(ANSWER_REFUSED, anInterface(user(ALLOWED,
+                    denyWhen("ec2:CreateNetworkInterface", resources, "ec2:Vpc", arn(OWNER, "vpc", vpc)))), type);
+            assertEquals(ANSWER_CREATED, anInterface(user(ALLOWED,
+                    denyWhen("ec2:CreateNetworkInterface", resources, "ec2:Vpc", arn(member, "vpc", vpc)))), type);
+        }
+    }
+
+    /** What making an interface of the member's group in the shared subnet comes to: its error code, or created. */
+    private String anInterface(Ec2Client user) {
+        try {
+            String made = user.createNetworkInterface(request -> request.subnetId(subnet).groups(group))
+                    .networkInterface().networkInterfaceId();
+            cleanup.register(() -> memberEc2.deleteNetworkInterface(request -> request.networkInterfaceId(made)));
+            return ANSWER_CREATED;
+        } catch (Ec2Exception refused) {
+            return refused.awsErrorDetails().errorCode();
+        }
     }
 
     /** Whether a dry-run launch of the member's group into the shared subnet is allowed: its answer's code. */

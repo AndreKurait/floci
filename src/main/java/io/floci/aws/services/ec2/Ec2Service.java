@@ -30734,7 +30734,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         ensureDefaultResources(region);
         synchronized (attachmentTopologyLock(region)) {
-            Subnet subnet = requireSubnet(region, subnetId);
+            // What a service makes for itself stays in the subnets of its own account; the caller may also take a
+            // subnet that another account shares, as a participant, with groups of its own.
+            Subnet subnet = allocationToken == null
+                    ? requireSubnetOrShared(region, subnetId) : requireSubnet(region, subnetId);
+            boolean sharedSubnet = subnets.get(key(region, subnetId)).isEmpty();
+            if (sharedSubnet && (!nullToEmpty(ipv6Addresses).isEmpty() || ipv6AddressCount != null
+                    || !ipv6Prefixes.isEmpty())) {
+                throw new AwsException("InvalidParameterValue", "The subnet '" + subnetId
+                        + "' is shared by another account and gives no IPv6 address or prefix.", 400);
+            }
 
             List<GroupIdentifier> sgIdentifiers = new ArrayList<>();
             if (securityGroupIds != null && !securityGroupIds.isEmpty()) {
@@ -30748,6 +30757,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                     sgIdentifiers.add(new GroupIdentifier(sg.getGroupId(), sg.getGroupName()));
                 }
+            } else if (sharedSubnet) {
+                // The VPC's default group is its owner's, which a participant cannot use; AWS documents no code.
+                throw new AwsException("InvalidGroup.NotFound", "The default security group of the VPC '"
+                        + subnet.getVpcId() + "' is not yours: name a security group of your own for the interface"
+                        + " in the shared subnet '" + subnetId + "'.", 400);
             } else {
                 defaultSecurityGroupOf(region, subnet.getVpcId()).ifPresent(defaultSg ->
                         sgIdentifiers.add(new GroupIdentifier(defaultSg.getGroupId(), defaultSg.getGroupName())));
@@ -30775,7 +30789,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         requireRequestedPrivateIpFree(region, subnetId, ip);
                     }
                 }
-                List<String> ipv6 = ipv6AddressesForNewInterface(region, subnet, ipv6Addresses, ipv6AddressCount);
+                List<String> ipv6 = sharedSubnet
+                        ? List.of() : ipv6AddressesForNewInterface(region, subnet, ipv6Addresses, ipv6AddressCount);
                 int limit = maxAddressesPerInterface(null);
                 requireWithinIpv4Limit(1L + InterfacePrefixes.IPV4.added(ipv4Prefixes, List.of()), limit);
                 requireWithinIpv6Limit(InterfacePrefixes.IPV6.added(ipv6Prefixes, List.of()), limit,
@@ -31707,7 +31722,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (privateIpAllocationLock) {
                 requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
                 NetworkInterface ni = interfaceRecord(region, networkInterfaceId);
-                Subnet subnet = requireSubnet(region, ni.getSubnetId());
+                Subnet subnet = requireSubnetOrShared(region, ni.getSubnetId());
                 Set<String> held = new HashSet<>(privateAddresses(ni, false));
                 List<String> wanted = nullToEmpty(requested).stream()
                         .map(address -> validateRequestedPrivateIp(address, subnet, null, 1))

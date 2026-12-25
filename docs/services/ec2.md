@@ -1603,6 +1603,13 @@ A subnet of a default VPC is never shared.
   fails with `InvalidGroup.NotFound`; this error code is not confirmed against AWS. A launch gives an instance its
   primary interface alone there: a second interface, or secondary addresses, IPv6 addresses or prefixes on the primary
   one, fail with `InvalidSubnetID.NotFound` and leave nothing behind: only the account's own subnets take them.
+- **Network interfaces:** `CreateNetworkInterface` makes one in the shared subnet, with the participant's own security
+  groups in that VPC and an address of the subnet no other account's interface holds; a call with no group fails
+  with `InvalidGroup.NotFound` (the code is not confirmed against AWS), and one naming a group of the owner's with
+  `InvalidSecurityGroupID.NotFound`, as for any group the account does not have. The interface is the
+  participant's: it takes `AssignPrivateIpAddresses`, modification, attachment and deletion as one in its own subnets
+  does, and an instance of the participant launches on it. It gets no IPv6 address or prefix, and asking for one is
+  `InvalidParameterValue`, as Floci does not track which IPv6 addresses accounts hold in a shared subnet.
 - **Owner:** the owner cannot delete the subnet or the VPC while a participant holds a network interface or a group in
   them, with `DependencyViolation`, and this also holds once the share has ended: what a participant launched keeps
   running.
@@ -1610,10 +1617,10 @@ A subnet of a default VPC is never shared.
   `ec2:Subnet` and `ec2:Vpc` keys of what a launch uses or makes (the interface, and the group in the shared VPC) hold
   the owner's ARNs. The keys of the shared VPC itself, such as `ec2:ResourceTag/<key>` and `ec2:Vpc`, are read in the
   owner's account. A Deny written with the owner's ARN is met, and an Allow needs it.
-- **Not done yet:** a participant's network interface, route table, network ACL, load balancer and prefix list in or
-  of a shared VPC; a container started for an instance is not attached to the owner's Docker network, and with
-  security groups enforced it does not start; automatic IPv6 addresses in a shared subnet; fleets, EFS, EKS and
-  Client VPN take the account's own subnets only.
+- **Not done yet:** the owner describing a participant's interfaces and groups, a route table, network ACL, load
+  balancer and prefix list in or of a shared VPC; a container started for an instance is not attached to the
+  owner's Docker network, and with security groups enforced it does not start; automatic IPv6 addresses in a shared
+  subnet; fleets, EFS, EKS and Client VPN take the account's own subnets only.
 
 ### Security Groups
 
