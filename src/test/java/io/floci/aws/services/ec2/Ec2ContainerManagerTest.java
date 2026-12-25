@@ -7526,7 +7526,7 @@ class Ec2ContainerManagerTest {
                 ResolvedAmiImage.IMAGE_RUNTIME, false, null, List.of(), 0, null, 0,
                 List.of(new Ec2ImageCatalog.TmpfsMount("/var/cache/metrics", 64))));
 
-        assertEquals(Map.of("/var/cache/metrics", "size=64m"), spec.linuxOptions().tmpfs());
+        assertEquals(Map.of("/var/cache/metrics", "exec,mode=1777,size=64m"), spec.linuxOptions().tmpfs());
     }
 
     @Test
