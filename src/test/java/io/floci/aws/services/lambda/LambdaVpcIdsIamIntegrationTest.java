@@ -102,8 +102,9 @@ class LambdaVpcIdsIamIntegrationTest {
         Network other = otherNetwork();
         UserCredentials credentials = user("named-allow", """
                 {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":["lambda:CreateFunction","lambda:UpdateFunctionConfiguration",
-                    "iam:PassRole"],"Resource":"*",
+                  {"Effect":"Allow","Action":"iam:PassRole","Resource":"*"},
+                  {"Effect":"Allow","Action":["lambda:CreateFunction","lambda:UpdateFunctionConfiguration"],
+                    "Resource":"*",
                     "Condition":{"StringEquals":{"lambda:VpcIds":["%s"]}}}]}""".formatted(defaults.vpc()));
         try (LambdaClient caller = caller(credentials)) {
             String name = create(caller, "allowed-" + suffix(), defaults.subnet(), defaults.group());
