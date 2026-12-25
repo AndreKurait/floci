@@ -345,9 +345,13 @@ class ElbV2IntegrationTest {
                         equalTo("us-east-1b"));
     }
 
+    /**
+     * As <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/elbv2/check_set_subnets_expands_availability_zones.py">
+     * recorded on AWS</a>, the answer has the zones the load balancer is in now.
+     */
     @Test
     @Order(9)
-    void setSubnetsReturnsEmptyResultEnvelope() {
+    void setSubnetsReturnsTheAvailabilityZones() {
         given()
                 .formParam("Action", "SetSubnets")
                 .formParam("LoadBalancerArn", lbArn)
@@ -360,7 +364,12 @@ class ElbV2IntegrationTest {
                 .statusCode(200)
                 .contentType("application/xml")
                 .body(containsString("<SetSubnetsResponse xmlns=\"" + ELB_V2_XMLNS + "\">"))
-                .body(containsString("<SetSubnetsResult></SetSubnetsResult>"))
+                .body("SetSubnetsResponse.SetSubnetsResult.AvailabilityZones.member.SubnetId",
+                        contains(Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000"),
+                                Ec2Service.defaultSubnetId("us-east-1", "c", "000000000000")))
+                .body("SetSubnetsResponse.SetSubnetsResult.AvailabilityZones.member.ZoneName",
+                        contains("us-east-1b", "us-east-1c"))
+                .body("SetSubnetsResponse.SetSubnetsResult.IpAddressType", equalTo("ipv4"))
                 .body("SetSubnetsResponse.ResponseMetadata.RequestId", not(emptyOrNullString()));
 
         given()

@@ -328,7 +328,19 @@ public class ElbV2QueryHandler {
         String arn = p.getFirst("LoadBalancerArn");
         List<String> subnets = ElbV2Service.requestedSubnets(memberList(p, "Subnets"), subnetMappingSubnetIds(p));
         service.setSubnetsFromRequest(region, arn, subnets);
-        return voidResponse("SetSubnetsResponse");
+        LoadBalancer lb = service.getLoadBalancer(region, arn);
+        XmlBuilder xml = new XmlBuilder()
+                .start("SetSubnetsResponse", AwsNamespaces.ELB_V2)
+                .start("SetSubnetsResult")
+                .raw(availabilityZonesXml(lb))
+                .elem("IpAddressType", safe(lb.getIpAddressType()));
+        if (lb.getEnablePrefixForIpv6SourceNat() != null) {
+            xml.elem("EnablePrefixForIpv6SourceNat", lb.getEnablePrefixForIpv6SourceNat());
+        }
+        xml.end("SetSubnetsResult")
+                .raw(AwsQueryResponse.responseMetadata())
+                .end("SetSubnetsResponse");
+        return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
     }
 
     private Response handleSetIpAddressType(MultivaluedMap<String, String> p, String region) {
@@ -929,14 +941,7 @@ public class ElbV2QueryHandler {
         xml.elem("VpcId", safe(lb.getVpcId()));
         xml.start("State").elem("Code", safe(lb.getState())).end("State");
         xml.elem("Type", safe(lb.getType()));
-        xml.start("AvailabilityZones");
-        for (AvailabilityZone az : lb.getAvailabilityZones()) {
-            xml.start("member")
-                    .elem("SubnetId", safe(az.getSubnetId()))
-                    .elem("ZoneName", safe(az.getZoneName()))
-                    .end("member");
-        }
-        xml.end("AvailabilityZones");
+        xml.raw(availabilityZonesXml(lb));
         xml.start("SecurityGroups");
         for (String sg : lb.getSecurityGroups()) {
             xml.start("member").raw(sg).end("member");
@@ -1271,6 +1276,17 @@ public class ElbV2QueryHandler {
     /** As {@link #memberList(MultivaluedMap, String)}, a list nested in a member whose own keys are {@code keys}. */
     private static List<String> memberList(MultivaluedMap<String, String> p, List<String> keys, String list) {
         return AwsQueryLists.sentValues(p, keys, list, null);
+    }
+
+    private static String availabilityZonesXml(LoadBalancer lb) {
+        XmlBuilder xml = new XmlBuilder().start("AvailabilityZones");
+        for (AvailabilityZone az : lb.getAvailabilityZones()) {
+            xml.start("member")
+                    .elem("SubnetId", safe(az.getSubnetId()))
+                    .elem("ZoneName", safe(az.getZoneName()))
+                    .end("member");
+        }
+        return xml.end("AvailabilityZones").build();
     }
 
     private static List<String> subnetMappingSubnetIds(MultivaluedMap<String, String> p) {
