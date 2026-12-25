@@ -393,7 +393,9 @@ public class GlueService {
     }
 
     private static void validateSecurityConfigurationName(String name) {
-        requireName(name);
+        if (name == null || name.isBlank()) {
+            throw new AwsException("InvalidInputException", "Name is required.", 400);
+        }
         if (name.length() > MAX_SECURITY_CONFIGURATION_NAME_LENGTH) {
             throw new AwsException("InvalidInputException",
                     "Name must be between 1 and " + MAX_SECURITY_CONFIGURATION_NAME_LENGTH + " characters.", 400);
@@ -401,9 +403,9 @@ public class GlueService {
     }
 
     /** Refuses a create without a name: the name of a database, a table or a function has at least one character. */
-    private static void requireName(String name) {
+    private static void requireName(String resource, String name) {
         if (name == null || name.isBlank()) {
-            throw new AwsException("InvalidInputException", "Name is required.", 400);
+            throw GlueErrors.nameRequired(resource);
         }
     }
 
@@ -412,7 +414,7 @@ public class GlueService {
     }
 
     public synchronized void createDatabase(Database database, Map<String, String> tags, String region) {
-        requireName(database.getName());
+        requireName("Database", database.getName());
         String databaseName = normalizeName(database.getName());
         if (databaseStore.get(databaseName).isPresent()) {
             throw GlueErrors.databaseAlreadyExists();
@@ -426,7 +428,7 @@ public class GlueService {
     }
 
     public Database getDatabase(String name) {
-        Database database = databaseStore.get(normalizeName(name))
+        Database database = databaseStore.get(requiredName("Database", name))
                 .orElseThrow(() -> GlueErrors.databaseNotFound(name));
         backfillCatalogId(database);
         return database;
@@ -457,7 +459,7 @@ public class GlueService {
 
     public synchronized void updateDatabase(String name, Database database) {
         Database existing = getDatabase(name);
-        String databaseName = normalizeName(database.getName());
+        String databaseName = requiredName("Database", database.getName());
         if (!existing.getName().equals(databaseName)) {
             throw new AwsException("InvalidInputException", "Database cannot be renamed", 400);
         }
@@ -510,7 +512,7 @@ public class GlueService {
     }
 
     public synchronized void createTable(String databaseName, Table table) {
-        requireName(table.getName());
+        requireName("Table", table.getName());
         requireValidSortColumns(sortColumnViolations("tableInput", table.getStorageDescriptor()));
         Database database = getDatabase(databaseName);
         String key = tableKey(databaseName, table.getName());
@@ -1413,7 +1415,10 @@ public class GlueService {
     }
 
     public synchronized void createUserDefinedFunction(String databaseName, UserDefinedFunction function) {
-        requireName(function.getFunctionName());
+        if (function.getFunctionName() == null) {
+            throw GlueErrors.invalidInput("Name for function can not be null");
+        }
+        requireName("Function", function.getFunctionName());
         Database database = getDatabase(databaseName);
         String key = functionKey(databaseName, function.getFunctionName());
         if (functionStore.get(key).isPresent()) {
@@ -1548,11 +1553,18 @@ public class GlueService {
     }
 
     private static String functionKey(String databaseName, String functionName) {
-        return normalizeName(databaseName) + ":" + normalizeName(functionName);
+        return requiredName("Database", databaseName) + ":" + requiredName("Function", functionName);
     }
 
     private static String tableKey(String databaseName, String tableName) {
-        return normalizeName(databaseName) + ":" + normalizeName(tableName);
+        return requiredName("Database", databaseName) + ":" + requiredName("Table", tableName);
+    }
+
+    private static String requiredName(String resource, String name) {
+        if (name == null || name.isEmpty()) {
+            throw GlueErrors.nameRequired(resource);
+        }
+        return normalizeName(name);
     }
 
     private static String tableVersionKey(String databaseName, String tableName, String versionId) {

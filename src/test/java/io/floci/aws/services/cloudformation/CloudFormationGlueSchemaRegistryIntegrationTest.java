@@ -17,7 +17,6 @@ import java.util.stream.Collectors;
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -103,11 +102,7 @@ class CloudFormationGlueSchemaRegistryIntegrationTest {
         assertEquals(Map.of("stage", stage), glue().getTags(request -> request.resourceArn(arn)).tags());
         String registry = glue().getRegistry(request -> request.registryId(id -> id.registryName(stack.name())))
                 .description();
-        if ("old".equals(stage)) {
-            assertEquals("schemas", registry);
-        } else {
-            assertNull(registry);
-        }
+        assertEquals("old".equals(stage) ? "schemas" : "", registry);
     }
 
     private GetSchemaResponse schema(String arn) {

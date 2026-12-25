@@ -57,13 +57,14 @@ public class GlueSchemaRegistryCfnProvisioner extends GlueCfnLifecycle {
         settle(r, tags, digest);
     }
 
-    /** {@code UpdateRegistry} sets the description it is given, so an update clears one that the template drops. */
+    /** {@code UpdateRegistry} requires a description, so an update clears one that the template drops. */
     private void registry(StackResource r, JsonNode values, Map<String, String> tags, boolean replaces,
                           ProvisionContext ctx) {
         ObjectNode request = take(values, "Description");
         if (!replaces) {
             String arn = ctx.priorPhysicalId();
             request.set("RegistryId", MAPPER.createObjectNode().put("RegistryArn", arn));
+            request.put("Description", orEmpty(text(values, "Description")));
             change(r, arn, tags, ctx, () -> call("UpdateRegistry", request, ctx.region()));
             return;
         }
@@ -187,16 +188,20 @@ public class GlueSchemaRegistryCfnProvisioner extends GlueCfnLifecycle {
     @Override
     void restore(String resourceType, String arn, JsonNode held, String region) {
         ObjectNode request = deletion(resourceType, arn);
-        String description = text(held, "Description");
+        // UpdateRegistry requires a description, and UpdateSchema keeps the one it has when it is given none.
+        request.put("Description", orEmpty(text(held, "Description")));
         if (REGISTRY.equals(resourceType)) {
-            call("UpdateRegistry", request.put("Description", description), region);
+            call("UpdateRegistry", request, region);
             return;
         }
         request.put("Compatibility", text(held, "Compatibility"));
         request.set("SchemaVersionNumber",
                 MAPPER.createObjectNode().set("VersionNumber", held.path("SchemaCheckpoint")));
-        // UpdateSchema keeps the description when it is given none.
-        call("UpdateSchema", request.put("Description", description == null ? "" : description), region);
+        call("UpdateSchema", request, region);
+    }
+
+    private static String orEmpty(String description) {
+        return description == null ? "" : description;
     }
 
     @Override

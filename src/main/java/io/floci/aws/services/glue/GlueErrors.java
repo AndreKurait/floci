@@ -35,6 +35,11 @@ final class GlueErrors {
         return new AwsException(INVALID_INPUT, message, 400);
     }
 
+    /** A catalog operation's database, table or function name left out or empty; Glue answers no validation error. */
+    static AwsException nameRequired(String resource) {
+        return invalidInput(resource + " name cannot be equal to null or empty");
+    }
+
     static AwsException databaseNotFound(String name) {
         return notFound("Database " + name + " not found.");
     }

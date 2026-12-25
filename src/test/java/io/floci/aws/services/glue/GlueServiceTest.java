@@ -187,14 +187,19 @@ class GlueServiceTest {
         UserDefinedFunction function = new UserDefinedFunction();
         function.setFunctionName(name);
 
-        for (Executable create : List.<Executable>of(() -> glueService.createDatabase(new Database(name)),
-                () -> glueService.createTable("db1", table),
-                () -> glueService.createUserDefinedFunction("db1", function))) {
-            AwsException e = assertThrows(AwsException.class, create);
-            assertEquals("InvalidInputException: Name is required.", e.getErrorCode() + ": " + e.getMessage());
-        }
+        assertNameRefused("Database name cannot be equal to null or empty",
+                () -> glueService.createDatabase(new Database(name)));
+        assertNameRefused("Table name cannot be equal to null or empty", () -> glueService.createTable("db1", table));
+        assertNameRefused(name == null ? "Name for function can not be null"
+                : "Function name cannot be equal to null or empty",
+                () -> glueService.createUserDefinedFunction("db1", function));
         assertEquals(List.of("db1"), glueService.getDatabases().stream().map(Database::getName).toList());
         assertTrue(glueService.getTables("db1").isEmpty());
+    }
+
+    private static void assertNameRefused(String message, Executable create) {
+        AwsException e = assertThrows(AwsException.class, create);
+        assertEquals("InvalidInputException: " + message, e.getErrorCode() + ": " + e.getMessage());
     }
 
     @Test

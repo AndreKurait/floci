@@ -84,6 +84,11 @@ only arises from a backfill failure.
 | UpdateUserDefinedFunction | Updates a stored user-defined function. |
 | DeleteUserDefinedFunction | Deletes a user-defined function from a database. |
 
+The catalog operations above refuse a request without the name of its database, table or function, or with an empty one,
+with `InvalidInputException`, such as `Table name cannot be equal to null or empty`. `CreateTable` and `UpdateTable`
+need a `TableInput`: Floci does not create or update a table from an `OpenTableFormatInput` or an
+`UpdateOpenTableFormatInput` alone. Another required member left out is a `ValidationException`.
+
 #### Connections
 
 | Action | Description |

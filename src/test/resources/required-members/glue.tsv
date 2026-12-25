@@ -1,0 +1,21 @@
+1.1 AWSGlue.CreatePartition	{"DatabaseName":"d","TableName":"t","PartitionInput":{"Values":["v"]}}	DatabaseName	InvalidInputException	Database name cannot be equal to null or empty
+1.1 AWSGlue.CreatePartition	{"DatabaseName":"d","TableName":"t","PartitionInput":{"Values":["v"]}}	TableName	InvalidInputException	Table name cannot be equal to null or empty
+1.1 AWSGlue.BatchCreatePartition	{"DatabaseName":"d","TableName":"t","PartitionInputList":[]}	DatabaseName	InvalidInputException	Database name cannot be equal to null or empty
+1.1 AWSGlue.BatchCreatePartition	{"DatabaseName":"d","TableName":"t","PartitionInputList":[]}	TableName	InvalidInputException	Table name cannot be equal to null or empty
+1.1 AWSGlue.BatchUpdatePartition	{"DatabaseName":"d","TableName":"t","Entries":[]}	DatabaseName	InvalidInputException	Database name cannot be equal to null or empty
+1.1 AWSGlue.BatchUpdatePartition	{"DatabaseName":"d","TableName":"t","Entries":[]}	TableName	InvalidInputException	Table name cannot be equal to null or empty
+1.1 AWSGlue.UpdatePartition	{"DatabaseName":"d","TableName":"t","PartitionValueList":["v"],"PartitionInput":{"Values":["v"]}}	DatabaseName	InvalidInputException	Database name cannot be equal to null or empty
+1.1 AWSGlue.UpdatePartition	{"DatabaseName":"d","TableName":"t","PartitionValueList":["v"],"PartitionInput":{"Values":["v"]}}	TableName	InvalidInputException	Table name cannot be equal to null or empty
+1.1 AWSGlue.CreatePartitionIndex	{"DatabaseName":"d","TableName":"t","PartitionIndex":{"Keys":["k"],"IndexName":"i"}}	DatabaseName	InvalidInputException	Database name cannot be equal to null or empty
+1.1 AWSGlue.CreatePartitionIndex	{"DatabaseName":"d","TableName":"t","PartitionIndex":{"Keys":["k"],"IndexName":"i"}}	TableName	InvalidInputException	Table name cannot be equal to null or empty
+1.1 AWSGlue.UpdateColumnStatisticsForTable	{"DatabaseName":"d","TableName":"t","ColumnStatisticsList":[]}	DatabaseName	InvalidInputException	Database name cannot be equal to null or empty
+1.1 AWSGlue.UpdateColumnStatisticsForTable	{"DatabaseName":"d","TableName":"t","ColumnStatisticsList":[]}	TableName	InvalidInputException	Table name cannot be equal to null or empty
+1.1 AWSGlue.UpdateColumnStatisticsForPartition	{"DatabaseName":"d","TableName":"t","PartitionValues":["v"],"ColumnStatisticsList":[]}	DatabaseName	InvalidInputException	Database name cannot be equal to null or empty
+1.1 AWSGlue.UpdateColumnStatisticsForPartition	{"DatabaseName":"d","TableName":"t","PartitionValues":["v"],"ColumnStatisticsList":[]}	TableName	InvalidInputException	Table name cannot be equal to null or empty
+1.1 AWSGlue.CreateUserDefinedFunction	{"DatabaseName":"d","FunctionInput":{"FunctionName":"f"}}	DatabaseName	InvalidInputException	Database name cannot be equal to null or empty
+1.1 AWSGlue.UpdateUserDefinedFunction	{"DatabaseName":"d","FunctionName":"f","FunctionInput":{}}	DatabaseName	InvalidInputException	Database name cannot be equal to null or empty
+1.1 AWSGlue.UpdateDatabase	{"Name":"d","DatabaseInput":{"Name":"d"}}	Name	InvalidInputException	Database name cannot be equal to null or empty
+1.1 AWSGlue.CreateTable	{"DatabaseName":"d"}	TableInput	InvalidInputException	CreateIcebergTableInput cannot be equal to null
+1.1 AWSGlue.UpdateTable	{"DatabaseName":"d"}	TableInput	InvalidInputException	TableInput is required
+1.1 AWSGlue.CreatePartition	{"DatabaseName":"d","TableName":"t"}	PartitionInput	ValidationException	1 validation error detected: Value null at 'partitionInput' failed to satisfy constraint: Member must not be null
+1.1 AWSGlue.UpdateRegistry	{"RegistryId":{"RegistryName":"r"}}	Description	ValidationException	1 validation error detected: Value null at 'description' failed to satisfy constraint: Member must not be null
