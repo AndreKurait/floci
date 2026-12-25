@@ -94,7 +94,18 @@ public class S3KmsEncryption {
      */
     Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
                       Map<String, String> providedContext, String callerRole, ServiceWriter serviceWriter) {
-        return generate(bucket, object, keyId, region, bucketKey, providedContext, callerRole, serviceWriter,
+        return generate(bucket, object, keyId, region, bucketKey, providedContext, callerRole, null, serviceWriter);
+    }
+
+    /**
+     * As above, for a put made as {@code callerSession}, an identity no request is signed by (the one a CloudFormation
+     * stack acts as), whose policies decide the {@code kms:GenerateDataKey}; null for a put made as anyone else.
+     */
+    Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
+                      Map<String, String> providedContext, String callerRole, Caller.Session callerSession,
+                      ServiceWriter serviceWriter) {
+        return generate(bucket, object, keyId, region, bucketKey, providedContext, callerRole, callerSession,
+                serviceWriter,
                 IamAuthorizedActions.forwarded(PUT_OBJECT).stream().filter(use -> !use.source()).toList());
     }
 
@@ -113,7 +124,7 @@ public class S3KmsEncryption {
             uses.add(withAction(put, "kms:Decrypt"));
         }
         return generate(bucket, object, keyId, region, bucketKey, null, Objects.requireNonNull(replicationRole), null,
-                uses);
+                null, uses);
     }
 
     /** The request {@code use} gives, for another KMS action on the same key with the same encryption context. */
@@ -123,10 +134,10 @@ public class S3KmsEncryption {
     }
 
     private Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
-                              Map<String, String> providedContext, String callerRole, ServiceWriter serviceWriter,
-                              List<IamAuthorizedActions.Forwarded> uses) {
+                              Map<String, String> providedContext, String callerRole, Caller.Session callerSession,
+                              ServiceWriter serviceWriter, List<IamAuthorizedActions.Forwarded> uses) {
         String selected = keyId == null || keyId.isBlank() ? KmsResourceType.ALIAS.resource("aws/s3") : keyId;
-        String owner = keyOwner(selected, region, callerRole, serviceWriter);
+        String owner = keyOwner(selected, region, callerRole, callerSession, serviceWriter);
         String arn = withOwner(owner, () -> kms.describeKey(selected, region).getArn());
         Map<String, String> context = new HashMap<>();
         if (providedContext != null) {
@@ -142,6 +153,8 @@ public class S3KmsEncryption {
             for (IamAuthorizedActions.Forwarded use : uses) {
                 serviceWriters.require(serviceWriter, use, arn, region, forwardedRequest(use.context(), context));
             }
+        } else if (callerSession != null) {
+            authorizeSession(callerSession, uses, arn, context, region);
         } else if (callerRole == null) {
             authorize(arn, "kms:GenerateDataKey", context, region);
         } else {
@@ -192,7 +205,8 @@ public class S3KmsEncryption {
     InputStream decrypt(InputStream body, S3KmsEnvelope envelope, long size, Caller.Session reader) {
         requireEnvelope(envelope);
         AwsArnUtils.Arn arn = AwsArnUtils.parse(envelope.keyArn());
-        authorizeSession(reader, envelope, arn.region());
+        authorizeSession(reader, IamAuthorizedActions.forwarded(GET_OBJECT), envelope.keyArn(),
+                envelope.encryptionContext(), arn.region());
         try (Material material = unwrap(envelope, arn)) {
             return S3KmsCipher.decrypt(body, material.plaintextKey(), envelope.noncePrefix(), size);
         }
@@ -230,7 +244,7 @@ public class S3KmsEncryption {
      */
     void authorizeReplicaRead(String bucket, String object, String keyId, String region, String replicationRole) {
         String selected = keyId == null || keyId.isBlank() ? KmsResourceType.ALIAS.resource("aws/s3") : keyId;
-        String arn = withOwner(keyOwner(selected, region, replicationRole, null),
+        String arn = withOwner(keyOwner(selected, region, replicationRole, null, null),
                 () -> kms.describeKey(selected, region).getArn());
         authorizeRole(Objects.requireNonNull(replicationRole),
                 List.of(IamAuthorizedActions.forwarded(GET_OBJECT).getFirst()), arn, Map.of("aws:s3:arn",
@@ -267,7 +281,8 @@ public class S3KmsEncryption {
                 .filter(keyArn::equals).isPresent();
     }
 
-    private String keyOwner(String selected, String region, String callerRole, ServiceWriter serviceWriter) {
+    private String keyOwner(String selected, String region, String callerRole, Caller.Session callerSession,
+                            ServiceWriter serviceWriter) {
         if (AwsArnUtils.looksLikeArn(selected)) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(selected);
             if (!"kms".equals(arn.service()) || !region.equals(arn.region())
@@ -278,6 +293,9 @@ public class S3KmsEncryption {
         }
         if (serviceWriter != null) {
             return serviceWriter.sourceAccount();
+        }
+        if (callerSession != null && callerSession.session() != null) {
+            return AwsArnUtils.parse(callerSession.session().principalArn()).accountId();
         }
         return callerRole == null ? callerAccount() : AwsArnUtils.parse(callerRole).accountId();
     }
@@ -324,17 +342,18 @@ public class S3KmsEncryption {
         }
     }
 
-    /** As {@link #authorizeRole}, for the requests of a GetObject made as {@code reader}. */
-    private void authorizeSession(Caller.Session reader, S3KmsEnvelope envelope, String region) {
+    /** As {@link #authorizeRole}, for an operation made as {@code caller}. */
+    private void authorizeSession(Caller.Session caller, List<IamAuthorizedActions.Forwarded> uses, String keyArn,
+                                  Map<String, String> encryptionContext, String region) {
         if (!authorization.enforces()) {
             return;
         }
-        if (reader.policies() == null || reader.session() == null) {
+        if (caller.policies() == null || caller.session() == null) {
             throw new AwsException("AccessDenied", "The request names no caller.", 403);
         }
-        for (IamAuthorizedActions.Forwarded use : IamAuthorizedActions.forwarded(GET_OBJECT)) {
-            roleAccess.forwardedSessionRefusal(reader.policies(), reader.session(), use, envelope.keyArn(), region,
-                    forwardedRequest(use.context(), envelope.encryptionContext())).ifPresent(refusal -> {
+        for (IamAuthorizedActions.Forwarded use : uses) {
+            roleAccess.forwardedSessionRefusal(caller.policies(), caller.session(), use, keyArn, region,
+                    forwardedRequest(use.context(), encryptionContext)).ifPresent(refusal -> {
                         throw new AwsException("AccessDenied", refusal, 403);
                     });
         }

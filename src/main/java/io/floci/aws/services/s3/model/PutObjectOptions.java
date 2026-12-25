@@ -1,5 +1,7 @@
 package io.floci.aws.services.s3.model;
 
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+
 import java.time.Instant;
 import java.util.Map;
 
@@ -131,6 +133,15 @@ public class PutObjectOptions {
     private String callerRole;
     public String getCallerRole() { return callerRole; }
     public PutObjectOptions withCallerRole(String callerRole) { this.callerRole = callerRole; return this; }
+
+    // The identity the write is made as, where no request is signed by it: the one a CloudFormation stack acts as. The
+    // KMS request an SSE-KMS write needs is checked as that identity; null for a write made as anyone else.
+    private Caller.Session callerSession;
+    public Caller.Session getCallerSession() { return callerSession; }
+    public PutObjectOptions withCallerSession(Caller.Session callerSession) {
+        this.callerSession = callerSession;
+        return this;
+    }
 
     // The AWS service the write is made as, whom the policy of the key of an SSE-KMS write has to let use it; null for
     // a write the request's caller or callerRole makes.
