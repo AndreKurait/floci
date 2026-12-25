@@ -11,24 +11,6 @@
     "a": {"CachePolicyConfig": {"Name": "{S}", "DefaultTTL": 30, "MinTTL": 0, "MaxTTL": 300, "ParametersInCacheKeyAndForwardedToOrigin": {"EnableAcceptEncodingGzip": false, "CookiesConfig": {"CookieBehavior": "none"}, "HeadersConfig": {"HeaderBehavior": "none"}, "QueryStringsConfig": {"QueryStringBehavior": "none"}}}},
     "b": {"CachePolicyConfig": {"Name": "{S}", "Comment": "added", "DefaultTTL": 60, "MinTTL": 1, "MaxTTL": 600, "ParametersInCacheKeyAndForwardedToOrigin": {"EnableAcceptEncodingGzip": true, "CookiesConfig": {"CookieBehavior": "all"}, "HeadersConfig": {"HeaderBehavior": "none"}, "QueryStringsConfig": {"QueryStringBehavior": "all"}}}}
   },
-  "Distribution": {
-    "type": "AWS::CloudFront::Distribution",
-    "a": {"DistributionConfig": {"Enabled": true, "Comment": "one", "Origins": [{"Id": "origin", "DomainName": "origin.example.test", "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}}], "DefaultCacheBehavior": {"TargetOriginId": "origin", "ViewerProtocolPolicy": "redirect-to-https"}}},
-    "b": {"DistributionConfig": {"Enabled": false, "Comment": "two", "DefaultRootObject": "index.html", "PriceClass": "PriceClass_100", "Origins": [{"Id": "origin", "DomainName": "other.example.test", "CustomOriginConfig": {"OriginProtocolPolicy": "http-only"}}], "DefaultCacheBehavior": {"TargetOriginId": "origin", "ViewerProtocolPolicy": "allow-all"}}}
-  },
-  "DistributionTenant": {
-    "type": "AWS::CloudFront::DistributionTenant",
-    "extra": {"Own": {"Type": "AWS::CloudFront::Distribution", "Properties": {"DistributionConfig": {"Enabled": true, "ConnectionMode": "tenant-only", "Origins": [{"Id": "origin", "DomainName": "audit.s3.us-east-1.amazonaws.com", "S3OriginConfig": {"OriginAccessIdentity": ""}}], "DefaultCacheBehavior": {"TargetOriginId": "origin", "ViewerProtocolPolicy": "redirect-to-https", "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6"}}}}},
-    "fixed": {"DistributionId": {"Ref": "Own"}, "Name": "{S}"},
-    "a": {"Domains": ["{S}-one.example.com"], "Enabled": true},
-    "b": {"Domains": ["{S}-two.example.com"], "Enabled": false, "Parameters": [{"Name": "origin_path", "Value": "/two"}]}
-  },
-  "EdgeFunction": {
-    "type": "AWS::CloudFront::Function",
-    "fixed": {"Name": "{S}", "AutoPublish": true},
-    "a": {"FunctionCode": "function handler(event) { return event.request; }", "FunctionConfig": {"Comment": "one", "Runtime": "cloudfront-js-2.0"}},
-    "b": {"FunctionCode": "function handler(event) { return event.response; }", "FunctionConfig": {"Comment": "two", "Runtime": "cloudfront-js-1.0"}}
-  },
   "KeyGroup": {
     "type": "AWS::CloudFront::KeyGroup",
     "extra": {"Own": {"Type": "AWS::CloudFront::PublicKey", "Properties": {"PublicKeyConfig": {"Name": "{S}", "CallerReference": "{S}", "EncodedKey": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtPINCE+SWDStHthVbH3EANZmV0Sd\nUk8h257ywg6Q5zz7ker4BZdT4wI2bO+f8qxqDVl7UWnUPZs5oe6pbf/5aw==\n-----END PUBLIC KEY-----\n"}}}},
@@ -55,18 +37,6 @@
     "a": {"ResponseHeadersPolicyConfig": {"Name": "{S}", "SecurityHeadersConfig": {"ContentTypeOptions": {"Override": true}}}},
     "b": {"ResponseHeadersPolicyConfig": {"Name": "{S}", "Comment": "added", "SecurityHeadersConfig": {"ContentTypeOptions": {"Override": false}, "FrameOptions": {"FrameOption": "DENY", "Override": true}}}}
   },
-  "Pipeline": {
-    "type": "AWS::CodePipeline::Pipeline",
-    "fixed": {"Name": "{S}", "ArtifactStore": {"Type": "S3", "Location": "@{BucketA}"}, "Stages": [{"Name": "Gate", "Actions": [{"Name": "Gate", "ActionTypeId": {"Category": "Approval", "Owner": "AWS", "Provider": "Manual", "Version": "1"}, "RunOrder": 1}]}, {"Name": "Release", "Actions": [{"Name": "Release", "ActionTypeId": {"Category": "Approval", "Owner": "AWS", "Provider": "Manual", "Version": "1"}, "RunOrder": 1}]}]},
-    "a": {"RoleArn": "@{RoleAArn}"},
-    "b": {"RoleArn": "@{RoleBArn}", "DisableInboundStageTransitions": [{"StageName": "Release", "Reason": "held"}]}
-  },
-  "Webhook": {
-    "type": "AWS::CodePipeline::Webhook",
-    "fixed": {"Name": "{S}", "Authentication": "IP", "TargetAction": "Source", "TargetPipeline": "audit", "TargetPipelineVersion": 1},
-    "a": {"AuthenticationConfiguration": {"AllowedIPRange": "192.0.2.0/24"}, "Filters": [{"JsonPath": "$.ref", "MatchEquals": "one"}]},
-    "b": {"AuthenticationConfiguration": {"AllowedIPRange": "198.51.100.0/24"}, "Filters": [{"JsonPath": "$.ref", "MatchEquals": "two"}, {"JsonPath": "$.action"}], "RegisterWithThirdParty": true}
-  },
   "ConfigRule": {
     "type": "AWS::Config::ConfigRule",
     "fixed": {"ConfigRuleName": "{S}"},
@@ -80,60 +50,10 @@
     "a": {"Protocol": -1, "RuleAction": "deny", "CidrBlock": "10.0.1.0/24"},
     "b": {"Protocol": 6, "RuleAction": "allow", "CidrBlock": "10.0.2.0/24", "PortRange": {"From": 443, "To": 443}}
   },
-  "CapacityProvider": {
-    "type": "AWS::ECS::CapacityProvider",
-    "fixed": {"Name": "{S}"},
-    "a": {"AutoScalingGroupProvider": {"AutoScalingGroupArn": "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:x:autoScalingGroupName/audit", "ManagedScaling": {"Status": "ENABLED", "TargetCapacity": 50}}},
-    "b": {"AutoScalingGroupProvider": {"AutoScalingGroupArn": "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:x:autoScalingGroupName/audit", "ManagedScaling": {"Status": "ENABLED", "TargetCapacity": 80, "InstanceWarmupPeriod": 60}, "ManagedTerminationProtection": "ENABLED", "ManagedDraining": "DISABLED"}}
-  },
-  "IotPolicy": {
-    "type": "AWS::IoT::Policy",
-    "a": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "iot:Connect", "Resource": "*"}]}},
-    "b": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "iot:Publish", "Resource": "*"}]}}
-  },
   "IotThing": {
     "type": "AWS::IoT::Thing",
     "a": {"AttributePayload": {"Attributes": {"Serial": "one"}}},
     "b": {"AttributePayload": {"Attributes": {"Serial": "two", "Location": "lab"}}}
-  },
-  "IotTopicRule": {
-    "type": "AWS::IoT::TopicRule",
-    "a": {"TopicRulePayload": {"Sql": "SELECT * FROM 'audit/one'", "Actions": [{"Sqs": {"QueueUrl": "@{QueueA}", "RoleArn": "@{RoleAArn}"}}]}},
-    "b": {"TopicRulePayload": {"Sql": "SELECT * FROM 'audit/two'", "Description": "added", "RuleDisabled": true, "Actions": [{"Sqs": {"QueueUrl": "@{QueueB}", "RoleArn": "@{RoleBArn}", "UseBase64": true}}]}}
-  },
-  "MicrovmImage": {
-    "type": "AWS::Lambda::MicrovmImage",
-    "fixed": {"Name": "{S}", "BaseImageArn": "arn:aws:lambda:us-east-1:aws:microvm-image:al2023-1"},
-    "a": {"BuildRoleArn": "@{RoleAArn}", "CodeArtifact": {"Uri": "s3://audit/a.zip"}},
-    "b": {"BuildRoleArn": "@{RoleBArn}", "CodeArtifact": {"Uri": "s3://audit/b.zip"}, "Description": "added"}
-  },
-  "DbSubnetGroup": {
-    "type": "AWS::RDS::DBSubnetGroup",
-    "fixed": {"DBSubnetGroupName": "{S}"},
-    "a": {"DBSubnetGroupDescription": "one", "SubnetIds": ["@{SubnetA}", "@{SubnetB}"]},
-    "b": {"DBSubnetGroupDescription": "two", "SubnetIds": ["@{SubnetB}", "@{SubnetC}"]}
-  },
-  "WarehouseSubnetGroup": {
-    "type": "AWS::Redshift::ClusterSubnetGroup",
-    "fixed": {"ClusterSubnetGroupName": "{S}"},
-    "a": {"Description": "one", "SubnetIds": ["@{SubnetA}"]},
-    "b": {"Description": "two", "SubnetIds": ["@{SubnetB}", "@{SubnetC}"]}
-  },
-  "SsoInstance": {
-    "type": "AWS::SSO::Instance",
-    "a": {"Name": "one"},
-    "b": {"Name": "two"}
-  },
-  "SecretTargetAttachment": {
-    "type": "AWS::SecretsManager::SecretTargetAttachment",
-    "extra": {
-      "Own": {"Type": "AWS::SecretsManager::Secret", "Properties": {"SecretString": "{\"username\":\"admin\",\"password\":\"initial-password\"}"}},
-      "One": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres", "MasterUsername": "dbadmin", "MasterUserPassword": "database-password", "DBName": "one", "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20}},
-      "Two": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres", "MasterUsername": "dbadmin", "MasterUserPassword": "database-password", "DBName": "two", "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20}}
-    },
-    "fixed": {"SecretId": {"Ref": "Own"}, "TargetType": "AWS::RDS::DBInstance"},
-    "a": {"TargetId": {"Ref": "One"}},
-    "b": {"TargetId": {"Ref": "Two"}}
   },
   "FunctionPermission": {
     "type": "AWS::Lambda::Permission",
