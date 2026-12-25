@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.LogFolder;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -698,8 +699,8 @@ final class EmrSparkSteps {
      * Guide's {@code /cluster-id/containers}, "Application container logs. The logs for each YARN application are
      * stored in these locations".
      */
-    static String containerLogFolder(EmrCluster cluster) {
-        return EmrServerlessSparkRunner.logFolder(cluster.getLogUri(), cluster.getId() + "/containers/");
+    static LogFolder containerLogFolder(EmrCluster cluster) {
+        return LogFolder.under(cluster.getLogUri(), cluster.getId() + "/containers/", logKey(cluster));
     }
 
     /**
@@ -707,8 +708,8 @@ final class EmrSparkSteps {
      * as "the application's container logs will also be uploaded to the location specified in the
      * StepMonitoringConfiguration", where it has one ({@link #logUri}), and else its cluster's.
      */
-    static String containerLogFolder(EmrCluster cluster, EmrStep step) {
-        return EmrServerlessSparkRunner.logFolder(logUri(cluster, step), cluster.getId() + "/containers/");
+    static LogFolder containerLogFolder(EmrCluster cluster, EmrStep step) {
+        return LogFolder.under(logUri(cluster, step), cluster.getId() + "/containers/", logKey(cluster, step));
     }
 
     /**
@@ -716,14 +717,14 @@ final class EmrSparkSteps {
      * share one, as those logs are their applications', and else the cluster's. A node removed between steps, or while
      * steps with other destinations run, uses the cluster's.
      */
-    static String nodeLogFolder(EmrCluster cluster) {
-        Set<String> folders = new HashSet<>();
-        String folder = containerLogFolder(cluster);
+    static LogFolder nodeLogFolder(EmrCluster cluster) {
+        Set<LogFolder> folders = new HashSet<>();
+        LogFolder folder = containerLogFolder(cluster);
         for (EmrStep step : cluster.getSteps()) {
             if (EmrClusterLifecycle.RUNNING.equals(step.getState())
                     || EmrClusterLifecycle.CANCEL_PENDING.equals(step.getState())) {
                 folder = containerLogFolder(cluster, step);
-                folders.add(String.valueOf(folder));
+                folders.add(folder);
             }
         }
         return folders.size() == 1 ? folder : containerLogFolder(cluster);
@@ -734,9 +735,9 @@ final class EmrSparkSteps {
      * provided, logs are not created". The Management Guide's "Log locations" puts step logs at
      * {@code <LogUri>/<cluster-id>/steps/<step-id>/}, under the step's own destination where it has one.
      */
-    static String logFolder(EmrCluster cluster, EmrStep step) {
-        return EmrServerlessSparkRunner.logFolder(logUri(cluster, step),
-                cluster.getId() + "/steps/" + step.getId() + "/");
+    static LogFolder logFolder(EmrCluster cluster, EmrStep step) {
+        return LogFolder.under(logUri(cluster, step), cluster.getId() + "/steps/" + step.getId() + "/",
+                logKey(cluster, step));
     }
 
     /**
@@ -747,11 +748,31 @@ final class EmrSparkSteps {
      * log files"). The guide gives no folder layout under the step's own destination; it is the cluster's.
      */
     static String logUri(EmrCluster cluster, EmrStep step) {
-        if (cluster.getLogUri() == null || step.getLogUri() == null
-                || !EmrService.releaseAtLeast(cluster.getReleaseLabel(), 7, 11, 0)) {
-            return cluster.getLogUri();
-        }
-        return step.getLogUri();
+        return hasOwnLogs(cluster, step) ? step.getLogUri() : cluster.getLogUri();
+    }
+
+    private static boolean hasOwnLogs(EmrCluster cluster, EmrStep step) {
+        return cluster.getLogUri() != null && step.getLogUri() != null
+                && EmrService.releaseAtLeast(cluster.getReleaseLabel(), 7, 11, 0);
+    }
+
+    /**
+     * The AWS KMS key a cluster's logs are encrypted with, null for the bucket's own encryption: its
+     * {@code LogEncryptionKmsKeyId}, "only available with Amazon EMR releases 5.30.0 and later, excluding Amazon EMR
+     * 6.0.0" (API reference, RunJobFlow).
+     */
+    static String logKey(EmrCluster cluster) {
+        String release = cluster.getReleaseLabel();
+        boolean encrypts = EmrService.releaseAtLeast(release, 5, 30, 0) && !"emr-6.0.0".equals(release);
+        return encrypts ? cluster.getLogEncryptionKmsKeyId() : null;
+    }
+
+    /**
+     * The AWS KMS key a step's logs are encrypted with: at the step's own destination the {@code EncryptionKeyArn}
+     * "to encrypt the logs published to the given Amazon S3 destination", else its cluster's.
+     */
+    private static String logKey(EmrCluster cluster, EmrStep step) {
+        return hasOwnLogs(cluster, step) ? step.getEncryptionKeyArn() : logKey(cluster);
     }
 
     /**

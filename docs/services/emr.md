@@ -77,6 +77,10 @@ Floci emulates the Amazon EMR (Elastic MapReduce) management API. Clusters (job 
 | `PutBlockPublicAccessConfiguration` | Sets the account's block public access configuration for the Region |
 <!-- floci:actions:end -->
 
+`CreateSecurityConfiguration` without a `Name` or a `SecurityConfiguration` is a `ValidationException`. So is a
+`TerminateJobFlows`, `SetTerminationProtection`, `SetKeepJobFlowAliveWhenNoSteps`, `SetVisibleToAllUsers` or
+`SetUnhealthyNodeReplacement` naming a cluster there is none of; it changes no other cluster of the request.
+
 ## Cluster lifecycle
 
 In the default `immediate` runner mode nothing runs, but a cluster and its steps go through the states
@@ -641,7 +645,9 @@ arrives, and an interface that sends nothing for a minute has the request given 
   `InvalidRequestException` in Floci's own wording. `RuntimeRoleEnabledCluster` is whether the cluster's security
   configuration sets `AuthorizationConfiguration.IAMConfiguration.EnableApplicationScopedIAMRole`. The UI's id is
   `p-` and 13 letters and digits, its `PersistentAppUIStatus` `ACTIVE` and its `AuthorId` the account, none of which
-  any source gives. A tag without its `Key`, "the minimum required information for a valid tag", is refused, as it is
+  any source gives. With IAM enforcement on, `DescribePersistentAppUI` and `GetPersistentAppUIPresignedURL` are
+  authorized on the cluster the UI was made for, the resource type the Service Authorization Reference requires for
+  both. A tag without its `Key`, "the minimum required information for a valid tag", is refused, as it is
   for sessions, Studios and notebook executions.
 * **GetPersistentAppUIPresignedURL** gives a URL to one of the UI's types, its first by default; a type it has not is
   refused. In the `docker` mode it opens the interface for real, `SHS` the Spark History Server, `YTS` the YARN
@@ -1523,7 +1529,31 @@ holding the driver and its executors, or a command or a script. The cluster itse
   outright, such as `AWS_STS_REGIONAL_ENDPOINTS`, keeps the image's value in `spark-submit`.
 * **Credentials**: the container gets a session for the step's `ExecutionRoleArn`, or else for the role
   of the cluster's `JobFlowRole` instance profile, when IAM knows it and the profile holds one role,
-  and otherwise the account's placeholder credentials, with `AWS_ENDPOINT_URL` pointing at Floci.
+  and otherwise the account's placeholder credentials, or under IAM enforcement none, with `AWS_ENDPOINT_URL` pointing
+  at Floci.
+  With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an `ExecutionRoleArn` IAM does not hold in the cluster's
+  account, under the path it names, gets no session either: the step fails without starting. So does a
+  `JobFlowRole` naming an instance profile IAM does not hold, one holding no role or several, or one whose role is
+  gone: the bootstrap actions, the steps without a runtime role and the cluster's own sessions of its instance
+  profile's role fail rather than run without credentials.
+  Under enforcement each role is also asked whether it may be assumed, as each session is made. The role of the
+  instance profile has to trust `ec2.amazonaws.com`, for the cluster's primary node as `aws:SourceArn`. An
+  `ExecutionRoleArn`, a step's, a session's or a notebook execution's, has to trust the instance profile's role, as
+  "Amazon EMR clusters use the Amazon EC2 instance profile role to assume the runtime roles", with `sts:AssumeRole`;
+  one that trusts only the account needs that role's own policies to allow it too. So a runtime role on a cluster
+  without a `JobFlowRole` is refused, and so is one whose trust asks for an `sts:ExternalId`, as Floci gives no
+  security configuration one. What has such a role fails without starting: a step ends `FAILED`, and bootstrap actions
+  end their cluster with `BOOTSTRAP_FAILURE`. AWS does not document what EMR answers, so the reason's wording is IAM's
+  for a refused `sts:AssumeRole`, or Floci's. The cluster's `ServiceRole` is not asked, as nothing in Floci acts as it.
+  A bootstrap action's script in S3 is read as the role of the instance profile, and the logs of the actions, the
+  steps, whatever runtime role a step runs as, and the YARN containers are written as it, so under enforcement the role
+  needs `s3:GetObject` on the script and
+  [`s3:PutObject` under the `LogUri`](https://docs.aws.amazon.com/emr/latest/ManagementGuide/emr-iam-role-for-ec2.html).
+  A script it may not read ends the cluster with `BOOTSTRAP_FAILURE`, as one that is not there does; logs it may not
+  write leave the step as it ended.
+  Not yet: with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an `ExecutionRoleArn` of another account gets no
+  session, and the step fails without starting, though EMR's API reference has "The runtime role can be a
+  cross-account IAM role".
 * **Instance metadata**: each node of an EMR cluster is an EC2 instance, so any process on it, a bootstrap action, a
   step's command or a Spark executor YARN runs, reads its instance metadata at `http://169.254.169.254`, IMDSv1 and
   IMDSv2. On a cluster with a Docker network of its own (see **Storage**), a relay container on that network holds
@@ -1537,7 +1567,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   when IAM holds the profile with one role. Only the cluster's own containers reach its relay, and the metadata server
   trusts the caller the relay names only from the relays Floci started. A relay that cannot start fails the step that
   would read it, or ends the cluster as bootstrap actions that could not run do. Where the steps share a namespace or
-  have none, there is no relay.
+  have none, there is no relay, and with IAM enforcement on such a container is kept from asking for instance metadata
+  Floci doesn't serve, as is the container that serves an ended cluster's kept history.
 * **Output**: the driver's output goes to Floci's log, prefixed `emr:<stepId>`. With a `LogUri` on the
   cluster, its standard output and error also go to Floci's S3 once the step ends, gzipped, as
   `stdout.gz` and `stderr.gz` under `<LogUri>/<cluster-id>/steps/<step-id>/`, the step log folder of the
@@ -1549,9 +1580,17 @@ holding the driver and its executors, or a command or a script. The cluster itse
   logging, step logs will not be uploaded to S3 even if you provide a StepMonitoringConfiguration". The guide gives no
   layout under a step's own destination, so it is the cluster's. A node a resize removes while such steps run puts its
   containers' logs at their destination when they share one, and at the cluster's otherwise. `DescribeStep` and
-  `ListSteps` give a step's own `LogUri` and `EncryptionKeyArn` back; the logs are not encrypted with the key. Logs
-  that cannot be written,
-  to a bucket that does not exist say, leave the step as it ended. On a cluster that runs YARN, the logs of its
+  `ListSteps` give a step's own `LogUri` and `EncryptionKeyArn` back. Logs are encrypted with the AWS KMS key their
+  destination names, the cluster's `LogEncryptionKmsKeyId` from release 5.30.0 but not on 6.0.0, or the step's
+  `EncryptionKeyArn` at its own `LogUri`. Under IAM enforcement the cluster's EC2 instance profile
+  [must have permission to use `kms:GenerateDataKey`](https://docs.aws.amazon.com/emr/latest/ManagementGuide/emr-plan-debugging.html)
+  on it. Logs that cannot be written, to a bucket that does not exist or with a key that is missing or disabled say,
+  leave the step as it ended, and are not stored without the key: only "If a value is not provided, the logs remain
+  encrypted by AES-256" ([RunJobFlow](https://docs.aws.amazon.com/emr/latest/APIReference/API_RunJobFlow.html)). AWS
+  does not document what EMR does with such a key, so `RunJobFlow` takes it and gives it back. The page on the log
+  files has the EMR role need `kms:DescribeKey` too, but not when EMR uses it nor what follows without it, so Floci
+  does not check that permission.
+  On a cluster that runs YARN, the logs of its
   applications' containers, a cluster-mode driver's output among them, go gzipped to
   `<LogUri>/<cluster-id>/containers/<application>/<container>/` when a step ends, "Application container logs. The logs
   for each YARN application are stored in these locations", but for the `launch_container.sh` that holds a container's

@@ -92,9 +92,13 @@ quarkus:
       # size that saving is not worth depending on the static initialiser running at
       # build time.
       includes:
+        - memorydb/*.json
         - pricing-snapshots/**
         - ui/*.html
         - appsync/*.mjs
+        - cloudfront/*.cjs
+        - lambda/*.json
+        - lambda/*.tsv
         - lambdaweb/*.mjs
         - emr/*.py
         - ec2/*.yaml
@@ -110,7 +114,10 @@ quarkus:
         - iam/service-linked-roles.tsv
         - iam/service-linked-role-refusals.json
         - cloudformation/*.json
+        - draft-04/schema
+        - elb/*.json
         - cloudformation/*.tsv
+        - cloudwatchlogs/*.tsv
         - mwaa/*.tsv
         - mwaa/*.py
         - redshift/*.sql
@@ -212,9 +219,20 @@ floci:
   port: 4566
   base-url: "http://localhost:4566"
   network:
+    vpc-routing:
+      enabled: false
+      public-aws-api: false
+      # Optional exact IPv4 front door; unset retains Floci's own listener.
+      # Matching upstream DNS A answers use the routed public address for known VPC clients.
+      # public-aws-api-upstream-host: ""
+      public-aws-api-upstream-http-port: 80
+      public-aws-api-upstream-https-port: 443
+      public-aws-api-native-https: false
+      # public-aws-api-hosts: []  # Exact peer names, in addition to native AWS names.
     security-group-enforcement:
       enabled: false
       helper-image: floci/network-helper:local
+      policy-write-concurrency: 64  # FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_POLICY_WRITE_CONCURRENCY - helpers written at once per policy or VPC route pass
   # hostname: ""  # When set, overrides the hostname in response URLs (e.g. SQS QueueUrl).
                    # Needed for multi-container Docker setups. Example: FLOCI_HOSTNAME=floci
   default-region: us-east-1
@@ -244,12 +262,13 @@ floci:
       # owner-uid:            # RootDirectory.CreationInfo.OwnerUid applied to the volume root (set with owner-gid)
       # owner-gid:            # RootDirectory.CreationInfo.OwnerGid applied to the volume root (set with owner-uid)
       # root-permissions:     # CreationInfo.Permissions, 3-4 octal digits; e.g. "0777", or "2775" for setgid
-      init-image: busybox:stable
+      init-image: busybox:stable@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
       # mount-user:           # run mounting containers as "uid[:gid]" (access point PosixUser)
       # mount-group-add:      # supplementary gid added to mounting containers
     wal:
       # Also the cadence at which journaled stores under persistent mode (CloudWatch Logs events and
-      # metric datapoints, the S3 object index) fold their .wal file into the store's JSON file.
+      # metric datapoints, the S3 object index, DynamoDB's point-in-time recovery) fold their .wal file
+      # into the store's JSON file.
       compaction-interval-ms: 30000
     services:
       rekognition:
@@ -270,6 +289,7 @@ floci:
       sns:
         flush-interval-ms: 5000
       lambda:
+        # Includes per-version runtime-management settings.
         flush-interval-ms: 5000
       cloudwatchlogs:
         # Includes saved Logs Insights query definitions.
@@ -279,6 +299,8 @@ floci:
       paymentcryptography:
         flush-interval-ms: 5000
       secretsmanager:
+        flush-interval-ms: 5000
+      acm-pca:
         flush-interval-ms: 5000
       acm:
         flush-interval-ms: 5000
@@ -339,12 +361,20 @@ floci:
         flush-interval-ms: 5000
 
   dns:
+    # Opt in to host DNS, or select a container listener, on a reachable local IPv4 address.
+    # UDP/TCP port 53 must be available. Unset: automatic container DNS only.
+    # listen-address: 127.0.0.1                    # FLOCI_DNS_LISTEN_ADDRESS
     # Extra hostname suffixes resolved to Floci's container IP by the embedded DNS server.
     # Useful when migrating from LocalStack — add localhost.localstack.cloud to avoid
     # changing Lambda endpoint environment variables.
     # Via env var (comma-separated): FLOCI_DNS_EXTRA_SUFFIXES=localhost.localstack.cloud,other.internal
     # extra-suffixes:
     #   - localhost.localstack.cloud
+
+    # Serve these suffixes from resource records or scoped VPC forwarding rules only.
+    # Unknown names return NXDOMAIN; wildcard spoofing and upstream recursion do not apply.
+    # authoritative-suffixes:                     # FLOCI_DNS_AUTHORITATIVE_SUFFIXES
+    #   - resources.example
 
     # Public resolvers appended after Floci's embedded DNS on spawned containers' HostConfig.Dns,
     # and used as the fallback upstream for Floci's own DNS forwarder. Lets Lambda/CodeBuild
@@ -354,6 +384,17 @@ floci:
     container-fallback-servers:                   # FLOCI_DNS_CONTAINER_FALLBACK_SERVERS=1.1.1.1,1.0.0.1
       - 8.8.8.8
       - 8.8.4.4
+
+    # Whether the resolver given to the containers Floci launches forwards names Floci does not own
+    # upstream (resolv.conf, then container-fallback-servers), as a VPC's Amazon-provided resolver
+    # resolves public names. false: answer Floci's own names and refuse every other one, as the
+    # host listener does; for networks that must show no external resolution.
+    forward-enabled: true                         # FLOCI_DNS_FORWARD_ENABLED
+
+    # Whether a name that has been deleted goes on getting its last answer until the TTL of that
+    # answer has passed, as from the cache of a VPC's Amazon-provided resolver. A new or changed
+    # record answers at once either way.
+    resolver-cache: false                         # FLOCI_DNS_RESOLVER_CACHE
 
     # Transparent endpoint injection: answer A queries for every AWS partition's DNS and
     # dual-stack suffix (and every subdomain) with Floci's container IP inside spawned
@@ -412,8 +453,14 @@ floci:
     # cert-path: ""                    # FLOCI_TLS_CERT_PATH (PEM certificate file)
     # key-path: ""                     # FLOCI_TLS_KEY_PATH (PEM private key file)
     # extra-ca-path: ""                # FLOCI_TLS_EXTRA_CA_PATH (PEM CA certificates Floci's own HTTPS clients also trust; works with TLS on or off)
+    # extra-ca-certs: ""               # FLOCI_TLS_EXTRA_CA_CERTS (additional public PEM trust anchors)
+    java-trust-overrides-command-line: false  # FLOCI_TLS_JAVA_TRUST_OVERRIDES_COMMAND_LINE: Floci's trust store also replaces one on a JVM's command line
     self-signed: true                  # FLOCI_TLS_SELF_SIGNED: auto-generate a server cert signed by Floci's local CA if no cert-path provided
     https-port: 443                    # FLOCI_TLS_HTTPS_PORT (FLOCI_TLS_AWS_HTTPS_PORT still works) — also bind 443 so CDK cfn-response/AWS-on-443 callbacks reach Floci (0 disables)
+    aws-https-fallback-port: 0
+    # aws-https-fallback-host: 127.0.0.1
+    aws-https-fallback-proxy-protocol: false
+    aws-https-fallback-hosts: ${FLOCI_TLS_AWS_HTTPS_FALLBACK_HOSTS:}
 
   protocols:
     max-request-size: 2048             # FLOCI_PROTOCOLS_MAX_REQUEST_SIZE: max HTTP request body size in MB (legacy: floci.max-request-size / FLOCI_MAX_REQUEST_SIZE)
@@ -434,6 +481,12 @@ floci:
     # with the @WithDefault on EmulatorConfig.DockerConfig.allowSshHost: a value set here WINS
     # over the annotation.
     allow-ssh-host: false
+    # FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK: opt-in; put the backing containers of services with no
+    # docker-network of their own (ECR, DSQL, ElastiCache, MemoryDB, MSK, Neptune, AppSync, AMP,
+    # CodeArtifact) on floci.docker.network. Any container on that network can then connect to them directly, past
+    # Floci's authentication and authorization. Keep in step with the @WithDefault on
+    # EmulatorConfig.DockerConfig.backendsOnDockerNetwork.
+    backends-on-docker-network: false
     # FLOCI_DOCKER_MAX_CONNECTIONS: connection pool size for Floci's short Docker calls. Past the
     # limit, create/start/stop/remove wait for a free connection and the emulator stalls. Keep in step
     # with the @WithDefault on EmulatorConfig.DockerConfig.maxConnections: a value set here WINS
@@ -478,10 +531,13 @@ floci:
     breaker-failure-threshold: 3
     breaker-probe-interval-seconds: 5
     # FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES: most container creates and starts sent to the daemon at
-    # once; more wait up to connection-request-timeout-seconds for one to finish. 0 = twice the CPUs
+    # once; more wait up to launch-slot-timeout-seconds for one to finish. 0 = twice the CPUs
     # Floci sees, at least 4. Keep in step with the @WithDefault on
     # EmulatorConfig.DockerConfig.maxConcurrentLaunches: a value set here WINS over the annotation.
     max-concurrent-launches: 0
+    # FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS: how long a create or start waits for one of them to
+    # finish before it fails. Unset = as long as connection-request-timeout-seconds.
+    # launch-slot-timeout-seconds:
     # FLOCI_DOCKER_EVENTS_EXIT_DETECTION: see Lambda containers exit through one Docker events
     # subscription instead of a wait stream per container. Keep in step with the @WithDefault on
     # EmulatorConfig.DockerConfig.eventsExitDetection: a value set here WINS over the annotation.
@@ -528,7 +584,9 @@ floci:
   services:
     ssm:
       enabled: true
+      direct-command-execution-enabled: false
       max-parameter-history: 5
+      resource-data-sync-interval-ms: 1000
     sqs:
       enabled: true
       default-visibility-timeout: 30
@@ -550,6 +608,7 @@ floci:
       lifecycle-sweep-interval-seconds: 60   # FLOCI_SERVICES_S3_LIFECYCLE_SWEEP_INTERVAL_SECONDS
       server-access-logs-enabled: true       # FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_ENABLED - deliver server access logs for buckets with logging configured
       server-access-logs-flush-interval-seconds: 60  # FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
+      cloudwatch-metrics-enabled: true       # FLOCI_SERVICES_S3_CLOUDWATCH_METRICS_ENABLED - publish AWS/S3 request metrics to CloudWatch once a minute, for the buckets that have a metrics configuration
     dynamodb:
       enabled: true
       vector-index-allocation-seconds: 4   # FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_ALLOCATION_SECONDS. Resource allocation phase of a vector index added by UpdateTable.
@@ -561,11 +620,14 @@ floci:
       gsi-backfill-ms: 0                   # FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS. Milliseconds a new index stays backfilling.
       ttl-change-interval-ms: 0            # FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS. Milliseconds after a TTL change before the table takes another.
       latest-restorable-lag-seconds: 300   # FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS. How far LatestRestorableDateTime trails now.
+      max-point-in-time-changes: 100000    # FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES. Kept for each table with point-in-time recovery, the oldest go first; 0 keeps all.
+      table-key-refresh-seconds: 0         # FLOCI_SERVICES_DYNAMODB_TABLE_KEY_REFRESH_SECONDS. A caller who may use a table's KMS key is checked for it again after this time; AWS: 300.
       stream-shard-count: 1                # FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT. Open shards per stream (native engine).
       stream-shard-rollover-seconds: 0     # FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS. 0: shards stay open.
       stream-iterator-expiry-enabled: false   # FLOCI_SERVICES_DYNAMODB_STREAM_ITERATOR_EXPIRY_ENABLED. 15-minute iterators.
       stream-retention-enabled: false      # FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED. 24-hour records and shards.
       stream-max-records: 1000             # FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS. Records kept per stream.
+      # stream-labels: 111111111111/eu-west-1/orders=2024-01-04T12:39:11.252   # FLOCI_SERVICES_DYNAMODB_STREAM_LABELS. Labels of first streams (native engine).
       transaction-conflicts-enabled: false # FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED. Busy items cancel overlapping transactions (native engine).
       randomize-attribute-order: true      # FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER. Shuffle attributes and map keys where AWS does (native engine).
       backend: native                      # FLOCI_SERVICES_DYNAMODB_BACKEND: native or local
@@ -580,11 +642,15 @@ floci:
       ephemeral: false
       # Extra Docker create flags for Lambda containers, for example: --env KEY=VALUE --volume /host:/container:ro
       docker-flags: ""
+      # additional-docker-networks: []         # FLOCI_SERVICES_LAMBDA_ADDITIONAL_DOCKER_NETWORKS: existing networks joined before start
+      container-readiness-command: ""        # FLOCI_SERVICES_LAMBDA_CONTAINER_READINESS_COMMAND: optional in-container command before first invoke
+      container-readiness-timeout-seconds: 60 # FLOCI_SERVICES_LAMBDA_CONTAINER_READINESS_TIMEOUT_SECONDS
       scale-cpu-with-memory: false
       ecr-base-uri: public.ecr.aws            # FLOCI_SERVICES_LAMBDA_ECR_BASE_URI — registry for Lambda runtime images (legacy: floci.ecr-base-uri / FLOCI_ECR_BASE_URI)
       # runtime-images:                   # Optional full references keyed by runtime or runtime.os.arch
       #   "python3.12": "public.ecr.aws/lambda/python:3.12@sha256:<digest>"
       honour-architectures: false             # Select the Lambda architecture for Docker pull and create
+      # host-architecture-runtimes: java17,java21  # These run on the host's architecture all the same
       default-memory-mb: 128
       default-timeout-seconds: 3
       # 500 ports, not the former 100 (9200-9299): one port is held per running Lambda
@@ -594,15 +660,21 @@ floci:
       # so changing only the default silently does nothing (the issue #2225 trap).
       runtime-api-base-port: 12000
       runtime-api-max-port: 12499
+      # runtime-api-bind-host: unset          # FLOCI_SERVICES_LAMBDA_RUNTIME_API_BIND_HOST; unset follows the API: loopback + docker0, every address only with a wildcard API (the images); outside loopback needs allow-unsafe-network-exposure
       code-path: ./data/lambda-code
+      # packages-path: /app/packages          # Optional directory, for a Docker volume of its own, in which unpacked packages outlive this Floci.
       zip-max-entries: 100000
       poll-interval-ms: 1000
+      cloudwatch-metrics-enabled: true        # FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED - publish AWS/Lambda function metrics (Invocations, Errors, Throttles, Duration, ConcurrentExecutions) and the event source mapping metrics of the mappings that set MetricsConfig EventCount to CloudWatch once a minute
       async-retry-delay-seconds: 60           # FLOCI_SERVICES_LAMBDA_ASYNC_RETRY_DELAY_SECONDS - a failed Event invocation waits this before its first retry and twice this before its second (AWS: 1 min, then 2); 0 retries back to back
       container-idle-timeout-seconds: 300
       init-timeout-seconds: 10                # FLOCI_SERVICES_LAMBDA_INIT_TIMEOUT_SECONDS - time a cold runtime has to request its first invocation; the function's Timeout wins when longer
       container-drain-timeout-seconds: 15      # FLOCI_SERVICES_LAMBDA_CONTAINER_DRAIN_TIMEOUT_SECONDS - shared shutdown budget for both Lambda pools
       # warm-pool-max-per-function:           # FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_PER_FUNCTION - idle containers kept per function (default max(4, cpus))
       warm-pool-max-total: 128                # FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_TOTAL - idle containers kept across all functions, LRU evicted beyond it; 0 = unbounded. Keep in step with the @WithDefault on EmulatorConfig.LambdaServiceConfig.warmPoolMaxTotal
+      # max-provisioned-environments:         # FLOCI_SERVICES_LAMBDA_MAX_PROVISIONED_ENVIRONMENTS - most environments started per function for provisioned concurrency, whatever number is configured; 0 = none, unset = all
+      provisioned-concurrency-in-background: false # FLOCI_SERVICES_LAMBDA_PROVISIONED_CONCURRENCY_IN_BACKGROUND - configurations are READY at once, and their environments start behind all other container launches
+      # pre-initialized-functions:            # FLOCI_SERVICES_LAMBDA_PRE_INITIALIZED_FUNCTIONS - functions whose environments start when they are deployed, ahead of their calls: NAME[:QUALIFIER][=COUNT], comma-separated, "*" for any part of a name
       region-concurrency-limit: 1000
       unreserved-concurrency-min: 100
       accept-external-layer-arns: false       # FLOCI_SERVICES_LAMBDA_ACCEPT_EXTERNAL_LAYER_ARNS - accept a Layers ARN from another account (content is never mounted). AWS answers these through the layer resource policy, which Floci does not model, so the default refuses them like AWS refuses a non-public one. Turn on to attach public layers such as Powertools.
@@ -622,7 +694,7 @@ floci:
       #   tolerations:                        # Taints the pods tolerate: key=value:Effect (Equal) or key:Effect (Exists)
       #     - workload-type=lambda:NoSchedule
       #   floci-address:                      # Host/IP pods use to reach Floci; auto-detected in-cluster
-      #   init-image: busybox:1.36            # Init container image (needs sh, wget, unzip)
+      #   init-image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662   # Init container image (needs sh, wget, unzip)
       #   unschedulable-grace-seconds: 0      # Seconds an Unschedulable pod may wait while a cluster autoscaler adds a node (0 = fail the cold start immediately)
       hot-reload:
         enabled: false
@@ -635,6 +707,7 @@ floci:
       vtl-max-loops: 10000                 # Maximum #foreach iterations a VTL mapping template may execute (truncates the loop, does not fail the template)
       vtl-max-output-chars: 1048576        # Maximum characters a VTL mapping template may render before it fails
       vtl-timeout-millis: 5000             # Maximum wall-clock time a VTL mapping template may spend evaluating before it fails
+      cloudwatch-metrics-enabled: true     # Publish AWS/ApiGateway metrics of REST, HTTP and WebSocket API stages that served a request or an event, once a minute
     apigatewayv2:
       enabled: true
       # ApiEndpoint shape. floci is http://<apiId>.execute-api.<region>.<hostname or localhost.floci.io>:<port>
@@ -644,8 +717,23 @@ floci:
     iam:
       enabled: true
       enforcement-enabled: false
+      issued-session-verification-enabled: false
+      lambda-identity-verification-enabled: false
+      derived-signing-keys:
+        enabled: false                     # FLOCI_SERVICES_IAM_DERIVED_SIGNING_KEYS_ENABLED; docs/services/iam.md
+        # caller-access-key-id: ""         # the one caller's key ID (never an IAM key)
+        # caller-secret-access-key-file: /run/secrets/derived-key-caller   # owner-only file
+        # allowed-regions: us-east-1
+        # allowed-services: example-svc   # never a signing name Floci serves
+        # allowed-levels: signing          # signing and/or service
       seed-deployer-principal: false
-      seed-deployer-access-key-id: floci   # floci, or 16 to 128 word characters to be able to deactivate or delete the key
+      seed-deployer-access-key-id: floci   # floci, or 16 to 128 word characters to deactivate or delete
+      # bootstrap-principals-file: /run/secrets/floci-bootstrap.json  # explicit owner-only local IAM administrators
+      # service-linked-roles-file: /config/service-linked-roles.tsv
+      # FLOCI_SERVICES_IAM_SERVICE_LINKED_ROLES_FILE; optional extra service-linked role rows (principal, role name, suffix
+      # support, source, policies; tab-separated, as iam/service-linked-roles.tsv) for principals the built-in table lacks.
+      # service-principal-memberships-path: /config/service-principals.json
+      # FLOCI_SERVICES_IAM_SERVICE_PRINCIPAL_MEMBERSHIPS_PATH; optional local fixture, read at startup.
       # account-alias: ""  # When set, seeds the account alias at startup so callers can read one
                            # without creating it first. Unset means the account has no alias,
                            # matching AWS. Example: FLOCI_SERVICES_IAM_ACCOUNT_ALIAS=my-account
@@ -666,24 +754,30 @@ floci:
       enabled: true
       mock: false
       scram-reconciliation-interval-ms: 5000
-      default-image: "redpandadata/redpanda:v26.3.1"
-      node-exporter-image: "prom/node-exporter:v1.13.1"   # FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE
+      default-image: "redpandadata/redpanda:v26.3.1@sha256:260532f70fd840bf2159106bd4ef900f199c1f5ca2a23cb362642320513b90f5"
+      node-exporter-image: "prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe"   # FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE
       kafka-host-port-base: 9300
       kafka-host-port-max: 9399
-      # bootstrap-hostname: unset by default, so GetBootstrapBrokers returns the broker's
-      # Docker-network address. Only applies when Floci runs in a container: each broker then
-      # also has a host listener, published on a port from the kafka-host-port range and
+      # bootstrap-hostname: unset by default. Only applies when Floci runs in a container: each
+      # broker has a host listener, published on a port from the kafka-host-port range and
       # advertised as <this hostname, else localhost>:<port>. When set, GetBootstrapBrokers
-      # returns both listeners, <container-name>:9092,<hostname>:<port>, so clients on the
-      # Docker host and in sibling containers can each discover the broker.
+      # lists it after the brokers' names in their VPC, so clients on the Docker host and in
+      # the VPC can each discover the broker. When unset, a broker has it only if it is served
+      # nowhere else, or with docker-network.
       # Env var: FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME=localhost
+      # docker-network: floci-network   # brokers' network; default: MSK's own backend network. Every
+      # container on it reaches the brokers' listeners. Env var: FLOCI_SERVICES_MSK_DOCKER_NETWORK
+      # endpoints-in-vpc: unset by default, which serves a provisioned cluster's brokers at
+      # addresses of its client subnets wherever VPC networks allow it, on port 9092 (Kafka) and,
+      # with open monitoring, 11002. true warns where they cannot be served there; false serves
+      # none there. Env var: FLOCI_SERVICES_MSK_ENDPOINTS_IN_VPC
       # AWS tags no MSK configuration and refuses its ARN on the tag operations ("Invalid input resource arn"), as
       # Floci does by default. true keeps Floci's earlier tagging of configurations, for state or scripts relying on it.
       configuration-tags: false
     amazonmq:
       enabled: true
       mock: false
-      default-image: "rabbitmq:3-management"
+      default-image: "rabbitmq:3-management@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69"
       amqp-host-port-base: 5672
       amqp-host-port-max: 5699
       console-host-port-base: 15672
@@ -696,20 +790,24 @@ floci:
       # RuntimeEnvironment (KinesisAnalyticsRuntimes.imageFor, e.g. FLINK-1_19 -> apache/flink:1.19).
       # default-image: "apache/flink:1.18"
     elasticache:
+      # container-memory-mb: 512  # Optional positive memory limit per new Valkey/Memcached backend container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       proxy-base-port: 6379
       proxy-max-port: 6399
-      default-image: "valkey/valkey:8"
-      default-memcached-image: "memcached:1.6"
+      default-image: "valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0"
+      default-memcached-image: "memcached:1.6@sha256:7556bda7586467eb8af585e31bb15d105885ca3aab93e4f60c05178e3ca733ea"
       shell-less-backend: false
       shell-less-backend-dbfilename: dump.rdb
       otel-metrics-enabled: false   # FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED - emit Valkey replication groups' OpenTelemetry metrics to CloudWatch
     memorydb:
+      # container-memory-mb: 512  # Optional positive memory limit per new MemoryDB backend container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       mock: false
       proxy-base-port: 6400
       proxy-max-port: 6419
-      default-image: "valkey/valkey:8"
+      default-image: "valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0"
     redshift:
       enabled: true
       automated-snapshots-enabled: true
@@ -720,10 +818,13 @@ floci:
       scheduled-actions-enabled: true
       scheduled-action-sweep-interval-seconds: 60
       default-port: 5439
-      image-version: postgres:15-alpine
+      image-version: postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
+      # container-memory-mb: 512  # Optional positive memory limit per new PostgreSQL backend.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       poll-interval-ms: 1000
       proxy-base-port: 7100
       proxy-max-port: 7199
+      # proxy-bind-address: 127.0.0.1  # One local TCP listener address; unset follows the API (natively loopback + docker0). Outside loopback needs allow-unsafe-network-exposure.
       default-credential-duration-seconds: 900   # GetClusterCredentials default lifetime (900-3600)
       # endpoint-host: localhost                 # Hostname clients use; empty -> DockerHostResolver
       proxy-handshake-timeout-millis: 10000       # Max time a client has to complete the startup/auth handshake
@@ -732,11 +833,14 @@ floci:
       spectrum-max-rows: 1000000                  # FLOCI_SERVICES_REDSHIFT_SPECTRUM_MAX_ROWS; rows loaded per external table per query
       spectrum-lake-formation-enforcement: false  # FLOCI_SERVICES_REDSHIFT_SPECTRUM_LAKE_FORMATION_ENFORCEMENT; require a Lake Formation SELECT grant on each external table
     rds:
+      # container-memory-mb: 512  # Optional positive memory limit per new RDS database container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       mock: false                                 # FLOCI_SERVICES_RDS_MOCK — true = metadata only, no Docker (useful for CI)
       postgres-telemetry-interval-seconds: 1       # FLOCI_SERVICES_RDS_POSTGRES_TELEMETRY_INTERVAL_SECONDS
       proxy-base-port: 7001
       proxy-max-port: 7099
+      # proxy-bind-address: 127.0.0.1  # One local TCP address; unset follows the API (natively loopback + docker0). Outside loopback needs allow-unsafe-network-exposure.
       # advertise-requested-port: false         # FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT; true = Describe* reports the requested Port, not the proxy port
       # endpoints-in-vpc: false                 # FLOCI_SERVICES_RDS_ENDPOINTS_IN_VPC; true = an instance in a VPC serves its Port at its own address and RDS endpoint name, a cluster's endpoint names resolve to its instances, and a DB proxy's endpoints get their own addresses
       # endpoint-host: localhost                 # Hostname clients use; enables published-port translation in Docker
@@ -747,7 +851,7 @@ floci:
       # default-mysql-image: "registry.example.com/mysql:8.0"
       # default-mariadb-image: "registry.example.com/mariadb:11"
       export-staging-bucket: floci-rds-export-staging  # Where snapshot exports stage rows and Parquet before writing to the export bucket
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd"
       proxy-handshake-timeout-millis: 10000       # Max time a client has to complete the startup/auth handshake
       proxy-backend-connect-timeout-millis: 5000  # Max time to wait for the backend TCP connect
       proxy-max-connections: 100                  # Max concurrent proxy connections before new ones are refused
@@ -758,11 +862,13 @@ floci:
       transaction-ttl-seconds: 180
       database-resuming-exception-enabled: false # FLOCI_SERVICES_RDS_DATA_DATABASE_RESUMING_EXCEPTION_ENABLED
     dsql:
+      # container-memory-mb: 512  # Optional positive memory limit per new DSQL database container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       mock: false                                 # FLOCI_SERVICES_DSQL_MOCK; true = clusters without a database, no Docker
       port: 5432                                  # FLOCI_SERVICES_DSQL_PORT; the port every cluster endpoint is served on
       endpoint-suffix: localhost.floci.io         # FLOCI_SERVICES_DSQL_ENDPOINT_SUFFIX; endpoints are <id>.dsql.<region>.<suffix>
-      image: "postgres:16-alpine"                 # FLOCI_SERVICES_DSQL_IMAGE
+      image: "postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"                 # FLOCI_SERVICES_DSQL_IMAGE
       backend: docker                             # FLOCI_SERVICES_DSQL_BACKEND; docker (a container per cluster) or external (a PostgreSQL server that already runs)
       external:
         host:                                     # FLOCI_SERVICES_DSQL_EXTERNAL_HOST; required with backend external
@@ -785,14 +891,18 @@ floci:
       scheduled-actions-enabled: ${FLOCI_SERVICES_REDSHIFT_SERVERLESS_SCHEDULED_ACTIONS_ENABLED:true}
       scheduled-action-sweep-interval-seconds: ${FLOCI_SERVICES_REDSHIFT_SERVERLESS_SCHEDULED_ACTION_SWEEP_INTERVAL_SECONDS:60}
     neptune:
+      # container-memory-mb: 512  # Optional positive memory limit per new Neptune backend container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
+      mock: false
       proxy-base-port: 8182
       proxy-max-port: 8282
       db-type: "gremlin"
-      default-image: "tinkerpop/gremlin-server:3.7.3"
-      default-neo4j-image: "neo4j:5-community"
+      default-image: "tinkerpop/gremlin-server:3.7.3@sha256:675d648b4b272c32ce556da68be6d79cfa45c104dd24fd06e49a556cee44aa9c"
+      default-neo4j-image: "neo4j:5-community@sha256:1d8d184679210c332c1ce719bc6b4d17dbed03ee80c419d0c10296fe6ecf3fd5"
     eventbridge:
       enabled: true
+      cloudwatch-metrics-enabled: true
     eventbridgev2:
       enabled: true
     cloudmap:
@@ -879,6 +989,9 @@ floci:
     cloudwatchmetrics:
       enabled: true
       max-stored-datapoints: 100000
+      pack-weighted-values: true
+      # stored-insight-rule-schemas:         # FLOCI_SERVICES_CLOUDWATCHMETRICS_STORED_INSIGHT_RULE_SCHEMAS - schema names other than CloudWatchLogRule that PutInsightRule accepts, stored but never evaluated, comma-separated
+      # metric-condition-key-prefix:         # FLOCI_SERVICES_CLOUDWATCHMETRICS_METRIC_CONDITION_KEY_PREFIX - gives IAM policies the keys PREFIX:namespace, PREFIX:metricname, PREFIX:dimensions and PREFIX:dimension/NAME of the metric a request is about
     paymentcryptography:
       enabled: true
     secretsmanager:
@@ -899,6 +1012,14 @@ floci:
       append-record-newline: true
     kms:
       enabled: true
+      # <account-id>=<service principal> entries, comma-separated: ListGrants and ListRetirableGrants list a
+      # grantee or retiring principal in that account as that AWS service principal
+      # (FLOCI_SERVICES_KMS_LISTED_GRANTEE_SERVICE_PRINCIPALS).
+      # listed-grantee-service-principals:
+      # AWS-compatible default. Set false only to allow ordinary KMS CreateGrant on the caller's own
+      # AWS-managed keys in this emulator (FLOCI_SERVICES_KMS_BLOCK_AWS_MANAGED_KEY_GRANTS).
+      # IAM authorization and other managed-key restrictions still apply.
+      block-aws-managed-key-grants: true
       xks:
         allowed-private-proxy-hosts: []
         credential-encryption-key: ${FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY:}
@@ -911,19 +1032,26 @@ floci:
       enforce-token-validity-limits: true
     stepfunctions:
       enabled: true
+      cloudwatch-metrics-enabled: true
       allow-plaintext-http: false
       mock-config-file: ${SFN_MOCK_CONFIG:}
       max-wait-seconds: 30
+      max-wait-millis: 0                     # Positive values override max-wait-seconds, without changing execution or task deadlines
     swf:
       enabled: true
       timeout-sweep-enabled: true
       timeout-sweep-interval-seconds: 1
+      timeout-sweep-interval-millis: 0        # Positive values override the seconds interval, without shortening timeouts
     cloudformation:
       enabled: true
+      wait-condition-handle-transport: s3
       # How long a deleted stack stays describable by its stack id (ARN) and listed as
       # DELETE_COMPLETE. AWS keeps one for 90 days; locally it only has to outlive the delete
       # polling of the client that asked for it.
       deleted-stack-retention-seconds: 30
+      # How many resources of one stack are created at once, each once those it depends on are, as
+      # AWS creates them. 1 creates them one after another.
+      max-concurrent-resources: 1  # FLOCI_SERVICES_CLOUDFORMATION_MAX_CONCURRENT_RESOURCES
       # Fail an AWS::Lambda::Function whose S3 code cannot be read, as real CloudFormation
       # does. Set true to fall back to the built-in stub handler instead (issue #2648).
       allow-stub-lambda-code: false
@@ -935,24 +1063,32 @@ floci:
       # (cloudformation/writable-property-gaps.tsv), reported at warn with a resource status reason
       # naming it. Set false to fail such a resource instead, which rolls the stack back.
       allow-ignored-properties: true
+      # Ids for single VPCs, subnets and security groups of a stack, for templates that name them literally.
+      # FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS
+      # physical-ids: 111111111111/eu-west-1/network/Vpc=vpc-0a1b2c3d4e5f60718
+    acm-pca:
+      enabled: true
     acm:
       enabled: true
       # 0 issues a requested public certificate at once; -1 leaves it PENDING_VALIDATION, as AWS does;
       # N > 0 issues it N seconds after the request.
       validation-wait-seconds: 0
+      expiry-sweep-enabled: false
+      expiry-sweep-seconds: 3600
+      # in-use-by-tag-prefix: "example:in-use-by:"  # FLOCI_SERVICES_ACM_IN_USE_BY_TAG_PREFIX; a tag with it names, by its value, a user of the certificate outside Floci
     athena:
       enabled: true
       mock: false
     duck:
       # url: http://floci-duck:3000   # set to skip container management
-      default-image: "floci/floci-duck:1.2.0"
-      # token: change-me   # floci-duck then requires it as a bearer token on /query and /execute
+      default-image: "floci/floci-duck:1.2.0@sha256:d29c8a177433cbac3168a331c73793092cfc919ead8819ab96abd8f3e5848232"
+      # token: change-me   # the bearer token floci-duck requires on /query and /execute; unset, Floci mints one per process for the container it starts
     glue:
       enabled: true
       job-run-duration-seconds: 0   # 0 = job runs succeed as soon as they start
       crawler-run-duration-seconds: 0   # 0 = crawls finish as soon as they start
       runner-mode: immediate   # docker = run a glueetl job's script in a container of the image below
-      image: public.ecr.aws/glue/aws-glue-libs:5
+      image: amazon/aws-glue-libs:5@sha256:a54bd25fb72c55a2f28d07656a3cda943a042f345cc25f4c2c170667be864f01
       # docker-network: floci_default
     ses:
       enabled: true
@@ -964,6 +1100,9 @@ floci:
     opensearch:
       enabled: true
       mock: false
+      # Endpoint shape. floci is <host>:<port> of the domain's container or SigV4 front,
+      # aws is search-<name>-<id>.<region>.es.<partition dns suffix>
+      endpoint-strategy: floci   # FLOCI_SERVICES_OPENSEARCH_ENDPOINT_STRATEGY
       # default-image: optional override; uncomment to lock every domain to a
       # single image (e.g. private registry mirror). When unset, the image is
       # picked from OpenSearchVersions.imageFor(EngineVersion).
@@ -993,43 +1132,79 @@ floci:
         proxy-base-port: 9500
         proxy-max-port: 9599
     ec2:
+      # service-principals-file: unset; PrivateLink uses IAM service-principal-memberships-path by default.
+      # Guest options do not change helper container settings.
+      extra-env: ${FLOCI_SERVICES_EC2_EXTRA_ENV:}
+      ulimits: ${FLOCI_SERVICES_EC2_ULIMITS:}
+      privileged: true
+      cap-drop: ${FLOCI_SERVICES_EC2_CAP_DROP:}
+      # read-only-binds:
+      #   - source: /srv/guest-inputs/ca.pem
+      #     target: /etc/guest-ca.pem
+      # Opt-in guest IPv6 routing. FLOCI_SERVICES_EC2_GUEST_IPV6
+      guest-ipv6: false
+      native-peer-dependencies: '${FLOCI_EC2_NATIVE_PEER_DEPENDENCIES:[]}'
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      # Memory in MiB that instances leave free on this machine: a launch, a start or a Capacity Reservation that would
+      # leave less is refused with InsufficientInstanceCapacity. 0 = none is. FLOCI_SERVICES_EC2_HOST_MEMORY_RESERVE_MB
+      host-memory-reserve-mb: 0
+      # What one instance is counted with for that, in MiB. 0 = the memory of its type.
+      # FLOCI_SERVICES_EC2_INSTANCE_MEMORY_MB
+      instance-memory-mb: 0
+      # How much sooner than others (up to 1000) the kernel ends an instance's processes when this machine has no memory
+      # left. FLOCI_SERVICES_EC2_INSTANCE_OOM_SCORE_ADJ
+      instance-oom-score-adj: 0
       # Run instance containers privileged (when security groups are not enforced) and allow systemd and kubelet
       # images. Privileged guest code controls the Docker host. FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES
       allow-privileged-instances: false
       enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
+      native-init-apparmor-profile: ${FLOCI_SERVICES_EC2_NATIVE_INIT_APPARMOR_PROFILE:}
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
       # Optional catalog merged over the one in effect, by image id.
       image-catalog-overlay-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH:}
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
+      # Explicit workload-only options; helper containers retain their own settings.
+      cap-add: ${FLOCI_SERVICES_EC2_CAP_ADD:}
+      # read-only-binds:               # Paths belong to the Docker daemon host.
+      #   - source: /srv/guest-inputs/ca.pem
+      #     target: /etc/guest-ca.pem
       enabled: true
       imds-port: 9169
       # imds-host: unset follows quarkus.http.host (a wildcard API means a wildcard IMDS), plus the
       # docker0 bridge natively or Floci's address on each Docker network in a container.
       # Outside loopback needs floci.security.allow-unsafe-network-exposure.
+      metadata-helper-image: floci/network-helper:local
       vpc-route-programming: true  # program each instance's subnet routes to instances and ENIs into its namespace
       # Sweep EC2 containers left on the daemon by a previous run that died mid-launch or
       # mid-terminate (SIGKILL, OOM, docker kill), which no surviving record refers to.
       # Scoped to this deployment's own containers; stopped instances are never swept.
       reconcile-containers-on-startup: true
+      ssh-host-bind-address: 127.0.0.1
+      disable-ssh-host-publishing: false # true publishes no host port for instance SSH; reach guests at their private address
+      guest-vm-kvm: false            # true gives guest VM images /dev/kvm and boots them with KVM instead of emulating them
+      # guest-vm-kvm-group: "36"     # numeric group of the Docker host's /dev/kvm, added to guest VM containers with guest-vm-kvm
+      guest-vm-stop-seconds: 120     # seconds a guest VM container gets to power its guest down on stop, reboot and root replacement
       ssh-port-range-start: 2200
       ssh-port-range-end: 2299
       publish-security-group-ports: true
       app-port-range-start: 30000
       app-port-range-end: 30999
       max-published-ports-per-instance: 20
-      socat-image: "alpine/socat:1.8.1.3"
+      socat-image: "alpine/socat:1.8.1.3@sha256:9377a8c05fe81402d2f68885eb417d485c02c1456b9ca6b8b60ce09064252908"
       volume-block-devices: true
+      cloudwatch-metrics-enabled: true   # FLOCI_SERVICES_EC2_CLOUDWATCH_METRICS_ENABLED - publish AWS/EBS metrics of volumes attached to running instances to CloudWatch once a minute
       # Floci builds its own (alpine and zstd, for snapshot data); another image is used as it is.
       volume-helper-image: floci/ec2-volume-helper:local
       mock: false
       # Automatic public IPv4 address of a mock instance: none, documentation (203.0.113.0/24,
-      # routed nowhere) or fixed (mock-public-address, default 127.0.0.1). Instances with
+      # routed nowhere), fixed (mock-public-address, default 127.0.0.1), or pool (configured
+      # model identities requiring caller-owned local delivery). Instances with
       # containers report the container's reachable address. FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES
       mock-public-addresses: none
       # mock-public-address: 127.0.0.1  # FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS
+      mock-public-address-pool: ${FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS_POOL:}
       # Bound instance containers to their instance type's CPU and memory limits from the catalog.
       # FLOCI_SERVICES_EC2_INSTANCE_RESOURCE_LIMITS
       instance-resource-limits: true
@@ -1048,6 +1223,9 @@ floci:
         # devices:
         #   - nvidia.com/gpu=GPU-<uuid>
       aws-faithful-private-ip: false
+      hot-attach-network-interfaces: ${FLOCI_SERVICES_EC2_HOT_ATTACH_NETWORK_INTERFACES:false}
+      # Give instance containers Floci's https endpoint. FLOCI_SERVICES_EC2_GUEST_TLS_ENDPOINT
+      guest-tls-endpoint: false
       # Floci in a container: report an instance's address on Floci's own Docker network as its
       # public IP. FLOCI_SERVICES_EC2_PUBLIC_IP_FROM_SERVICE_NETWORK
       public-ip-from-service-network: false
@@ -1059,6 +1237,12 @@ floci:
       # container actually holds and instances in different VPCs are on different bridges.
       vpc-networks:
         enabled: true                             # FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED
+        isolate-address-spaces: false              # FLOCI_SERVICES_EC2_VPC_NETWORKS_ISOLATE_ADDRESS_SPACES
+        hot-attach-enabled: false                  # FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ENABLED
+        hot-attach-across-address-spaces: false     # FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ACROSS_ADDRESS_SPACES
+        # On Docker Desktop, publish the SSH host port of an instance on its own VPC network, which puts
+        # it on Docker's default bridge as well, reachable from every container there.
+        docker-desktop-ssh-host-publishing: false   # FLOCI_SERVICES_EC2_VPC_NETWORKS_DOCKER_DESKTOP_SSH_HOST_PUBLISHING
         # Used only when a declared VPC CIDR cannot be honoured: absent, malformed, outside
         # RFC 1918, or already claimed on this Docker daemon. Substitutions are logged at WARN;
         # a reported private IP that does not match the declared CIDR is never silent.
@@ -1068,9 +1252,11 @@ floci:
         # so Floci instances sharing a daemon never reconcile each other's networks).
         reconcile-on-startup: true                # FLOCI_SERVICES_EC2_VPC_NETWORKS_RECONCILE_ON_STARTUP
         driver: bridge                            # FLOCI_SERVICES_EC2_VPC_NETWORKS_DRIVER
+        internal: false                           # FLOCI_SERVICES_EC2_VPC_NETWORKS_INTERNAL
     ecs:
       enabled: true
       mock: false
+      cloudwatch-metrics-enabled: true         # Publish the AWS/ECS CPU and memory utilization of services once a minute
       publish-awsvpc-ports-to-host: false
       dynamic-awsvpc-host-ports: false
       host-port-bind-address: "127.0.0.1"
@@ -1083,23 +1269,43 @@ floci:
       # Remove the ECS containers a previous run of this deployment left on the daemon before
       # the service scheduler starts replacements. Scoped to this deployment's own containers.
       reconcile-containers-on-startup: true
+      min-health-check-grace-period-seconds: 0 # shortest grace period before a failing load balancer check replaces a task
+      max-health-check-start-interval-millis: 0 # longest time between two container health checks until the first success
+      max-shutdown-stop-timeout-seconds: 0 # longest grace period of a task container when Floci itself ends or is reset
       image-pull-behavior: default
+      # Extra Docker create flags for ECS task containers, same grammar as lambda.docker-flags.
+      # When set, tasks get no AWS_ENDPOINT_URL/FLOCI_ENDPOINT/FLOCI_HOSTNAME (production-like naming).
+      # docker-flags: ""                     # FLOCI_SERVICES_ECS_DOCKER_FLAGS
+      # additional-docker-networks: []       # FLOCI_SERVICES_ECS_ADDITIONAL_DOCKER_NETWORKS: existing networks joined before start
+      # Extra /etc/hosts entries for every task container ("hostname:ip", ip may be host-gateway). Unset: only
+      # the extraHosts a container definition declares, as on ECS. host.docker.internal:host-gateway restores the old entry.
+      # extra-hosts: []                      # FLOCI_SERVICES_ECS_EXTRA_HOSTS
       task-role-credentials:
         enabled: false
         ttl-seconds: 21600
         port: 51679
-        # host: unset listens only where the per-network proxies forward: every address in a container whose
-        # API host is a wildcard, otherwise 127.0.0.1, the docker0 bridge, Floci's own Docker network addresses
-        # and an own-address Docker host override. Outside loopback needs floci.security.allow-unsafe-network-exposure.
+        proxied-port: 51680                  # the per-network proxies connect here, with a PROXY preface
+        # host: unset listens only where the per-network proxies forward: every address in a container
+        # with a wildcard API (the images), otherwise 127.0.0.1, the docker0 bridge and an own-address host override.
+        # In a container it also listens on Floci's own Docker network addresses, as it joins those networks.
+        # Outside loopback needs floci.security.allow-unsafe-network-exposure.
         proxy-image: floci/network-helper:local
     appconfig:
       enabled: true
+      deployment-time-scale: 1.0           # FLOCI_SERVICES_APPCONFIG_DEPLOYMENT_TIME_SCALE: opt-in local acceleration
+      accept-external-monitors: false      # FLOCI_SERVICES_APPCONFIG_ACCEPT_EXTERNAL_MONITORS: monitors that are no CloudWatch alarm never fire
     appconfigdata:
       enabled: true
+    # Immutable lifecycle preview snapshots share the ECR repository metadata store.
+    # Their durability follows the configured storage mode, including asynchronous hybrid flushes.
     ecr:
       enabled: true
-      registry-image: "registry:2"
+      registry-image: "registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+      # registry-memory-mb: 512  # Optional positive memory limit for the registry container.
+      # registry-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       registry-container-name: floci-ecr-registry
+      # registry-volume: shared-images  # Optional Docker volume for the registry's data that outlives this Floci.
+      accept-local-images: false  # PutImage takes the manifest of an image that the Docker daemon has, without its layers.
       registry-base-port: 5100
       registry-max-port: 5199
       data-path: ./data/ecr
@@ -1107,12 +1313,13 @@ floci:
       keep-running-on-shutdown: true
       uri-style: hostname
       tls-uri: false
+      native-uri: false
       prefer-local-images: true
       lifecycle-sweep-enabled: true          # FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_ENABLED - apply repository lifecycle policies in the background
       lifecycle-sweep-interval-seconds: 60   # FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_INTERVAL_SECONDS
     ui:
       enabled: true
-      image: "floci/floci-ui:0.12.0"
+      image: "floci/floci-ui:0.12.0@sha256:43afa6d3b51a87834afc515d96aebaa7f8ac145698d0c0224351d7a68b7cb43d"
       container-name: floci-ui
       port: 4500
       # bind-address: unset by default, so the console is published where every container port
@@ -1164,13 +1371,14 @@ floci:
       max-vcpus: 0             # optional k3s container CPU ceiling; 0 follows the node type
       # node-instance-type: t2.2xlarge # optional catalog type to size the k3s node from; the API keeps the node group's type
       provider: k3s
-      default-image: "rancher/k3s:v1.36.0-k3s1"
+      default-image: "rancher/k3s:v1.36.0-k3s1@sha256:38069dc4a22a056f427f4f37c887303697cc817f7735e57dd142e169af7f398f"
       # image-template: "myregistry.io/k3s:v%s" # optional custom image format template taking cluster version
       api-server-base-port: 6500
       api-server-max-port: 6599
       data-path: ./data/eks
       keep-running-on-shutdown: false
       control-plane-runs-pods-without-nodes: true # false leaves a cluster's pods Pending while it has no node group and no Auto Mode, as EKS does
+      agentless-control-plane: false # true runs k3s server --disable-agent unprivileged: only nodes whose own kubelet registers them join
       endpoint-mode: host          # host = https://localhost:<hostPort> (host-reachable); network = container DNS name
       # endpoint-host: aws.example.test  # host mode advertises this instead of localhost; added to the k3s cert
       iam-auth-webhook: true       # validate `aws eks get-token` SigV4 tokens through a k3s webhook
@@ -1178,21 +1386,24 @@ floci:
       disable-cni: false           # start k3s without its bundled flannel/kube-proxy so a real CNI (e.g. Cilium) can take over
       default-storage-class: false # start k3s without its bundled local-path provisioner to match EKS
       block-storage-driver-image: floci/eks-auto-mode-ebs-csi:local          # EKS Auto Mode's EBS CSI driver (ebs.csi.eks.amazonaws.com), built by Floci
-      block-storage-provisioner-image: rancher/local-path-provisioner:v0.0.35 # serves volumes made before the driver, until deleted
-      block-storage-helper-image: rancher/mirrored-library-busybox:1.37.0     # its helper pods
+      block-storage-provisioner-image: rancher/local-path-provisioner:v0.0.35@sha256:34ff0847cc47ebf69656ba44a3de9324596d0036b66ffd323b21614dd8221530 # serves volumes made before the driver, until deleted
+      block-storage-helper-image: rancher/mirrored-library-busybox:1.37.0@sha256:101b4afd76732482eff9b95cae5f94bcf295e521fbec4e01b69c5421f3f3f3e5     # its helper pods
       imds: false                  # expose link-local IMDS (169.254.169.254) inside the cluster container
       imds-pod-network: false      # route link-local IMDS traffic from ordinary pod network namespaces (requires imds: true)
       vpc-pod-network: false       # give pods addresses from /28 prefixes of the node's subnet, as VPC CNI prefix delegation does
       vpc-pod-prefixes: 2          # how many /28 prefixes a node holds with vpc-pod-network (1 to 16)
       irsa-signing-key: true       # sign k3s service account tokens with the cluster OIDC key
       pod-identity-webhook: true   # register a mutating webhook that injects pod identity credentials (needs floci.tls.enabled)
+      pod-identity-port: 9170      # where each node's 169.254.170.23:80 is forwarded; serves only /v1/credentials, published nowhere
+      # pod-identity-host: unset listens on loopback, the docker0 bridge address, and Floci's own address on each
+      # Docker network it is on, never a wildcard. Outside loopback needs floci.security.allow-unsafe-network-exposure.
       embedded-dns: true           # point cluster containers at Floci's embedded DNS to resolve Route 53 private zones
       report-endpoint-name: false  # give every caller the endpoint name while port 443 serves the public endpoint (callers must resolve it through Floci's DNS)
       vpc-route-programming: true  # program VPC routes into the cluster container for associated subnets
     mwaa:
       enabled: true
       mock: false
-      default-postgres-image: "postgres:16-alpine"
+      default-postgres-image: "postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
       supported-versions: "3.3.1,3.2.1,3.0.6,2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2"
       default-version: "3.3.1"
       proxy-base-port: 8700
@@ -1205,16 +1416,23 @@ floci:
     elb:
       enabled: true
       mock: false
+      vpc-frontends: false
+      proxy-image: haproxy:3.2-alpine@sha256:5893840576071e6217cd52ebdcc14f454c6f7a631056fa6f4e0f40d3cac4215b
     elbv2:
-      max-health-check-interval-millis: 0
       enabled: true
       mock: false
+      cloudwatch-metrics-enabled: true            # Publish HealthyHostCount and UnHealthyHostCount of target groups once a minute
       backend-keep-alive: true
       backend-keep-alive-timeout-seconds: 60
       access-logs-enabled: true                    # FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED; false = access_logs.s3.* is stored but nothing is delivered
       access-logs-flush-interval-seconds: 60       # FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
       # addresses-in-vpc: false                 # FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC; true = an ALB or NLB gets its own address in each subnet, serving every listener, and its DNS name resolves to them
+      # private-name-labels: private          # FLOCI_SERVICES_ELBV2_PRIVATE_NAME_LABELS; private.<DNSName> = the private addresses of an ALB or NLB, for every client
+      # listener-bind-address: unset          # FLOCI_SERVICES_ELBV2_LISTENER_BIND_ADDRESS; unset follows the API: loopback + docker0, every address only with a wildcard API (the images); outside loopback needs allow-unsafe-network-exposure
 
+      max-health-check-interval-millis: 0
+      dns-name-strategy: ${FLOCI_SERVICES_ELBV2_DNS_NAME_STRATEGY:floci}
+      # single-zone-alb-accounts: 123456789012
       alb-zone-rule: ${FLOCI_SERVICES_ELBV2_ALB_ZONE_RULE:aws}
       # Per-region entries override this global setting, including an explicit aws reset.
       # alb-zone-rule-by-region:
@@ -1253,6 +1471,9 @@ floci:
       worker-poll-interval-ms: ${FLOCI_SERVICES_CODEPIPELINE_WORKER_POLL_INTERVAL_MS:100}
     autoscaling:
       enabled: true
+      cloudwatch-metrics-enabled: true
+      multiple-capacity-reservation-scopes: ${FLOCI_SERVICES_AUTOSCALING_MULTIPLE_CAPACITY_RESERVATION_SCOPES:}
+      max-capacity-reservation-ids: ${FLOCI_SERVICES_AUTOSCALING_MAX_CAPACITY_RESERVATION_IDS:1}
     applicationautoscaling:
       enabled: true
       scheduled-action-interval-seconds: ${FLOCI_SERVICES_APPLICATIONAUTOSCALING_SCHEDULED_ACTION_INTERVAL_SECONDS:1}
@@ -1295,7 +1516,7 @@ floci:
     timestream-influxdb:
       enabled: true
       mock: false                                 # FLOCI_SERVICES_TIMESTREAM_INFLUXDB_MOCK: true = metadata only, no Docker
-      default-image: "influxdb:2.7"
+      default-image: "influxdb:2.7@sha256:b8d940ca9376f85118260f5b6bd236b8a00b1749c3350c5578d4cde8e27f31f2"
       host-port-base: 8086
       host-port-max: 8185
       readiness-timeout-seconds: 120
@@ -1305,6 +1526,7 @@ floci:
       emit-mode: synchronous
     oam:
       enabled: true
+      accept-external-sink-arns: false # FLOCI_SERVICES_OAM_ACCEPT_EXTERNAL_SINK_ARNS - record links to sinks Floci does not hold
     cloudtrail:
       enabled: true
     lightsail:
@@ -1317,6 +1539,7 @@ floci:
       enabled: true
     cloudfront:
       enabled: true
+      function-runtime-image: node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
       allowed-private-origin-hosts: []
     appsync:
       enabled: true
@@ -1327,12 +1550,13 @@ floci:
       vtl-max-output-chars: 1048576        # Maximum characters a VTL resolver template may render before it fails
       vtl-timeout-millis: 5000             # Maximum wall-clock time a VTL resolver template may spend evaluating before it fails
       # graphql-url: http://floci-graphql:8181  # set to skip sidecar container management
+      # graphql-docker-network: floci-network   # sidecar's network; default: AppSync's own backend network
       # Exact version on purpose: a cached :latest is never re-pulled. Published from floci-io/floci-sidecars.
-      graphql-image: "floci/floci-sidecar-graphql:0.2.1"
+      graphql-image: "floci/floci-sidecar-graphql:0.2.1@sha256:9c6be4d28efe3bcbaebafdde785bf806a5c6673b186c7fbdad5c60ba12521867"
       js-runtime:
         # The Node image that evaluates APPSYNC_JS resolver code. Pinned here rather than only in
         # EmulatorConfig so CI can prefetch it the same way it does the sidecar pins.
-        image: "node:22-alpine"
+        image: "node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400"
     s3vectors:
       enabled: true
     s3tables:
@@ -1344,7 +1568,7 @@ floci:
       mqtt:
         enabled: true
         auto-start: false
-        host: 0.0.0.0
+        # host: unset                         # FLOCI_SERVICES_IOT_MQTT_HOST; unset follows the API: loopback + docker0, every address only with a wildcard API (the images); outside loopback needs allow-unsafe-network-exposure
         port: 1883
         tls-port: 8883
     iotdata:
@@ -1370,7 +1594,7 @@ floci:
     emrserverless:
       enabled: true
       job-run-duration-seconds: 0   # 0 = BATCH job runs succeed as soon as they start
-      runner-mode: immediate        # docker = run each job run, and each session's Spark Connect server, in a container
+      runner-mode: immediate        # docker = run each job run, and each session's Spark Connect server, in a container; refuse = fail every job run
       # docker-network: floci-network
       # image-template: "registry.internal/emr-serverless/spark/%s:20250425"   # %s = the release label
       # hive-image-template: "registry.internal/emr-serverless/hive/%s:20250425"   # for Hive job runs
@@ -1390,6 +1614,9 @@ floci:
       reconcile-containers-on-startup: true
     ssoadmin:
       enabled: true
+      # AWS-managed application provider ids CreateApplication admits besides custom, comma-separated
+      # (FLOCI_SERVICES_SSOADMIN_ADDITIONAL_APPLICATION_PROVIDERS).
+      # additional-application-providers:
     ssooidc:
       enabled: true
       local-principal-id: ${FLOCI_SERVICES_SSOOIDC_LOCAL_PRINCIPAL_ID:}
@@ -1411,6 +1638,8 @@ floci:
     budgets:
       enabled: true
     inspector2:
+      enabled: true
+    inspector-scan:
       enabled: true
     securityhub:
       enabled: true
@@ -1444,18 +1673,18 @@ floci:
       cloudwatch-metrics-enabled: true   # FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED - publish the anomaly detectors' AWS/Prometheus metrics to CloudWatch once a minute
       # cortex-url: http://floci-cortex:9009  # set to skip Cortex container management; run with -auth.enabled=true
       # Exact version on purpose: a cached :latest is never re-pulled.
-      cortex-image: "quay.io/cortexproject/cortex:v1.22.0"
+      cortex-image: "quay.io/cortexproject/cortex:v1.22.0@sha256:29627bff114372a26b5c867887d4568a0d04adb976a9babe601e3d4c4b62c961"
       # The Prometheus each scraper's collector runs in agent mode; exact version for the same reason.
-      scraper-image: "prom/prometheus:v3.17.0"   # FLOCI_SERVICES_APS_SCRAPER_IMAGE
+      scraper-image: "prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c"   # FLOCI_SERVICES_APS_SCRAPER_IMAGE
       # The OpenTelemetry collector (AWS's ADOT build) of a scraper writing to a CloudWatch dataset; exact version too.
-      cloudwatch-collector-image: "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
+      cloudwatch-collector-image: "amazon/aws-otel-collector:v0.51.0@sha256:955e240b27d7fd3c7995fd937db4b963975948eb553f656d8c37a564e5b5e07d"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
       # The kafka_exporter a scraper's managed Kafka exporter runs; exact version too.
-      kafka-exporter-image: "danielqsj/kafka-exporter:v1.12.0"   # FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
+      kafka-exporter-image: "danielqsj/kafka-exporter:v1.12.0@sha256:c3e9a1ee6bdaea3f912e59d6faf2acde71264fa6182823bdd4626dd67fbc3451"   # FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
       # The elasticsearch_exporter a scraper's managed OpenSearch exporter runs; exact version too.
-      opensearch-exporter-image: "prometheuscommunity/elasticsearch-exporter:v1.11.0"   # FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE
+      opensearch-exporter-image: "prometheuscommunity/elasticsearch-exporter:v1.11.0@sha256:a056739b095df4baaa076f0b31321394233da9a240eeada2623d1b028b7ee7a6"   # FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE
       # rcf-url: http://floci-rcf:8182  # set to skip Random Cut Forest sidecar container management
       # The Random Cut Forest sidecar that scores anomaly detectors; exact version for the same reason.
-      rcf-image: "floci/floci-sidecar-rcf:0.2.0"   # FLOCI_SERVICES_APS_RCF_IMAGE
+      rcf-image: "floci/floci-sidecar-rcf:0.2.0@sha256:7b99b155240096713f942e08d5a5cc49b795dec0625a7f863bbe16caf228e4d2"   # FLOCI_SERVICES_APS_RCF_IMAGE
       # prometheusEndpoint shape. floci is http://aps-workspaces.<region>.<hostname or localhost.floci.io>:<port>/workspaces/<id>/,
       # aws is https://aps-workspaces.<region>.<partition dns suffix>/workspaces/<id>/
       endpoint-strategy: floci   # FLOCI_SERVICES_APS_ENDPOINT_STRATEGY
@@ -1468,15 +1697,17 @@ floci:
     pipes:
       enabled: true
       kafka-rest-bridge:
-        default-image: "ghcr.io/aiven-open/karapace:6.2.4"
+        default-image: "ghcr.io/aiven-open/karapace:6.2.4@sha256:005eda40272a09f34e60605ae40b1c205c0a5119164b8a090a51ad7f939f79f3"
         host-port-base: 9500
         host-port-max: 9599
     configservice:
       enabled: true
     docdb:
+      # container-memory-mb: 512  # Optional positive memory limit per new DocumentDB backend container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       mock: false
-      default-image: "mongo:7.0"
+      default-image: "mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208"
     bedrock-agent-core:
       enabled: true
       # invoke-response: '{"output":"yes"}'   # Body returned by InvokeAgentRuntime
@@ -1493,19 +1724,28 @@ floci:
       enabled: true
       # cedar-url: http://floci-cedar:8180  # set to skip sidecar container management
       # Exact version on purpose: a cached :latest is never re-pulled. Published from floci-io/floci-sidecars.
-      cedar-image: "floci/floci-sidecar-cedar:1.1.0"
+      cedar-image: "floci/floci-sidecar-cedar:1.1.0@sha256:3e7bfb96e5df1215fbbfb3d98be7374d598008e323b63656efc268f904325070"
     ram:
       enabled: true
     codegurureviewer:
       enabled: true
     codeartifact:
       enabled: true
+      # docker-network: floci-network            # registry containers' network; default: CodeArtifact's own backend network
       # maven-url: http://floci-reposilite:8080  # set to skip Reposilite sidecar container management
-      maven-image: "dzikoysk/reposilite:3.6.3"
-      npm-image: "verdaccio/verdaccio:6.10.4"
-      pypi-image: "pypiserver/pypiserver:v2.4.2"
-      nuget-image: "bagetter/bagetter:1.6.5"
-      cargo-image: "ghcr.io/kellnr/kellnr:5.14.1"
+      maven-image: "dzikoysk/reposilite:3.6.3@sha256:90de4c8e6c0e7e6aef71a4d9e8f3fabb3ac354524e0d0245a8e3fa65bc5832fc"
+      # maven-container-memory-mb: 512  # Optional positive memory limit for the managed Reposilite container.
+      # maven-container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
+      npm-image: "verdaccio/verdaccio:6.10.4@sha256:43c4067288b050422265407ea2fe747e511fcd0c407a85ec90ab9a326d9400cd"
+      # npm-container-memory-mb: 512  # Optional positive memory limit per new Verdaccio container.
+      # npm-container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
+      pypi-image: "pypiserver/pypiserver:v2.4.2@sha256:6c4874820281d5045c739f049dc1077d292177d8fd5c18d306b8239439c44925"
+      # pypi-container-memory-mb: 512  # Optional positive memory limit per new pypiserver container.
+      # pypi-container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
+      nuget-image: "bagetter/bagetter:1.6.5@sha256:ed12b9450c7fe97df7d18b0ade1e7737abbfc865807e0ff7d5f3535860266241"
+      # nuget-container-memory-mb: 512  # Optional positive memory limit per new BaGetter container.
+      # nuget-container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
+      cargo-image: "ghcr.io/kellnr/kellnr:5.14.1@sha256:1d8989771c3ce3f7d753f01f7859271c18fe18829e178666525c7e7f472f6f6f"
     quicksight:
       enabled: true
       embed-base-url: ${floci.base-url}

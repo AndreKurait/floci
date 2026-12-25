@@ -2,6 +2,7 @@ package io.floci.aws.services.emr;
 
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
 import tools.jackson.databind.JsonNode;
@@ -128,10 +129,11 @@ public interface ClusterStorage {
     /**
      * Puts the logs of the YARN applications on {@code clusterId}'s nodes in {@code logFolder}, an S3 folder
      * ending in a slash, each container's files gzipped in {@code <application>/<container>/}, those already there
-     * and unchanged left as they are. Logs that cannot be read or written leave the step as it ended, and are only
-     * logged.
+     * and unchanged left as they are. They are written as {@code instanceRole}, the role of the cluster's EC2 instance
+     * profile, null for none. Logs that cannot be read or written leave the step as it ended, and are only logged.
      */
-    void archiveContainerLogs(String clusterId, String accountId, String region, String logFolder);
+    void archiveContainerLogs(String clusterId, String instanceRole, String accountId, String region,
+                              LogFolder logFolder);
 
     /**
      * Hive's metastore service on a cluster's primary node, which reaches S3 as the cluster's EC2 instance profile's
@@ -199,75 +201,82 @@ public interface ClusterStorage {
      * the primary node too when it {@code primaryWorks}, each offering its containers {@code memoryMb} of memory and
      * {@code vcores} virtual cores, which run its steps' Spark executors; the folder of the nodes' image holding the
      * Hadoop their daemons run from, or null for the image's own; the copies of a block its HDFS keeps; the S3
-     * folder its applications' logs go in, or null; whether its primary node runs a Spark History Server, as on a
-     * cluster with Spark; whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
+     * folder its applications' logs go in, or null; the role they are written there as, its cluster's EC2 instance
+     * profile's, or null for none; whether its primary node runs a Spark History Server, as on a cluster with Spark;
+     * whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
      * one with Tez; the HBase its nodes run, null for none; the Flink history server its primary node runs, as on a
      * cluster with Floci's Flink, null for none; the Hue its primary node runs, as on a cluster with Floci's Hue, null
      * for none; and the properties of Floci's own its daemons' {@code core-site.xml} gets after {@code fs.defaultFS},
      * those letting a server of an application act for its users, as Oozie's and Hue's do ({@link EmrOozie#PROXY_USER},
      * {@link EmrHue#PROXY_USER}). A primary node that works runs a DataNode as well.
      */
-    record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, String logFolder,
-                boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi, Hbase hbase,
-                FlinkHistory flinkHistory, Hue hue, Map<String, String> coreSite) {
+    record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, LogFolder logFolder,
+                String logRole, boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi,
+                Hbase hbase, FlinkHistory flinkHistory, Hue hue, Map<String, String> coreSite) {
 
         Yarn(int memoryMb, int vcores) {
-            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false, null, null, null, Map.of());
+            this(memoryMb, vcores, null, List.of(), 1, null, null, true, false, false, false, null, null, null,
+                    Map.of());
         }
 
         /** This YARN with its daemons run from the Hadoop in {@code folder}. */
         Yarn withHadoopFolder(String folder) {
-            return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, hue, coreSite);
+            return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, hue, coreSite);
         }
 
         /**
          * This YARN on these nodes, its HDFS keeping {@code copies} of a block, its logs going to {@code folder}, its
          * primary node working when none of them is a core node.
          */
-        Yarn onNodes(List<Node> workers, int copies, String folder) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder,
+        Yarn onNodes(List<Node> workers, int copies, LogFolder folder) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder, logRole,
                     workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi, hbase, flinkHistory,
                     hue, coreSite);
         }
 
+        /** This YARN with its applications' logs written as {@code role}, null for none. */
+        Yarn withLogRole(String role) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, role, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, hue, coreSite);
+        }
+
         /** This YARN with its primary node running a DataNode and a NodeManager, or not. */
         Yarn withPrimaryWorking(boolean works) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, works, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, hue, coreSite);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, works,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, hue, coreSite);
         }
 
         /** This YARN with its primary node running the YARN timeline server, and the Tez UI, or not. */
         Yarn withHistories(boolean timeline, boolean tez) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timeline, tez, hbase, flinkHistory, hue, coreSite);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timeline, tez, hbase, flinkHistory, hue, coreSite);
         }
 
         /** This YARN with its primary node running a Spark History Server, or not. */
         Yarn withSparkHistory(boolean runs) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, runs,
-                    timelineServer, tezUi, hbase, flinkHistory, hue, coreSite);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    runs, timelineServer, tezUi, hbase, flinkHistory, hue, coreSite);
         }
 
         /** This YARN with its nodes running {@code with}, HBase, or none where that is null. */
         Yarn withHbase(Hbase with) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, with, flinkHistory, hue, coreSite);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, with, flinkHistory, hue, coreSite);
         }
 
         /** This YARN with its primary node running {@code with}, Flink's history server, or none where that is null. */
         Yarn withFlinkHistory(FlinkHistory with) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, with, hue, coreSite);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, with, hue, coreSite);
         }
 
         /** This YARN with its primary node running {@code with}, Hue, or none where that is null. */
         Yarn withHue(Hue with) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, with, coreSite);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, with, coreSite);
         }
 
-        /** This YARN with {@code properties} in its daemons' {@code core-site.xml}. */
         /**
          * The properties of a cluster's {@code core-site.xml} that let a server running as {@code user} act for any
          * user, from any host, as Hadoop's proxy users do: {@code hadoop.proxyuser.<user>.hosts} and {@code .groups}.
@@ -279,9 +288,10 @@ public interface ClusterStorage {
             return Collections.unmodifiableMap(properties);
         }
 
+        /** This YARN with {@code properties} in its daemons' {@code core-site.xml}. */
         Yarn withCoreSite(Map<String, String> properties) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, hue, Map.copyOf(properties));
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, hue, Map.copyOf(properties));
         }
     }
 
@@ -432,9 +442,10 @@ public interface ClusterStorage {
      * A session of {@code role}, the role of cluster {@code clusterId}'s EC2 instance profile, in {@code accountId},
      * for what its steps leave running on its YARN past their own end, as a Flink session's JobManager and
      * TaskManagers: the same one each time, held until the cluster's storage is removed or Floci's containers stop;
-     * empty where IAM holds no such role, which then reaches S3 with its account's credentials.
+     * empty where IAM holds no such role, which then reaches S3 with its account's credentials. Under IAM enforcement a
+     * role EC2 may not assume for the cluster is refused with an {@link IllegalArgumentException}.
      */
-    default Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId) {
+    default Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId, String region) {
         return Optional.empty();
     }
 
