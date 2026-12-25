@@ -22,8 +22,6 @@ AWS::AppConfig::HostedConfigurationVersion	compares persisted resolved propertie
 AWS::AppSync::GraphQLSchema	wholesale request builder: the whole property node goes to the service
 AWS::ApplicationAutoScaling::ScalableTarget	update not yet on the engine's changes (#6606)
 AWS::ApplicationAutoScaling::ScalingPolicy	update not yet on the engine's changes (#6606)
-AWS::AutoScaling::LifecycleHook	update not yet on the engine's changes (#6606)
-AWS::AutoScaling::ScalingPolicy	update not yet on the engine's changes (#6606)
 AWS::Batch::JobDefinition	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Batch::JobQueue	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::BedrockAgentCore::Memory	update not yet on the engine's changes (#6606)

@@ -62,8 +62,8 @@ AWS::Athena::PreparedStatement	engine
 AWS::Athena::WorkGroup	engine
 AWS::AutoScaling::AutoScalingGroup	own:Only an existing group is displaced, on a changed name or InstanceId.
 AWS::AutoScaling::LaunchConfiguration	own:Reusing a live configuration returns before recording, even if it has the same name as a prior dispatcher stub.
-AWS::AutoScaling::LifecycleHook	own:A changed hook name or group is refused, so no hook is displaced.
-AWS::AutoScaling::ScalingPolicy	unchecked:not read yet
+AWS::AutoScaling::LifecycleHook	engine
+AWS::AutoScaling::ScalingPolicy	engine
 AWS::AutoScaling::ScheduledAction	engine
 AWS::AutoScaling::WarmPool	engine
 AWS::BCMDataExports::Export	engine

@@ -55,7 +55,8 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         delete(resourceType, physicalId, region);
     }
 
-    private ReplacementCleanup.Deleter deleter(StackResource owner) {
+    /** What deletes an entity {@code owner} displaced or made in an update that failed. */
+    ReplacementCleanup.Deleter deleter(StackResource owner) {
         return (resourceType, physicalId, region) -> deleteOwned(owner, resourceType, physicalId, region);
     }
 

@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -146,7 +147,7 @@ class AutoScalingLifecycleHookCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx());
         String firstName = r.getPhysicalId();
-        provisioner.provision(r, props, ctx());
+        provisioner.provision(r, props, update(firstName, props));
 
         // A fresh name on the second pass leaves the first hook on the group, still firing,
         // with nothing in the stack referencing it.
@@ -186,7 +187,8 @@ class AutoScalingLifecycleHookCfnProvisionerTest {
         provisioner.provision(r, mapper.createObjectNode()
                 .put("AutoScalingGroupName", "the-asg")
                 .put("LifecycleHookName", "the-hook")
-                .put("HeartbeatTimeout", 300), ctx());
+                .put("HeartbeatTimeout", 300), update("the-hook", mapper.createObjectNode()
+                .put("AutoScalingGroupName", "the-asg").put("LifecycleHookName", "the-hook")));
 
         verify(autoScaling).putLifecycleHook(eq("us-east-1"), eq("the-asg"), eq("the-hook"), any(), any(), any(),
                 any(), eq(300), any());
@@ -206,35 +208,63 @@ class AutoScalingLifecycleHookCfnProvisionerTest {
     }
 
     @Test
-    void changingADeclaredHookNameReportsAnUnsupportedReplacement() {
+    void anotherHookNameMakesANewHookAndTheUndoDeletesItFromItsGroupOnly() {
         StackResource r = resource();
-        provisioner.provision(r, mapper.createObjectNode()
-                .put("AutoScalingGroupName", "the-asg")
-                .put("LifecycleHookName", "first-hook"), ctx());
+        ObjectNode first = mapper.createObjectNode().put("AutoScalingGroupName", "the-asg")
+                .put("LifecycleHookName", "first-hook");
+        provisioner.provision(r, first, ctx());
 
-        // Going through would put second-hook on the group and overwrite the id delete uses,
-        // leaving first-hook behind and still firing.
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                mapper.createObjectNode()
-                        .put("AutoScalingGroupName", "the-asg")
-                        .put("LifecycleHookName", "second-hook"), ctx()));
-        assertEquals("ValidationError", e.getErrorCode());
+        r = ProvisionContexts.provisionUpdate(provisioner, r, mapper.createObjectNode()
+                .put("AutoScalingGroupName", "other-asg").put("LifecycleHookName", "second-hook"),
+                update("first-hook", first));
+
+        assertEquals("second-hook", r.getPhysicalId());
+        assertEquals("other-asg", r.getAttributes().get("AutoScalingGroupName"));
+        verify(autoScaling).putLifecycleHook("us-east-1", "other-asg", "second-hook", null, null, null, null, null, null);
+        verify(autoScaling, never()).deleteLifecycleHook(anyString(), anyString(), anyString());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
         assertEquals("first-hook", r.getPhysicalId());
+        assertEquals("the-asg", r.getAttributes().get("AutoScalingGroupName"));
+        verify(autoScaling).deleteLifecycleHook("us-east-1", "other-asg", "second-hook");
+        verify(autoScaling, never()).deleteLifecycleHookByName(anyString(), anyString());
     }
 
     @Test
-    void movingAHookToAnotherGroupReportsAnUnsupportedReplacement() {
+    void aReplacedHookIsDeletedFromTheGroupItWasOn() {
         StackResource r = resource();
-        provisioner.provision(r, mapper.createObjectNode()
-                .put("AutoScalingGroupName", "first-asg")
-                .put("LifecycleHookName", "the-hook"), ctx());
+        ObjectNode first = mapper.createObjectNode().put("AutoScalingGroupName", "first-asg");
+        provisioner.provision(r, first, ctx());
+        String name = r.getPhysicalId();
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                mapper.createObjectNode()
-                        .put("AutoScalingGroupName", "second-asg")
-                        .put("LifecycleHookName", "the-hook"), ctx()));
-        assertEquals("ValidationError", e.getErrorCode());
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                mapper.createObjectNode().put("AutoScalingGroupName", "second-asg"), update(name, first));
+        assertNotEquals(name, r.getPhysicalId());
+        assertTrue(provisioner.completeUpdate(r).complete());
+
+        verify(autoScaling).deleteLifecycleHook("us-east-1", "first-asg", name);
+        verify(autoScaling, never()).deleteLifecycleHookByName(anyString(), anyString());
+    }
+
+    @Test
+    void aNamedHookNeedsAnotherNameToMoveToAnotherGroup() {
+        StackResource r = resource();
+        ObjectNode first = mapper.createObjectNode().put("AutoScalingGroupName", "first-asg")
+                .put("LifecycleHookName", "the-hook");
+        provisioner.provision(r, first, ctx());
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, mapper.createObjectNode()
+                .put("AutoScalingGroupName", "second-asg").put("LifecycleHookName", "the-hook"),
+                update("the-hook", first)));
+
+        assertEquals("CloudFormation cannot update a stack when a custom-named resource requires replacing."
+                + " Rename the-hook and update the stack again.", e.getMessage());
         assertEquals("first-asg", r.getAttributes().get("AutoScalingGroupName"));
+    }
+
+    private static ProvisionContext update(String hookName, ObjectNode previous) {
+        return ProvisionContexts.standalone(hookName, previous);
     }
 
     @Test
