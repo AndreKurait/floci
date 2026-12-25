@@ -13,13 +13,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * EC2 launch type placement as real ECS does it: a task with no launch type and no capacity
@@ -127,6 +132,29 @@ class EcsEc2LaunchPlacementIntegrationTest {
         .when().post("/")
         .then().statusCode(200)
             .body("containerInstanceArns", hasSize(0));
+    }
+
+    /** Its tasks then get no EC2 instance's VPC, address or metadata, as all of them are looked up by this ID. */
+    @Test
+    void aRegistrationWithoutADocumentIsOnNoEc2InstanceWhateverElseItNames() {
+        String cluster = newCluster("ci-none");
+        String instance = launchInstance(ACCOUNT, "us-east-1a");
+        String registered = registerInstance(cluster, instance, "us-east-1a");
+
+        for (Map<String, Object> naming : List.<Map<String, Object>>of(
+                Map.of("ec2InstanceId", instance),
+                Map.of("attributes", List.of(Map.of("name", "ecs.instance-id", "value", instance))),
+                Map.of("containerInstanceArn", registered))) {
+            Map<String, Object> request = new HashMap<>(naming);
+            request.put("cluster", cluster);
+            String id = ecs("RegisterContainerInstance").body(request).when().post("/").then().statusCode(200)
+                .extract().path("containerInstance.ec2InstanceId");
+            try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
+                Ec2Exception none = assertThrows(Ec2Exception.class,
+                        () -> ec2.describeInstances(describe -> describe.instanceIds(id)), id);
+                assertEquals("InvalidInstanceID.NotFound", none.awsErrorDetails().errorCode());
+            }
+        }
     }
 
     @Test
