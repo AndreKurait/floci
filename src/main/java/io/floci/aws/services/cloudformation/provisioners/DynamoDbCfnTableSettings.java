@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.model.ContributorInsights;
@@ -57,10 +58,12 @@ final class DynamoDbCfnTableSettings {
 
     private final UpdateTable updateTable;
     private final Call call;
+    private final CfnResourceAccess access;
 
-    DynamoDbCfnTableSettings(UpdateTable updateTable, Call call) {
+    DynamoDbCfnTableSettings(UpdateTable updateTable, Call call, CfnResourceAccess access) {
         this.updateTable = updateTable;
         this.call = call;
+        this.access = access;
     }
 
     /**
@@ -163,6 +166,7 @@ final class DynamoDbCfnTableSettings {
         return declared == null || declared.equals(Objects.requireNonNullElse(current, NO_MAXIMUM));
     }
 
+    /** The table's own setting is checked with the resource, an index's as the request that names it, on the index. */
     private void applyInsights(Scope scope, String tableName, TableDefinition table, String target,
                                Insights declared) {
         Insights current = insights(table).get(target);
@@ -177,6 +181,9 @@ final class DynamoDbCfnTableSettings {
         }
         if (declared.enabled() && declared.mode() != null) {
             request.put("ContributorInsightsMode", declared.mode());
+        }
+        if (!TABLE.equals(target)) {
+            access.require("dynamodb:UpdateContributorInsights", request, scope.region());
         }
         call.send(scope, "UpdateContributorInsights", request);
     }

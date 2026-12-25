@@ -124,7 +124,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         this.operations = operations;
         this.tableShape = new DynamoDbCfnTableShape(dynamoDb,
                 (scope, request) -> callDynamoDb(scope, "UpdateTable", request));
-        this.tableSettings = new DynamoDbCfnTableSettings(tableShape::update, this::callDynamoDb);
+        this.tableSettings = new DynamoDbCfnTableSettings(tableShape::update, this::callDynamoDb, access);
         this.replicas = new DynamoDbCfnReplicas(dynamoDb);
         this.capacityScaling = new DynamoDbCfnCapacityScaling(scaling);
         this.tableImport = tableImport;

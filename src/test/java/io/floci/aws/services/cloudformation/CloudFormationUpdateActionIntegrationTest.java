@@ -6,9 +6,12 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Map;
 
+import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 
@@ -70,6 +73,40 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
                 "UPDATE_ROLLBACK_COMPLETE");
         deploy("UpdateStack", sharer, table(shared, ""), "UPDATE_COMPLETE");
         deleteStack(root);
+    }
+
+    /** A direct request that names an index is checked on the index alone, whatever is allowed on its table. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Table", "GlobalTable"})
+    void anIndexGetsContributorInsightsOnlyFromWhoMaySetThemOnTheIndex(String type) {
+        String insights = "dynamodb:UpdateContributorInsights";
+        String index = "arn:aws:dynamodb:us-east-1:" + account + ":table/orders-" + suffix + "/index/byId";
+        String tables = allow("dynamodb:CreateTable", "dynamodb:UpdateTable", "dynamodb:DeleteTable") + ","
+                + statement("Allow", insights, index.replace("/index/byId", ""));
+        assertCreateRefused(caller(STACKS_ONLY, tables), indexed(type, true), insights, index);
+        deleteStack(root);
+
+        deploy("CreateStack", caller(STACKS_ONLY, tables), indexed(type, false), "CREATE_COMPLETE");
+        assertUpdateRefused(indexed(type, true), insights, tables);
+        Map<String, String> permitted = caller(STACKS_ONLY, tables, statement("Allow", insights, index));
+        deploy("UpdateStack", permitted, indexed(type, true), "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private String indexed(String type, boolean insights) {
+        String key = "\"KeySchema\": [{\"AttributeName\": \"id\", \"KeyType\": \"HASH\"}]";
+        return resource("AWS::DynamoDB::" + type, """
+                "TableName": "orders-%s", "BillingMode": "PAY_PER_REQUEST", %s,
+                "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}],
+                "GlobalSecondaryIndexes": [{"IndexName": "byId", %s, "Projection": {"ProjectionType": "ALL"}%s}]%s"""
+                .formatted(suffix, key, key, "Table".equals(type) ? specification(insights) : "",
+                        "Table".equals(type) ? "" : """
+                        , "Replicas": [{"Region": "us-east-1", "GlobalSecondaryIndexes": [{"IndexName": "byId"%s}]}]"""
+                                .formatted(specification(insights))));
+    }
+
+    private static String specification(boolean insights) {
+        return ", \"ContributorInsightsSpecification\": {\"Enabled\": " + insights + "}";
     }
 
     private static String table(String policy, String more) {
