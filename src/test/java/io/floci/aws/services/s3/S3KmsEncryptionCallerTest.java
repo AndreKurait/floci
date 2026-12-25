@@ -424,6 +424,37 @@ class S3KmsEncryptionCallerTest {
         verify(roleAccess, never()).forwardedRefusal(any(), any(), any(), any(), any(JsonNode.class));
     }
 
+    /** A put a stack makes asks the policies of the identity it acts as, whoever sent the request being served. */
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void aPutAsASessionAsksItsPoliciesForTheKey(boolean denied) {
+        KmsService kms = mock(KmsService.class);
+        IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
+        when(authorization.enforces()).thenReturn(true);
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        Caller.Session writer = new Caller.Session(CallerContext.accountRoot(),
+            IamService.CallerArns.accountRoot("arn:aws:iam::222222222222:root", "222222222222"));
+        ArgumentCaptor<IamAuthorizedActions.Forwarded> use = ArgumentCaptor.captor();
+        when(roleAccess.forwardedSessionRefusal(eq(writer.policies()), eq(writer.session()), use.capture(),
+            eq(ROLE_KEY), eq("us-east-1"), any(JsonNode.class)))
+            .thenReturn(denied ? Optional.of("denied") : Optional.empty());
+        S3KmsEncryption encryption = encryptionOf(kms, authorization, taskRequest(), roleAccess);
+
+        if (denied) {
+            assertEquals("AccessDenied", assertThrows(AwsException.class, () -> encryption.generate("bucket", "object",
+                ROLE_KEY, "us-east-1", false, null, null, writer, null)).getErrorCode());
+            verify(kms, never()).generateDataKey(any(), any(), any(), any(), any());
+        } else {
+            encryption.generate("bucket", "object", ROLE_KEY, "us-east-1", false, null, null, writer, null).close();
+        }
+
+        assertEquals(List.of("kms:GenerateDataKey"),
+            use.getAllValues().stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        verify(authorization, never()).authorizeDelegatedResource(any(), any(), any());
+        assertThrows(AwsException.class, () -> encryption.generate("bucket", "object", ROLE_KEY, "us-east-1", false,
+            null, null, new Caller.Session(null, null), null));
+    }
+
     /** Without an authorizer for a role's requests nothing decides them, so there is no service without one. */
     @Test
     void anEncryptionWithNoRoleAuthorizerIsNotBuilt() {
