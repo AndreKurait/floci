@@ -1389,6 +1389,21 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(create + "," + on("Allow", patch, apis + "a2/stages/test"), type, unnamed));
     }
 
+    /** A format is one value, whatever commas are in it. */
+    @Test
+    void theFormatOfTheLogsOfANewStageIsCheckedAsAWhole() {
+        String type = "AWS::ApiGateway::Stage";
+        String format = "$context.ip,$context.status";
+        String policy = statement("Allow", "apigateway:POST") + """
+                ,{"Effect":"Allow","Action":"apigateway:PATCH","Resource":"*",
+                 "Condition":{"StringEquals":{"apigateway:Request/AccessLoggingFormat":"%s"}}}""";
+        String stage = """
+                {"RestApiId": "a1", "StageName": "test", "AccessLogSetting": {"Format": "%s"}}""".formatted(format);
+
+        assertDoesNotThrow(() -> create(policy.formatted(format), type, stage));
+        assertRefused(() -> create(policy.formatted("$context.status"), type, stage));
+    }
+
     /** What opens a machine or a subnet has one request for it, which the right to change its tags does not give. */
     @ParameterizedTest
     @CsvSource(textBlock = """

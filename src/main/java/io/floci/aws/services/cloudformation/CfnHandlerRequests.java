@@ -520,12 +520,15 @@ public final class CfnHandlerRequests {
     static void add(ObjectNode body, String member, String property, Function<String, JsonNode> given) {
         Matcher patched = PATCHED_MEMBER.matcher(member);
         if (patched.matches()) {
-            ArrayNode values = CfnPropertyValues.entries(given.apply(property));
+            boolean listed = patched.group(3) != null;
+            JsonNode whole = given.apply(property);
+            // Text is a list where the path goes on with an entry of it. A name or a format may have commas of its own.
+            ArrayNode values = CfnPropertyValues.entries(listed || whole == null || !whole.isString() ? whole
+                    : JacksonConfig.jsonMapper().createArrayNode().add(whole));
             if (values != null) {
                 String path = patched.group(2);
                 values.forEach(value -> body.withArrayProperty(patched.group(1)).addObject().put("op", "replace")
-                        .put("path", patched.group(3) == null ? path : path + "/" + value.asString(""))
-                        .set("value", value));
+                        .put("path", listed ? path + "/" + value.asString("") : path).set("value", value));
             }
             return;
         }

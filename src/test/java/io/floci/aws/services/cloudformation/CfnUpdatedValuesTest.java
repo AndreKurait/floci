@@ -111,6 +111,28 @@ class CfnUpdatedValuesTest {
         assertDoesNotThrow(() -> update(deny, type, whole, grant, name -> null, name -> null));
     }
 
+    /** The name of an API and the format of a log are one value with their commas; an endpoint's types are a list. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            RestApi | Name | {"Name": "orders, returns"} | ApiName | orders, returns | ' returns'
+            RestApi | EndpointConfiguration | {"EndpointConfiguration": {"Types": "REGIONAL,PRIVATE"}} | EndpointType \
+                | PRIVATE | EDGE
+            Stage | AccessLogSetting | {"AccessLogSetting": {"Format": "$context.requestId,$context.status"}} \
+                | AccessLoggingFormat | $context.requestId,$context.status | $context.status
+            """)
+    void aChangeByAPathHasTheWholeValueUnlessItIsAList(String type, String property, String properties,
+                                                       String key, String held, String other) {
+        String deny = allowed() + """
+                ,{"Effect": "Deny", "Action": "apigateway:PATCH", "Resource": "*",
+                 "Condition": {"ForAnyValue:StringEquals": {"apigateway:Request/%s": "%s"}}}""";
+        Function<String, JsonNode> after = CfnPropertyValues.given(tree(properties), UnaryOperator.identity());
+
+        assertThrows(AwsException.class, () -> update(deny.formatted(key, held), "AWS::ApiGateway::" + type, property,
+                Grant.GIVE, name -> null, after));
+        assertDoesNotThrow(() -> update(deny.formatted(key, other), "AWS::ApiGateway::" + type, property,
+                Grant.GIVE, name -> null, after));
+    }
+
     /** A request takes one attribute of an instance, so what may give it one may not give it another in one update. */
     @Test
     void eachAttributeIsARequestOfItsOwn() {
