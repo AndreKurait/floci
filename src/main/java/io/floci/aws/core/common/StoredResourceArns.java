@@ -70,9 +70,10 @@ import java.util.Optional;
  * location or a task; Global Accelerator, for the tags of an accelerator, a listener or an endpoint group; EMR
  * Serverless, for the tags of an application, a job run or a session; EMR on EKS, for the tags of a virtual cluster, a
  * job run, a managed endpoint, a job template or a security configuration; Cost Explorer, for the tags of an anomaly
- * monitor or subscription; Security Hub, for the tags of a hub or a configuration policy; Control Tower, for the tags
- * of a landing zone or an enabled control; GuardDuty, for the tags of a detector or a Malware Protection plan; Cloud
- * Map, for the namespace another service's request names by its name and the tags of a namespace or a service;
+ * monitor or subscription or a cost category; Security Hub, for the tags of a hub or a configuration policy; Control
+ * Tower, for the tags of a landing zone or an enabled control; GuardDuty, for the tags of a detector or a Malware
+ * Protection plan; Cloud Map, for the namespace another service's request names by its name and the tags of a
+ * namespace or a service;
  * Elastic Load Balancing, for the tags of a load balancer, a target group, a listener, a rule or a Classic Load
  * Balancer; SQS, for the tags of a queue; SNS, for the tags of a topic;
  * Kinesis Data Streams, for the tags of a stream or a consumer; Kinesis Video Streams, for the stream a name names,

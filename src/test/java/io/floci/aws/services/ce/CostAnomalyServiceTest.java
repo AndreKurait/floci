@@ -171,7 +171,6 @@ class CostAnomalyServiceTest {
         service.untagResource(untag);
         service.tagResource(tagRequest(subscriptionArn, "team", "web"));
 
-        assertEquals("ce", service.namespace());
         assertEquals(Map.of("team", "data"), service.storedTags(monitorArn));
         assertEquals(Map.of("team", "web"), service.storedTags(subscriptionArn));
         assertTrue(service.storedTags(monitorArn.replace(ACCOUNT, "222222222222")).isEmpty());

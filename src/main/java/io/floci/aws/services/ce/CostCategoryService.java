@@ -5,7 +5,6 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.AccountService;
@@ -43,7 +42,7 @@ import java.util.function.UnaryOperator;
  * @see <a href="https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/manage-cost-categories.html">Organizing costs using AWS Cost Categories</a>
  */
 @ApplicationScoped
-public class CostCategoryService implements Resettable, StoredResourceArns {
+public class CostCategoryService implements Resettable {
 
     private static final int MAX_CATEGORIES = 50;
     private static final int MAX_PAGE = 100;
@@ -182,19 +181,7 @@ public class CostCategoryService implements Resettable, StoredResourceArns {
         store(categories.accountId(), category.withTags(tags));
     }
 
-    @Override
-    public String namespace() {
-        return "ce";
-    }
-
-    /** A request names a category by its ARN: nothing to find. */
-    @Override
-    public Optional<String> find(String type, List<String> names, String region) {
-        return Optional.empty();
-    }
-
     /** The tags of the category {@code arn}, in the request's account, where the operations read it. */
-    @Override
     public Map<String, String> storedTags(String arn) {
         return held(arn).map(CostCategory::tags).orElse(Map.of());
     }
