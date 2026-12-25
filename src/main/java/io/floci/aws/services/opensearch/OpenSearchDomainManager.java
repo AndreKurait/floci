@@ -172,6 +172,9 @@ public class OpenSearchDomainManager {
                 .withName(containerName)
                 .withEnv("discovery.type", "single-node")
                 .withEnv("cluster.max_shards_per_node", String.valueOf(shardLimit(domain)))
+                // The engine measures the machine's disk, not the domain's volume. On a machine that is nearly full it
+                // would refuse every new index of a domain that has room.
+                .withEnv("cluster.routing.allocation.disk.threshold_enabled", "false")
                 .withDockerNetwork(config.docker().network())
                 .withLogRotation()
                 // The OpenSearch image's entrypoint is a bash script that runs the server as its
