@@ -193,12 +193,12 @@ public class CodeBuildService {
                                  Map<String, Object> logsConfig,
                                  Map<String, Object> vpcConfig,
                                  Integer concurrentBuildLimit) {
+        validateProjectName(name);
         Map<String, Project> store = projectsFor(region);
         if (store.containsKey(name)) {
             throw new AwsException("ResourceAlreadyExistsException",
                     "Project already exists: " + name, 400);
         }
-        validateProjectName(name);
         if (source == null || source.getType() == null) {
             throw new AwsException("InvalidInputException", "source.type is required", 400);
         }
@@ -253,6 +253,7 @@ public class CodeBuildService {
                                  Map<String, Object> logsConfig,
                                  Map<String, Object> vpcConfig,
                                  Integer concurrentBuildLimit) {
+        requireIdentifier(name, "Project name");
         Map<String, Project> store = projectsFor(region);
         Project project = store.get(name);
         if (project == null) {
@@ -397,6 +398,7 @@ public class CodeBuildService {
     public ReportGroup updateReportGroup(String region, String arn,
                                           Map<String, Object> exportConfig,
                                           List<Map<String, String>> tags) {
+        requireMember(arn, "arn");
         Map<String, ReportGroup> store = reportGroupsFor(region);
         ReportGroup rg = store.get(arn);
         if (rg == null) {
@@ -525,6 +527,9 @@ public class CodeBuildService {
     public SourceCredential importSourceCredentials(String region, String account,
                                                      String token, String serverType, String authType,
                                                      Boolean shouldOverwrite) {
+        requireMember(token, "token");
+        requireMember(serverType, "serverType");
+        requireMember(authType, "authType");
         Map<String, SourceCredential> store = sourceCredentialsFor(region);
         // One credential per serverType+authType combo — overwrite existing by default
         String key = serverType + "/" + authType;
@@ -613,6 +618,22 @@ public class CodeBuildService {
         }
     }
 
+    /** CodeBuild refuses a name or ID left out and an empty one each in words of its own. */
+    private static void requireIdentifier(String value, String what) {
+        if (value == null) {
+            throw new AwsException("InvalidInputException", what + " or ARN is required", 400);
+        }
+        if (value.isEmpty()) {
+            throw new AwsException("InvalidInputException", what + " cannot be empty", 400);
+        }
+    }
+
+    private static void requireMember(String value, String member) {
+        if (value == null || value.isEmpty()) {
+            throw new AwsException("InvalidInputException", member + " is required", 400);
+        }
+    }
+
     // ---- Builds ----
 
     public Build startBuild(String region, String account, String projectName,
@@ -644,6 +665,7 @@ public class CodeBuildService {
                             String serviceRoleOverride,
                             String encryptionKeyOverride,
                             Map<String, Object> logsConfigOverride) {
+        requireIdentifier(projectName, "Project name");
         Project project = projectsFor(region).get(projectName);
         if (project == null) {
             throw new AwsException("ResourceNotFoundException", "Project not found: " + projectName, 400);
@@ -901,6 +923,7 @@ public class CodeBuildService {
      * StartBuild gave a narrower role than the project's is retried with that role, not the project's.
      */
     public Build retryBuild(String region, String account, String buildId) {
+        requireIdentifier(buildId, "Build ID");
         Build original = getBuild(region, account, buildId);
         String buildspecOverride = buildspecOverridesFor(account, region).get(original.getId());
         return startBuild(region, account, original.getProjectName(),

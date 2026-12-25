@@ -76,6 +76,9 @@ in the meantime is not made again, and one that was made under its name since is
 |---|---|
 | `ListCuratedEnvironmentImages` | Returns a static list of standard CodeBuild images for AL2 and Ubuntu |
 
+An operation above that takes a project, a build or a report group refuses a request without its name, ID or ARN with
+`InvalidInputException`, and so does `ImportSourceCredentials` without its `token`, `serverType` or `authType`.
+
 ## Build Execution Model
 
 Each `StartBuild` call:

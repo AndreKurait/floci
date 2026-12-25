@@ -1,0 +1,8 @@
+1.1 CodeBuild_20161006.CreateProject	{}	name	InvalidInputException	Project name must be between 2 and 150 characters
+1.1 CodeBuild_20161006.UpdateProject	{}	name	InvalidInputException	Project name or ARN is required
+1.1 CodeBuild_20161006.StartBuild	{}	projectName	InvalidInputException	Project name or ARN is required
+1.1 CodeBuild_20161006.RetryBuild	{}	id	InvalidInputException	Build ID or ARN is required
+1.1 CodeBuild_20161006.UpdateReportGroup	{}	arn	InvalidInputException	arn is required
+1.1 CodeBuild_20161006.ImportSourceCredentials	{"token":"t","serverType":"GITHUB","authType":"PERSONAL_ACCESS_TOKEN"}	token	InvalidInputException	token is required
+1.1 CodeBuild_20161006.ImportSourceCredentials	{"token":"t","serverType":"GITHUB","authType":"PERSONAL_ACCESS_TOKEN"}	serverType	InvalidInputException	serverType is required
+1.1 CodeBuild_20161006.ImportSourceCredentials	{"token":"t","serverType":"GITHUB","authType":"PERSONAL_ACCESS_TOKEN"}	authType	InvalidInputException	authType is required
