@@ -1413,6 +1413,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_s3express_conditions.py \
 	tools/aws/sources/secretsmanager-condition-keys.json tools/aws/fetch_secretsmanager_conditions.py \
 	tools/aws/test_fetch_secretsmanager_conditions.py \
+	tools/aws/sources/securityhub-condition-keys.json tools/aws/fetch_securityhub_conditions.py \
+	tools/aws/test_fetch_securityhub_conditions.py \
 	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
 	tools/aws/test_fetch_stepfunctions_version_permissions.py \
 	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \

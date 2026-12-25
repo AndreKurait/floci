@@ -300,6 +300,7 @@ import fetch_s3express_conditions
 import fetch_s3tables_conditions
 import fetch_sagemaker_conditions
 import fetch_secretsmanager_conditions
+import fetch_securityhub_conditions
 import fetch_ses_address_conditions
 import fetch_ses_api_versions
 import fetch_ses_endpoint_conditions
@@ -433,7 +434,13 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # reference's page on each operation gives the member holding it, `KmsKeyId` ("The ARN, key ID, or alias of the AWS KMS
 # key that Secrets Manager uses to encrypt the secret value in the secret"), the `Region` of each of
 # `AddReplicaRegions` and `RotationRules`; tools/aws/fetch_secretsmanager_conditions.py vendors them, with the ARN of
-# KMS's `key`, and `vendored_service` reads them. And granted for Step
+# KMS's `key`, and `vendored_service` reads them. And granted for Security Hub: the reference's table gives
+# `securityhub:TargetAccount` as "the AwsAccountId field that is specified in the request", which each finding of a
+# BatchImportFindings has, and `securityhub:ASFFSyntaxPath/${ASFFSyntaxPath}` as "the specified fields and values in the
+# request", and the user guide's page on BatchUpdateFindings lists the fields a request updates and names the key of a
+# specific one (`securityhub:ASFFSyntaxPath/Workflow.Status`), "rather than a parent-level field";
+# tools/aws/fetch_securityhub_conditions.py vendors them, a key for each specific field, which the reference's key with
+# the variable lists on the action (`_listed_in`), and `vendored_service` reads them (`path`). And granted for Step
 # Functions: the developer guide's page on authorizing versions and aliases says "A qualifier refers to a version number
 # or an alias name", shows a state machine ARN that "uses an alias named PROD as the qualifier", names
 # `states:StateMachineQualifier` as the key scoping a version or an alias down, and lists the actions taking it; AWS's
@@ -505,6 +512,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
     "secretsmanager": [{"model": "secretsmanager",
                         "source": REPO_ROOT / "tools/aws/sources/secretsmanager-condition-keys.json",
                         "fetcher": fetch_secretsmanager_conditions}],
+    "securityhub": [{"model": "securityhub", "source": REPO_ROOT / "tools/aws/sources/securityhub-condition-keys.json",
+                     "fetcher": fetch_securityhub_conditions}],
     "autoscaling": [{"model": "autoscaling",
                      "source": REPO_ROOT / "tools/aws/sources/autoscaling-condition-keys.json",
                      "fetcher": fetch_autoscaling_conditions},
@@ -1009,6 +1018,9 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         keys = {key for key in read & _condition_keys(namespace, action, resource_keys)
                 if key not in vendored or key in own or key in service["stored"]
                 or action["Name"] in service["operations"].get(key, ())}
+        # A page's own key for a request member the reference's key names by a variable alone (`ASFFSyntaxPath`).
+        keys |= {key for key in vendored if action["Name"] in service["operations"].get(key, ())
+                 and key not in own and "/" in key and _listed_in(key, own)}
         candidates = set(named_candidates(namespace, action, frozenset(types))) \
             | parameter_candidates(namespace, action, resource_keys)
         for key in candidates:
@@ -2504,18 +2516,19 @@ def _actions(source_dir: Path | None, botocore_data: Path | None) \
             continue
         reference = references[namespace] = _reference(namespace, source_dir)
         loaded[namespace] = _models(data, namespace)
-        actions.update(action_keys(namespace, reference, loaded[namespace]))
+        taken = action_keys(namespace, reference, loaded[namespace])
+        actions.update(taken)
         defined = {entry["Name"].lower(): list(entry.get("Types") or [])
                    for entry in reference.get("ConditionKeys", [])
                    if isinstance(entry, dict) and isinstance(entry.get("Name"), str)}
         types.update(defined)
-        for action, keys in attribute_keys(namespace, reference, loaded[namespace]).items():
+        attributes = attribute_keys(namespace, reference, loaded[namespace])
+        for action, keys in attributes.items():
             actions[action] = sorted(set(actions.get(action, [])) | set(keys))
-            for key in keys:
-                # A key with a property's name is typed as the reference types the key with its variable.
-                variable = next((name for name in defined if "/" in key and name.startswith(
-                    key.lower().rsplit("/", 1)[0] + "/${")), None)
-                types.setdefault(key.lower(), defined.get(key.lower()) or defined.get(variable, []))
+        for key in {key for named in (taken, attributes) for keys in named.values() for key in keys if "/" in key}:
+            # A key with a property's name is typed as the reference types the key with its variable.
+            variable = next((name for name in defined if name.startswith(key.lower().rsplit("/", 1)[0] + "/${")), None)
+            types.setdefault(key.lower(), defined.get(key.lower()) or defined.get(variable, []))
         candidates.update({f"{namespace}:{action['Name']}": set(named_candidates(namespace, action, frozenset(defined)))
                            for action in reference["Actions"]})
     actions.update(operation_entries(actions, types, lambda namespace: loaded.get(namespace) or _models(data,

@@ -6623,6 +6623,15 @@ floci populates:
   `RotationRules` is Floci's reading and has not been verified against AWS. The keys describing the stored secret
   (`secretsmanager:SecretPrimaryRegion`, `secretsmanager:resource/AllowRotationLambdaArn`,
   `secretsmanager:resource/Type`) are not read.
+- `securityhub:TargetAccount`: the `AwsAccountId` of each finding of a `BatchImportFindings`, each finding checked with
+  its own. `securityhub:ASFFSyntaxPath/<field>`: what a `BatchUpdateFindings` gives a specific field, as
+  `securityhub:ASFFSyntaxPath/Workflow.Status`, every value of a list and of `UserDefinedFields` alike. As the
+  [Security Hub User
+  Guide](https://docs.aws.amazon.com/securityhub/latest/userguide/finding-update-batchupdatefindings.html) says, a
+  parent-level field (`Workflow`) has no key. A vendored source, `tools/aws/sources/securityhub-condition-keys.json`,
+  written by `tools/aws/fetch_securityhub_conditions.py` from that page, the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_securityhub.html) and the Security
+  Hub API reference, gives them. `securityhub:OCSFSyntaxPath`, the key of `BatchUpdateFindingsV2`, is not read.
 - `bedrock-agentcore:actorId` and `bedrock-agentcore:sessionId`: the actor and the session an AgentCore memory request
   names, in its body (`CreateEvent`, `IngestData`) or in the labels of its path (`GetEvent`, `DeleteEvent`,
   `ListEvents`, and `ListSessions`' actor). `bedrock-agentcore:namespace` on a `BatchCreateMemoryRecords` or

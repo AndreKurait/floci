@@ -3235,6 +3235,25 @@
     "secretsmanager:ValidateResourcePolicy": [
       "secretsmanager:SecretId"
     ],
+    "securityhub:BatchImportFindings": [
+      "securityhub:TargetAccount"
+    ],
+    "securityhub:BatchUpdateFindings": [
+      "securityhub:ASFFSyntaxPath/Confidence",
+      "securityhub:ASFFSyntaxPath/Criticality",
+      "securityhub:ASFFSyntaxPath/Note.Text",
+      "securityhub:ASFFSyntaxPath/Note.UpdatedBy",
+      "securityhub:ASFFSyntaxPath/RelatedFindings.Id",
+      "securityhub:ASFFSyntaxPath/RelatedFindings.ProductArn",
+      "securityhub:ASFFSyntaxPath/Severity.Label",
+      "securityhub:ASFFSyntaxPath/Severity.Normalized",
+      "securityhub:ASFFSyntaxPath/Severity.Product",
+      "securityhub:ASFFSyntaxPath/Types",
+      "securityhub:ASFFSyntaxPath/UserDefinedFields",
+      "securityhub:ASFFSyntaxPath/VerificationState",
+      "securityhub:ASFFSyntaxPath/Workflow.Status"
+    ],
+    "securityhub:BatchUpdateFindingsV2": [],
     "servicediscovery:CreateService": [
       "servicediscovery:NamespaceArn"
     ],
@@ -5966,6 +5985,48 @@
       "String"
     ],
     "secretsmanager:VersionStage": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/Confidence": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/Criticality": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/Note.Text": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/Note.UpdatedBy": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/RelatedFindings.Id": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/RelatedFindings.ProductArn": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/Severity.Label": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/Severity.Normalized": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/Severity.Product": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/Types": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/UserDefinedFields": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/VerificationState": [
+      "String"
+    ],
+    "securityhub:ASFFSyntaxPath/Workflow.Status": [
+      "String"
+    ],
+    "securityhub:TargetAccount": [
       "String"
     ],
     "servicediscovery:NamespaceArn": [
@@ -13523,6 +13584,52 @@
         "SecretId"
       ]
     },
+    "securityhub:BatchImportFindings": {
+      "securityhub:TargetAccount": [
+        "Findings.*.AwsAccountId"
+      ]
+    },
+    "securityhub:BatchUpdateFindings": {
+      "securityhub:ASFFSyntaxPath/Confidence": [
+        "Confidence"
+      ],
+      "securityhub:ASFFSyntaxPath/Criticality": [
+        "Criticality"
+      ],
+      "securityhub:ASFFSyntaxPath/Note.Text": [
+        "Note.Text"
+      ],
+      "securityhub:ASFFSyntaxPath/Note.UpdatedBy": [
+        "Note.UpdatedBy"
+      ],
+      "securityhub:ASFFSyntaxPath/RelatedFindings.Id": [
+        "RelatedFindings.*.Id"
+      ],
+      "securityhub:ASFFSyntaxPath/RelatedFindings.ProductArn": [
+        "RelatedFindings.*.ProductArn"
+      ],
+      "securityhub:ASFFSyntaxPath/Severity.Label": [
+        "Severity.Label"
+      ],
+      "securityhub:ASFFSyntaxPath/Severity.Normalized": [
+        "Severity.Normalized"
+      ],
+      "securityhub:ASFFSyntaxPath/Severity.Product": [
+        "Severity.Product"
+      ],
+      "securityhub:ASFFSyntaxPath/Types": [
+        "Types.*"
+      ],
+      "securityhub:ASFFSyntaxPath/UserDefinedFields": [
+        "UserDefinedFields.*"
+      ],
+      "securityhub:ASFFSyntaxPath/VerificationState": [
+        "VerificationState"
+      ],
+      "securityhub:ASFFSyntaxPath/Workflow.Status": [
+        "Workflow.Status"
+      ]
+    },
     "servicediscovery:CreateService": {
       "servicediscovery:NamespaceArn": [
         "NamespaceId",
@@ -16917,6 +17024,24 @@
     "secretsmanager:ValidateResourcePolicy": {
       "SecretId": "SecretIdType"
     },
+    "securityhub:BatchImportFindings": {
+      "Findings.*.AwsAccountId": "NonEmptyString"
+    },
+    "securityhub:BatchUpdateFindings": {
+      "Confidence": "RatioScale",
+      "Criticality": "RatioScale",
+      "Note.Text": "NonEmptyString",
+      "Note.UpdatedBy": "NonEmptyString",
+      "RelatedFindings.*.Id": "NonEmptyString",
+      "RelatedFindings.*.ProductArn": "NonEmptyString",
+      "Severity.Label": "SeverityLabel",
+      "Severity.Normalized": "RatioScale",
+      "Severity.Product": "Double",
+      "Types.*": "NonEmptyString",
+      "UserDefinedFields.*": "NonEmptyString",
+      "VerificationState": "VerificationState",
+      "Workflow.Status": "WorkflowStatus"
+    },
     "servicediscovery:CreateService": {
       "DnsConfig.NamespaceId": "ResourceId",
       "NamespaceId": "Arn"
@@ -20118,6 +20243,24 @@
     "secretsmanager:ValidateResourcePolicy": {
       "SecretId": "string"
     },
+    "securityhub:BatchImportFindings": {
+      "Findings.*.AwsAccountId": "string"
+    },
+    "securityhub:BatchUpdateFindings": {
+      "Confidence": "integer",
+      "Criticality": "integer",
+      "Note.Text": "string",
+      "Note.UpdatedBy": "string",
+      "RelatedFindings.*.Id": "string",
+      "RelatedFindings.*.ProductArn": "string",
+      "Severity.Label": "string",
+      "Severity.Normalized": "integer",
+      "Severity.Product": "double",
+      "Types.*": "string",
+      "UserDefinedFields.*": "string",
+      "VerificationState": "string",
+      "Workflow.Status": "string"
+    },
     "servicediscovery:CreateService": {
       "DnsConfig.NamespaceId": "string",
       "NamespaceId": "string"
@@ -21443,6 +21586,8 @@
     "secretsmanager:UpdateSecret": "json",
     "secretsmanager:UpdateSecretVersionStage": "json",
     "secretsmanager:ValidateResourcePolicy": "json",
+    "securityhub:BatchImportFindings": "rest-json",
+    "securityhub:BatchUpdateFindings": "rest-json",
     "servicediscovery:CreateService": "smithy-rpc-v2-cbor",
     "servicediscovery:DeregisterInstance": "smithy-rpc-v2-cbor",
     "servicediscovery:DiscoverInstances": "smithy-rpc-v2-cbor",
@@ -23288,7 +23433,9 @@
     "events:PutEvents": "Entries",
     "sagemaker:CreateHyperParameterTuningJob": "TrainingJobDefinitions",
     "sagemaker:CreateInferenceComponent": "Specifications",
-    "sagemaker:CreateTrainingJob": "InputDataConfig"
+    "sagemaker:CreateTrainingJob": "InputDataConfig",
+    "securityhub:BatchImportFindings": "Findings",
+    "securityhub:BatchUpdateFindings": "RelatedFindings"
   },
   "addressForms": {
     "ses:FeedbackAddress": "addrSpec",

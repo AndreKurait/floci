@@ -1,0 +1,104 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_securityhub.html",
+      "https://docs.aws.amazon.com/securityhub/latest/userguide/finding-update-batchupdatefindings.html",
+      "https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_BatchUpdateFindings.html",
+      "https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_BatchImportFindings.html",
+      "https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_NoteUpdate.html",
+      "https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_RelatedFinding.html",
+      "https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_SeverityUpdate.html",
+      "https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_WorkflowUpdate.html"
+    ],
+    "fetcher": "tools/aws/fetch_securityhub_conditions.py",
+    "retrieved": "2026-12-25",
+    "note": "Each Security Hub key the Service Authorization Reference gives by a field of the request, with its row as it stands: securityhub:TargetAccount, and one securityhub:ASFFSyntaxPath key for each specific field the user guide says BatchUpdateFindings updates, with the path the API reference gives the field in the request, and what the guide says of naming a field, as it stands."
+  },
+  "specific": "include one or more specific ASFF fields in your IAM policy rather than a parent-level field. For example, to restrict access to the Workflow.Status field, you must include securityhub:ASFFSyntaxPath/Workflow.Status in your policy instead of the Workflow parent-level field.",
+  "keys": [
+    {
+      "key": "securityhub:ASFFSyntaxPath/Confidence",
+      "operation": "BatchUpdateFindings",
+      "path": "Confidence",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/Criticality",
+      "operation": "BatchUpdateFindings",
+      "path": "Criticality",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/Note.Text",
+      "operation": "BatchUpdateFindings",
+      "path": "Note.Text",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/Note.UpdatedBy",
+      "operation": "BatchUpdateFindings",
+      "path": "Note.UpdatedBy",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/RelatedFindings.Id",
+      "operation": "BatchUpdateFindings",
+      "path": "RelatedFindings.*.Id",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/RelatedFindings.ProductArn",
+      "operation": "BatchUpdateFindings",
+      "path": "RelatedFindings.*.ProductArn",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/Severity.Label",
+      "operation": "BatchUpdateFindings",
+      "path": "Severity.Label",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/Severity.Normalized",
+      "operation": "BatchUpdateFindings",
+      "path": "Severity.Normalized",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/Severity.Product",
+      "operation": "BatchUpdateFindings",
+      "path": "Severity.Product",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/Types",
+      "operation": "BatchUpdateFindings",
+      "path": "Types",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/UserDefinedFields",
+      "operation": "BatchUpdateFindings",
+      "path": "UserDefinedFields.*",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/VerificationState",
+      "operation": "BatchUpdateFindings",
+      "path": "VerificationState",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:ASFFSyntaxPath/Workflow.Status",
+      "operation": "BatchUpdateFindings",
+      "path": "Workflow.Status",
+      "row": "Filters access by the specified fields and values in the request"
+    },
+    {
+      "key": "securityhub:TargetAccount",
+      "operation": "BatchImportFindings",
+      "path": "Findings.*.AwsAccountId",
+      "row": "Filters access by the AwsAccountId field that is specified in the request"
+    }
+  ]
+}

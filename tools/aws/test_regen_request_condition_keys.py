@@ -1912,6 +1912,30 @@ def test_the_vendored_page_reads_a_versioned_member_as_its_format():
         "Converse", "ConverseStream", "InvokeModel", "InvokeModelWithResponseStream"}
 
 
+def test_a_page_naming_a_key_the_reference_lists_by_a_variable_gives_it_to_the_operation_it_names(monkeypatch):
+    key = "thing:Path/${Path}"
+    monkeypatch.setitem(r.SERVICES, "thing", {
+        **r.NO_SERVICE, "request": {"thing:Path/A.B": {"Update": "A.B"}, "thing:Path/C": {"Other": "C"}},
+        "operations": {"thing:Path/A.B": frozenset({"Update"}), "thing:Path/C": frozenset({"Other"})},
+        "vendored": frozenset({"thing:Path/A.B", "thing:Path/C"})})
+    reference = {"Actions": [{"Name": "Update", "ActionConditionKeys": [key]}, {"Name": "Other"}],
+                 "ConditionKeys": [{"Name": key, "Types": ["String"]}]}
+    # Other's request has the field, but the reference gives the action no such key.
+    assert r.action_keys("thing", reference) == {"thing:Update": ["thing:Path/A.B"]}
+
+
+def test_the_vendored_table_reads_each_field_a_security_hub_request_gives():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert document["members"]["securityhub:BatchImportFindings"] == {
+        "securityhub:TargetAccount": ["Findings.*.AwsAccountId"]}
+    updated = document["members"]["securityhub:BatchUpdateFindings"]
+    assert updated["securityhub:ASFFSyntaxPath/Workflow.Status"] == ["Workflow.Status"]
+    assert updated["securityhub:ASFFSyntaxPath/UserDefinedFields"] == ["UserDefinedFields.*"]
+    # A parent-level field has no key: "include one or more specific ASFF fields [...] rather than a parent-level field".
+    assert not {"Workflow", "Severity", "Note", "RelatedFindings"} & {key.split("/")[1] for key in updated}
+    assert document["keyTypes"]["securityhub:ASFFSyntaxPath/Workflow.Status"] == ["String"]
+
+
 def test_the_vendored_table_reads_bedrock_guardrails_and_sagemaker_target_models():
     document = json.loads(OUTPUT.read_text())
     assert document["members"]["bedrock:InvokeModel"]["bedrock:GuardrailIdentifier"] == [
@@ -2875,7 +2899,9 @@ def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
                                       "events:PutEvents": "Entries",
                                       "sagemaker:CreateHyperParameterTuningJob": "TrainingJobDefinitions",
                                       "sagemaker:CreateInferenceComponent": "Specifications",
-                                      "sagemaker:CreateTrainingJob": "InputDataConfig"}
+                                      "sagemaker:CreateTrainingJob": "InputDataConfig",
+                                      "securityhub:BatchImportFindings": "Findings",
+                                      "securityhub:BatchUpdateFindings": "RelatedFindings"}
     broken = json.loads(json.dumps(document))
     broken["entryLists"] = {**document["entryLists"], "events:PutEvents": "Tags"}
     assert "entryLists is not the list of each action's request whose entries' fields its keys read" in validate(broken)

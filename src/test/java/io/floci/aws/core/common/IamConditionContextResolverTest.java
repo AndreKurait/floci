@@ -2575,6 +2575,28 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * A BatchUpdateFindings gives each field it updates by the field's own path, "rather than a parent-level field", and
+     * a BatchImportFindings the account of each finding.
+     */
+    @Test
+    void aSecurityHubRequestsKeysHoldTheFieldsItGives() throws Exception {
+        String fields = "securityhub:ASFFSyntaxPath/";
+        assertEquals(Map.of(fields + "Workflow.Status", List.of("SUPPRESSED"), fields + "Severity.Normalized",
+                        List.of("40"), fields + "Types", List.of("TTPs/A", "TTPs/B"), fields + "UserDefinedFields",
+                        List.of("yes"), fields + "RelatedFindings.Id", List.of("other"),
+                        fields + "RelatedFindings.ProductArn", List.of("product")),
+                resolver.jsonRequestConditions("securityhub:BatchUpdateFindings", mapper.readTree("""
+                        {"FindingIdentifiers": [{"Id": "one", "ProductArn": "product"}],
+                         "Workflow": {"Status": "SUPPRESSED"}, "Severity": {"Normalized": 40},
+                         "Types": ["TTPs/A", "TTPs/B"], "UserDefinedFields": {"reviewed": "yes"},
+                         "RelatedFindings": [{"Id": "other", "ProductArn": "product"}]}"""),
+                        "us-east-1", "123456789012"));
+        assertEquals(Map.of("securityhub:TargetAccount", List.of("123456789012")),
+                resolver.jsonRequestConditions("securityhub:BatchImportFindings", mapper.readTree("""
+                        {"Findings": [{"Id": "one", "AwsAccountId": "123456789012"}]}"""), "us-east-1", "123456789012"));
+    }
+
+    /**
      * A RotateSecret holds whether it modifies the secret's rotation rules, as it gives any or none: an empty
      * structure replaces them, and a JSON null leaves them.
      */
