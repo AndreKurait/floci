@@ -486,7 +486,16 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         'ReplicateTo':'NONE'""" + LIST)
                         .tags("appconfig:TagResource")
                         .change(rest("appconfig", "PATCH", "/deploymentstrategies/{ref}", "{'Description':'outside'}"))
-                        .read(rest("appconfig", "GET", "/deploymentstrategies/{ref}", null), "outside"));
+                        .read(rest("appconfig", "GET", "/deploymentstrategies/{ref}", null), "outside"),
+                kept("AWS::ApplicationAutoScaling::ScalableTarget", """
+                        'ServiceNamespace':'ecs','ResourceId':'service/kept/kept',
+                        'ScalableDimension':'ecs:service:DesiredCount','MinCapacity':1,'MaxCapacity':9""" + MAP)
+                        .tags("application-autoscaling:TagResource")
+                        .change(json("application-autoscaling", "AnyScaleFrontendService.RegisterScalableTarget", """
+                                {'ServiceNamespace':'ecs','ResourceId':'service/kept/kept',
+                                'ScalableDimension':'ecs:service:DesiredCount','MinCapacity':7}"""))
+                        .read(json("application-autoscaling", "AnyScaleFrontendService.DescribeScalableTargets",
+                                "{'ServiceNamespace':'ecs'}"), "\"MinCapacity\":7"));
     }
 
     static Stream<Kept> gateways() {

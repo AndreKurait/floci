@@ -74,12 +74,21 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
         // RegisterScalableTarget merges into a target that is there and the stack would then count it as its
         // own: a target the resource does not already hold is refused while one is registered.
         boolean holdsTarget = ctx.isUpdate() && triple.composite().equals(ctx.priorPhysicalId());
-        if (!holdsTarget && !service.describeScalableTargets(triple.serviceNamespace(),
-                List.of(triple.resourceId()), triple.scalableDimension(), ctx.region()).isEmpty()) {
+        boolean registered = !service.describeScalableTargets(triple.serviceNamespace(),
+                List.of(triple.resourceId()), triple.scalableDimension(), ctx.region()).isEmpty();
+        if (!holdsTarget && registered) {
             throw CfnExceptions.alreadyExists(SCALABLE_TARGET, triple.composite());
         }
-        service.registerScalableTarget(triple.serviceNamespace(), triple.resourceId(), triple.scalableDimension(),
-                min, max, roleArn, suspended, ctx.resolveTags(props, "Tags"), ctx.region());
+        // A target that was deregistered outside the stack is registered again from the whole template.
+        Map<String, String> tags = registered && ctx.leavesTags(r) ? null : ctx.resolveTags(props, "Tags");
+        if (registered && ctx.changesTagsAlone(r)) {
+            // RegisterScalableTarget leaves what it does not get.
+            service.registerScalableTarget(triple.serviceNamespace(), triple.resourceId(), triple.scalableDimension(),
+                    null, null, null, null, tags, ctx.region());
+        } else {
+            service.registerScalableTarget(triple.serviceNamespace(), triple.resourceId(), triple.scalableDimension(),
+                    min, max, roleArn, suspended, tags, ctx.region());
+        }
         r.setPhysicalId(triple.composite());
         r.getAttributes().put("Id", triple.composite());
     }
