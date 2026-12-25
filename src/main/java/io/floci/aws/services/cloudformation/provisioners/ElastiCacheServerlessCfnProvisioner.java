@@ -110,27 +110,40 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         snapshotBeforeUpdate(r, existing);
         List<String> securityGroupIds = ctx.resolveStringList(props, "SecurityGroupIds");
         boolean hadSecurityGroups = existing.getSecurityGroupIds() != null && !existing.getSecurityGroupIds().isEmpty();
+        // What the update leaves is not written again: it may have been changed outside the stack since.
+        JsonNode written = ctx.written(SERVERLESS_CACHE, props);
         // A null list means leave unchanged, so clearing the groups needs an explicit empty one.
-        List<String> desiredSecurityGroups = !securityGroupIds.isEmpty() ? securityGroupIds
-                : hadSecurityGroups ? List.of() : null;
-        String description = ctx.resolveOptional(props, "Description");
-        String userGroupId = ctx.resolveOptional(props, "UserGroupId");
-        boolean removeUserGroup = userGroupId == null && existing.getUserGroupId() != null;
+        List<String> desiredSecurityGroups = ctx.leaves(SERVERLESS_CACHE, props, "SecurityGroupIds") ? null
+                : !securityGroupIds.isEmpty() ? securityGroupIds : hadSecurityGroups ? List.of() : null;
+        String description = ctx.leaves(SERVERLESS_CACHE, props, "Description") ? existing.getDescription()
+                : ctx.resolveOptional(props, "Description");
+        String userGroupId = ctx.resolveOptional(written, "UserGroupId");
+        boolean removeUserGroup = userGroupId == null && existing.getUserGroupId() != null
+                && !ctx.leaves(SERVERLESS_CACHE, props, "UserGroupId");
+        // The request resets what it does not give, so these three keep what the cache has by being given again.
+        CacheUsageLimits limits = ctx.leaves(SERVERLESS_CACHE, props, "CacheUsageLimits")
+                ? existing.getCacheUsageLimits() : usageLimits(props, ctx);
+        Integer retention = ctx.leaves(SERVERLESS_CACHE, props, "SnapshotRetentionLimit")
+                ? existing.getSnapshotRetentionLimit()
+                : optionalInt(ctx.resolveOptional(props, "SnapshotRetentionLimit"));
+        String snapshotTime = ctx.leaves(SERVERLESS_CACHE, props, "DailySnapshotTime")
+                ? existing.getDailySnapshotTime() : ctx.resolveOptional(props, "DailySnapshotTime");
         try {
             serverlessService.modifyServerlessCache(new ElastiCacheServerlessService.ModifyServerlessCacheRequest(
                     name,
                     // A removed Description goes back to the empty one a new cache gets.
                     description == null ? "" : description,
-                    ctx.resolveOptional(props, "Engine"),
-                    ctx.resolveOptional(props, "MajorEngineVersion"),
+                    ctx.resolveOptional(written, "Engine"),
+                    ctx.resolveOptional(written, "MajorEngineVersion"),
                     desiredSecurityGroups,
                     userGroupId,
                     removeUserGroup ? Boolean.TRUE : null,
-                    usageLimits(props, ctx),
-                    optionalInt(ctx.resolveOptional(props, "SnapshotRetentionLimit")),
-                    ctx.resolveOptional(props, "DailySnapshotTime"),
+                    limits,
+                    retention,
+                    snapshotTime,
                     true));
-            return serverlessService.replaceTags(name, ctx.resolveTags(props, "Tags"));
+            return ctx.leavesTags(r) ? serverlessService.getServerlessCache(name)
+                    : serverlessService.replaceTags(name, ctx.resolveTags(props, "Tags"));
         } catch (RuntimeException failure) {
             // The stack skips rollbackUpdate for the resource whose own update failed, and the tag step
             // runs after the settings were saved, so the settings are put back here.

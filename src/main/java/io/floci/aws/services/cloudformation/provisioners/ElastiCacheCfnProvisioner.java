@@ -460,25 +460,27 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
      */
     private ReplicationGroup updateReplicationGroupSettings(StackResource r, ReplicationGroup group,
                                                             JsonNode props, ProvisionContext ctx) {
-        Boolean autoMinorVersionUpgrade = ctx.resolveOptionalBoolean(props, "AutoMinorVersionUpgrade");
+        // What the update leaves is not written again: it may have been changed outside the stack since.
+        JsonNode written = ctx.written(REPLICATION_GROUP, props);
+        Boolean autoMinorVersionUpgrade = ctx.resolveOptionalBoolean(written, "AutoMinorVersionUpgrade");
         if (autoMinorVersionUpgrade != null && autoMinorVersionUpgrade == group.isAutoMinorVersionUpgrade()) {
             autoMinorVersionUpgrade = null;
         }
-        String window = ctx.resolveOptionalWritten(props, "PreferredMaintenanceWindow");
+        String window = ctx.resolveOptionalWritten(written, "PreferredMaintenanceWindow");
         if (window != null && BackupWindows.lowerCase(window).equals(group.getPreferredMaintenanceWindow())) {
             window = null;
         }
         // an empty topic written into the template takes the topic off
-        String topic = ctx.resolveOptionalWritten(props, "NotificationTopicArn");
+        String topic = ctx.resolveOptionalWritten(written, "NotificationTopicArn");
         if (topic != null
                 && topic.equals(group.getNotificationTopicArn() == null ? "" : group.getNotificationTopicArn())) {
             topic = null;
         }
-        String ipDiscovery = ctx.resolveOptionalWritten(props, "IpDiscovery");
+        String ipDiscovery = ctx.resolveOptionalWritten(written, "IpDiscovery");
         if (ipDiscovery != null && ipDiscovery.equals(group.getIpDiscovery())) {
             ipDiscovery = null;
         }
-        List<LogDeliveryConfiguration> logDelivery = logDeliveryConfigurations(props, ctx);
+        List<LogDeliveryConfiguration> logDelivery = logDeliveryConfigurations(written, ctx);
         if (logDelivery != null && sameDestinations(logDelivery, group.getLogDeliveryConfigurations())) {
             logDelivery = null;
         }
@@ -748,8 +750,11 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                     LOG.errorv("Could not snapshot subnet group {0} before update: {1}", id, e.getMessage());
                 }
             }
-            group = elastiCacheService.modifyCacheSubnetGroup(id, description, subnetIds,
-                    ctx.resolveTags(props, "Tags"));
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            group = elastiCacheService.modifyCacheSubnetGroup(id,
+                    ctx.leaves(SUBNET_GROUP, props, "Description") ? null : description,
+                    ctx.leaves(SUBNET_GROUP, props, "SubnetIds") ? null : subnetIds,
+                    ctx.leavesTags(r) ? null : ctx.resolveTags(props, "Tags"));
         } else {
             group = elastiCacheService.createCacheSubnetGroup(id, description, subnetIds,
                     ctx.resolveTags(props, "Tags"));
@@ -793,10 +798,14 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             } catch (JacksonException e) {
                 LOG.errorv("Could not snapshot user {0} before update: {1}", userId, e.getMessage());
             }
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            boolean authenticates = auth != null
+                    && !ctx.leaves(USER, props, "AuthenticationMode", "Passwords", "NoPasswordRequired");
             user = elastiCacheService.modifyUser(userId,
-                    auth != null ? auth.mode() : null,
-                    auth != null ? auth.passwords() : null,
-                    accessString, null, engine);
+                    authenticates ? auth.mode() : null,
+                    authenticates ? auth.passwords() : null,
+                    ctx.leaves(USER, props, "AccessString") ? null : accessString, null,
+                    ctx.leaves(USER, props, "Engine") ? null : engine);
         } else {
             AuthMode mode = auth != null ? auth.mode() : AuthMode.NO_AUTH;
             user = elastiCacheService.createUser(userId, userName, mode,
@@ -841,7 +850,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             } catch (JacksonException e) {
                 LOG.errorv("Could not snapshot user group {0} before update: {1}", groupId, e.getMessage());
             }
-            group = elastiCacheService.setUserGroupMembers(groupId, userIds, engine);
+            // What the update leaves keeps the value the group has: it may have been changed outside the stack since.
+            group = elastiCacheService.setUserGroupMembers(groupId,
+                    ctx.leaves(USER_GROUP, props, "UserIds") ? List.copyOf(existing.getUserIds()) : userIds,
+                    ctx.leaves(USER_GROUP, props, "Engine") ? existing.getEngine() : engine);
         } else {
             group = elastiCacheService.createUserGroup(groupId, engine, userIds, ctx.region());
         }

@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
 import software.amazon.awssdk.services.cloudtrail.model.Trail;
+import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
+import software.amazon.awssdk.services.elasticache.model.User;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridge.model.DescribeRuleResponse;
 import software.amazon.awssdk.services.lambda.LambdaClient;
@@ -177,12 +179,39 @@ class CloudFormationUnchangedServiceSettingsIamIntegrationTest extends CloudForm
         events.close();
     }
 
+    @Test
+    void aCacheUserKeepsTheAccessThatAnUpdateLeaves() {
+        String name = "kept-" + suffix;
+        String template = resource("AWS::ElastiCache::User", """
+                "UserId":"%1$s","UserName":"%1$s","Engine":"redis","AccessString":"on ~* +@all",
+                "NoPasswordRequired":true""".formatted(name));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        ElastiCacheClient caches = AwsTestClients.create(ElastiCacheClient.builder(), account, Region.US_EAST_1,
+                baseUri);
+        caches.modifyUser(request -> request.userId(name).passwords("example-password-0123456789"));
+
+        String narrowed = template.replace("+@all", "+@read");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("elasticache:ModifyUser")), narrowed, "UPDATE_COMPLETE");
+        assertEquals("password", cacheUser(caches, name).authentication().typeAsString());
+        assertEquals("on ~* +@read", cacheUser(caches, name).accessString());
+
+        caches.modifyUser(request -> request.userId(name).accessString("off ~* +@read"));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("elasticache:ModifyUser")), narrowed.replace(
+                "\"NoPasswordRequired\":true", "\"Passwords\":[\"example-password-9876543210\"]"), "UPDATE_COMPLETE");
+        assertEquals("off ~* +@read", cacheUser(caches, name).accessString());
+        caches.close();
+    }
+
     private static DescribeRuleResponse rule(EventBridgeClient events, String name) {
         return events.describeRule(request -> request.name(name));
     }
 
     private static String target(EventBridgeClient events, String name) {
         return events.listTargetsByRule(request -> request.rule(name)).targets().getFirst().arn();
+    }
+
+    private static User cacheUser(ElastiCacheClient caches, String name) {
+        return caches.describeUsers(request -> request.userId(name)).users().getFirst();
     }
 
     private String accountPolicy(String action) {
