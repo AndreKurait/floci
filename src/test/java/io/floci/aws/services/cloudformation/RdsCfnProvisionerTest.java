@@ -3708,6 +3708,8 @@ class RdsCfnProvisionerTest {
         when(drifted.getPreferredBackupWindow()).thenReturn("07:00-08:00");
         when(drifted.getPreferredMaintenanceWindow()).thenReturn("tue:09:00-tue:10:00");
         when(drifted.getVpcSecurityGroupIds()).thenReturn(List.of("sg-outside"));
+        when(drifted.getServerlessV2MinCapacity()).thenReturn(4.0);
+        when(drifted.getServerlessV2MaxCapacity()).thenReturn(8.0);
         String kept = "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\",\"ManageMasterUserPassword\":false,"
                 + "\"EnableIAMDatabaseAuthentication\":false,\"PreferredBackupWindow\":\"03:00-04:00\","
                 + "\"PreferredMaintenanceWindow\":\"mon:05:00-mon:06:00\",\"VpcSecurityGroupIds\":[\"sg-declared\"],"

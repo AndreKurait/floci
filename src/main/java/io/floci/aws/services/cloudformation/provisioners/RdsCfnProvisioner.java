@@ -1824,10 +1824,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
         /** The state of {@code c} before an update that makes {@code changes} and leaves the {@code unsent} ones. */
         static DbClusterInPlaceState of(DbCluster c, Set<String> unsent, DbClusterApiSettings changes) {
+            boolean scales = !unsent.contains("ServerlessV2ScalingConfiguration");
             return new DbClusterInPlaceState(unsent.contains("MasterUserPassword") ? null : c.getMasterPassword(),
                     c.isIamDatabaseAuthenticationEnabled(),
-                    c.getServerlessV2MinCapacity(), c.getServerlessV2MaxCapacity(),
-                    c.getServerlessV2SecondsUntilAutoPause(), List.copyOf(c.getVpcSecurityGroupIds()),
+                    scales ? c.getServerlessV2MinCapacity() : null, scales ? c.getServerlessV2MaxCapacity() : null,
+                    scales ? c.getServerlessV2SecondsUntilAutoPause() : null, List.copyOf(c.getVpcSecurityGroupIds()),
                     c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(), c.isDeletionProtection(),
                     c.isHttpEndpointEnabled(), c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(),
                     c.getMasterUserSecretArn() != null, c.getMasterUserSecretKmsKeyId(),
