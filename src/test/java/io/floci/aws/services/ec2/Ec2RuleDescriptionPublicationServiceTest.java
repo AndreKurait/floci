@@ -92,6 +92,30 @@ class Ec2RuleDescriptionPublicationServiceTest {
                 .stream().noneMatch(permission -> "tcp".equals(permission.getIpProtocol())));
     }
 
+    /** An earlier Floci kept a block as it was sent. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRuleStoredWithHostBitsIsStillRevokedAfterItsUpdate(boolean egress) {
+        Fixture fixture = new Fixture(egress, directory);
+        SecurityGroup stored = fixture.groupValue();
+        (egress ? stored.getIpPermissionsEgress() : stored.getIpPermissions()).stream()
+                .filter(permission -> "tcp".equals(permission.getIpProtocol())).findFirst().orElseThrow()
+                .setIpRanges(new ArrayList<>(List.of(new IpRange("10.66.0.9/16", "before"))));
+        fixture.groupStore.put(REGION + "::" + fixture.group, stored);
+        fixture.rule.setCidrIpv4("10.66.0.9/16");
+        String rule = fixture.rule.getSecurityGroupRuleId();
+        assertEquals("10.66.0.9/16", fixture.service.describeSecurityGroupRules(REGION, List.of(fixture.group),
+                List.of(rule)).getFirst().getCidrIpv4());
+
+        fixture.service.modifySecurityGroupRules(REGION, fixture.group, List.of(Map.of("SecurityGroupRuleId", rule,
+                "IpProtocol", "tcp", "FromPort", "443", "ToPort", "443", "CidrIpv4", "10.66.0.0/16",
+                "Description", "after")));
+        assertEquals("after", fixture.permissionsOf(egress).getFirst().getIpRanges().getFirst().getDescription());
+
+        fixture.service.revokeSecurityGroupRulesByIds(REGION, fixture.group, List.of(rule), egress);
+        assertEquals(List.of(), fixture.permissionsOf(egress));
+    }
+
     @ParameterizedTest
     @CsvSource({
         "false, ipRanges", "true, ipRanges",
@@ -258,6 +282,12 @@ class Ec2RuleDescriptionPublicationServiceTest {
 
         private SecurityGroup groupValue() {
             return service.describeSecurityGroups(REGION, List.of(group), List.of(), Map.of()).getFirst();
+        }
+
+        /** Without the rule that every group begins with. */
+        private List<IpPermission> permissionsOf(boolean egress) {
+            return (egress ? groupValue().getIpPermissionsEgress() : groupValue().getIpPermissions()).stream()
+                    .filter(permission -> "tcp".equals(permission.getIpProtocol())).toList();
         }
 
         private void modify() {

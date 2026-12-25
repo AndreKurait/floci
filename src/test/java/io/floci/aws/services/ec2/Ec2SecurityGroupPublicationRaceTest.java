@@ -823,6 +823,47 @@ class Ec2SecurityGroupPublicationRaceTest {
                         443, PublishedPortFamily.IPV6))));
     }
 
+    // Catches: a rule changed in place that leaves its former port published and its new one closed.
+    @Test
+    void aRuleChangedInPlacePublishesItsNewPortInPlaceOfTheOldOne() {
+        EmulatorConfig config = mockConfig();
+        Ec2PortForwardManager ports = mock(Ec2PortForwardManager.class);
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = service(new TestStores(), config, manager, ports);
+        String region = "us-east-1";
+        String vpc = service.createVpc(region, "10.0.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet(region, vpc, "10.0.1.0/24", region + "a").getSubnetId();
+        String group = service.createSecurityGroup(region, "changed", "changed", vpc).getGroupId();
+        Instance instance = service.runInstances(region, "ami-test", "t3.micro", 1, 1, null,
+                List.of(group), subnet, null, List.of(), null, null).getInstances().getFirst();
+        instance.setState(InstanceState.running());
+        instance.setDockerContainerId("container-changed");
+        String ingress = service.authorizeSecurityGroupIngress(region, group,
+                List.of(IpPermissions.tcp(80, "0.0.0.0/0"))).getFirst().getSecurityGroupRuleId();
+        String egress = service.authorizeSecurityGroupEgress(region, group,
+                List.of(IpPermissions.tcp(80, "10.0.0.0/8"))).getFirst().getSecurityGroupRuleId();
+        enableEnforcement(config);
+        when(config.services().ec2().publishSecurityGroupPorts()).thenReturn(true);
+        when(config.services().ec2().maxPublishedPortsPerInstance()).thenReturn(20);
+        when(manager.enforcesSecurityGroups(any(), eq(region), eq(Set.of(group)))).thenReturn(true);
+
+        service.modifySecurityGroupRules(region, group, List.of(
+                Map.of("SecurityGroupRuleId", ingress, "Description", "web")));
+        verify(manager, never()).refreshSecurityGroups(any(), any(), any(), any());
+        verify(ports, never()).reconcile(any(), any());
+
+        service.modifySecurityGroupRules(region, group, List.of(Map.of("SecurityGroupRuleId", egress,
+                "IpProtocol", "tcp", "FromPort", "443", "ToPort", "443", "CidrIpv4", "10.0.0.0/8")));
+        verify(manager).refreshSecurityGroups(any(), eq(region), any(), any());
+        verify(ports, never()).reconcile(any(), any());
+
+        service.modifySecurityGroupRules(region, group, List.of(Map.of("SecurityGroupRuleId", ingress,
+                "IpProtocol", "tcp", "FromPort", "443", "ToPort", "443", "CidrIpv4", "0.0.0.0/0")));
+        verify(manager, times(2)).refreshSecurityGroups(any(), eq(region), any(), any());
+        verify(ports).reconcile(argThat(reconciled -> instance.getInstanceId().equals(reconciled.getInstanceId())),
+                eq(new Ec2PortForwardManager.DesiredPorts(Map.of(443, PublishedPortFamily.IPV4))));
+    }
+
     /** A dual-stack subnet's interface, with enforcement on and the container manager a mock. */
     private record Ipv6Fixture(Ec2Service service, Ec2ContainerManager manager, String region, String eni,
                                String block) {

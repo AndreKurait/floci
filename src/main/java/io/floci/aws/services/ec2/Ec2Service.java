@@ -16858,51 +16858,142 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the group must exist and every update name a rule of it, and the request is
-     * then answered with DryRunOperation, no description changed.
+     * Changes rules of a group in place, each under its ID and with its tags. An update with a description alone
+     * changes that. Any other one describes the rule anew ({@link SecurityGroupRuleChange}) and is checked as if it
+     * were authorized. Either every update is applied or none.
+     *
+     * <p>With {@code dryRun} the group must exist and every update name a rule of it, and the request is then answered
+     * with DryRunOperation, nothing changed.
      */
     public void modifySecurityGroupRules(String region, String groupId, List<Map<String, String>> ruleUpdates,
                                          boolean dryRun) {
         ensureDefaultResources(region);
+        List<RuleChange> changes;
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, groupId))) {
                 SecurityGroup group = getRequiredSecurityGroup(region, groupId);
-                List<RuleDescriptionUpdate> updates = requireRuleDescriptionUpdates(region, groupId, ruleUpdates);
+                List<SecurityGroupRule> rules = ruleUpdates.stream()
+                        .map(update -> requireRuleOf(region, groupId, update.get("SecurityGroupRuleId"))).toList();
                 if (dryRun) {
                     throw dryRunOperation();
                 }
-                for (RuleDescriptionUpdate update : updates) {
-                    SecurityGroupRule rule = update.rule();
-                    rule.setDescription(update.description());
-                    updatePermissionDescription(group, rule);
-                    securityGroupRules.put(key(region, rule.getSecurityGroupRuleId()), rule);
+                changes = ruleChanges(region, group, rules, ruleUpdates);
+                requireNoOtherRuleAlike(region, groupId, changes);
+                List<IpPermission> ingress = changedPermissions(region, group, false, changes);
+                List<IpPermission> egress = changedPermissions(region, group, true, changes);
+                group.setIpPermissions(ingress);
+                group.setIpPermissionsEgress(egress);
+                for (RuleChange change : changes) {
+                    updatePermissionDescription(group, change.after());
+                    securityGroupRules.put(key(region, change.after().getSecurityGroupRuleId()), change.after());
                 }
-                if (!updates.isEmpty()) {
+                if (!changes.isEmpty()) {
                     securityGroups.put(key(region, groupId), group);
                 }
             }
         }
+        List<RuleChange> ofTraffic = changes.stream().filter(change -> change.traffic() != null).toList();
+        if (ofTraffic.stream().anyMatch(change -> !change.after().isEgress())) {
+            reconcilePublishedPortsForGroup(region, groupId);
+        } else if (!ofTraffic.isEmpty()) {
+            reconcileFirewallPolicies(region, Set.of(groupId));
+        }
     }
 
-    private List<RuleDescriptionUpdate> requireRuleDescriptionUpdates(String region, String groupId,
-                                                                    List<Map<String, String>> ruleUpdates) {
-        List<RuleDescriptionUpdate> updates = new ArrayList<>();
-        for (Map<String, String> update : ruleUpdates) {
-            String ruleId = update.get("SecurityGroupRuleId");
-            SecurityGroupRule rule = securityGroupRules.get(key(region, ruleId)).orElse(null);
-            if (rule == null || !groupId.equals(rule.getGroupId())) {
-                throw new AwsException("InvalidSecurityGroupRuleId.NotFound",
-                        "The security group rule ID '" + ruleId + "' does not exist", 400);
-            }
-            String description = update.get("Description");
-            if (description != null) {
-                updates.add(new RuleDescriptionUpdate(rule, description));
+    private SecurityGroupRule requireRuleOf(String region, String groupId, String ruleId) {
+        return securityGroupRules.get(key(region, ruleId)).filter(rule -> groupId.equals(rule.getGroupId()))
+                .orElseThrow(() -> new AwsException("InvalidSecurityGroupRuleId.NotFound",
+                        "The security group rule ID '" + ruleId + "' does not exist", 400));
+    }
+
+    /**
+     * A rule before and after a request. {@code traffic} is the permission it stands for afterwards, or null where it
+     * still admits what it did.
+     */
+    private record RuleChange(SecurityGroupRule before, SecurityGroupRule after, IpPermission traffic) {}
+
+    /** What the updates make of the rules they name. The last one counts for a rule that is named twice. */
+    private List<RuleChange> ruleChanges(String region, SecurityGroup group, List<SecurityGroupRule> rules,
+                                         List<Map<String, String>> updates) {
+        Map<String, RuleChange> changes = new LinkedHashMap<>();
+        for (int i = 0; i < rules.size(); i++) {
+            SecurityGroupRule before = rules.get(i);
+            String ruleId = before.getSecurityGroupRuleId();
+            Map<String, String> update = updates.get(i);
+            if (SecurityGroupRuleChange.isOfTraffic(update)) {
+                IpPermission permission = SecurityGroupRuleChange.permission(before, update);
+                requireKnownPrefixLists(region, List.of(permission));
+                SecurityGroupRuleTraffic.prepare(permission);
+                resolveGroupReferences(region, group.getVpcId(), permission);
+                requireReferencedGroupsExist(region, group, permission);
+                SecurityGroupRule after = rulesForPermission(group.getGroupId(), permission, before.isEgress())
+                        .getFirst();
+                if (rulePermissionKey(after).equals(rulePermissionKey(before))) {
+                    // Its record keeps its spelling, by which the group's permission is found.
+                    changes.put(ruleId, new RuleChange(before, described(before, after.getDescription()), null));
+                    continue;
+                }
+                after.setSecurityGroupRuleId(ruleId);
+                after.setGroupOwnerId(before.getGroupOwnerId());
+                after.setTags(before.getTags());
+                changes.put(ruleId, new RuleChange(before, after, permission));
+            } else if (update.get(SecurityGroupRuleChange.DESCRIPTION) != null) {
+                RuleChange earlier = changes.getOrDefault(ruleId, new RuleChange(before, before, null));
+                changes.put(ruleId, new RuleChange(before,
+                        described(earlier.after(), update.get(SecurityGroupRuleChange.DESCRIPTION)), earlier.traffic()));
             }
         }
-        return updates;
+        return List.copyOf(changes.values());
     }
 
-    private record RuleDescriptionUpdate(SecurityGroupRule rule, String description) {}
+    private static SecurityGroupRule described(SecurityGroupRule rule, String description) {
+        SecurityGroupRule described = REPLAY_MAPPER.convertValue(rule, SecurityGroupRule.class);
+        described.setDescription(description);
+        return described;
+    }
+
+    /** Refuses a changed rule that the group then has twice, as a second one like it is refused. */
+    private void requireNoOtherRuleAlike(String region, String groupId, List<RuleChange> changes) {
+        List<RuleChange> ofTraffic = changes.stream().filter(change -> change.traffic() != null).toList();
+        Set<String> changed = ofTraffic.stream().map(change -> change.after().getSecurityGroupRuleId())
+                .collect(Collectors.toSet());
+        Set<RulePermissionKey> held = describeSecurityGroupRules(region, List.of(groupId), List.of()).stream()
+                .filter(rule -> !changed.contains(rule.getSecurityGroupRuleId()))
+                .map(this::rulePermissionKey).collect(Collectors.toCollection(HashSet::new));
+        for (RuleChange change : ofTraffic) {
+            if (!held.add(rulePermissionKey(change.after()))) {
+                throw new AwsException("InvalidPermission.Duplicate", duplicateRuleMessage(change.after()), 400);
+            }
+        }
+    }
+
+    /**
+     * One side of the group with its changed rules in place of what they were. The rules leave before any is added, so
+     * two of them can change places.
+     */
+    private List<IpPermission> changedPermissions(String region, SecurityGroup group, boolean egress,
+                                                  List<RuleChange> changes) {
+        List<IpPermission> existing = egress ? group.getIpPermissionsEgress() : group.getIpPermissions();
+        List<RuleChange> ofTraffic = changes.stream()
+                .filter(change -> change.traffic() != null && change.after().isEgress() == egress).toList();
+        if (ofTraffic.isEmpty()) {
+            return existing;
+        }
+        List<IpPermission> kept = mergedPermissions(existing, List.of());
+        ofTraffic.forEach(change -> removeRecordedPermission(kept, change.before()));
+        List<IpPermission> next = mergedPermissions(kept, ofTraffic.stream().map(RuleChange::traffic).toList());
+        if (config.services().ec2().enforceSecurityGroupRuleQuota()) {
+            // A prefix list may count for more than the one it takes the place of.
+            long[] before = ruleUsage(region, existing);
+            long[] after = ruleUsage(region, next);
+            int limit = effectiveRuleLimit(group);
+            if (after[0] > Math.max(limit, before[0]) || after[1] > Math.max(limit, before[1])) {
+                throw new AwsException("RulesPerSecurityGroupLimitExceeded",
+                        "The maximum number of rules per security group has been reached.", 400);
+            }
+        }
+        return next;
+    }
 
     private void updatePermissionDescription(SecurityGroup group, SecurityGroupRule rule) {
         List<IpPermission> permissions = rule.isEgress() ? group.getIpPermissionsEgress() : group.getIpPermissions();

@@ -4715,8 +4715,12 @@ public class Ec2QueryHandler {
             if (ruleId == null) break;
             Map<String, String> update = new LinkedHashMap<>();
             update.put("SecurityGroupRuleId", ruleId);
-            String desc = p.getFirst("SecurityGroupRule." + i + ".SecurityGroupRule.Description");
-            if (desc != null) update.put("Description", desc);
+            for (String member : SecurityGroupRuleChange.MEMBERS) {
+                String value = p.getFirst("SecurityGroupRule." + i + ".SecurityGroupRule." + member);
+                if (value != null) {
+                    update.put(member, value);
+                }
+            }
             updates.add(update);
         }
         service.modifySecurityGroupRules(region, groupId, updates, dryRun(p));
