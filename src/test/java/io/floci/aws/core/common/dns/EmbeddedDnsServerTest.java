@@ -698,6 +698,18 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
+    void planQuery_keepsAnInstancesOwnNameFromARuleForABroaderDomain() {
+        String instance = "i-0123456789abcdef0.eu-west-1.compute.internal";
+        EmbeddedDnsServer dns = withRules(List.of(source(instance, List.of("10.0.0.7"))),
+                rules("vpc-a", forward(".", "10.9.9.9"), forward("compute.internal", "10.9.9.8")), clientVpc("vpc-a"));
+
+        assertEquals(List.of("10.0.0.7"),
+                dns.planQuery(instance, CLIENT, MY_IP, 1).answer().orElseThrow().addresses());
+        assertEquals("10.9.9.8", dns.planQuery("i-0fedcba9876543210.eu-west-1.compute.internal", CLIENT, MY_IP, 1)
+                .ruleTargets().getFirst().address());
+    }
+
+    @Test
     void planQuery_keepsResolvingWhenARuleSourceThrows() {
         DnsForwardingRuleSource failing = (accountId, region, vpcId) -> {
             throw new IllegalStateException("storage is down");

@@ -1203,8 +1203,8 @@ their metadata version or parsers.
 | `GET /latest/meta-data/local-ipv4` | Private IP |
 | `GET /latest/meta-data/public-ipv4` | Public IP — the container IP where that is routable from the host, `127.0.0.1` otherwise |
 | `GET /latest/meta-data/public-hostname` | Public hostname |
-| `GET /latest/meta-data/local-hostname` | Private DNS name |
-| `GET /latest/meta-data/hostname` | Private DNS name |
+| `GET /latest/meta-data/local-hostname` | [Private DNS name](#instance-host-names) |
+| `GET /latest/meta-data/hostname` | [Private DNS name](#instance-host-names) |
 | `GET /latest/meta-data/mac` | MAC address of first ENI |
 | `GET /latest/meta-data/block-device-mapping[/]` | `ami`, `ebs1` and on, `root`: one `ebsN` for each EBS volume other than the root attached when the instance launched or last started; a volume attached or detached since changes the list at the next start. An instance Floci doesn't launch or start through EC2 (an EKS cluster node or an EMR node), and one stored before Floci recorded the list until its next start, lists `ami` and `root` only |
 | `GET /latest/meta-data/block-device-mapping/{entry}` | The entry's device: `ami` and `ebsN` without `/dev/` (`xvda`, `sdf`), `root` with it (`/dev/xvda`) |
@@ -1415,6 +1415,7 @@ naming different VPCs find nothing.
 | DescribeInstanceAttribute | Returns a supported attribute for an instance. `ebsOptimized` reports what `RunInstances` (or its launch template) set; instances launched by CloudFormation, Auto Scaling or Fleet report `false`. `DryRun=true` is answered with `DryRunOperation` once `InstanceId` and `Attribute` are given, before anything is looked up, as AWS answers it. |
 | ModifyInstanceAttribute | Updates supported mutable attributes for an instance. `UserData.Value` (base64) needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. A group or `SourceDestCheck` change on an instance with more than one network interface answers `InvalidInstanceID` ("There are multiple interfaces attached to instance..."), as on AWS; change each interface with `ModifyNetworkInterfaceAttribute` instead. `DisableApiTermination.Value` is stored and answered by `DescribeInstanceAttribute`. |
 | ModifyInstanceMetadataOptions | Updates an instance's IMDS options, changing only the fields the request names. An EKS cluster node is refused with `OperationNotPermitted`. |
+| ModifyPrivateDnsNameOptions | Changes the [options for an instance's host names](#instance-host-names) the request names. Another `PrivateDnsHostnameType` needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. An EKS cluster node is refused with `OperationNotPermitted`. |
 
 `DescribeInstances` evaluates every filter name the API reference lists, and `tag-value`. A value is compared with
 what the response reports for the instance, case-sensitively, and `*` and `?` are wildcards (`?` stands for exactly
@@ -1434,6 +1435,22 @@ empty answer can be traced to it:
 `network-performance-options.bandwidth-weighting`, `outpost-arn`, `placement-partition-number`, `product-code`,
 `product-code.type`, `ramdisk-id`, `requester-id`, `tpm-support`, `usage-operation` and
 `usage-operation-update-time`.
+
+#### Instance host names
+
+An instance has two private host names, as AWS's
+[Hostname types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/hostname-types.html) describes them: its IP name
+(`ip-10-24-34-0.ec2.internal`, `ip-10-24-34-0.us-west-2.compute.internal` outside `us-east-1`) and its resource name
+after its ID (`i-0123456789abcdef0.ec2.internal`). `PrivateDnsNameOptions.HostnameType` (`ip-name` or `resource-name`)
+picks the one that is its `privateDnsName` and the `hostname` and `local-hostname` of its metadata. An option that
+`RunInstances` doesn't give comes from the launch template, else from the subnet's settings at the launch, else it is
+`ip-name` and `false`; fleets, Auto Scaling groups and stacks launch the same way. A network interface stays named after
+its address.
+
+The IP name always resolves to its address. The resource name resolves only for clients in the instance's VPC, to its
+private IPv4 address with `EnableResourceNameDnsARecord` and to the first IPv6 address of its primary interface with
+`EnableResourceNameDnsAAAARecord`; without them it has no address. A Route 53 Resolver rule for a broader domain doesn't
+take the name from its VPC. The guest's own `hostname` is still its container's.
 
 An instance that a spot request launched reports `instanceLifecycle` `spot` and the id of that request as
 `spotInstanceRequestId`, and the `instance-lifecycle` and `spot-instance-request-id` filters answer from them.

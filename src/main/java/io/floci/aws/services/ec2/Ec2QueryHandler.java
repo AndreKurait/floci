@@ -351,6 +351,7 @@ public class Ec2QueryHandler {
                 case "DescribeInstanceAttribute" -> handleDescribeInstanceAttribute(params, region);
                 case "ModifyInstanceAttribute" -> handleModifyInstanceAttribute(params, region);
                 case "ModifyInstanceMetadataOptions" -> handleModifyInstanceMetadataOptions(params, region);
+                case "ModifyPrivateDnsNameOptions" -> handleModifyPrivateDnsNameOptions(params, region);
                 // EBS encryption defaults
                 case "GetEbsEncryptionByDefault" -> handleGetEbsEncryptionByDefault(params, region);
                 case "EnableEbsEncryptionByDefault" -> handleEnableEbsEncryptionByDefault(params, region);
@@ -1443,7 +1444,6 @@ public class Ec2QueryHandler {
             if (templatePrimary != null) {
                 subnetId = templatePrimary.getSubnetId();
                 privateIpAddress = LaunchAddresses.primary(templatePrimary);
-                launchAddresses = LaunchAddresses.of(templatePrimary);
                 networkInterfaceDeleteOnTermination = templatePrimary.getDeleteOnTermination();
                 if (associatePublicIp == null) {
                     associatePublicIp = templatePrimary.getAssociatePublicIpAddress();
@@ -1455,6 +1455,7 @@ public class Ec2QueryHandler {
                     networkInterfaceDeviceIndex = 0;
                 }
             }
+            launchAddresses = launchAddresses.from(launchTemplateData, templatePrimary);
             metadataOptions = Ec2LaunchTemplateInputs.launchMetadataOptions(launchTemplateData, metadataOptions);
             if (launchTemplateData.getCreditSpecification() != null) {
                 creditSpecificationCpuCredits = firstNonBlank(creditSpecificationCpuCredits,
@@ -2112,6 +2113,16 @@ public class Ec2QueryHandler {
             service.modifyInstanceBlockDeviceMappings(region, instanceId, blockDeviceMappings);
         }
         return booleanResponse("ModifyInstanceAttribute");
+    }
+
+    private Response handleModifyPrivateDnsNameOptions(MultivaluedMap<String, String> p, String region) {
+        String instanceId = requiredParam(p, "InstanceId");
+        LaunchTemplateData.PrivateDnsNameOptions options = new LaunchTemplateData.PrivateDnsNameOptions();
+        options.setHostnameType(p.getFirst("PrivateDnsHostnameType"));
+        options.setEnableResourceNameDnsARecord(boolParam(p, "EnableResourceNameDnsARecord"));
+        options.setEnableResourceNameDnsAAAARecord(boolParam(p, "EnableResourceNameDnsAAAARecord"));
+        service.modifyPrivateDnsNameOptions(region, instanceId, options, dryRun(p));
+        return booleanResponse("ModifyPrivateDnsNameOptions");
     }
 
     private Response handleModifyInstanceMetadataOptions(MultivaluedMap<String, String> p, String region) {
@@ -7191,6 +7202,7 @@ public class Ec2QueryHandler {
                     .elem("message", inst.getStateReasonMessage())
                     .end("stateReason");
         }
+        LaunchTemplateData.PrivateDnsNameOptions hostNames = Ec2HostNames.of(inst);
         LaunchTemplateData.CpuOptions cpuOptions = inst.getCpuOptions();
         xml.start("cpuOptions")
                 .elem("coreCount", String.valueOf(cpuOptions != null && cpuOptions.getCoreCount() != null
@@ -7211,9 +7223,9 @@ public class Ec2QueryHandler {
                         && Boolean.TRUE.equals(inst.getHibernationOptions().getConfigured())))
                 .end("hibernationOptions")
                 .start("privateDnsNameOptions")
-                .elem("hostnameType", "ip-name")
-                .elem("enableResourceNameDnsARecord", "false")
-                .elem("enableResourceNameDnsAAAARecord", "false")
+                .elem("hostnameType", hostNames.getHostnameType())
+                .elem("enableResourceNameDnsARecord", str(hostNames.getEnableResourceNameDnsARecord()))
+                .elem("enableResourceNameDnsAAAARecord", str(hostNames.getEnableResourceNameDnsAAAARecord()))
                 .end("privateDnsNameOptions")
                 .start("capacityReservationSpecification");
         if (inst.getCapacityReservationTarget() != null || inst.getCapacityReservationGroupArn() != null) {
@@ -8064,15 +8076,7 @@ public class Ec2QueryHandler {
             data.setMaintenanceOptions(maintenanceOptions);
         }
 
-        if (anyParamStartsWith(p, prefix + ".PrivateDnsNameOptions.")) {
-            LaunchTemplateData.PrivateDnsNameOptions options = new LaunchTemplateData.PrivateDnsNameOptions();
-            options.setHostnameType(p.getFirst(prefix + ".PrivateDnsNameOptions.HostnameType"));
-            options.setEnableResourceNameDnsARecord(
-                    boolParam(p, prefix + ".PrivateDnsNameOptions.EnableResourceNameDnsARecord"));
-            options.setEnableResourceNameDnsAAAARecord(
-                    boolParam(p, prefix + ".PrivateDnsNameOptions.EnableResourceNameDnsAAAARecord"));
-            data.setPrivateDnsNameOptions(options);
-        }
+        data.setPrivateDnsNameOptions(Ec2HostNames.read(p, prefix + ".PrivateDnsNameOptions."));
 
         if (anyParamStartsWith(p, prefix + ".CapacityReservationSpecification.")) {
             LaunchTemplateData.CapacityReservationSpecification spec =

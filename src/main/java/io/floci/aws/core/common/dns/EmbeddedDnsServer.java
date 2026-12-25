@@ -156,6 +156,8 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
     private static final Pattern EC2_PRIVATE_DNS_NAME =
             Pattern.compile("^ip-(\\d{1,3})-(\\d{1,3})-(\\d{1,3})-(\\d{1,3})\\.(?:ec2|((?:[a-z0-9]+-)+\\d+)\\.compute)\\.internal$",
                     Pattern.CASE_INSENSITIVE);
+    private static final Pattern EC2_RESOURCE_DNS_NAME =
+            Pattern.compile("^i-[0-9a-f]+\\.(?:ec2|(?:[a-z0-9]+-)+\\d+\\.compute)\\.internal$", Pattern.CASE_INSENSITIVE);
     private static final Pattern INSTANCE_METADATA_DNS_NAME = Pattern.compile("^" + INSTANCE_METADATA_NAME
             + "\\.(?:ec2|((?:[a-z0-9]+-)+\\d+)\\.compute)\\.internal$", Pattern.CASE_INSENSITIVE);
 
@@ -1315,6 +1317,14 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
             Optional<DnsAnswer> vpcScoped = origin == null || !awsEndpointName ? Optional.empty()
                     : firstAnswer(name, source -> source.resolvePrivate(name, type, origin, clientAddress));
             return QueryPlan.answering(orStillCached.apply(vpcScoped).orElseGet(emulatorName::orElseThrow));
+        }
+        if (EC2_RESOURCE_DNS_NAME.matcher(name).matches()) {
+            // An instance's own name, which no rule for a broader domain takes from its VPC.
+            Optional<DnsAnswer> instance = resolveFromRecordSources(name, type, false, myIp, origin, false,
+                    clientAddress).filter(answer -> !answer.upstream());
+            if (instance.isPresent()) {
+                return QueryPlan.answering(instance.orElseThrow());
+            }
         }
         // A rule steers the name whatever the query asks about it, so this is deliberately not
         // gated on the record type: the raw query is relayed to the rule's resolvers as it stands.

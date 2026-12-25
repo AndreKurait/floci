@@ -187,8 +187,8 @@ records. A name whose only match is the zone, or whose matching rule is not asso
 querying VPC, still resolves from the zone.
 
 **Names Floci owns are never forwarded.** The emulator's own suffixes (`localhost.floci.io`,
-`localhost.localstack.cloud`, `floci.hostname`, `floci.dns.extra-suffixes`) and `ip-*.ec2.internal`
-addresses resolve locally whatever the rules say, the way AWS autodefines system rules for its own
+`localhost.localstack.cloud`, `floci.hostname`, `floci.dns.extra-suffixes`), `ip-*.ec2.internal`
+addresses and the [names of a VPC's instances after their IDs](ec2.md#instance-host-names) resolve locally whatever the rules say, the way AWS autodefines system rules for its own
 internal domains so a rule for `.` cannot break the platform.
 
 **Reverse lookups of private addresses stay with Floci**, as AWS autodefines rules for them too. An

@@ -7217,7 +7217,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         replayParameter(parameters, "capacitySpecification", capacitySpecification);
         replayParameter(parameters, "networkInterfaceDeleteOnTermination", networkInterfaceDeleteOnTermination);
         replayParameter(parameters, "instanceInitiatedShutdownBehavior", instanceInitiatedShutdownBehavior);
-        replayParameter(parameters, "launchAddresses", launchAddresses.isEmpty() ? null : launchAddresses);
+        replayParameter(parameters, "launchAddresses",
+                launchAddresses.equals(LaunchAddresses.NONE) ? null : launchAddresses);
         return replayRunInstances(region, clientToken, dryRun, parameters, networkInterfaceId,
                 () -> runInstancesScope(region, subnetId, networkInterfaceId, availabilityZone, hostId),
                 attempt -> launchInstances(region, imageId, instanceType, minCount, maxCount, keyName,
@@ -7390,6 +7391,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String az = subnet != null ? subnet.getAvailabilityZone()
                 : availabilityZone != null && !availabilityZone.isBlank() ? availabilityZone : AvailabilityZones.first(region);
         String finalSubnetId = subnet != null ? subnet.getSubnetId() : null;
+        LaunchTemplateData.PrivateDnsNameOptions hostNames = Ec2HostNames.atLaunch(launchAddresses.hostNames(), subnet);
         boolean automaticPublicIp = suppliedEni == null && (associatePublicIp != null
                 ? associatePublicIp : subnet != null && subnet.isMapPublicIpOnLaunch());
 
@@ -7668,7 +7670,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 setPublicAddress(inst, publicIps.get(i));
                             }
                             inst.setPrivateIpAddress(privateIp);
-                            inst.setPrivateDnsName(AwsRegions.ec2PrivateIpDnsName(privateIp, region));
+                            inst.setPrivateDnsNameOptions(hostNames);
+                            inst.setPrivateDnsName(Ec2HostNames.privateDnsName(inst));
                             inst.setKeyName(keyName);
                             KeyPair launchKeyPair = keyName == null ? null : findKeyPair(region, keyName);
                             inst.setKeyPairPublicKey(launchKeyPair == null ? null : launchKeyPair.getPublicKey());
@@ -7709,7 +7712,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             eni.setDescription(suppliedEni != null ? suppliedEni.getDescription() : null);
                             eni.setMacAddress(suppliedEni != null ? suppliedEni.getMacAddress() : randomMac());
                             eni.setPrivateIpAddress(privateIp);
-                            eni.setPrivateDnsName(inst.getPrivateDnsName());
+                            eni.setPrivateDnsName(AwsRegions.ec2PrivateIpDnsName(privateIp, region));
                             eni.setGroups(new ArrayList<>(sgIdentifiers));
                             eni.setAttachmentId("eni-attach-" + randomHex(17));
                             eni.setDeviceIndex(suppliedEni != null ? networkInterfaceDeviceIndex : 0);
@@ -11300,7 +11303,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private void modifyInstanceUserDataAdmitted(String region, String instanceId, String userData, String encodedUserData) {
         ensureDefaultResources(region);
         Instance inst = getRequiredInstance(region, instanceId);
-        requireStoppedForUserData(inst);
+        requireStopped(inst);
         inst.setUserData(userData);
         inst.setEncodedUserData(encodedUserData);
         storeInstance(region, inst);
@@ -11585,7 +11588,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         Instance inst = getRequiredInstance(region, instanceId);
         if (userData) {
-            requireStoppedForUserData(inst);
+            requireStopped(inst);
         }
         if ("sourceDestCheck".equals(attribute)) {
             requireSingleInterface(inst);
@@ -11610,8 +11613,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** New user data needs the instance stopped, as on AWS. */
-    private static void requireStoppedForUserData(Instance inst) {
+    /** New user data and another hostname type need the instance stopped, as on AWS. */
+    private static void requireStopped(Instance inst) {
         String state = inst.getState() != null ? inst.getState().getName() : null;
         if (!"stopped".equals(state)) {
             throw new AwsException("IncorrectInstanceState",
@@ -11870,6 +11873,42 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Changes the options for the host names of an instance that {@code request} gives. "To change the hostname type,
+     * you must first stop the instance. There is no need to stop an instance to change the other two options."
+     */
+    public void modifyPrivateDnsNameOptions(String region, String instanceId,
+                                            LaunchTemplateData.PrivateDnsNameOptions request, boolean dryRun) {
+        operationAdmission.call(() -> {
+            modifyPrivateDnsNameOptionsAdmitted(region, instanceId, request, dryRun);
+            return null;
+        });
+    }
+
+    private void modifyPrivateDnsNameOptionsAdmitted(String region, String instanceId,
+                                                     LaunchTemplateData.PrivateDnsNameOptions request,
+                                                     boolean dryRun) {
+        ensureDefaultResources(region);
+        Ec2HostNames.requireType(request.getHostnameType(), "PrivateDnsHostnameType");
+        Instance inst = getRequiredInstance(region, instanceId);
+        if (isExternalInstance(region, instanceId)) {
+            throw new AwsException("OperationNotPermitted",
+                    "The instance '" + instanceId + "' is a cluster node, which its cluster knows by its host name, so"
+                            + " that cannot be modified through EC2", 400);
+        }
+        LaunchTemplateData.PrivateDnsNameOptions before = Ec2HostNames.of(inst);
+        LaunchTemplateData.PrivateDnsNameOptions after = Ec2HostNames.over(before, request);
+        if (!after.getHostnameType().equals(before.getHostnameType())) {
+            requireStopped(inst);
+        }
+        if (dryRun) {
+            throw dryRunOperation();
+        }
+        inst.setPrivateDnsNameOptions(after);
+        inst.setPrivateDnsName(Ec2HostNames.privateDnsName(inst));
+        storeInstance(region, inst);
+    }
+
+    /**
      * Refuses launch settings EC2 would refuse, before a launch creates anything: a value out of range, hibernation
      * together with enclaves, or a placement group the caller's account does not hold in {@code region}.
      */
@@ -12047,6 +12086,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         copy.setDisableApiStop(source.isDisableApiStop());
         copy.setDisableApiTermination(source.isDisableApiTermination());
         copy.setMetadataOptions(source.getMetadataOptions());
+        copy.setPrivateDnsNameOptions(source.getPrivateDnsNameOptions());
         copy.setCreditSpecificationCpuCredits(source.getCreditSpecificationCpuCredits());
         copy.setClusterNodeCopy(true);
         if (source.getSecurityGroups() != null) {
@@ -15467,11 +15507,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "enableDns64"                   -> subnet.setEnableDns64(Boolean.parseBoolean(value));
             case "mapCustomerOwnedIpOnLaunch"    -> subnet.setMapCustomerOwnedIpOnLaunch(Boolean.parseBoolean(value));
             case "privateDnsHostnameTypeOnLaunch" -> {
-                if (!"ip-name".equals(value) && !"resource-name".equals(value)) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Value (" + value + ") for parameter PrivateDnsHostnameTypeOnLaunch is invalid. "
-                                    + "Expected: ip-name or resource-name.", 400);
-                }
+                Ec2HostNames.requireType(value, "PrivateDnsHostnameTypeOnLaunch");
                 subnet.setPrivateDnsHostnameTypeOnLaunch(value);
             }
             case "enableResourceNameDnsARecordOnLaunch" ->
@@ -17809,6 +17845,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 routerUpdates.shutdownNow();
             }
         }
+    }
+
+    /** The instance of the ID in the VPC, whoever's it is, as a shared subnet has instances of several accounts. */
+    Optional<Instance> instanceInVpc(String region, String vpcId, String instanceId) {
+        return AccountAwareStorageBackend.entryInAnyAccount(instances, callerAccountId(), key(region, instanceId),
+                instance -> vpcId.equals(instance.getVpcId()) && !isMissingOrTerminated(instance))
+                .map(AccountAwareStorageBackend.AccountEntry::value);
     }
 
     /** The running instances of {@code accountId} (any, when null) in {@code region} whose VPC is {@code vpcId}. */

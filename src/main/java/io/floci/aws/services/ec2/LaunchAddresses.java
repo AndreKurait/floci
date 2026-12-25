@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.LaunchTemplateData.PrivateDnsNameOptions;
 import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.util.List;
@@ -14,16 +15,19 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.isSet;
 
 /**
  * What a launch gives the primary interface it creates besides its primary private address: secondary private
- * addresses, IPv6 addresses, and prefixes of both families, each named or a number of any.
+ * addresses, IPv6 addresses, and prefixes of both families, each named or a number of any. And the options for the host
+ * names of its instances, null where it leaves them to the subnet.
  */
 public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixRequest ipv4Prefixes,
-                              List<String> ipv6, Integer ipv6Count, PrefixRequest ipv6Prefixes) {
+                              List<String> ipv6, Integer ipv6Count, PrefixRequest ipv6Prefixes,
+                              PrivateDnsNameOptions hostNames) {
 
     /** The specification of the interface a launch makes its instances' primary one. */
     private static final String INTERFACE = "NetworkInterface.1";
+    private static final String HOST_NAMES = "PrivateDnsNameOptions.";
 
     public static final LaunchAddresses NONE = new LaunchAddresses(List.of(), null, PrefixRequest.NONE, List.of(),
-            null, PrefixRequest.NONE);
+            null, PrefixRequest.NONE, null);
 
     public LaunchAddresses {
         ipv4 = ipv4 == null ? List.of() : List.copyOf(ipv4);
@@ -32,13 +36,17 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
 
     /**
      * What a RunInstances request gives its primary interface: in its interface specification where it has one, else in
-     * the request's own IPv6 members.
+     * the request's own IPv6 members. And the options it gives for host names.
      */
     public static LaunchAddresses of(MultivaluedMap<String, String> request) {
+        return addresses(request).withHostNames(Ec2HostNames.read(request, HOST_NAMES));
+    }
+
+    private static LaunchAddresses addresses(MultivaluedMap<String, String> request) {
         if (!Ec2LaunchTemplateInputs.suppliesInterfaces(request)) {
             return new LaunchAddresses(List.of(), null, PrefixRequest.NONE,
                     fieldOfEach(request, "Ipv6Address", "Ipv6Address"), intParam(request, "Ipv6AddressCount"),
-                    PrefixRequest.NONE);
+                    PrefixRequest.NONE, null);
         }
         if (!Ec2LaunchTemplateInputs.primary(request.getFirst(INTERFACE + ".DeviceIndex"))) {
             return NONE;
@@ -50,7 +58,20 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
                 fieldOfEach(request, INTERFACE + ".Ipv6Addresses", "Ipv6Address"),
                 intParam(request, INTERFACE + ".Ipv6AddressCount"),
                 new PrefixRequest(fieldOfEach(request, INTERFACE + ".Ipv6Prefix", "Ipv6Prefix"),
-                        intParam(request, INTERFACE + ".Ipv6PrefixCount")));
+                        intParam(request, INTERFACE + ".Ipv6PrefixCount")), null);
+    }
+
+    private LaunchAddresses withHostNames(PrivateDnsNameOptions options) {
+        return new LaunchAddresses(ipv4, ipv4Count, ipv4Prefixes, ipv6, ipv6Count, ipv6Prefixes, options);
+    }
+
+    /**
+     * What a launch asking for this takes from its template: the addresses of {@code placed}, the template's interface
+     * where it places the launch, or null, and the options for host names this gives none for.
+     */
+    public LaunchAddresses from(LaunchTemplateData template, LaunchTemplateData.NetworkInterface placed) {
+        return (placed == null ? this : of(placed))
+                .withHostNames(Ec2HostNames.over(template.getPrivateDnsNameOptions(), hostNames));
     }
 
     /** The primary private address the interface specification gives, by itself or in its list, or null. */
@@ -66,21 +87,20 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
                 .filter(Ec2QueryProtocol::isSet);
     }
 
-    /** What {@code template} gives the primary interface of an instance launched from it. */
+    /** What {@code template} gives an instance launched from it alone. */
     public static LaunchAddresses of(LaunchTemplateData template) {
-        LaunchTemplateData.NetworkInterface primary = template.primaryNetworkInterface();
-        return primary == null ? NONE : of(primary);
+        return NONE.from(template, template.primaryNetworkInterface());
     }
 
     /** What a launch template's primary interface gives. */
-    public static LaunchAddresses of(LaunchTemplateData.NetworkInterface template) {
+    private static LaunchAddresses of(LaunchTemplateData.NetworkInterface template) {
         return new LaunchAddresses(listed(template, false).toList(), template.getSecondaryPrivateIpAddressCount(),
                 new PrefixRequest(set(template.getIpv4Prefixes().stream()
                         .map(LaunchTemplateData.Ipv4Prefix::ipv4Prefix)), template.getIpv4PrefixCount()),
                 set(template.getIpv6Addresses().stream().map(LaunchTemplateData.Ipv6Address::ipv6Address)),
                 template.getIpv6AddressCount(),
                 new PrefixRequest(set(template.getIpv6Prefixes().stream()
-                        .map(LaunchTemplateData.Ipv6Prefix::ipv6Prefix)), template.getIpv6PrefixCount()));
+                        .map(LaunchTemplateData.Ipv6Prefix::ipv6Prefix)), template.getIpv6PrefixCount()), null);
     }
 
     /** The primary private address a launch template's interface gives, by itself or in its list, or null. */
@@ -99,8 +119,9 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
         return values.filter(Ec2QueryProtocol::isSet).toList();
     }
 
+    /** Whether the launch asks for no address and no prefix. */
     boolean isEmpty() {
-        return equals(NONE);
+        return withHostNames(null).equals(NONE);
     }
 
     /** Whether the launch says which IPv6 addresses the interface gets, rather than the subnet. */
@@ -113,6 +134,9 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
      * for more than one instance, which would share them.
      */
     void requireValid(boolean existingInterface, int maxCount) {
+        if (hostNames != null) {
+            Ec2HostNames.requireType(hostNames.getHostnameType(), HOST_NAMES + "HostnameType");
+        }
         if (isEmpty()) {
             return;
         }

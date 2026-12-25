@@ -64,6 +64,13 @@ class Ec2NetworkInterfaceResourceArnTest {
     }
 
     @Test
+    void changingAHostNameNamesTheInstance() {
+        assertResources(List.of(PREFIX + "instance/i-11111111"),
+                resources("ModifyPrivateDnsNameOptions", "InstanceId=i-11111111"
+                        + "&PrivateDnsHostnameType=resource-name"));
+    }
+
+    @Test
     void attachNamesTheInstanceAndTheInterface() {
         assertResources(List.of(PREFIX + "instance/i-11111111", PREFIX + "network-interface/eni-11111111"),
                 resources("AttachNetworkInterface", "NetworkInterfaceId=eni-11111111&InstanceId=i-11111111"

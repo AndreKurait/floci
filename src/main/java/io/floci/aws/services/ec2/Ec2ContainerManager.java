@@ -4269,7 +4269,7 @@ public class Ec2ContainerManager {
 
         String privateDnsName = AwsRegions.ec2PrivateIpDnsName(privateIp, instance.getRegion());
         instance.setPrivateIpAddress(privateIp);
-        instance.setPrivateDnsName(privateDnsName);
+        instance.setPrivateDnsName(Ec2HostNames.privateDnsName(instance));
         if (instance.getNetworkInterfaces() != null) {
             instance.getNetworkInterfaces().stream()
                     .filter(networkInterface -> networkInterface.getDeviceIndex() == 0)

@@ -88,6 +88,9 @@ public class Instance {
     // its event loop while ModifyInstanceMetadataOptions replaces it from a request thread.
     private volatile LaunchTemplateData.MetadataOptions metadataOptions;
 
+    // Null for an instance stored before its host name options were, which has the defaults.
+    private volatile LaunchTemplateData.PrivateDnsNameOptions privateDnsNameOptions;
+
     // What a launch fixes about the instance's CPU, hibernation and enclave support. Null when none was
     // asked for, which DescribeInstances reports as the defaults: one core with one thread, hibernation
     // not configured and no enclave.
@@ -427,6 +430,11 @@ public class Instance {
 
     public LaunchTemplateData.MetadataOptions getMetadataOptions() { return metadataOptions; }
     public void setMetadataOptions(LaunchTemplateData.MetadataOptions metadataOptions) { this.metadataOptions = metadataOptions; }
+
+    public LaunchTemplateData.PrivateDnsNameOptions getPrivateDnsNameOptions() { return privateDnsNameOptions; }
+    public void setPrivateDnsNameOptions(LaunchTemplateData.PrivateDnsNameOptions privateDnsNameOptions) {
+        this.privateDnsNameOptions = privateDnsNameOptions;
+    }
 
     public String getCreditSpecificationCpuCredits() { return creditSpecificationCpuCredits; }
     public void setCreditSpecificationCpuCredits(String creditSpecificationCpuCredits) { this.creditSpecificationCpuCredits = creditSpecificationCpuCredits; }

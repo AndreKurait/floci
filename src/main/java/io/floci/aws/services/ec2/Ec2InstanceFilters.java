@@ -327,12 +327,14 @@ final class Ec2InstanceFilters {
                 s.instance().getHibernationOptions() != null
                         && Boolean.TRUE.equals(s.instance().getHibernationOptions().getConfigured()))));
 
-        // Values Floci always reports the same: every instance recovers on its own schedule and resolves no
-        // resource name.
+        // Always the same in Floci: every instance recovers on its own schedule.
         v.put("maintenance-options.auto-recovery", s -> Stream.of("default"));
-        v.put("private-dns-name-options.hostname-type", s -> Stream.of("ip-name"));
-        v.put("private-dns-name-options.enable-resource-name-dns-a-record", s -> Stream.of("false"));
-        v.put("private-dns-name-options.enable-resource-name-dns-aaaa-record", s -> Stream.of("false"));
+        v.put("private-dns-name-options.hostname-type",
+                s -> Subject.one(Ec2HostNames.of(s.instance()).getHostnameType()));
+        v.put("private-dns-name-options.enable-resource-name-dns-a-record",
+                s -> Subject.flag(Ec2HostNames.of(s.instance()).getEnableResourceNameDnsARecord()));
+        v.put("private-dns-name-options.enable-resource-name-dns-aaaa-record",
+                s -> Subject.flag(Ec2HostNames.of(s.instance()).getEnableResourceNameDnsAAAARecord()));
 
         // Capacity reservation
         v.put("capacity-reservation-id", s -> Subject.one(s.lookups().capacityReservationId(s.instance())));
