@@ -107,25 +107,29 @@ class CloudFormationFailedUpdateShapesTest {
                 if ("REFUSED".equals(created)) {
                     continue;
                 }
-                taken.add(place);
                 if (!"CREATE_COMPLETE".equals(created)) {
+                    taken.add(place);
                     continue;
                 }
                 failing = true;
                 String failed = run(stack, "UPDATE", inTheUpdate ? shaped : plain);
                 failing = false;
+                if (!"REFUSED".equals(failed)) {
+                    taken.add(place);
+                }
                 String next = rollsBack ? continueRollback(stack)
                         : number % 2 == 0 ? run(stack, "UPDATE", TEMPLATE.formatted(3)) : rollBack(stack);
                 if ((rollsBack ? "UPDATE_ROLLBACK_FAILED" : "UPDATE_FAILED").equals(failed)) {
                     reached.add(place);
                 }
-                if (failed.endsWith("IN_PROGRESS") || next.endsWith("IN_PROGRESS")) {
+                if (failed.endsWith("IN_PROGRESS") || next.endsWith("IN_PROGRESS")
+                        || status(stack).endsWith("IN_PROGRESS")) {
                     endless.add(place + " " + shape + ": " + failed + ", " + next);
                 }
             }
         }
         assertEquals(List.of(), endless);
-        assertEquals(taken, reached, "Each place that a create takes a value in lets an update fail with one");
+        assertEquals(taken, reached, "Each place that a request takes a value in lets an update fail with one");
     }
 
     private static String with(String place, JsonNode value, int delay) {
@@ -135,7 +139,7 @@ class CloudFormationFailedUpdateShapesTest {
         return template.toString();
     }
 
-    /** @return the status the stack has when the operation is over, or was refused */
+    /** @return the status the stack has when the operation is over, or REFUSED where the request was */
     private String run(String stack, String kind, String template) throws Exception {
         try {
             ChangeSet changeSet = service.createChangeSet(stack, kind.toLowerCase(), kind, template, null, Map.of(),
@@ -143,7 +147,7 @@ class CloudFormationFailedUpdateShapesTest {
             end(service.executeChangeSetForRequest(stack, changeSet.getChangeSetName(), REGION,
                     disablesRollback && "UPDATE".equals(kind), null));
         } catch (AwsException refused) {
-            return "CREATE".equals(kind) ? "REFUSED" : status(stack);
+            return "REFUSED";
         }
         return status(stack);
     }

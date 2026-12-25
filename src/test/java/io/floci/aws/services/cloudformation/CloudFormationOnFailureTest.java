@@ -99,6 +99,9 @@ class CloudFormationOnFailureTest {
                     if (breaksOff) {
                         throw new IllegalStateException("not undone");
                     }
+                    if (undoes) {
+                        call.<StackResource>getArgument(0).getAttributes().remove(OWED);
+                    }
                     yield undoes;
                 }
                 case "delete" -> {
