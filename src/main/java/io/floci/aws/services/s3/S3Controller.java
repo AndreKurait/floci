@@ -3217,7 +3217,14 @@ public class S3Controller {
         String xml = new String(body, StandardCharsets.UTF_8);
         XmlTags.requireDistinctKeys(xml, "Tag", "Key");
         Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
-        ReservedTagKeys.requireNone("s3:PutBucketTagging", tags.keySet(), List.of(), true);
+        Map<String, String> held = s3Service.getBucketTagging(bucket);
+        // A request replaces the whole tag set, so it hands back the system tags the bucket already has unchanged:
+        // only a key it adds or changes is one it asks for.
+        List<String> asked = tags.entrySet().stream()
+                .filter(tag -> !tag.getValue().equals(held.get(tag.getKey())))
+                .map(Map.Entry::getKey)
+                .toList();
+        ReservedTagKeys.requireNone("s3:PutBucketTagging", asked, List.of(), true);
         s3Service.putBucketTaggingOutsideAbac(bucket, tags);
         return Response.noContent().build();
     }

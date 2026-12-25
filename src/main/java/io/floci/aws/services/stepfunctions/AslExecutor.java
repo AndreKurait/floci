@@ -2399,7 +2399,10 @@ public class AslExecutor {
         }
         String service = "sfn".equals(integration.service()) ? "states" : integration.service();
         JsonNode request = "ecs".equals(service) ? recaseKeys(objectMapper, input, false) : input;
-        ReservedTagKeys.ofBody(service + ":" + capitalizeFirst(integration.api()), request).ifPresent(refusal -> {
+        // EMR's createCluster is RunJobFlow in the IAM action set, the action its tags are refused under.
+        String api = "elasticmapreduce".equals(service) && "createCluster".equals(integration.api())
+                ? "RunJobFlow" : capitalizeFirst(integration.api());
+        ReservedTagKeys.ofBody(service + ":" + api, request).ifPresent(refusal -> {
             String prefix = "cloudformation".equals(service)
                     ? "CloudFormation" : capitalizeFirst(integration.service());
             throw new FailStateException(sdkExceptionName(prefix, refusal.code()), refusal.message());

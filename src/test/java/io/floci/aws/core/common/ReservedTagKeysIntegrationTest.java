@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.IntegrationCaller;
+import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StepFunctionsExecutions;
@@ -17,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -38,6 +40,9 @@ class ReservedTagKeysIntegrationTest {
 
     @Inject
     AwsServiceRouter router;
+
+    @Inject
+    S3Service s3Service;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -166,6 +171,28 @@ class ReservedTagKeysIntegrationTest {
     }
 
     @Test
+    void aBucketTagSetKeepsTheSystemTagsItAlreadyHasAndRefusesANewOneOrAChangedOne() {
+        String bucket = unique("rk-s3-sys");
+        signed("s3").put("/" + bucket).then().statusCode(200);
+        s3Service.putBucketTaggingOutsideAbac(bucket, Map.of("aws:cloudformation:stack-name", "stack"));
+
+        signed("s3").contentType("application/xml")
+                .body(tagging("aws:cloudformation:stack-name", "stack", "team:owner", "v"))
+                .put("/" + bucket + "?tagging")
+                .then().statusCode(204);
+        signed("s3").contentType("application/xml")
+                .body(tagging("aws:cloudformation:stack-name", "other"))
+                .put("/" + bucket + "?tagging")
+                .then().statusCode(400).body(containsString("<Code>InvalidTag</Code>"));
+        signed("s3").contentType("application/xml")
+                .body(tagging("aws:cloudformation:stack-name", "stack", "aws:new", "v"))
+                .put("/" + bucket + "?tagging")
+                .then().statusCode(400).body(containsString("<Code>InvalidTag</Code>"));
+        signed("s3").get("/" + bucket + "?tagging").then().statusCode(200)
+                .body(containsString("aws:cloudformation:stack-name")).body(containsString("team:owner"));
+    }
+
+    @Test
     void apiGatewayRefusesAReservedKeyAtCreate() {
         signed("apigateway").contentType("application/json")
                 .body("{\"name\":\"" + unique("rk-api") + "\",\"tags\":{\"aws:x\":\"v\"}}")
@@ -216,6 +243,26 @@ class ReservedTagKeysIntegrationTest {
         Response allowed = StepFunctionsExecutions.runInRegion("us-east-1",
                 createStackTask(unique("rk-sfn"), "team-aws:owner"));
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"));
+    }
+
+    @Test
+    void anEmrCreateClusterTaskIsRefusedAsItsRunJobFlowIs() {
+        Response refused = StepFunctionsExecutions.runInRegion("us-east-1", """
+                {"StartAt":"Make","States":{"Make":{"Type":"Task",
+                 "Resource":"arn:aws:states:::aws-sdk:elasticmapreduce:createCluster",
+                 "Parameters":{"Name":"%s","Tags":[{"Key":"aws:x","Value":"v"}]},"End":true}}}
+                """.formatted(unique("rk-emr")));
+        assertEquals("FAILED", refused.jsonPath().getString("status"));
+        assertEquals("Elasticmapreduce.ValidationException", refused.jsonPath().getString("error"));
+    }
+
+    private static String tagging(String... keysAndValues) {
+        StringBuilder tags = new StringBuilder();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            tags.append("<Tag><Key>").append(keysAndValues[i]).append("</Key><Value>")
+                    .append(keysAndValues[i + 1]).append("</Value></Tag>");
+        }
+        return "<Tagging><TagSet>" + tags + "</TagSet></Tagging>";
     }
 
     private static String createStackTask(String stack, String tagKey) {
