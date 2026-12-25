@@ -272,6 +272,11 @@ public class DynamoDbService {
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
         this.unknownRegionsAllowed = config.partitions().allowUnknownRegions();
+        keepPointInTimeChanges(config.services().dynamodb().maxPointInTimeChanges());
+    }
+
+    void keepPointInTimeChanges(int maxChanges) {
+        pointInTimeRecovery.keepAtMost(maxChanges);
     }
 
     /** Package-private for tests: the transaction conflict emulation this service applies. */
@@ -4784,8 +4789,7 @@ public class DynamoDbService {
             table.setPointInTimeRecoveryRecoveryPeriodInDays(DEFAULT_RECOVERY_PERIOD_DAYS);
         } else if (enabled && recoveryPeriodInDays != null) {
             // AWS keeps the earliest time when the period grows, until the longer period has passed.
-            table.setPointInTimeRecoveryStartDateTime(
-                    pointInTimeRecovery.window(withPointInTimeStart(storageKey, table)).earliest());
+            table.setPointInTimeRecoveryStartDateTime(restoreWindow(storageKey, table).earliest());
         }
         table.setPointInTimeRecoveryEnabled(enabled);
         if (!enabled) {
@@ -4825,20 +4829,21 @@ public class DynamoDbService {
                     "Point in time recovery is not enabled for table '" + canonicalTableName + "'", 400);
         }
         String accountId = regionResolver.getAccountId();
-        DynamoDbPointInTimeRecovery.RestoreWindow window =
-                pointInTimeRecovery.window(withPointInTimeStart(storageKey, table));
-        Instant time = useLatestRestorableTime ? window.latest() : restoreDateTime;
-        if (time.isBefore(window.earliest()) || clock.instant().isBefore(time)) {
-            throw new AwsException("InvalidRestoreTimeException", "RestoreDateTime '" + time
-                    + "' must be within EarliestRestorableDateTime '" + window.earliest()
-                    + "' and LatestRestorableDateTime '" + window.latest() + "' for table '"
-                    + canonicalTableName + "'", 400);
+        try (DynamoDbPointInTimeRecovery.Reading ignored = pointInTimeRecovery.reading(accountId, storageKey)) {
+            DynamoDbPointInTimeRecovery.RestoreWindow window = restoreWindow(storageKey, table);
+            Instant time = useLatestRestorableTime ? window.latest() : restoreDateTime;
+            if (time.isBefore(window.earliest()) || clock.instant().isBefore(time)) {
+                throw new AwsException("InvalidRestoreTimeException", "RestoreDateTime '" + time
+                        + "' must be within EarliestRestorableDateTime '" + window.earliest()
+                        + "' and LatestRestorableDateTime '" + window.latest() + "' for table '"
+                        + canonicalTableName + "'", 400);
+            }
+            DynamoDbTableItems liveItems = itemsByTable.get(scopedItemsKey(storageKey));
+            List<JsonNode> items = pointInTimeRecovery.itemsAt(accountId, storageKey,
+                    liveItems != null ? liveItems : Map.of(), time,
+                    (itemKey, read) -> withItemLock(storageKey, itemKey, read));
+            return new PointInTimeState(snapshotOf(table), items, time);
         }
-        DynamoDbTableItems liveItems = itemsByTable.get(scopedItemsKey(storageKey));
-        List<JsonNode> items = pointInTimeRecovery.itemsAt(accountId, storageKey,
-                liveItems != null ? liveItems : Map.of(), time,
-                (itemKey, read) -> withItemLock(storageKey, itemKey, read));
-        return new PointInTimeState(snapshotOf(table), items, time);
     }
 
     /**
@@ -4894,9 +4899,13 @@ public class DynamoDbService {
     }
 
     private ContinuousBackups continuousBackups(String storageKey, TableDefinition table) {
-        return new ContinuousBackups(table, table.isPointInTimeRecoveryEnabled()
-                ? pointInTimeRecovery.window(withPointInTimeStart(storageKey, table))
-                : null);
+        return new ContinuousBackups(table,
+                table.isPointInTimeRecoveryEnabled() ? restoreWindow(storageKey, table) : null);
+    }
+
+    private DynamoDbPointInTimeRecovery.RestoreWindow restoreWindow(String storageKey, TableDefinition table) {
+        return pointInTimeRecovery.window(regionResolver.getAccountId(), storageKey,
+                withPointInTimeStart(storageKey, table));
     }
 
     /** A table that had point-in-time recovery enabled before Floci kept a history starts one now. */
@@ -6874,13 +6883,25 @@ public class DynamoDbService {
                     "Point in time recovery is not enabled for table '" + table.getTableName() + "'", 400);
         }
         Instant readFrom = incrementalExport ? exportFromTime : exportTime;
-        if (readFrom != null
-                && readFrom.isBefore(pointInTimeRecovery.window(withPointInTimeStart(storageKey, table)).earliest())) {
-            throw new AwsException("InvalidExportTimeException", incrementalExport
-                    ? "Export period from time cannot be earlier than the Point in Time Recovery window"
-                    : "Point in Time Recovery is not available for specified export time", 400);
-        }
         Instant time = exportTime != null ? exportTime : startTime;
+        List<JsonNode> snapshot;
+        try (DynamoDbPointInTimeRecovery.Reading ignored =
+                     pointInTimeRecovery.reading(regionResolver.getAccountId(), storageKey)) {
+            if (readFrom != null && readFrom.isBefore(restoreWindow(storageKey, table).earliest())) {
+                throw new AwsException("InvalidExportTimeException", incrementalExport
+                        ? "Export period from time cannot be earlier than the Point in Time Recovery window"
+                        : "Point in Time Recovery is not available for specified export time", 400);
+            }
+            DynamoDbTableItems tableItems = itemsByTable.get(scopedItemsKey(storageKey));
+            Map<String, JsonNode> liveItems = tableItems != null ? tableItems : Map.of();
+            snapshot = incrementalExport
+                    ? DynamoDbExportRecords.records(pointInTimeRecovery.changesBetween(regionResolver.getAccountId(),
+                            storageKey, liveItems, exportFromTime, exportToTime,
+                            (itemKey, read) -> withItemLock(storageKey, itemKey, read)), table,
+                            "NEW_IMAGE".equals(incremental.viewType()))
+                    : pointInTimeRecovery.itemsAt(regionResolver.getAccountId(), storageKey, liveItems, time,
+                            (itemKey, read) -> withItemLock(storageKey, itemKey, read));
+        }
 
         String exportId = DynamoDbBackupArns.timedId(startTime);
         String exportArn = regionResolver.buildArn("dynamodb", tableRegion, regionResolver.getAccountId(), DynamoDbResourceType.TABLE.prefix() + table.getTableName() + DynamoDbResourceType.EXPORT.nestedPrefix() + exportId);
@@ -6909,16 +6930,6 @@ public class DynamoDbService {
         if (exportStore != null) {
             exportStore.put(exportArn, desc);
         }
-
-        DynamoDbTableItems tableItems = itemsByTable.get(scopedItemsKey(storageKey));
-        Map<String, JsonNode> liveItems = tableItems != null ? tableItems : Map.of();
-        List<JsonNode> snapshot = incrementalExport
-                ? DynamoDbExportRecords.records(pointInTimeRecovery.changesBetween(regionResolver.getAccountId(),
-                        storageKey, liveItems, exportFromTime, exportToTime,
-                        (itemKey, read) -> withItemLock(storageKey, itemKey, read)), table,
-                        "NEW_IMAGE".equals(incremental.viewType()))
-                : pointInTimeRecovery.itemsAt(regionResolver.getAccountId(), storageKey, liveItems, time,
-                        (itemKey, read) -> withItemLock(storageKey, itemKey, read));
 
         // The worker gets its own copy so the object serialized into this response never
         // changes underneath the handler, and the request account so its writes land there.

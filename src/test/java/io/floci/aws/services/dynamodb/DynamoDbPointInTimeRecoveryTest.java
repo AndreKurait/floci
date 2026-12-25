@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.DynamoDbPointInTimeRecovery.ItemChange;
+import io.floci.aws.services.dynamodb.DynamoDbPointInTimeRecovery.Reading;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.PointInTimeChange;
@@ -16,13 +17,17 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class DynamoDbPointInTimeRecoveryTest {
 
@@ -48,6 +53,83 @@ class DynamoDbPointInTimeRecoveryTest {
         }
 
         assertEquals(Set.of(TABLE_KEY + "#1", TABLE_KEY + "#2"), store.keys());
+    }
+
+    /** Thirty seconds with three writes in each, puts and deletes, to five items. */
+    @Test
+    void theLimitKeepsTheNewestChangesAndEachTimeOfItsWindowIsRestoredAsItWas() {
+        startRecovery();
+        recovery.keepAtMost(10);
+        NavigableMap<Instant, Set<JsonNode>> states = new TreeMap<>();
+        for (int write = 0; write < 90; write++) {
+            write("k" + write * 7 % 5, write % 11 == 0 ? null : item("v" + write));
+            if (write % 3 == 2) {
+                states.put(clock.instant(), Set.copyOf(live.values()));
+                clock.advance(Duration.ofSeconds(1));
+            }
+        }
+
+        assertEquals(10, store.keys().size());
+        Instant earliest = recovery.window(ACCOUNT, TABLE_KEY, table).earliest();
+        assertEquals(earliest.truncatedTo(ChronoUnit.SECONDS), earliest);
+        // The ten changes are those of the last three seconds, and one of the second before.
+        assertEquals(3, states.tailMap(earliest).size());
+        states.tailMap(earliest).forEach((time, state) -> assertEquals(state, itemsAt(recovery, time)));
+
+        recovery.keepAtMost(0);
+        write("k0", item("one more"));
+        assertEquals(11, store.keys().size());
+    }
+
+    @Test
+    void afterARestartNoTimeIsInTheWindowWhoseChangesHaveGone() {
+        startRecovery();
+        recovery.keepAtMost(2);
+        for (int write = 0; write < 5; write++) {
+            write("k" + write % 2, item("v" + write));
+            clock.advance(Duration.ofSeconds(1));
+        }
+
+        DynamoDbPointInTimeRecovery restarted =
+                new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), clock);
+
+        Instant earliest = restarted.window(ACCOUNT, TABLE_KEY, table).earliest();
+        assertFalse(earliest.isBefore(recovery.window(ACCOUNT, TABLE_KEY, table).earliest()));
+        assertEquals(Set.of(item("v2"), item("v3")), itemsAt(restarted, earliest));
+    }
+
+    @Test
+    void theLimitDropsNothingWhileTheHistoryIsRead() {
+        startRecovery();
+        recovery.keepAtMost(2);
+        try (Reading ignored = recovery.reading(ACCOUNT, TABLE_KEY)) {
+            Instant earliest = recovery.window(ACCOUNT, TABLE_KEY, table).earliest();
+            for (int write = 0; write < 5; write++) {
+                write("k", item("v" + write));
+            }
+            assertEquals(5, store.keys().size());
+            assertEquals(earliest, recovery.window(ACCOUNT, TABLE_KEY, table).earliest());
+        }
+        write("k", item("v5"));
+        assertEquals(2, store.keys().size());
+    }
+
+    private void startRecovery() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+    }
+
+    private void write(String itemKey, JsonNode item) {
+        recovery.recordItem(ACCOUNT, TABLE_KEY, table, itemKey, live.get(itemKey));
+        if (item == null) {
+            live.remove(itemKey);
+        } else {
+            live.put(itemKey, item);
+        }
+    }
+
+    private Set<JsonNode> itemsAt(DynamoDbPointInTimeRecovery from, Instant time) {
+        return Set.copyOf(from.itemsAt(ACCOUNT, TABLE_KEY, live, time, (itemKey, read) -> read.get()));
     }
 
     @Test

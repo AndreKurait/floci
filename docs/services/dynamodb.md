@@ -566,6 +566,7 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS` | `0` | Milliseconds a global secondary index added by `UpdateTable` stays backfilling, after allocation |
 | `FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS` | `0` | Milliseconds after an `UpdateTimeToLive` change before the table takes another. AWS waits one hour. Native backend only |
 | `FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS` | `300` | Seconds `LatestRestorableDateTime` of point-in-time recovery trails the current time. Set `0` to restore the latest writes with `UseLatestRestorableTime` |
+| `FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES` | `100000` | Item changes kept for each table with point-in-time recovery. The oldest go first, and `EarliestRestorableDateTime` moves along. `0` keeps all of the recovery period. See [Point-in-time recovery](#point-in-time-recovery) |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT` | `1` | Open shards in each stream. See [Shards, iterators and retention](#shards-iterators-and-retention) |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS` | `0` | Seconds a stream shard stays open before a child shard takes its keys. `0` keeps shards open |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_ITERATOR_EXPIRY_ENABLED` | `false` | Expire stream shard iterators 15 minutes after they are returned, as AWS does |
@@ -991,7 +992,7 @@ Deviations from AWS: a restore is done before the response is sent. The response
 
 ## Point-in-time recovery
 
-While point-in-time recovery is enabled, Floci keeps every item change of the table. `RestoreTableToPointInTime` creates a new table with the items as they were at `RestoreDateTime`, or at `LatestRestorableDateTime` with `UseLatestRestorableTime`. As on AWS, the new table takes the current settings of the source table, not the settings at that time. The overrides are the same as for `RestoreTableFromBackup`, and a source in another region needs `SSESpecificationOverride`.
+While point-in-time recovery is enabled, Floci keeps the item changes of the table. `RestoreTableToPointInTime` creates a new table with the items as they were at `RestoreDateTime`, or at `LatestRestorableDateTime` with `UseLatestRestorableTime`. As on AWS, the new table takes the current settings of the source table, not the settings at that time. The overrides are the same as for `RestoreTableFromBackup`, and a source in another region needs `SSESpecificationOverride`.
 
 ```bash
 aws dynamodb update-continuous-backups --table-name Users \
@@ -1002,6 +1003,8 @@ aws dynamodb restore-table-to-point-in-time --source-table-name Users \
 ```
 
 `EarliestRestorableDateTime` is the time point-in-time recovery was enabled, or the start of the recovery period once that has passed. `LatestRestorableDateTime` trails the current time by `FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS`, 5 minutes by default like AWS. As on AWS, a `RestoreDateTime` after it is still accepted up to the current time. Disabling point-in-time recovery drops the change history. The history survives a restart in the persistent storage modes.
+
+The history is held in memory, with a copy of the item for each change. Floci therefore keeps the last 100,000 changes of each table (`FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES`), which is about 200 MB for items with five short attributes. When a table has more, its oldest changes go, and `EarliestRestorableDateTime` moves to the first full second that can still be restored. A restore or an export to an earlier time is refused, as on AWS for a time outside the window. Set it to `0` to keep every change of the recovery period, or lower for busy tables with large items.
 
 Deleting a table with point-in-time recovery enabled leaves a `SYSTEM` backup named `<table>$DeletedTableBackup`. It holds the table as it was at deletion, cannot be deleted, and expires after 35 days. `ListBackups` shows it with `BackupType` `SYSTEM` or `ALL`, and `RestoreTableFromBackup` restores it.
 
