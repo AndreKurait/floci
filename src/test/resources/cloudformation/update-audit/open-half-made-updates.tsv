@@ -1,4 +1,3 @@
-AWS::ApiGateway::Authorizer	apigateway-authorizers.providerARNs	continued rollback	the undo writes an empty list of user pools where there was none, which an exported API shows
 AWS::AppSync::GraphQLApi	appsync-apis >>	rollback, continued rollback, next operation	the undo writes an empty list of additional authentication providers where there was none
 AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.capacityRebalance	rollback, continued rollback, next operation	the undo writes the default where the template had no value
 AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.desiredCapacityType	rollback, continued rollback, next operation	the undo writes the default where the template had no value
@@ -9,12 +8,10 @@ AWS::EMR::Studio	emr-studios.description	rollback, continued rollback, next oper
 AWS::EMRServerless::Application	emr-serverless-applications.autoStopConfiguration	rollback, continued rollback, next operation	the setting of the update stays where the default was
 AWS::IAM::Role	iam-roles.description	rollback, continued rollback, next operation	the undo writes an empty text where there was no description
 AWS::IAM::ServerCertificate	iam-server-certificates.formerArns	continued rollback	a listener can still name the ARN that the certificate had from the update
-AWS::Lambda::Alias	lambda-aliases.description	continued rollback	the undo writes an empty text where there was no description
 AWS::Lambda::NetworkConnector	lambda-network-connectors.stateReason	rollback, continued rollback, next operation	the reason of the state names an update where there was none
 AWS::Lightsail::Instance	lightsail-resources.path	rollback, continued rollback, next operation	a detached disk keeps the path of the update
 AWS::SNS::Subscription	sns-subscriptions.Attributes.DeliveryPolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
 AWS::SNS::Subscription	sns-subscriptions.Attributes.FilterPolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
 AWS::SNS::Subscription	sns-subscriptions.Attributes.RedrivePolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
 AWS::SNS::Topic	[sns-topics.Attributes.FifoThroughputScope = Topic]	rollback, continued rollback, next operation	the undo writes the default where the template had no value
-AWS::SSM::Association	ssm-associations.Overview.DetailedStatus	continued rollback	says Updating where AWS answers Creating
 AWS::VerifiedPermissions::PolicyStore	verifiedpermissions-policy-stores.description	rollback, continued rollback, next operation	the undo writes an empty text where there was no description
