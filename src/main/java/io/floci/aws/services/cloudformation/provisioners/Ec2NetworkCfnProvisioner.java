@@ -747,7 +747,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Applies one ModifySubnetAttribute setting. A reused subnet that has the value already is left alone; when its
-     * value changes, the one it has now is recorded first, so a rollback puts it back.
+     * value changes, the one it has now is recorded first, so a rollback puts it back. A new subnet is given another
+     * value than it has by a request of its own, as CreateSubnet has no member for any of them.
      */
     private void setSubnetAttribute(StackResource r, Subnet subnet, boolean reuse, ProvisionContext ctx,
                                     String attribute, String desired, String current) {
@@ -763,7 +764,22 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             }
             writeInPlacePrior(r, prior);
         }
+        if (!reuse && !desired.equalsIgnoreCase(current)) {
+            requireSubnetAttribute(r, subnet, attribute, desired, ctx);
+        }
         ec2Service.modifySubnetAttribute(ctx.region(), subnet.getSubnetId(), attribute, desired);
+    }
+
+    private static void requireSubnetAttribute(StackResource r, Subnet subnet, String attribute, String desired,
+                                               ProvisionContext ctx) {
+        String member = Character.toUpperCase(attribute.charAt(0)) + attribute.substring(1);
+        ObjectNode request = MAPPER.createObjectNode().put("SubnetId", subnet.getSubnetId());
+        switch (attribute) {
+            case "privateDnsHostnameTypeOnLaunch" -> request.put(member, desired);
+            case "enableLniAtDeviceIndex" -> request.put(member, Integer.parseInt(desired));
+            default -> request.putObject(member).put("Value", Boolean.parseBoolean(desired));
+        }
+        ctx.requireCall(r, "ec2:ModifySubnetAttribute", request);
     }
 
     /** A blank zone id is no preference, as CreateSubnet reads it; any other must be the subnet's own. */

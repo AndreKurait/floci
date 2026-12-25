@@ -108,6 +108,9 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
             if (reused && isDedicatedToDefault(vpc, desiredTenancy)) {
                 ec2Service.modifyVpcTenancy(region, vpcId, desiredTenancy);
             }
+            if (!reused) {
+                requireDnsAttributes(r, vpc, dnsSupport, dnsHostnames, ctx);
+            }
             ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsSupport", String.valueOf(dnsSupport));
             ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsHostnames", String.valueOf(dnsHostnames));
             Ec2Tags.reconcileOwned(ec2Service, region, vpcId, ownedTags, desiredTags);
@@ -142,6 +145,24 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
                 .map(NetworkAcl::getNetworkAclId)
                 .findFirst()
                 .ifPresent(aclId -> r.getAttributes().put("DefaultNetworkAcl", aclId));
+    }
+
+    /** Requires the requests that give a new VPC what CreateVpc has no member for, each one attribute. */
+    private static void requireDnsAttributes(StackResource r, Vpc vpc, boolean dnsSupport, boolean dnsHostnames,
+                                             ProvisionContext ctx) {
+        if (dnsSupport != vpc.isEnableDnsSupport()) {
+            requireAttribute(r, vpc, "EnableDnsSupport", dnsSupport, ctx);
+        }
+        if (dnsHostnames != vpc.isEnableDnsHostnames()) {
+            requireAttribute(r, vpc, "EnableDnsHostnames", dnsHostnames, ctx);
+        }
+    }
+
+    private static void requireAttribute(StackResource r, Vpc vpc, String attribute, boolean value,
+                                         ProvisionContext ctx) {
+        ObjectNode request = MAPPER.createObjectNode().put("VpcId", vpc.getVpcId());
+        request.putObject(attribute).put("Value", value);
+        ctx.requireCall(r, "ec2:ModifyVpcAttribute", request);
     }
 
     @Override
