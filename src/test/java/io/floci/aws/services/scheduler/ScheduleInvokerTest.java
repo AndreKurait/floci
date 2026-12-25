@@ -1,6 +1,7 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
@@ -1399,22 +1400,6 @@ class ScheduleInvokerTest {
         return target;
     }
 
-    /**
-     * The error a refused target fails with: a universal target's is its service's own access denied error,
-     * a templated target's {@code AccessDeniedException}.
-     */
-    private static String refusalCode(String arn) {
-        int universal = arn.indexOf(":aws-sdk:");
-        if (universal < 0) {
-            return "AccessDeniedException";
-        }
-        return switch (arn.substring(universal + ":aws-sdk:".length()).split(":")[0]) {
-            case "sns" -> "AuthorizationError";
-            case "sqs", "cloudwatch", "cloudfront" -> "AccessDenied";
-            default -> "AccessDeniedException";
-        };
-    }
-
     private void verifyNoTargetCalled() {
         verifyNoInteractions(sqsService, sqsJson, lambdaService, snsService, stepFunctionsService, eventBridgeService,
                 redshiftDataService, cloudWatchJson, snsJson, batchTags, fisService, cloudFrontService);
@@ -1430,9 +1415,26 @@ class ScheduleInvokerTest {
 
         AwsException refused = assertThrows(AwsException.class, () -> invoke(roleTarget(arn, input), "us-east-1"));
 
-        assertEquals(refusalCode(arn), refused.getErrorCode());
-        assertEquals("User: x is not authorized to perform: " + action, refused.getMessage());
+        // Each service refuses with its own error, as a universal target's does (UniversalTargetServices).
+        AwsException expected = UniversalTargetServices.accessDenied(targetService(arn),
+                "User: x is not authorized to perform: " + action);
+        assertEquals(expected.getErrorCode(), refused.getErrorCode());
+        assertEquals(expected.getHttpStatus(), refused.getHttpStatus());
+        assertEquals(expected.getMessage(), refused.getMessage());
         verifyNoTargetCalled();
+    }
+
+    /** The universal target name of the service a target calls: the ARN's own for a universal target. */
+    private static String targetService(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (parsed.service().equals("scheduler")) {
+            return parsed.resourceAfterType().split(":", 2)[0];
+        }
+        return switch (parsed.service()) {
+            case "states" -> "sfn";
+            case "events" -> "eventbridge";
+            default -> parsed.service();
+        };
     }
 
     @ParameterizedTest

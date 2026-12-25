@@ -70,15 +70,21 @@ schedule" ([user guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/m
 An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
 camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, cut
 to its first 36 characters, in the configured `Group`. With IAM enforcement on, every target is called as the
-schedule's `RoleArn`, which must be allowed the target's request as a direct call would be: `sqs:SendMessage`,
-`lambda:InvokeFunction`, `sns:Publish`, `states:StartExecution` or `events:PutEvents` (each entry with its own
-`events:source` and `events:detail-type`) on the target, and for a universal target its `sns:Publish`,
+schedule's `RoleArn`, which must be allowed the target's request as the same request made directly would be. A
+templated target calls the operation the
+[Scheduler guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html) gives it:
+`sqs:SendMessage`, `lambda:InvokeFunction` (on the
+function its ARN names, qualified by the version or alias it names), `sns:Publish`,
+`states:StartExecution` or `events:PutEvents` (each entry with its own `events:source` and `events:detail-type`) on
+the target. `tools/aws/fetch_scheduler_templated_targets.py` vendors those operations from the guide, with the
+`Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
+among the templated targets of the `events` namespace. A universal target needs its `sns:Publish`,
 `sqs:SendMessage`, `lambda:InvokeFunction`, `states:StartExecution`, `cloudwatch:PutMetricData`,
 `sns:TagResource`, `batch:TagResource` or `fis:TagResource` (on the resource it tags, with the tags it sets),
 `fis:StartExperiment` (on the experiment template and the experiment), `cloudfront:CreateInvalidation` (on the
-distribution), `redshift-data:ExecuteStatement` or `redshift-data:BatchExecuteStatement` request. An ECS target needs
-`ecs:RunTask` and `iam:PassRole` on the roles the task runs with. A refusal is an
-`AccessDeniedException`, a universal target's its service's own access denied error (below), and is
+distribution), `redshift-data:ExecuteStatement` or `redshift-data:BatchExecuteStatement` request. An ECS target
+needs `ecs:RunTask` and `iam:PassRole` on the roles the task runs with. A refusal carries the target service's access
+denied code, as a universal target's does (below), and is
 not retried. `CreateSchedule`, and `UpdateSchedule` when it names another role than the schedule has, refuse
 a role that does not exist or does not trust `scheduler.amazonaws.com`, with the schedule group's ARN as
 `aws:SourceArn`, with a `ValidationException` and store nothing. An update that keeps the role is not asked
@@ -179,8 +185,9 @@ otherwise. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
 `MaximumRetryAttempts` is 0, as
 [AWS documents](https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.html#configuring-schedule-dlq-dead-letter-event)
 for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. With IAM enforcement on, the message
-is sent as the schedule's `RoleArn`, which must be allowed `sqs:SendMessage` on the queue, by the queue's policy
-when the queue is another account's; otherwise nothing is sent and the refusal is logged. An `at`
+is sent as the schedule's `RoleArn`, which must be allowed the action the guide's dead-letter queue page gives the
+role, `sqs:SendMessage`, on the queue, by the queue's policy when the queue is another account's; the same fetcher
+vendors that page's policy. Otherwise nothing is sent and the refusal is logged. An `at`
 schedule with `ActionAfterCompletion=DELETE` is deleted once its occurrence is
 delivered or exhausted. The body holds the members of the target service's SDK
 request in alphabetical order, as AWS writes it: SQS `MessageBody`,

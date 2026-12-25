@@ -49,6 +49,9 @@ public class SchedulerExecutionRole {
     /** Why a topic's key cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
     private static final String NO_TOPIC_KEY_AUTHORIZER = "no topic key authorizer";
 
+    /** The call {@link #invokeRefusal} checks: a Lambda function's, templated or universal. */
+    private static final String LAMBDA_INVOKE = "lambda:Invoke";
+
     /** Scheduler gives {@code aws:SourceArn} the schedule group's ARN when it assumes the role. */
     Optional<String> assumeRefusal(Schedule schedule) {
         if (!config.services().iam().enforcementEnabled()) {
@@ -79,7 +82,7 @@ public class SchedulerExecutionRole {
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(schedule.getArn());
         String roleArn = schedule.getTarget().getRoleArn();
-        return RequestScopes.callAs(owner.accountId(), region, () -> ScheduleInvoker.LAMBDA_INVOKE.equals(operation)
+        return RequestScopes.callAs(owner.accountId(), region, () -> LAMBDA_INVOKE.equals(operation)
                 ? invokeRefusal(roleArn, operation, request, owner, region)
                 : roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(), region,
                         owner.accountId())).map(message -> AccessDeniedMessages.withCaller(message,

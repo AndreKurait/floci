@@ -82,7 +82,7 @@ import java.util.function.Supplier;
  * {@code EventBridgeInvoker} but using Scheduler's {@link Target} model (raw
  * {@code input} string, no JSONPath/template). Every target is called as the schedule's execution role: Scheduler
  * must be able to assume it, and the role must be allowed the target's call, as the same request made directly
- * would be ({@link SchedulerExecutionRole}).
+ * would be ({@link SchedulerExecutionRole}), the operation a templated target calls read from the Scheduler guide.
  */
 @ApplicationScoped
 public class ScheduleInvoker {
@@ -223,11 +223,12 @@ public class ScheduleInvoker {
         TargetKind kind = TargetKind.of(target);
         String payload = templatedPayload(kind, schedule, input, scheduledAt);
         String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
-        String operation = kind.operation;
         // ECS checks its own RunTask request, in the ECS API's form; an unsupported target is refused below.
-        if (operation != null && kind != TargetKind.ECS_RUN_TASK && !asExecutionRole(schedule, operation,
-                apiRequest(schedule, kind, payload, executionId), targetRegion)) {
-            return templatedTargetRequest(schedule, kind, payload, executionId);
+        if (kind != TargetKind.UNSUPPORTED && kind != TargetKind.ECS_RUN_TASK) {
+            if (!assumesRole(schedule)) {
+                return templatedTargetRequest(schedule, kind, payload, executionId);
+            }
+            requireTemplated(schedule, kind, checkedRequest(schedule, kind, payload, executionId), targetRegion);
         }
         switch (kind) {
             case SQS -> {
@@ -330,25 +331,21 @@ public class ScheduleInvoker {
     }
 
     /**
-     * The templated target types Floci delivers to, in the order their ARNs are recognised, each with the call it makes
-     * as the execution role, as {@code <namespace>:<Operation>}.
+     * The templated target types Floci delivers to, in the order their ARNs are recognised, each with the parameters
+     * member of the schedule's Target its delivery reads where its ARN's namespace has several templated targets, which
+     * the Scheduler guide lists under each ({@link UniversalTargetServices#templatedAction(String, String)}).
      */
-    // The calls targets are checked as, as <namespace>:<Operation>, each named once for every place that checks it.
-    static final String SQS_SEND_MESSAGE = "sqs:SendMessage";
-    static final String LAMBDA_INVOKE = "lambda:Invoke";
-    static final String SNS_PUBLISH = "sns:Publish";
-    static final String ECS_RUN_TASK_CALL = "ecs:RunTask";
-    static final String STATES_START_EXECUTION = "states:StartExecution";
-    static final String EVENTS_PUT_EVENTS = "events:PutEvents";
-
     private enum TargetKind {
-        SQS(SQS_SEND_MESSAGE), LAMBDA(LAMBDA_INVOKE), SNS(SNS_PUBLISH), ECS_RUN_TASK(ECS_RUN_TASK_CALL),
-        STEP_FUNCTIONS(STATES_START_EXECUTION), EVENT_BRIDGE(EVENTS_PUT_EVENTS), UNSUPPORTED(null);
+        SQS, LAMBDA, SNS, ECS_RUN_TASK, STEP_FUNCTIONS, EVENT_BRIDGE(EventBridgeParameters.class), UNSUPPORTED;
 
-        private final String operation;
+        private final Class<?> parameters;
 
-        TargetKind(String operation) {
-            this.operation = operation;
+        TargetKind() {
+            this(null);
+        }
+
+        TargetKind(Class<?> parameters) {
+            this.parameters = parameters;
         }
 
         static TargetKind of(Target target) {
@@ -558,71 +555,6 @@ public class ScheduleInvoker {
     }
 
     /**
-     * Whether Scheduler may deliver {@code request}, the target's call for {@code operation}, as the schedule's
-     * execution role: Scheduler may assume the role, and the role may make the same request made directly in
-     * {@code region} ({@link SchedulerExecutionRole#refusal}). Every target is delivered as that role, so a schedule
-     * can do no more than its role may. A role Scheduler may not assume delivers nothing, the dead-letter message
-     * included, which AWS sends as the same role; a call the role may not make fails the attempt with
-     * {@code AccessDeniedException}.
-     */
-    private boolean asExecutionRole(Schedule schedule, String operation, JsonNode request, String region) {
-        Optional<String> untrusted = executionRole.assumeRefusal(schedule);
-        if (untrusted.isPresent()) {
-            LOG.warnv("Schedule {0} delivered nothing to {1}: {2}", schedule.getArn(), operation, untrusted.get());
-            return false;
-        }
-        Optional<String> refusal = executionRole.refusal(schedule, operation, request, region);
-        if (refusal.isPresent()) {
-            throw new AwsException("AccessDeniedException", refusal.get(), 400);
-        }
-        return true;
-    }
-
-    /**
-     * Why Scheduler may not send a dead-letter message, {@code body}, to the queue {@code queueArn} names, at
-     * {@code queueUrl} in {@code region}, or nothing when it may. AWS sends it as the schedule's execution role, as it
-     * delivers the target: Scheduler must be able to assume the role, and the role must be allowed the SendMessage
-     * request as the same request made directly would be, which a queue of another account allows only through its
-     * queue policy, and the use of the queue's customer managed KMS key, if it has one.
-     */
-    public Optional<String> deadLetterRefusal(Schedule schedule, String queueArn, String queueUrl, String body,
-                                              String region) {
-        Optional<String> untrusted = executionRole.assumeRefusal(schedule);
-        if (untrusted.isPresent()) {
-            return untrusted;
-        }
-        ObjectNode request = objectMapper.createObjectNode().put("QueueUrl", queueUrl).put("MessageBody", body);
-        return executionRole.refusal(schedule, SQS_SEND_MESSAGE, request, region)
-                .or(() -> executionRole.queueKeyRefusal(schedule, queueArn));
-    }
-
-    /**
-     * The target's call as its API names the members, which is how the request it is authorized as is read: the SDK
-     * request Scheduler sends, but for Step Functions, whose JSON API names them in camelCase.
-     */
-    private JsonNode apiRequest(Schedule schedule, TargetKind kind, String payload, String executionId) {
-        if (kind == TargetKind.STEP_FUNCTIONS) {
-            return startExecutionRequest(schedule.getTarget().getArn(), executionId, payload);
-        }
-        return readJson(templatedTargetRequest(schedule, kind, payload, executionId));
-    }
-
-    /** A StartExecution request in the Step Functions API's camelCase members; an absent member is left out. */
-    private ObjectNode startExecutionRequest(String stateMachineArn, String name, String input) {
-        ObjectNode request = objectMapper.createObjectNode();
-        if (stateMachineArn != null) {
-            request.put("stateMachineArn", stateMachineArn);
-        }
-        if (name != null) {
-            request.put("name", name);
-        }
-        if (input != null) {
-            request.put("input", input);
-        }
-        return request;
-    }
-
-    /**
      * The function Lambda runs for an Invoke of {@code functionName} with {@code qualifier} in {@code region}, as it
      * resolves them ({@link LambdaArnUtils#resolveWithRegion}): in the account a full or partial ARN names, the
      * schedule's otherwise, and with the version or alias either names. Lambda authorizes the call on that ARN, its
@@ -641,14 +573,6 @@ public class ScheduleInvoker {
     /** The Invoke request a function is checked with: its ARN as {@code FunctionName}, the qualifier in it. */
     private ObjectNode invokeRequest(String functionArn) {
         return objectMapper.createObjectNode().put("FunctionName", functionArn);
-    }
-
-    private JsonNode readJson(String json) {
-        try {
-            return objectMapper.readTree(json);
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Scheduler built a target request that is not JSON", e);
-        }
     }
 
     private void deliverToEcsRunTask(Schedule schedule, String input, String region) {
@@ -686,13 +610,56 @@ public class ScheduleInvoker {
     private void requireAllowed(Schedule schedule, String serviceAction, JsonNode request, String region) {
         ServiceAction target = ServiceAction.of(serviceAction);
         String service = target.service();
-        String operation = UniversalTargetServices.operation(service, target.action());
-        // The check finds stored resources, such as a queue or a workgroup, in the account it runs as.
-        Optional<String> refusal = RequestScopes.callAs(schedule.getAccountId(), region,
-                () -> executionRole.refusal(schedule, operation, request, region));
+        requireAllowed(schedule, service, UniversalTargetServices.operation(service, target.action()), request, region);
+    }
+
+    /** {@link #requireAllowed} for a templated target, called with the operation the Scheduler guide gives it. */
+    private void requireTemplated(Schedule schedule, TargetKind kind, JsonNode request, String region) {
+        String namespace = AwsArnUtils.parse(schedule.getTarget().getArn()).service();
+        requireAllowed(schedule, kind.parameters == null
+                ? UniversalTargetServices.templatedAction(namespace)
+                : UniversalTargetServices.templatedAction(namespace, kind.parameters.getSimpleName()), request, region);
+    }
+
+    private void requireAllowed(Schedule schedule, String service, String operation, JsonNode request,
+                                String region) {
+        Optional<String> refusal = executionRole.refusal(schedule, operation, request, region);
         if (refusal.isPresent()) {
             throw UniversalTargetServices.accessDenied(service, refusal.get());
         }
+    }
+
+    /**
+     * Why Scheduler may not send a dead-letter message, {@code body}, to the queue {@code queueArn} names, at
+     * {@code queueUrl} in {@code region}, or nothing when it may. AWS sends it as the schedule's execution role, as it
+     * delivers the target: Scheduler must be able to assume the role, and the role must be allowed the SendMessage
+     * request as the same request made directly would be, which a queue of another account allows only through its
+     * queue policy, and the use of the queue's customer managed KMS key, if it has one.
+     */
+    public Optional<String> deadLetterRefusal(Schedule schedule, String queueArn, String queueUrl, String body,
+                                              String region) {
+        Optional<String> untrusted = executionRole.assumeRefusal(schedule);
+        if (untrusted.isPresent()) {
+            return untrusted;
+        }
+        ObjectNode request = objectMapper.createObjectNode().put("QueueUrl", queueUrl).put("MessageBody", body);
+        return executionRole.refusal(schedule, UniversalTargetServices.deadLetterOperation(), request, region)
+                .or(() -> executionRole.queueKeyRefusal(schedule, queueArn));
+    }
+
+    /**
+     * The templated target's call as its API names the members, which is how the request it is authorized as is
+     * read: the SDK request Scheduler sends, in the API's own members where they differ (Step Functions'
+     * camelCase), as a universal target's is.
+     */
+    private JsonNode checkedRequest(Schedule schedule, TargetKind kind, String payload, String executionId) {
+        JsonNode sent;
+        try {
+            sent = objectMapper.readTree(templatedTargetRequest(schedule, kind, payload, executionId));
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Scheduler built a target request that is not JSON", e);
+        }
+        return kind == TargetKind.STEP_FUNCTIONS ? ApiShapeConverter.convert(sent, SDK_MEMBERS) : sent;
     }
 
     private record ServiceAction(String service, String action) {
@@ -999,7 +966,7 @@ public class ScheduleInvoker {
     }
 
     /**
-     * Sends the event to the bus the target's ARN names, in the ARN's account, which {@link #asExecutionRole} has
+     * Sends the event to the bus the target's ARN names, in the ARN's account, which {@link #requireTemplated} has
      * checked the role and that bus's policy for. The EventBridge Scheduler User Guide ("Using templated targets")
      * says Scheduler "does not support cross-Region delivery when using EventBridge PutEvents as a templated target",
      * and reaches a bus of another account "only if the event bus is in the same AWS Region as the schedule".
