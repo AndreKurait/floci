@@ -714,7 +714,7 @@ public class CodeBuildService {
         if (buildspecOverride != null && !buildspecOverride.isBlank()) {
             buildspecOverridesFor(account, region).put(buildId, buildspecOverride);
         }
-        Build responseBuild = copyBuild(build);
+        Build responseBuild = build.snapshot();
 
         runner.startBuild(region, build, project, buildspecOverride);
 
@@ -784,12 +784,13 @@ public class CodeBuildService {
         }
     }
 
+    /** A copy of the build as it is now, so to follow a build is to ask again. */
     public Build getBuild(String region, String account, String buildId) {
         Build build = buildsFor(account, region).get(buildId);
         if (build == null) {
             throw new AwsException("ResourceNotFoundException", "Build not found: " + buildId, 400);
         }
-        return build;
+        return build.snapshot();
     }
 
     public List<Build> batchGetBuilds(String region, String account, List<String> buildIds) {
@@ -797,6 +798,7 @@ public class CodeBuildService {
         return buildIds.stream()
                 .map(store::get)
                 .filter(b -> b != null)
+                .map(Build::snapshot)
                 .collect(Collectors.toList());
     }
 
@@ -930,30 +932,5 @@ public class CodeBuildService {
                 buildspecOverride, original.getEnvironment(), original.getArtifacts(),
                 null, original.getTimeoutInMinutes(), null, null,
                 original.getServiceRole(), original.getEncryptionKey(), original.getLogs());
-    }
-
-    private Build copyBuild(Build source) {
-        Build copy = new Build();
-        copy.setId(source.getId());
-        copy.setArn(source.getArn());
-        copy.setBuildNumber(source.getBuildNumber());
-        copy.setBuildStatus(source.getBuildStatus());
-        copy.setBuildComplete(source.getBuildComplete());
-        copy.setCurrentPhase(source.getCurrentPhase());
-        copy.setProjectName(source.getProjectName());
-        copy.setInitiator(source.getInitiator());
-        copy.setStartTime(source.getStartTime());
-        copy.setEndTime(source.getEndTime());
-        copy.setSource(source.getSource());
-        copy.setArtifacts(source.getArtifacts());
-        copy.setEnvironment(source.getEnvironment());
-        copy.setLogs(source.getLogs());
-        copy.setPhases(source.getPhases() != null ? new ArrayList<>(source.getPhases()) : null);
-        copy.setTimeoutInMinutes(source.getTimeoutInMinutes());
-        copy.setQueuedTimeoutInMinutes(source.getQueuedTimeoutInMinutes());
-        copy.setEncryptionKey(source.getEncryptionKey());
-        copy.setVpcConfig(source.getVpcConfig());
-        copy.setServiceRole(source.getServiceRole());
-        return copy;
     }
 }

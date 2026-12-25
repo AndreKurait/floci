@@ -507,40 +507,19 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             completePhase(build, "FINALIZING", "SUCCEEDED");
 
             // COMPLETED
-            beginPhase(build, "COMPLETED");
-            build.setCurrentPhase("COMPLETED");
-            completePhase(build, "COMPLETED", buildFailed ? "FAILED" : "SUCCEEDED");
-
-            build.setEndTime(EpochSeconds.fromMillis(System.currentTimeMillis()));
-            build.setBuildComplete(true);
-            build.setBuildStatus(buildFailed ? "FAILED" : "SUCCEEDED");
+            finish(build, buildFailed ? "FAILED" : "SUCCEEDED",
+                    instantPhase("COMPLETED", buildFailed ? "FAILED" : "SUCCEEDED"));
 
         } catch (Exception e) {
             LOG.error("Unexpected error in build " + build.getId(), e);
-            build.setEndTime(EpochSeconds.fromMillis(System.currentTimeMillis()));
-            build.setBuildComplete(true);
-            build.setBuildStatus("FAULT");
-            build.setCurrentPhase("COMPLETED");
-            if (build.getPhases() == null) {
-                build.setPhases(new ArrayList<>());
+            BuildPhase completed = instantPhase("COMPLETED", "FAILED");
+            if (e.getMessage() != null) {
+                completed.setContexts(List.of(Map.of(
+                        "statusCode", "FAULT_ERROR",
+                        "message", e.getMessage()
+                )));
             }
-            boolean hasCompleted = build.getPhases().stream()
-                    .anyMatch(p -> "COMPLETED".equals(p.getPhaseType()));
-            if (!hasCompleted) {
-                BuildPhase completedPhase = new BuildPhase();
-                completedPhase.setPhaseType("COMPLETED");
-                completedPhase.setPhaseStatus("FAILED");
-                completedPhase.setStartTime(EpochSeconds.fromMillis(System.currentTimeMillis()));
-                completedPhase.setEndTime(EpochSeconds.fromMillis(System.currentTimeMillis()));
-                completedPhase.setDurationInSeconds(0L);
-                if (e.getMessage() != null) {
-                    completedPhase.setContexts(List.of(Map.of(
-                            "statusCode", "FAULT_ERROR",
-                            "message", e.getMessage()
-                    )));
-                }
-                build.getPhases().add(completedPhase);
-            }
+            finish(build, "FAULT", completed);
         } finally {
             stopFlags.remove(executionId);
             // However the build ended, its session ends with it.
@@ -1350,28 +1329,30 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
     }
 
     private void skipPhase(Build build, String phaseType) {
+        build.getPhases().add(instantPhase(phaseType, "SUCCEEDED"));
+    }
+
+    private static BuildPhase instantPhase(String phaseType, String status) {
         BuildPhase phase = new BuildPhase();
         phase.setPhaseType(phaseType);
-        phase.setPhaseStatus("SUCCEEDED");
+        phase.setPhaseStatus(status);
         double now = EpochSeconds.fromMillis(System.currentTimeMillis());
         phase.setStartTime(now);
         phase.setEndTime(now);
         phase.setDurationInSeconds(0L);
-        build.getPhases().add(phase);
+        return phase;
     }
 
     private void finishStopped(Build build) {
-        build.setEndTime(EpochSeconds.fromMillis(System.currentTimeMillis()));
-        build.setBuildComplete(true);
-        build.setBuildStatus("STOPPED");
-        build.setCurrentPhase("COMPLETED");
+        finish(build, "STOPPED", null);
     }
 
     private void finishFailed(Build build) {
-        build.setEndTime(EpochSeconds.fromMillis(System.currentTimeMillis()));
-        build.setBuildComplete(true);
-        build.setBuildStatus("FAILED");
-        build.setCurrentPhase("COMPLETED");
+        finish(build, "FAILED", null);
+    }
+
+    private static void finish(Build build, String status, BuildPhase completedPhase) {
+        build.finish(status, EpochSeconds.fromMillis(System.currentTimeMillis()), completedPhase);
     }
 
     private Optional<BuildPhase> findPhase(Build build, String phaseType) {

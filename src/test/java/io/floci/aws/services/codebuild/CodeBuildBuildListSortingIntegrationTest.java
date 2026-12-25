@@ -29,6 +29,8 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 
 @QuarkusTest
 class CodeBuildBuildListSortingIntegrationTest {
@@ -57,10 +59,14 @@ class CodeBuildBuildListSortingIntegrationTest {
         service.createProject(REGION, ACCOUNT, projectName, null, source, null, null,
                 artifacts, null, new ProjectEnvironment(), "arn:aws:iam::000000000000:role/codebuild",
                 null, null, null, null, null, null, null);
+        doAnswer(invocation -> {
+            Build build = invocation.getArgument(1);
+            build.setStartTime(1000.0 + build.getBuildNumber());
+            return null;
+        }).when(runner).startBuild(any(), any(), any(), any());
         for (int number = 1; number <= 12; number++) {
-            Build build = service.startBuild(REGION, ACCOUNT, projectName, null,
+            service.startBuild(REGION, ACCOUNT, projectName, null,
                     null, null, null, null, null, null);
-            service.getBuild(REGION, ACCOUNT, build.getId()).setStartTime(1000.0 + number);
         }
     }
 
