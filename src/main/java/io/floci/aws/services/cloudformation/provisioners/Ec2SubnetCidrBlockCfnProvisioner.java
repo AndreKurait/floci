@@ -2,7 +2,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -22,10 +24,12 @@ public class Ec2SubnetCidrBlockCfnProvisioner implements CfnResourceProvisioner 
     private static final String NOT_FOUND = "InvalidSubnetCidrBlockAssociationID.NotFound";
 
     private final Ec2Service ec2;
+    private final Ec2IpamService ipams;
 
     @Inject
-    public Ec2SubnetCidrBlockCfnProvisioner(Ec2Service ec2) {
+    public Ec2SubnetCidrBlockCfnProvisioner(Ec2Service ec2, Ec2IpamService ipams) {
         this.ec2 = ec2;
+        this.ipams = ipams;
     }
 
     @Override
@@ -36,31 +40,36 @@ public class Ec2SubnetCidrBlockCfnProvisioner implements CfnResourceProvisioner 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         String subnetId = ctx.resolveOptionalWritten(props, "SubnetId");
-        String block = ctx.resolveOptionalWritten(props, "Ipv6CidrBlock");
-        if (subnetId == null || block == null) {
-            throw new AwsException("ValidationError", TYPE + " requires SubnetId, and Floci takes no block from an IPAM "
-                    + "pool, so it requires Ipv6CidrBlock too", 400);
+        Ec2IpamService.WantedBlock block = new Ec2IpamService.WantedBlock(
+                ctx.resolveOptionalWritten(props, "Ipv6CidrBlock"), ctx.resolveOptionalWritten(props, "Ipv6IpamPoolId"),
+                ctx.resolveOptionalInt(props, "Ipv6NetmaskLength"));
+        if (subnetId == null || block.cidr() == null && !block.ofPool()) {
+            throw new AwsException("ValidationError", TYPE + " requires SubnetId, and Ipv6CidrBlock or Ipv6IpamPoolId",
+                    400);
         }
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(r);
         }
         String prior = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
-        if (prior == null || ctx.changes(TYPE, props).requiresReplacement() || !holds(ctx.region(), subnetId, prior)) {
+        VpcIpv6CidrBlockAssociation association = prior == null || ctx.changes(TYPE, props).requiresReplacement()
+                ? null : held(ctx.region(), subnetId, prior);
+        if (association == null) {
             ctx.requireCreate(r, props);
-            r.setPhysicalId(ec2.associateSubnetCidrBlock(ctx.region(), subnetId, block).getAssociationId());
+            association = block.ofPool() ? ipams.associateSubnetCidrBlock(ctx.region(), subnetId, block)
+                    : ec2.associateSubnetCidrBlock(ctx.region(), subnetId, block.cidr());
+            r.setPhysicalId(association.getAssociationId());
         }
         r.getAttributes().put("Id", r.getPhysicalId());
-        // A VPC has only blocks that Amazon provides, so those of its subnets are too.
-        r.getAttributes().put("IpSource", "amazon");
-        r.getAttributes().put("Ipv6AddressAttribute", "public");
+        r.getAttributes().put("IpSource", association.getIpSource());
+        r.getAttributes().put("Ipv6AddressAttribute", association.getIpv6AddressAttribute());
         publishToSubnet(props, subnetId, ctx);
         // replacement-policy.tsv gives this type to the engine, which records a replacement once this returns.
     }
 
-    private boolean holds(String region, String subnetId, String associationId) {
+    private VpcIpv6CidrBlockAssociation held(String region, String subnetId, String associationId) {
         return ec2.subnetMetadata(region, List.of(subnetId)).stream()
                 .flatMap(subnet -> subnet.getIpv6CidrBlockAssociationSet().stream())
-                .anyMatch(association -> association.getAssociationId().equals(associationId));
+                .filter(association -> association.getAssociationId().equals(associationId)).findFirst().orElse(null);
     }
 
     /** As a CIDR block of a VPC does for its VPC: {@code Fn::GetAtt Ipv6CidrBlocks} of the subnet names the block. */

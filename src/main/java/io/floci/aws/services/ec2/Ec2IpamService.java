@@ -38,6 +38,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -1212,10 +1213,21 @@ public class Ec2IpamService {
     /** Gives a subnet that has no IPv6 block one out of an IPAM pool. */
     public synchronized VpcIpv6CidrBlockAssociation associateSubnetCidrBlock(String region, String subnetId,
                                                                              WantedBlock ipv6) {
+        return giveSubnetBlock(region, subnetId, ipv6, cidr -> ec2.associateSubnetCidrBlock(region, subnetId, cidr));
+    }
+
+    /** Gives a subnet a block out of an IPAM pool instead of the IPv6 block it has. */
+    public synchronized VpcIpv6CidrBlockAssociation replaceSubnetCidrBlock(String region, String subnetId,
+                                                                           WantedBlock ipv6) {
+        return giveSubnetBlock(region, subnetId, ipv6, cidr -> ec2.replaceSubnetCidrBlock(region, subnetId, cidr));
+    }
+
+    private VpcIpv6CidrBlockAssociation giveSubnetBlock(String region, String subnetId, WantedBlock ipv6,
+                                                        Function<String, VpcIpv6CidrBlockAssociation> give) {
         Subnet subnet = ec2.requireSubnet(region, subnetId);
         PoolBlock block = blockForSubnet(region, subnet.getVpcId(), ipv6, IpamCidrs.IPV6,
                 ec2.resourceTags(region, subnetId));
-        VpcIpv6CidrBlockAssociation association = ec2.associateSubnetCidrBlock(region, subnetId, block.cidr());
+        VpcIpv6CidrBlockAssociation association = give.apply(block.cidr());
         recordBlock(block, SUBNET, region, subnetId);
         return association;
     }

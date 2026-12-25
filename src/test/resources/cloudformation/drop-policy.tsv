@@ -228,7 +228,11 @@ AWS::EC2::Subnet	AvailabilityZoneId	create-only	a drop is read as no preference 
 AWS::EC2::Subnet	CidrBlock	create-only	a drop never matches the stored block, so the subnet is replaced
 AWS::EC2::Subnet	EnableDns64	keep:no AWS page gives a value a drop returns to, so the stored setting stays
 AWS::EC2::Subnet	EnableLniAtDeviceIndex	keep:no AWS page gives a value a drop returns to, so the stored setting stays
+AWS::EC2::Subnet	Ipv4IpamPoolId	create-only	a drop asks for another block, so the subnet is replaced
+AWS::EC2::Subnet	Ipv4NetmaskLength	create-only	a drop asks for another block, so the subnet is replaced
 AWS::EC2::Subnet	Ipv6CidrBlock	clear	the block is taken from the subnet
+AWS::EC2::Subnet	Ipv6IpamPoolId	create-only	a drop asks for another block, so the subnet is replaced
+AWS::EC2::Subnet	Ipv6NetmaskLength	create-only	a drop asks for another block, so the subnet is replaced
 AWS::EC2::Subnet	Ipv6Native	create-only	a drop differs from the declared value, so the subnet is replaced
 AWS::EC2::Subnet	MapPublicIpOnLaunch	default:false
 AWS::EC2::Subnet	OutpostArn	create-only	a drop differs from the declared value, so the subnet is replaced

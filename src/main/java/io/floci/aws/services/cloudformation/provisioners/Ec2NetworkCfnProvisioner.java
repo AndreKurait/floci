@@ -5,6 +5,8 @@ import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2IpamService;
+import io.floci.aws.services.ec2.Ec2IpamService.WantedBlock;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
@@ -94,10 +96,12 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final Ec2Service ec2Service;
+    private final Ec2IpamService ipams;
 
     @Inject
-    public Ec2NetworkCfnProvisioner(Ec2Service ec2Service) {
+    public Ec2NetworkCfnProvisioner(Ec2Service ec2Service, Ec2IpamService ipams) {
         this.ec2Service = ec2Service;
+        this.ipams = ipams;
     }
 
     @Override
@@ -630,13 +634,18 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         Integer lniIndex = ctx.resolveOptionalInt(props, "EnableLniAtDeviceIndex");
         boolean ipv6Native = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "Ipv6Native"));
         String outpostArn = nonBlank(ctx.resolveOptionalWritten(props, "OutpostArn"));
+        WantedBlock ipv4 = new WantedBlock(cidr, ctx.resolveOptionalWritten(props, "Ipv4IpamPoolId"),
+                ctx.resolveOptionalInt(props, "Ipv4NetmaskLength"));
+        WantedBlock ipv6 = new WantedBlock(ipv6Cidr, ctx.resolveOptionalWritten(props, "Ipv6IpamPoolId"),
+                ctx.resolveOptionalInt(props, "Ipv6NetmaskLength"));
         require(SUBNET, "VpcId", vpcId);
-        // VpcId, CidrBlock, zone selectors, Ipv6Native and OutpostArn are createOnly: unchanged, the subnet is
+        // VpcId, CidrBlock, pools, zone selectors, Ipv6Native and OutpostArn are createOnly: unchanged, the subnet is
         // kept and only its in-place settings are applied; changed, a new subnet replaces it.
         Subnet existing = ctx.isUpdate() ? findSubnet(ctx.priorPhysicalId(), ctx.region()) : null;
         boolean reuse = existing != null && Objects.equals(vpcId, existing.getVpcId())
+                && !anotherPool(ipv4, props, ctx)
                 // Both sides canonical: a subnet saved before canonicalization may still hold host bits.
-                && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
+                && (ipv4.ofPool() || CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock()))
                 && (az == null || az.equals(existing.getAvailabilityZone()))
                 && matchesSubnetZoneId(azId, existing.getAvailabilityZoneId())
                 && ipv6Native == existing.isIpv6Native()
@@ -648,9 +657,12 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         if (!reuse) {
             ctx.requireCreate(r, props);
         } else if (ipv6Changes) {
-            requireIpv6Change(r, existing.getSubnetId(), heldIpv6, ipv6Cidr, ctx);
+            requireIpv6Change(r, existing.getSubnetId(), heldIpv6, ipv6, ctx);
         }
         Subnet subnet = reuse ? existing
+                : ipv4.ofPool() || ipv6.ofPool()
+                ? ipams.createSubnet(ctx.region(), vpcId, ipv4, ipv6, az, azId, ipv6Native, outpostArn,
+                        Ec2Tags.validatedTags(ctx.resolveTags(props, "Tags")))
                 : ipv6Native || outpostArn != null
                 ? ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId, ipv6Cidr, ipv6Native, outpostArn, false)
                 : ipv6Cidr == null ? ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId)
@@ -671,8 +683,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                             .put("cidrBlock", heldIpv6.getIpv6CidrBlock());
                 }
                 prior.set("ipv6Block", block);
-                VpcIpv6CidrBlockAssociation given = ec2Service.replaceSubnetCidrBlock(ctx.region(),
-                        subnet.getSubnetId(), ipv6Cidr);
+                VpcIpv6CidrBlockAssociation given = ipv6.ofPool()
+                        ? ipams.replaceSubnetCidrBlock(ctx.region(), subnet.getSubnetId(), ipv6)
+                        : ec2Service.replaceSubnetCidrBlock(ctx.region(), subnet.getSubnetId(), ipv6Cidr);
                 ipv6Blocks = given == null ? "" : given.getIpv6CidrBlock();
                 // Recorded once it is done: a refused change leaves nothing to undo.
                 writeInPlacePrior(r, prior);
@@ -713,6 +726,15 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
+    /** What a pool gives depends on what it has free, so only the properties say whether another block is asked for. */
+    private static boolean anotherPool(WantedBlock ipv4, JsonNode props, ProvisionContext ctx) {
+        PropertyChanges changes = ctx.changes(SUBNET, props);
+        return Stream.of("Ipv4IpamPoolId", "Ipv4NetmaskLength", "Ipv6IpamPoolId", "Ipv6NetmaskLength", "CidrBlock")
+                .filter(property -> ipv4.ofPool() || !property.equals("CidrBlock"))
+                .map(changes::kindOf)
+                .anyMatch(kind -> kind != null && kind != PropertyChanges.Kind.UNCHANGED);
+    }
+
     private static VpcIpv6CidrBlockAssociation ipv6Block(Subnet subnet) {
         return subnet.getIpv6CidrBlockAssociationSet().stream().findFirst().orElse(null);
     }
@@ -727,13 +749,17 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      * needs hold no subnet for DisassociateSubnetCidrBlock, which names it by an association whose ID no template has.
      */
     private static void requireIpv6Change(StackResource r, String subnetId, VpcIpv6CidrBlockAssociation held,
-                                          String wanted, ProvisionContext ctx) {
+                                          WantedBlock wanted, ProvisionContext ctx) {
         if (held != null) {
             ctx.requireUpdateCall(r, TAKE_IPV6_BLOCK, association(held));
             ctx.undoneBy(r, GIVE_IPV6_BLOCK, subnetAndBlock(subnetId, held.getIpv6CidrBlock()));
         }
-        if (wanted != null) {
-            ctx.requireUpdateCall(r, GIVE_IPV6_BLOCK, subnetAndBlock(subnetId, wanted));
+        if (wanted.ofPool()) {
+            ObjectNode request = wanted.cidr() == null ? MAPPER.createObjectNode().put("SubnetId", subnetId)
+                    : subnetAndBlock(subnetId, wanted.cidr());
+            ctx.requireUpdateCall(r, GIVE_IPV6_BLOCK, request.put("Ipv6IpamPoolId", wanted.ipamPoolId()));
+        } else if (wanted.cidr() != null) {
+            ctx.requireUpdateCall(r, GIVE_IPV6_BLOCK, subnetAndBlock(subnetId, wanted.cidr()));
         }
     }
 

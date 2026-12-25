@@ -357,7 +357,7 @@ class CloudFormationTemplateEngineTest {
     }
 
     private CloudFormationTemplateEngine engineWithNumericAttribute() {
-        Ec2NetworkCfnProvisioner provisioner = new Ec2NetworkCfnProvisioner(null);
+        Ec2NetworkCfnProvisioner provisioner = new Ec2NetworkCfnProvisioner(null, null);
         return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack", "stack/id",
                 Map.of(), Map.of(), Map.of("Prefix", Map.of("Version", "1", "PrefixListId", "pl-example")),
                 Map.of("Include", true), Map.of(), mapper, name -> null, null, null, Map.of(),

@@ -1245,10 +1245,10 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2SecurityGroupRuleCfnProvisioner(ec2Service, access));
                 discovered.add(new Ec2InstanceCfnProvisioner(ec2Service, access));
                 discovered.add(new Ec2LaunchTemplateCfnProvisioner(ec2Service));
-                discovered.add(new Ec2NetworkCfnProvisioner(ec2Service));
+                discovered.add(new Ec2NetworkCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));
                 discovered.add(new Ec2NetworkInterfaceCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VpcCidrBlockCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));
-                discovered.add(new Ec2SubnetCidrBlockCfnProvisioner(ec2Service));
+                discovered.add(new Ec2SubnetCidrBlockCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));
                 discovered.add(new Ec2SecurityGroupVpcAssociationCfnProvisioner(ec2Service));
                 discovered.add(new Ec2FleetCfnProvisioner(mock(Ec2FleetService.class), ec2Service,
                         CfnResourceAccesses.unchecked()));

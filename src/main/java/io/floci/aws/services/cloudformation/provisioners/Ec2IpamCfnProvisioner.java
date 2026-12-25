@@ -9,6 +9,7 @@ import io.floci.aws.services.ec2.model.Ipam;
 import io.floci.aws.services.ec2.model.IpamPool;
 import io.floci.aws.services.ec2.model.IpamPoolAllocation;
 import io.floci.aws.services.ec2.model.IpamPoolCidr;
+import io.floci.aws.services.ec2.model.IpamPoolSourceResource;
 import io.floci.aws.services.ec2.model.IpamScope;
 import io.floci.aws.services.ec2.model.Tag;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -119,11 +120,14 @@ public class Ec2IpamCfnProvisioner extends InPlaceCfnLifecycle {
                 .map(tag -> new Tag(text(tag, "Key"), text(tag, "Value"))).toList();
         List<String> cidrs = cidrs(values);
         if (creates) {
+            JsonNode vpc = values.path("SourceResource");
             r.setPhysicalId(ipams.createIpamPool(region, text(values, "IpamScopeId"), text(values, "Locale"),
                     text(values, "SourceIpamPoolId"), text(values, "AddressFamily"), description, null,
                     new PoolSettings(autoImport, min, max, standard, resourceTags,
                             flag(values, "PubliclyAdvertisable"), text(values, "PublicIpSource"),
-                            text(values, "AwsService"), null), null, Ec2Tags.validatedTags(tags)).getIpamPoolId());
+                            text(values, "AwsService"), !vpc.isObject() ? null : new IpamPoolSourceResource(
+                                    text(vpc, "ResourceId"), text(vpc, "ResourceType"), text(vpc, "ResourceRegion"),
+                                    text(vpc, "ResourceOwner"))), null, Ec2Tags.validatedTags(tags)).getIpamPoolId());
             cidrs.forEach(cidr -> ctx.requireCall(r, PROVISION, poolAndCidr(r.getPhysicalId(), cidr)));
             cidrs.forEach(cidr -> ipams.provisionIpamPoolCidr(region, r.getPhysicalId(), cidr));
         } else {
