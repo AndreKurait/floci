@@ -1363,6 +1363,32 @@ class CfnHandlerAccessTest {
                 properties, Set.of()));
     }
 
+    /** The logs and the methods of a stage are set by an UpdateStage, a request on the stage and not on the API's. */
+    @ParameterizedTest
+    @ValueSource(strings = {"\"AccessLogSetting\": {\"Format\": \"$context.requestId\"}",
+            "\"MethodSettings\": [{\"HttpMethod\": \"*\", \"LoggingLevel\": \"INFO\"}]"})
+    void theSettingsOfANewStageAreNeededOnTheStage(String setting) {
+        String type = "AWS::ApiGateway::Stage";
+        String patch = "apigateway:PATCH";
+        String apis = "arn:aws:apigateway:us-east-1::/restapis/";
+        String create = on("Allow", "apigateway:POST", apis + "a1/stages");
+        String unnamed = "{\"RestApiId\": \"a1\", " + setting + "}";
+        String named = "{\"RestApiId\": \"a1\", \"StageName\": \"test\", " + setting + "}";
+
+        for (String stage : List.of("*/stages/*", "a1/stages/*", "a1/stages/test")) {
+            assertDoesNotThrow(() -> create(create + "," + on("Allow", patch, apis + stage), type, named), stage);
+        }
+        for (String other : List.of("a1/stages", "a1/stages/prod", "a2/stages/test")) {
+            assertTrue(assertRefused(() -> create(create + "," + on("Allow", patch, apis + other), type, named))
+                    .getMessage().contains(patch), other);
+        }
+        String all = create + "," + statement("Allow", patch) + ",";
+        assertRefused(() -> create(all + on("Deny", patch, apis + "a1/stages/test"), type, named));
+        assertDoesNotThrow(() -> create(all + on("Deny", patch, apis + "a1/stages/prod"), type, named));
+        assertDoesNotThrow(() -> create(create + "," + on("Allow", patch, apis + "a1/stages/test"), type, unnamed));
+        assertRefused(() -> create(create + "," + on("Allow", patch, apis + "a2/stages/test"), type, unnamed));
+    }
+
     /** What opens a machine or a subnet has one request for it, which the right to change its tags does not give. */
     @ParameterizedTest
     @CsvSource(textBlock = """

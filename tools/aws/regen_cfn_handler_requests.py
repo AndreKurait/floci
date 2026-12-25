@@ -117,8 +117,9 @@ another. Such a property needs the action the Service Reference says manages per
 after the type and it (PutBackupVaultAccessPolicy, of a BackupVault's AccessPolicy), or that an AWS page gives it
 (`PAGES`): `create` for a create with it, `give` for an update that sets it and `take` for one that takes it away, which
 is the giving one where the handler lists none to take it with. A create with the value `unless` does not need it, and
-one with `apart` needs it on another resource than the type's, so on which one is not known but by its `members`. An
-action a type has for a property named otherwise stays one of the update's.
+one with `apart` needs it on another resource than the type's, or than the one the create itself is checked on, so on
+which one is not known but by its `members`. An action a type has for a property named otherwise stays one of the
+update's.
 
 A part of a property may have actions of its own: `StreamSpecification/ResourcePolicy` is the policy in the
 specification, and `Replicas[Region]/ResourcePolicy` that of each replica, which its `Region` tells from the others. A
@@ -1799,9 +1800,15 @@ class Needs:
         return found
 
     def apart(self, resource_type: str, call: str) -> bool:
-        """Whether the call acts on another kind of resource than the ones creating the type makes."""
-        types = [{(each.split(":")[0], name) for name in self.requests.get(each, {}).get("types", ())} for each in
-                 (call, *(need.get("call", "") for need in self.of(resource_type)[0].get(CREATE, ())))]
+        """Whether the call acts on another kind of resource than the ones creating the type makes. The method that
+        authorizes a call of API Gateway says nothing of those, so for one of its types it is whether that is another
+        than the call creating it is checked on: a stage is made on the `Stages` of its API and changed on the `Stage`.
+        """
+        calls = (call, *(need.get("call", "") for need in self.of(resource_type)[0].get(CREATE, ())))
+        requests = [(each.split(":")[0], self.requests.get(each, {})) for each in calls]
+        types = [{(service, name) for name in (
+                    (resource["type"] for resource in request.get("resources", ()) if "type" in resource)
+                    if self.api(resource_type) else request.get("types", ()))} for service, request in requests]
         made = set().union(*types[1:])
         return bool(types[0] and made) and not types[0] & made
 

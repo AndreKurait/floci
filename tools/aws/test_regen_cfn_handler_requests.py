@@ -331,6 +331,14 @@ def test_the_access_logs_of_a_stage_are_an_update_of_it_and_of_nothing_else():
         for member, given in (("destinationArn", "DestinationArn"), ("format", "Format"))}
 
 
+def test_the_settings_of_a_new_stage_are_on_another_resource_than_the_stages_its_create_is_checked_on():
+    stage = json.loads(r.OUTPUT.read_text())["types"]["AWS::ApiGateway::Stage"]
+    update, = stage["needs"]["update"]
+    for setting in ("AccessLogSetting", "MethodSettings"):
+        create, = stage["granting"][setting]["create"]
+        assert create["apart"] and create["members"] == update["members"]
+
+
 def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
     made = {**entry(properties=("ParentId", "ThingName")), "required": ["ParentId"]}
     resources = table({"type": "thing", "fill": {"ParentId": "ParentId", "ThingName": "Name"}})
