@@ -5588,6 +5588,27 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enforceVcpuQuotas();
 
         /**
+         * Memory in MiB that instances leave free on the machine Floci runs on. A launch, a start or a Capacity
+         * Reservation that would leave less is refused with {@code InsufficientInstanceCapacity}. 0 refuses none.
+         */
+        @WithDefault("0")
+        int hostMemoryReserveMb();
+
+        /**
+         * What one instance is counted with for {@link #hostMemoryReserveMb}, in MiB. 0 means the memory of its
+         * instance type, which is the most that it can take.
+         */
+        @WithDefault("0")
+        int instanceMemoryMb();
+
+        /**
+         * How much sooner than others the kernel ends an instance's processes when the machine Floci runs on has no
+         * memory left, as Docker's {@code --oom-score-adj}: up to 1000 sooner, down to -1000 later. 0 changes nothing.
+         */
+        @WithDefault("0")
+        int instanceOomScoreAdj();
+
+        /**
          * Run instance containers with Docker privilege when security groups are not enforced, and launch images
          * that boot systemd or a kubelet. Off by default: privileged guest code controls the Docker host.
          */
