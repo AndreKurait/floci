@@ -2049,13 +2049,21 @@ is not limited to the accounts of the owner's organization.
 - **Owner only:** `ModifyManagedPrefixList`, `DeleteManagedPrefixList` and tagging name the owner's list only. The
   account a list is shared with is [refused](https://docs.aws.amazon.com/vpc/latest/userguide/work-with-shared-prefixes.html)
   and gets `InvalidPrefixListID.NotFound`, an error code not checked against AWS, and nothing is changed or copied into
-  that account. A security group rule of that account cannot name the list yet either.
+  that account.
+- **Security group rules:** while the share is active, a rule of the account's security groups can name the list as
+  its source or destination, as it names a list of its own. As on [AWS](https://docs.aws.amazon.com/vpc/latest/userguide/work-with-shared-prefixes.html),
+  a rule that names the list keeps naming it, and applies the list's latest ranges, after the share has ended: the
+  account can still read the rule and revoke it, but a new rule or a rule updated to name the list gets
+  `InvalidPrefixListID.NotFound`. The firewall policies of the account's guests follow a change of the owner's list.
+- **Owner:** `DeleteManagedPrefixList` answers `DependencyViolation` while a security group of any account names
+  the list, also after the share ended, and `ModifyManagedPrefixList` that raises `MaxEntries` is held to the rule quota
+  of the groups of every account that name the list. The `DependencyViolation` for another account's rule is inferred
+  from the AWS documentation and not checked against AWS.
 - **IAM:** with enforcement on, the shared list is named by the owner's ARN in `Resource`, and the tags that
   `ec2:ResourceTag/<key>` and `aws:ResourceTag/<key>` read are the owner's: a Deny written with the owner's ARN is
   met, and an Allow needs it.
-- **Not done yet:** a security group rule or a route of the account that names a shared list (a rule answers
-  `InvalidPrefixListID.NotFound`), and with it the owner's `DependencyViolation` for a list another account uses;
-  `GetManagedPrefixListAssociations` is not implemented.
+- **Not done yet:** a route, a network ACL or a transit gateway route of the account that names a shared list, and
+  `GetManagedPrefixListAssociations`, which would tell the owner who names the list.
 
 A security group rule can take a prefix list as its source instead of a CIDR. Pass it as
 `IpPermissions.N.PrefixListIds.M.PrefixListId`, optionally with a `Description`; AWS emits one rule

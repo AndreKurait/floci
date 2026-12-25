@@ -4158,6 +4158,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 list.setState("modify-complete");
                 managedPrefixLists.put(key(region, prefixListId), list);
                 reconcileFirewallPolicies(region);
+                reconcileFirewallPoliciesOfConsumers(region, prefixListId);
                 return list;
             }
         }
@@ -4168,9 +4169,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (lockFor(key(region, prefixListId))) {
                 ManagedPrefixList list = getRequiredOwnManagedPrefixList(region, prefixListId);
                 requireCustomerManaged(list, "deleted");
-                if (securityGroups.scan(k -> k.startsWith(region + "::")).stream()
-                        .anyMatch(group -> countPrefixListReferences(group.getIpPermissions(), prefixListId) > 0
-                                || countPrefixListReferences(group.getIpPermissionsEgress(), prefixListId) > 0)) {
+                if (!accountsReferencing(region, prefixListId).isEmpty()) {
                     throw new AwsException("DependencyViolation",
                             "The prefix list " + prefixListId + " is referenced by a security group.", 400);
                 }
@@ -4203,6 +4202,57 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(list -> prefixListId.equals(list.getPrefixListId()))
                 .findFirst()
                 .orElseThrow(() -> prefixListNotFound(prefixListId));
+    }
+
+    /**
+     * The prefix list a rule of the caller's security group names, as the rule sees it: one the caller owns, an
+     * AWS-managed one, or one another account stores. A rule names a list only when it was visible to the caller then
+     * ({@link #requireKnownPrefixLists}), and AWS keeps such a reference working when the share of the list ends.
+     */
+    private ManagedPrefixList getRequiredReferencedManagedPrefixList(String region, String prefixListId) {
+        requirePrefixListId(prefixListId);
+        return ownManagedPrefixLists(region).stream()
+                .filter(list -> prefixListId.equals(list.getPrefixListId()))
+                .findFirst()
+                .or(() -> storedByAnyAccount(callerAccountId(), region, prefixListId))
+                .orElseThrow(() -> prefixListNotFound(prefixListId));
+    }
+
+    /** The customer-managed prefix list {@code prefixListId} in the account that stores it, whichever that is. */
+    private Optional<ManagedPrefixList> storedByAnyAccount(String accountId, String region, String prefixListId) {
+        return entryInAnyAccount(managedPrefixLists, accountId, key(region, prefixListId), held -> true)
+                .map(AccountAwareStorageBackend.AccountEntry::value);
+    }
+
+    /** The accounts that hold a security group in {@code region} whose rules name {@code prefixListId}. */
+    private Set<String> accountsReferencing(String region, String prefixListId) {
+        return entriesOnceInEveryAccount(securityGroups, defaultAccountId, k -> k.startsWith(region + "::")).stream()
+                .filter(entry -> countPrefixListReferences(entry.value().getIpPermissions(), prefixListId) > 0
+                        || countPrefixListReferences(entry.value().getIpPermissionsEgress(), prefixListId) > 0)
+                .map(AccountAwareStorageBackend.AccountEntry::accountId)
+                .collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    /**
+     * Once the entries of {@code prefixListId} changed, the firewall policies of every other account whose security
+     * groups name it: the caller's own were reconciled by the change. A pass reads the groups of the account it is for.
+     */
+    private void reconcileFirewallPoliciesOfConsumers(String region, String prefixListId) {
+        if (!securityGroupEnforcementEnabled() || config.services().ec2().mock()) {
+            return;
+        }
+        String owner = callerAccountId();
+        for (String consumer : accountsReferencing(region, prefixListId)) {
+            if (!consumer.equals(owner)) {
+                containerManager.refreshSecurityGroups(consumer, region, () -> {
+                    List<SecurityGroup> current = AccountAwareStorageBackend.scanInAccount(securityGroups, consumer,
+                            k -> k.startsWith(region + "::"));
+                    return new SecurityGroupFirewallManager.Rules(current.stream()
+                            .collect(Collectors.toMap(SecurityGroup::getGroupId, Function.identity())),
+                            policyPrefixLists(consumer, region, current));
+                });
+            }
+        }
     }
 
     /** The AWS-managed prefix lists of the Region and the customer-managed ones the caller owns in it. */
@@ -8475,7 +8525,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return policyPrefixLists(callerAccountId(), region, groups);
     }
 
-    /** The ranges of every prefix list that a rule of {@code groups} names, none for a list that is gone. */
+    /**
+     * The ranges of every prefix list that a rule of {@code groups} names, none for a list that is gone: at the
+     * latest version of a list another account stores, which a rule keeps naming after the share of it ended.
+     */
     public Map<String, List<String>> policyPrefixLists(String accountId, String region, List<SecurityGroup> groups) {
         Map<String, ManagedPrefixList> awsLists = awsManagedPrefixLists(region).stream()
                 .collect(Collectors.toMap(ManagedPrefixList::getPrefixListId, Function.identity()));
@@ -8489,7 +8542,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         ManagedPrefixList list = (managedPrefixLists instanceof AccountAwareStorageBackend<ManagedPrefixList> aware
                                 && !accountId.equals(callerAccountId())
                                 ? aware.getForAccount(accountId, key(region, id)) : managedPrefixLists.get(key(region, id)))
-                                .orElseGet(() -> awsLists.get(id));
+                                .or(() -> Optional.ofNullable(awsLists.get(id)))
+                                .or(() -> storedByAnyAccount(accountId, region, id))
+                                .orElse(null);
                         resolved.put(id, list == null ? List.of() : Stream.concat(
                                 gatewayEndpointRange(region, awsLists.get(id)),
                                 list.currentEntries().stream().map(PrefixListEntry::getCidr)).toList());
@@ -16409,13 +16464,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return rules;
     }
 
-    /** A larger customer list consumes more of every referencing group's ingress and egress quota. */
+    /**
+     * A larger customer list consumes more of every referencing group's ingress and egress quota, of the accounts a
+     * list is shared with as well as the owner's.
+     */
     private void requireManagedPrefixListResizeWithinSecurityGroupQuota(String region, String prefixListId,
                                                                         int increase) {
         if (!config.services().ec2().enforceSecurityGroupRuleQuota()) {
             return;
         }
-        for (SecurityGroup group : securityGroups.scan(k -> k.startsWith(region + "::"))) {
+        for (AccountAwareStorageBackend.AccountEntry<SecurityGroup> entry : entriesOnceInEveryAccount(securityGroups,
+                defaultAccountId, k -> k.startsWith(region + "::"))) {
+            SecurityGroup group = entry.value();
             int limit = effectiveRuleLimit(group);
             requireManagedPrefixListResizeWithinQuota(region, group.getIpPermissions(), prefixListId, increase, limit);
             requireManagedPrefixListResizeWithinQuota(region, group.getIpPermissionsEgress(), prefixListId,
@@ -16580,7 +16640,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ipv4 += groupReferences;
         ipv6 += groupReferences;
         for (PrefixListId reference : nullToEmpty(permission.getPrefixListIds())) {
-            ManagedPrefixList list = getRequiredOwnManagedPrefixList(region, reference.getPrefixListId());
+            ManagedPrefixList list = getRequiredReferencedManagedPrefixList(region, reference.getPrefixListId());
             int weight = list.isAwsManaged() ? list.getQuotaWeight() : list.getMaxEntries();
             ipv4 += weight;
             ipv6 += weight;
@@ -16652,7 +16712,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Resolves every prefix list a request names before anything is written. AWS rejects the whole
-     * call, so a permission carrying a valid CIDR alongside an unknown list must persist neither.
+     * call, so a permission carrying a valid CIDR alongside an unknown list must persist neither. A list
+     * another account shares with the caller through AWS RAM is known while the share lasts.
      */
     private void requireKnownPrefixLists(String region, List<IpPermission> permissions) {
         for (IpPermission perm : permissions) {
@@ -16660,7 +16721,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 continue;
             }
             for (PrefixListId prefixList : perm.getPrefixListIds()) {
-                getRequiredOwnManagedPrefixList(region, prefixList.getPrefixListId());
+                getRequiredManagedPrefixList(region, prefixList.getPrefixListId());
             }
         }
     }

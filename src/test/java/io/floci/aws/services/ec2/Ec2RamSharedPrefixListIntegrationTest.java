@@ -1,9 +1,12 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -12,6 +15,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.AddPrefixListEntry;
 import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
+import software.amazon.awssdk.services.ec2.model.IpRange;
 import software.amazon.awssdk.services.ec2.model.ManagedPrefixList;
 import software.amazon.awssdk.services.ec2.model.PrefixListEntry;
 import software.amazon.awssdk.services.ec2.model.PrefixListId;
@@ -22,6 +26,7 @@ import software.amazon.awssdk.services.ec2.model.TagSpecification;
 import software.amazon.awssdk.services.ram.RamClient;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
@@ -30,7 +35,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * An account that another account shares a customer-managed prefix list with through AWS RAM reads the list as its
  * owner's, with its ranges and without its tags, and never changes it. A share reaches any account, in the owner's
- * organization or outside it, and one that is pending, removed or never made shows the list to no one.
+ * organization or outside it, and one that is pending, removed or never made shows the list to no one. The rules of
+ * the account's security groups name the list while the share lasts and, as on AWS, keep naming it when the share
+ * ends; the owner cannot delete a list those rules name, and a change of its ranges reaches them.
  */
 @QuarkusTest
 class Ec2RamSharedPrefixListIntegrationTest {
@@ -41,6 +48,9 @@ class Ec2RamSharedPrefixListIntegrationTest {
     private static final String CONSUMER = "919191919102";
     private static final String STRANGER = "919191919103";
     private static final String NOT_FOUND = "InvalidPrefixListID.NotFound";
+
+    @Inject
+    Ec2Service service;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -171,18 +181,104 @@ class Ec2RamSharedPrefixListIntegrationTest {
     }
 
     @Test
-    void aRuleOfTheAccountsGroupDoesNotNameTheSharedListYet() {
+    void aRuleOfTheAccountsGroupNamesTheListOnlyWhileItIsSharedWithTheAccount() {
+        String list = ownersList();
+        String share = shareWithConsumer(list);
+        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
+        String group = groupOf(consumerEc2);
+        String strangersGroup = groupOf(strangerEc2);
+
+        assertAwsError(NOT_FOUND, 400, () -> consumerEc2.authorizeSecurityGroupIngress(request -> request
+                .groupId(group).ipPermissions(httpsFrom(list))));
+        accept(share);
+        consumerEc2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
+        assertAwsError(NOT_FOUND, 400, () -> strangerEc2.authorizeSecurityGroupIngress(request -> request
+                .groupId(strangersGroup).ipPermissions(httpsFrom(list))));
+
+        assertEquals(List.of(list), listsNamedBy(consumerEc2, group));
+        assertEquals(List.of(), listsNamedBy(strangerEc2, strangersGroup));
+    }
+
+    @Test
+    void aRuleKeepsNamingTheListWhenTheShareEnded() {
         String list = ownersList();
         String share = shareWithConsumer(list);
         cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
         accept(share);
-        String group = consumerEc2.createSecurityGroup(request -> request
-                .groupName("uses-" + UUID.randomUUID()).description("uses the list")).groupId();
-        cleanup.register(() -> consumerEc2.deleteSecurityGroup(request -> request.groupId(group)));
+        String group = groupOf(consumerEc2);
+        consumerEc2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
 
+        ownerRam.deleteResourceShare(request -> request.resourceShareArn(share));
+
+        assertAwsError(NOT_FOUND, 400, () -> describe(consumerEc2, list));
+        assertEquals(List.of(list), listsNamedBy(consumerEc2, group));
+        // The group still counts the list against its rules, so it takes another rule and gives up the old one.
+        consumerEc2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(
+                IpPermission.builder().ipProtocol("tcp").fromPort(22).toPort(22)
+                        .ipRanges(IpRange.builder().cidrIp("10.9.0.0/16").build()).build()));
+        String otherGroup = groupOf(consumerEc2);
         assertAwsError(NOT_FOUND, 400, () -> consumerEc2.authorizeSecurityGroupIngress(request -> request
-                .groupId(group).ipPermissions(IpPermission.builder().ipProtocol("tcp").fromPort(443).toPort(443)
-                        .prefixListIds(PrefixListId.builder().prefixListId(list).build()).build())));
+                .groupId(otherGroup).ipPermissions(httpsFrom(list))));
+        consumerEc2.revokeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
+        assertEquals(List.of(), listsNamedBy(consumerEc2, group));
+    }
+
+    @Test
+    void theFirewallOfTheAccountReadsTheLatestRangesOfTheListAndAfterTheShareEnded() {
+        String list = ownersList();
+        String share = shareWithConsumer(list);
+        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
+        accept(share);
+        String group = groupOf(consumerEc2);
+        consumerEc2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
+        assertEquals(Map.of(list, List.of("10.0.0.0/8", "192.168.0.0/16")), rangesTheFirewallOf(CONSUMER, group));
+
+        ownerEc2.modifyManagedPrefixList(request -> request.prefixListId(list).currentVersion(1L)
+                .addEntries(AddPrefixListEntry.builder().cidr("172.16.0.0/12").description("vpn").build())
+                .removeEntries(RemovePrefixListEntry.builder().cidr("192.168.0.0/16").build()));
+        assertEquals(Map.of(list, List.of("10.0.0.0/8", "172.16.0.0/12")), rangesTheFirewallOf(CONSUMER, group));
+
+        ownerRam.deleteResourceShare(request -> request.resourceShareArn(share));
+        assertEquals(Map.of(list, List.of("10.0.0.0/8", "172.16.0.0/12")), rangesTheFirewallOf(CONSUMER, group));
+    }
+
+    @Test
+    void theOwnerCannotDeleteAListThatAGroupOfAnotherAccountNames() {
+        String list = ownersList();
+        String share = shareWithConsumer(list);
+        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
+        accept(share);
+        String group = groupOf(consumerEc2);
+        consumerEc2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
+
+        assertAwsError("DependencyViolation", 400, () -> ownerEc2.deleteManagedPrefixList(request -> request
+                .prefixListId(list)));
+        ownerRam.deleteResourceShare(request -> request.resourceShareArn(share));
+        assertAwsError("DependencyViolation", 400, () -> ownerEc2.deleteManagedPrefixList(request -> request
+                .prefixListId(list)));
+        assertEquals(list, describe(ownerEc2, list).prefixListId());
+
+        consumerEc2.revokeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
+        ownerEc2.deleteManagedPrefixList(request -> request.prefixListId(list));
+        assertAwsError(NOT_FOUND, 400, () -> describe(ownerEc2, list));
+    }
+
+    @Test
+    void theOwnerCannotGrowAListPastTheRuleQuotaOfAGroupOfAnotherAccount() {
+        String list = ownersList();
+        String share = shareWithConsumer(list);
+        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
+        accept(share);
+        String group = groupOf(consumerEc2);
+        consumerEc2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
+
+        assertAwsError("RulesPerSecurityGroupLimitExceeded", 400, () -> ownerEc2.modifyManagedPrefixList(request ->
+                request.prefixListId(list).maxEntries(100)));
+        assertEquals(5, describe(ownerEc2, list).maxEntries());
+
+        consumerEc2.revokeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
+        ownerEc2.modifyManagedPrefixList(request -> request.prefixListId(list).maxEntries(100));
+        assertEquals(100, describe(ownerEc2, list).maxEntries());
     }
 
     /** The owner's list, tagged, with two ranges, and the delete that goes with it. */
@@ -210,6 +306,33 @@ class Ec2RamSharedPrefixListIntegrationTest {
                 .resourceShareInvitations().getFirst().resourceShareInvitationArn();
         consumerRam.acceptResourceShareInvitation(request -> request.resourceShareInvitationArn(invitation)
                 .clientToken(UUID.randomUUID().toString()));
+    }
+
+    /** A group of the client's account in its default VPC, which goes with the test. */
+    private String groupOf(Ec2Client client) {
+        String group = client.createSecurityGroup(request -> request.groupName("uses-" + UUID.randomUUID())
+                .description("uses the list")).groupId();
+        cleanup.register(() -> client.deleteSecurityGroup(request -> request.groupId(group)));
+        return group;
+    }
+
+    private static IpPermission httpsFrom(String list) {
+        return IpPermission.builder().ipProtocol("tcp").fromPort(443).toPort(443)
+                .prefixListIds(PrefixListId.builder().prefixListId(list).build()).build();
+    }
+
+    /** The prefix lists the rules of the group name, as DescribeSecurityGroups shows them. */
+    private static List<String> listsNamedBy(Ec2Client client, String group) {
+        return client.describeSecurityGroups(request -> request.groupIds(group)).securityGroups().getFirst()
+                .ipPermissions().stream().flatMap(permission -> permission.prefixListIds().stream())
+                .map(PrefixListId::prefixListId).toList();
+    }
+
+    /** The ranges each list a rule of the group names has in the firewall policy of the account. */
+    private Map<String, List<String>> rangesTheFirewallOf(String account, String group) {
+        List<SecurityGroup> groups = RequestScopes.callAs(account, REGION,
+                () -> service.describeSecurityGroups(REGION, List.of(group), List.of(), Map.of()));
+        return service.policyPrefixLists(account, REGION, groups);
     }
 
     private static ManagedPrefixList describe(Ec2Client client, String list) {
