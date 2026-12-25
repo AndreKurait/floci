@@ -393,12 +393,17 @@ public class GlueService {
     }
 
     private static void validateSecurityConfigurationName(String name) {
-        if (name == null || name.isBlank()) {
-            throw new AwsException("InvalidInputException", "Name is required.", 400);
-        }
+        requireName(name);
         if (name.length() > MAX_SECURITY_CONFIGURATION_NAME_LENGTH) {
             throw new AwsException("InvalidInputException",
                     "Name must be between 1 and " + MAX_SECURITY_CONFIGURATION_NAME_LENGTH + " characters.", 400);
+        }
+    }
+
+    /** Refuses a create without a name: the name of a database, a table or a function has at least one character. */
+    private static void requireName(String name) {
+        if (name == null || name.isBlank()) {
+            throw new AwsException("InvalidInputException", "Name is required.", 400);
         }
     }
 
@@ -407,6 +412,7 @@ public class GlueService {
     }
 
     public synchronized void createDatabase(Database database, Map<String, String> tags, String region) {
+        requireName(database.getName());
         String databaseName = normalizeName(database.getName());
         if (databaseStore.get(databaseName).isPresent()) {
             throw GlueErrors.databaseAlreadyExists();
@@ -504,6 +510,7 @@ public class GlueService {
     }
 
     public synchronized void createTable(String databaseName, Table table) {
+        requireName(table.getName());
         requireValidSortColumns(sortColumnViolations("tableInput", table.getStorageDescriptor()));
         Database database = getDatabase(databaseName);
         String key = tableKey(databaseName, table.getName());
@@ -1406,6 +1413,7 @@ public class GlueService {
     }
 
     public synchronized void createUserDefinedFunction(String databaseName, UserDefinedFunction function) {
+        requireName(function.getFunctionName());
         Database database = getDatabase(databaseName);
         String key = functionKey(databaseName, function.getFunctionName());
         if (functionStore.get(key).isPresent()) {

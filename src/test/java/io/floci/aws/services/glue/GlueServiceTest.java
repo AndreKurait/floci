@@ -47,9 +47,11 @@ import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -174,6 +176,25 @@ class GlueServiceTest {
     void createDatabasePersistsCatalogIdSoReadsDoNotWriteIt() {
         assertEquals(ACCOUNT_ID, databaseStore.get("db1").orElseThrow().getCatalogId());
         assertEquals(ACCOUNT_ID, glueService.getDatabase("db1").getCatalogId());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "  "})
+    void aDatabaseTableOrFunctionWithoutANameIsRefused(String name) {
+        Table table = new Table();
+        table.setName(name);
+        UserDefinedFunction function = new UserDefinedFunction();
+        function.setFunctionName(name);
+
+        for (Executable create : List.<Executable>of(() -> glueService.createDatabase(new Database(name)),
+                () -> glueService.createTable("db1", table),
+                () -> glueService.createUserDefinedFunction("db1", function))) {
+            AwsException e = assertThrows(AwsException.class, create);
+            assertEquals("InvalidInputException: Name is required.", e.getErrorCode() + ": " + e.getMessage());
+        }
+        assertEquals(List.of("db1"), glueService.getDatabases().stream().map(Database::getName).toList());
+        assertTrue(glueService.getTables("db1").isEmpty());
     }
 
     @Test
