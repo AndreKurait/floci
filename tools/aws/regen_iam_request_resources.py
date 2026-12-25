@@ -3225,7 +3225,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
         selecting = (not creating or not related(made, stem(kind))) and len(variables) == 1 \
             and kind_of(variables[0]) == "id"
         if selecting and not unfilled:
-            resources += exclusive_name_find(models, name, kind, formats, facts, fill[variables[0]])
+            resources += selection_find(models, name, kind, formats, facts, fill[variables[0]])
         if len(unfilled) != 1:
             continue
         variable = unfilled[0]
@@ -3290,7 +3290,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
             for path in exact:
                 resources.append({"type": kind, "fill": {variable: path}})
                 if selecting:
-                    resources += exclusive_name_find(models, name, kind, formats, facts, path)
+                    resources += selection_find(models, name, kind, formats, facts, path)
             continue
         # Two optional members, one holding the name the ARN ends in and one the id its service finds it by: the id
         # names it where the request gives one, else the name. EC2's DeleteKeyPair takes a `KeyName` or a `KeyPairId`.
@@ -3317,7 +3317,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
         else:
             resources.append({"type": kind, "fill": dict(sorted(fill.items()))})
         if selecting:
-            resources += exclusive_name_find(models, name, kind, formats, facts, path)
+            resources += selection_find(models, name, kind, formats, facts, path)
     # A type of two variables is named by the one member whose documentation spells it as its format does, which its
     # service finds as its handler resolves it, each element of a list: ECS's `taskDefinition`, "The family and revision
     # (family:revision) or full ARN of the task definition to run", Batch's DeregisterJobDefinition `jobDefinition`,
@@ -3623,6 +3623,45 @@ def exclusive_name_find(models: dict[str, dict], operation: str, kind: str, form
     if not names and selector in optional and re.match(r"(Describe|Get)[A-Z]", operation):
         names = [path for path, fact in facts.items() if path in optional and doc_whole(fact["lead"], kind) == "name"]
     return [{"type": kind, "fill": {}, "find": names, "when": {selector: [None]}}] if len(names) == 1 else []
+
+
+def record_find(models: dict[str, dict], operation: str, kind: str, selector: str) -> list[dict]:
+    """The type, found by its service by the other members of the request, when the request leaves `selector` out:
+    `selector` is the optional id of the type and every other member of the request an optional name or id, two or
+    more, all of them fields of the structure named for the type beside it, which records one of the type
+    (Systems Manager's `Association` holds an `AssociationId`, a `Name` and an `InstanceId`, so DeleteAssociation
+    with a `Name` and an `InstanceId` and no `AssociationId` names the association its service finds by them). A
+    member that is neither a name nor an id (DescribeAssociation's `AssociationVersion`) leaves it out, as a request
+    of another member than those that find the type is no lookup by them; in each client that has the operation."""
+    named = re.sub(r"[^a-z0-9]", "", stem(kind))
+    found: list[str] = []
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
+            continue
+        shapes = model["shapes"]
+        root = shapes[spec["input"]["shape"]]
+        members = root.get("members", {})
+        others = [member for member in members if member != selector]
+        records = [shape.get("members", {}) for label, shape in shapes.items()
+                   if shape.get("type") == "structure" and re.sub(r"[^a-z0-9]", "", label.lower()) == named]
+        held = len(others) >= 2 and selector in members and all(
+            member not in root.get("required", []) and shapes[members[member]["shape"]].get("type") == "string"
+            for member in [selector] + others) and all(kind_of(member) in ("name", "id") for member in others)
+        if not held or not any(all(member in record for member in [selector] + others) for record in records):
+            return []
+        if found and found != others:
+            return []
+        found = others
+    return [{"type": kind, "fill": {}, "find": found, "when": {selector: [None]}}] if found else []
+
+
+def selection_find(models: dict[str, dict], operation: str, kind: str, formats: dict[str, str],
+                   facts: dict[str, dict], selector: str) -> list[dict]:
+    """The lookup of the type by what the request gives when it leaves `selector`, its id, out: by the one member
+    documented as given instead of it (`exclusive_name_find`), else by the members of its record (`record_find`)."""
+    return exclusive_name_find(models, operation, kind, formats, facts, selector) \
+        or record_find(models, operation, kind, selector)
 
 
 def requires_token(models: dict[str, dict], operation: str) -> bool:

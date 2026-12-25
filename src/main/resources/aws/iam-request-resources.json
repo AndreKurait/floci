@@ -10247,7 +10247,7 @@
     "ssm:CreatePatchBaseline": {"action": "ssm:CreatePatchBaseline", "types": [], "resources": [], "makes": [{"type": "patchbaseline", "fill": {}}]},
     "ssm:CreateResourceDataSync": {"action": "ssm:CreateResourceDataSync", "types": ["resourcedatasync"], "resources": [{"types": ["resourcedatasync"], "arn": "S3Destination.AWSKMSKeyARN", "apis": ["json/2014-11-06"]}, {"type": "resourcedatasync", "fill": {"SyncName": "SyncName"}, "made": true, "apis": ["json/2014-11-06"]}]},
     "ssm:DeleteActivation": {"action": "ssm:DeleteActivation", "types": [], "resources": []},
-    "ssm:DeleteAssociation": {"action": "ssm:DeleteAssociation", "types": ["association"], "resources": [{"type": "association", "fill": {"AssociationId": "AssociationId"}, "apis": ["json/2014-11-06"]}]},
+    "ssm:DeleteAssociation": {"action": "ssm:DeleteAssociation", "types": ["association"], "resources": [{"type": "association", "fill": {"AssociationId": "AssociationId"}, "apis": ["json/2014-11-06"]}, {"type": "association", "fill": {}, "find": ["Name", "InstanceId"], "when": {"AssociationId": [null]}, "apis": ["json/2014-11-06"]}]},
     "ssm:DeleteCloudConnector": {"action": "ssm:DeleteCloudConnector", "types": ["cloud-connector"], "resources": [{"type": "cloud-connector", "fill": {"CloudConnectorId": "CloudConnectorId"}, "apis": ["json/2014-11-06"]}]},
     "ssm:DeleteDocument": {"action": "ssm:DeleteDocument", "types": ["document"], "resources": [{"type": "document", "fill": {"DocumentName": "Name"}, "apis": ["json/2014-11-06"]}]},
     "ssm:DeleteInventory": {"action": "ssm:DeleteInventory", "types": [], "resources": []},

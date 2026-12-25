@@ -1892,6 +1892,20 @@ class SsmServiceTest {
     }
 
     @Test
+    void theArnOfTheAssociationANameAndInstanceFindIsThatOfTheOneADescribeFinds() {
+        String region = "us-east-1";
+        ssmService.createDocument("MyDoc", "{}", "Command", region);
+        ssmService.createDocument("OtherDoc", "{}", "Command", region);
+        SsmAssociation created = ssmService.createAssociation("MyDoc", "my-assoc", null, "i-12345", null, null, null, region);
+        ssmService.createAssociation("OtherDoc", "other", null, "i-12345", null, null, null, region);
+
+        assertEquals(Optional.of("arn:aws:ssm:us-east-1:000000000000:association/" + created.getAssociationId()),
+                ssmService.associationArnOf("MyDoc", "i-12345", region));
+        assertEquals(Optional.empty(), ssmService.associationArnOf("MyDoc", "i-99999", region));
+        assertEquals(Optional.empty(), ssmService.associationArnOf("MyDoc", "i-12345", "us-west-2"));
+    }
+
+    @Test
     void testDeleteAssociation() {
         String region = "us-east-1";
         ssmService.createDocument("MyDoc", "{}", "Command", region);
