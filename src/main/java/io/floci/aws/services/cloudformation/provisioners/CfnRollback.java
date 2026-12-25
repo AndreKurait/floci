@@ -844,12 +844,12 @@ public final class CfnRollback {
     }
 
     /**
-     * Has {@code delete} take away {@code physicalId}, which this provision made before it failed with {@code failure}.
-     * An update asks for what that takes, as the rollback of one that failed later does
-     * ({@link CfnResourceDispatcher#rollbackUpdate(StackResource, String, Consumer)}). Where it is refused, the entity
-     * stays, reported {@code DELETE_FAILED}, and is owed to the next cleanup, which does not fail the rollback: the
-     * resource is the one before it again. One under the physical ID of that one is what the resource then has, so that
-     * it stays does fail the rollback, as a delete that fails does.
+     * Has {@code delete} take away {@code physicalId}, which this provision made before it failed with {@code failure},
+     * once it has asked for what that takes. A create that is refused it leaves the entity to the rollback of the stack,
+     * which asks again. For an update it stays then, reported {@code DELETE_FAILED} and owed to the next cleanup, and
+     * the resource is the one before it again, so that the rollback does not fail, as in
+     * {@link CfnResourceDispatcher#rollbackUpdate(StackResource, String, Consumer)}. An entity under the physical ID of
+     * that one is what the resource has, and it does fail the rollback when it stays, as a delete that fails does.
      */
     static void removeCreated(StackResource r, ProvisionContext ctx, String physicalId, RuntimeException failure,
                               Runnable delete) {

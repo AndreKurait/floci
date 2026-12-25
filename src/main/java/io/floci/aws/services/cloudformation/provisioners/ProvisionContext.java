@@ -351,12 +351,9 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         return handlerWork == null ? Map.of() : handlerWork.known(resource, physicalId, this);
     }
 
-    /**
-     * Why this update may not delete {@code physicalId} again, which it made, or empty when it may. A create is not
-     * asked here.
-     */
+    /** Why this provision may not delete {@code physicalId} again, which it made, or empty when it may. */
     Optional<String> removalRefusal(StackResource resource, String physicalId, Map<String, String> known) {
-        return handlerWork == null || !isUpdate() ? Optional.empty()
+        return handlerWork == null ? Optional.empty()
                 : handlerWork.removalRefusal(resource, physicalId, known, region);
     }
 

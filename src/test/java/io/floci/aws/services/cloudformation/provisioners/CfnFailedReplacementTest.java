@@ -128,6 +128,24 @@ class CfnFailedReplacementTest {
         assertEquals(List.of(), deleted);
     }
 
+    @Test
+    void whatAFailedCreateMadeIsLeftToTheRollbackThatAsks() throws Exception {
+        afterTheWrite = NONE;
+        run("refused", "CREATE", TOPIC, "one");
+        assertEquals("ROLLBACK_FAILED", stack("refused").getStatus());
+        StackResource kept = stack("refused").getResources().get("One");
+        assertEquals("one", kept.getPhysicalId());
+        assertEquals("DELETE_FAILED", kept.getStatus());
+        assertThat(kept.getStatusReason(), containsString("is not authorized to perform: sns:DeleteTopic"));
+        assertEquals(List.of(), deleted);
+
+        policy = ALL;
+        afterTheWrite = ALL;
+        run("allowed", "CREATE", TOPIC, "two");
+        assertEquals("ROLLBACK_COMPLETE", stack("allowed").getStatus());
+        assertEquals("two", deleted.getFirst());
+    }
+
     private static List<String> asked() {
         return types().stream().filter(type -> !CfnHandlerRequests.needs(type, Work.DELETE).isEmpty()).toList();
     }
