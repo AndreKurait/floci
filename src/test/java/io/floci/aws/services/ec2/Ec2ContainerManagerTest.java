@@ -3199,7 +3199,7 @@ class Ec2ContainerManagerTest {
     @Test
     void anInstanceSwapsAsMuchAsItsSwapVolumeHolds() throws Exception {
         ResolvedAmiImage image = new ResolvedAmiImage("ubuntu:24.04", ResolvedAmiImage.DEFAULT_RUNTIME, false, null,
-                List.of(), 0, "/dev/sdc", 0);
+                List.of(), 0, "/dev/sdc", 0, List.of());
 
         assertEquals(3L * 1024 * 1024 * 1024, launchConfiguredGuest(image.withSwapGib(2), Map.of(), false, false, false)
                 .linuxOptions().memorySwapBytes());
@@ -7518,6 +7518,15 @@ class Ec2ContainerManagerTest {
         assertNull(spec.entrypoint());
         assertTrue(spec.ulimits().isEmpty());
         assertEquals(8, spec.env().size());
+    }
+
+    @Test
+    void aFileSystemInMemoryIsMountedAtItsSize() throws Exception {
+        ContainerSpec spec = launchWithRealBuilder(new ResolvedAmiImage("example/worker:1",
+                ResolvedAmiImage.IMAGE_RUNTIME, false, null, List.of(), 0, null, 0,
+                List.of(new Ec2ImageCatalog.TmpfsMount("/var/cache/metrics", 64))));
+
+        assertEquals(Map.of("/var/cache/metrics", "size=64m"), spec.linuxOptions().tmpfs());
     }
 
     @Test
