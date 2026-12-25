@@ -89,6 +89,23 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         deleteStack(root);
     }
 
+    /** By the policy AWS's page gives for some Regions alone: a replica's actions are called in its Region. */
+    @Test
+    void aReplicasActionsAreCheckedAsCalledInItsRegion() {
+        String make = String.join(",", home(CREATE), home(UPDATE));
+
+        assertCreateRefused(caller(STACKS_ONLY, make, calledIn(HOME, replica(WEST))), globalTable("", HOME, WEST),
+                ADD_REPLICA, arn(WEST));
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, make, calledIn(WEST, replica(WEST))), globalTable("", HOME, WEST),
+                "CREATE_COMPLETE");
+        assertEquals(Set.of(WEST), replicas());
+        deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), calledIn(WEST, removed(WEST))), globalTable("", HOME),
+                "UPDATE_COMPLETE");
+        assertEquals(Set.of(), replicas());
+        deleteStack(root);
+    }
+
     @Test
     void anUpdateAddsAndRemovesAReplicaOnlyAsTheCallerMay() {
         deploy("CreateStack", root, globalTable("", HOME, WEST), "CREATE_COMPLETE");
@@ -159,11 +176,18 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
                 + "\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"red\"}}}";
     }
 
+    /** {@code statements}, each holding only for a request called in {@code region}. */
+    private static String calledIn(String region, String statements) {
+        return statements.replace("}", ",\"Condition\":{\"StringEquals\":{\"aws:RequestedRegion\":\"" + region
+                + "\"}}}");
+    }
+
     /** What a replica that is added needs on the table in its Region. */
     private String replica(String region) {
-        return Stream.of(ADD_REPLICA, CREATE, "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem",
-                "dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem")
-                .map(action -> statement("Allow", action, arn(region))).collect(Collectors.joining(","));
+        return "{\"Effect\":\"Allow\",\"Resource\":\"" + arn(region) + "\",\"Action\":[" + Stream.of(ADD_REPLICA, CREATE,
+                "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:GetItem",
+                "dynamodb:DeleteItem", "dynamodb:BatchWriteItem").map(action -> "\"" + action + "\"")
+                .collect(Collectors.joining(",")) + "]}";
     }
 
     /** What a replica that is removed needs on the table in its Region. */

@@ -58,6 +58,26 @@ class RequestChecksTest {
                 new PassedRoleLookups(null, List.of())));
     }
 
+    /** UpdateTable is called where the request is sent, and what a replica needs in the replica's Region. */
+    @Test
+    void aReplicasActionsAreCalledInItsRegion() throws Exception {
+        List<RequestChecks.Check> found = checks("dynamodb:UpdateTable", """
+                {"TableName":"aaa","ReplicaUpdates":[{"Create":{"RegionName":"eu-west-1"}},
+                 {"Delete":{"RegionName":"us-west-2"}}]}""");
+        Map<String, String> calledIn = new TreeMap<>();
+        for (RequestChecks.Check check : found) {
+            Map<String, List<String>> keys = IamConditionContextResolver.withGlobalContext(check.context(),
+                    check.resource(), "us-east-1", "000000000000", "000000000000", check.action());
+            assertEquals(List.of(), keys.keySet().stream().filter(key -> key.indexOf(':') < 0).toList());
+            calledIn.put(check.action() + " " + check.resource(), keys.get("aws:RequestedRegion").getFirst());
+        }
+        assertEquals("us-east-1", calledIn.get("dynamodb:UpdateTable " + table("aaa")));
+        assertEquals("eu-west-1", calledIn.get("dynamodb:CreateTableReplica "
+                + table("aaa").replace("us-east-1", "eu-west-1")));
+        assertEquals("us-west-2", calledIn.get("dynamodb:DeleteTableReplica "
+                + table("aaa").replace("us-east-1", "us-west-2")));
+    }
+
     @Test
     void repeatedTransactionItemsKeepTheirOwnReturnFailureConditions() throws Exception {
         List<RequestChecks.Check> found = checks("dynamodb:TransactWriteItems", """

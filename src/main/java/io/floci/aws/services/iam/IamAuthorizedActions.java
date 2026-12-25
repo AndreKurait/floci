@@ -1077,9 +1077,9 @@ public final class IamAuthorizedActions {
      * signing key ("Permission to replicate the DKIM signing key from the parent region") needs
      * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent identity, the one it names, in the Region its
      * {@code DomainSigningAttributesOrigin} names, with {@code ses:ReplicaRegion} the Region it is sent to. With
-     * {@code namesRegion} instead, each value is the Region itself, whichever it is: a DynamoDB UpdateTable adding a
-     * replica needs {@code dynamodb:CreateTableReplica} on the table in the Region its
-     * {@code ReplicaUpdates[].Create.RegionName} gives.
+     * {@code namesRegion} instead, each value is the Region itself, whichever it is, and the action is invoked there: a
+     * DynamoDB UpdateTable adding a replica needs {@code dynamodb:CreateTableReplica} on the table in the Region its
+     * {@code ReplicaUpdates[].Create.RegionName} gives, with {@code aws:RequestedRegion} that Region.
      *
      * <p>With {@code forwarded}, the action has its own service make a request of another as the caller, on what the
      * record of each resource the request names ({@code on}) holds: a PutSubscriptionFilter naming the secret of its

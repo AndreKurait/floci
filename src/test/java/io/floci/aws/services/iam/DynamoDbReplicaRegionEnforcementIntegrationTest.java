@@ -23,6 +23,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -140,6 +141,47 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         }
     }
 
+    /**
+     * The policy that page gives for adding replicas in some Regions alone, by {@code aws:RequestedRegion}: UpdateTable
+     * in the table's Region, and what a replica needs in the replicas'.
+     */
+    @Test
+    void aReplicasActionsAreCheckedAsCalledInItsRegion() {
+        String table = tableName();
+        User user = userWith(inRegions("us-east-1", List.of("dynamodb:UpdateTable")) + ","
+                + inRegions("eu-west-1", Stream.concat(REPLICA_ACTIONS.stream(), Stream.of("dynamodb:UpdateTable",
+                        "dynamodb:DeleteTable", "dynamodb:DeleteTableReplica")).toList()));
+        try (DynamoDbClient adding = user.client();
+             DynamoDbClient admin = admin()) {
+            create(admin, table);
+            assertDenied(user, "dynamodb:CreateTableReplica", arn("us-west-2", table),
+                    () -> adding.updateTable(r -> r.tableName(table).replicaUpdates(created("us-west-2"))));
+            adding.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
+            adding.updateTable(r -> r.tableName(table).replicaUpdates(updated("eu-west-1")));
+            adding.updateTable(r -> r.tableName(table).replicaUpdates(deleted("eu-west-1")));
+        }
+    }
+
+    @Test
+    void aDenyOfARegionRefusesAReplicaThere() {
+        String table = tableName();
+        User user = userWith("{\"Effect\":\"Allow\",\"Action\":\"dynamodb:*\",\"Resource\":\"*\"},"
+                + inRegions("eu-west-1", List.of("dynamodb:*")).replace("Allow", "Deny"));
+        try (DynamoDbClient adding = user.client();
+             DynamoDbClient admin = admin()) {
+            create(admin, table);
+            DynamoDbException denied = assertThrows(DynamoDbException.class,
+                    () -> adding.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"))));
+            assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
+            adding.updateTable(r -> r.tableName(table).replicaUpdates(created("us-west-2")));
+        }
+    }
+
+    private static String inRegions(String region, List<String> actions) {
+        return "{\"Effect\":\"Allow\",\"Action\":[\"" + String.join("\",\"", actions) + "\"],\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestedRegion\":[\"" + region + "\"]}}}";
+    }
+
     private static void assertDenied(User user, String action, String resource, Runnable call) {
         DynamoDbException denied = assertThrows(DynamoDbException.class, call::run);
         assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
@@ -189,9 +231,6 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
      * table in {@code region}.
      */
     private User userWith(String table, String region, List<String> actions) {
-        String userName = "replica-" + UUID.randomUUID().toString().substring(0, 8);
-        UserCredentials user = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT_ID, "iam"),
-                userName);
         String statements = "{\"Effect\":\"Allow\",\"Action\":\"dynamodb:UpdateTable\",\"Resource\":\""
                 + arn("us-east-1", table) + "\"}";
         if (!actions.isEmpty()) {
@@ -199,6 +238,13 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
                     .map(action -> "\"" + action + "\"").collect(Collectors.joining(",")) + "],\"Resource\":\""
                     + arn(region, table) + "\"}";
         }
+        return userWith(statements);
+    }
+
+    private User userWith(String statements) {
+        String userName = "replica-" + UUID.randomUUID().toString().substring(0, 8);
+        UserCredentials user = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT_ID, "iam"),
+                userName);
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT_ID, "iam"), userName, "only",
                 "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}");
         return new User(userName, AwsTestClients.create(DynamoDbClient.builder(), user.accessKeyId(),

@@ -211,6 +211,12 @@ public class IamConditionContextResolver {
     private static final Set<String> IMPORT_ACTIONS = Set.of("apigateway:POST", "apigateway:PUT");
     private static final String INHERITANCE = "floci.inheritance.";
     private static final String ROUTED = "floci.routed.";
+    /**
+     * The entry of a request context that names the Region its action is invoked in, where that is another than the one
+     * the request is sent to ({@link #invokedIn}). It is no condition key: it has no colon, so no key a request carries
+     * can be it.
+     */
+    private static final String INVOKED_IN = "floci-invoked-in";
     private static final String REQUEST_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.REQUEST_TAG);
     private static final String RESOURCE_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.RESOURCE_TAG);
     public static final String OBJECT_LOCK_MODE = "s3:object-lock-mode";
@@ -3430,7 +3436,8 @@ public class IamConditionContextResolver {
                 }
             }
         }
-        putRegionCalled(conditions, region);
+        List<String> invokedIn = conditions.remove(INVOKED_IN);
+        putRegionCalled(conditions, invokedIn == null ? region : invokedIn.getFirst());
         putDirectCallValues(conditions);
         // This key exists for signed AWS credentials, not anonymous resource-policy callers.
         if ("anonymous".equals(accountId)) {
@@ -3753,6 +3760,20 @@ public class IamConditionContextResolver {
      */
     public static void putServiceCallTransport(Map<String, List<String>> conditions) {
         IamGlobalConditionKeys.sentOverTlsKeys().forEach(key -> conditions.putIfAbsent(key, List.of("true")));
+    }
+
+    /**
+     * {@code context}, or an empty one for null, for an action a request sent to one Region invokes in {@code region},
+     * which {@link #withGlobalContext} then gives the keys that take the Region called: a DynamoDB UpdateTable adding a
+     * replica "invokes the CreateTableReplica action in the destination Region" (botocore), and the policy the DynamoDB
+     * developer guide allows it by has {@code aws:RequestedRegion} the replicas' Regions for the actions they need and
+     * the table's own for UpdateTable
+     * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html).
+     */
+    public static Map<String, List<String>> invokedIn(Map<String, List<String>> context, String region) {
+        Map<String, List<String>> invoked = context == null ? new HashMap<>() : new HashMap<>(context);
+        invoked.put(INVOKED_IN, List.of(region));
+        return invoked;
     }
 
     /**

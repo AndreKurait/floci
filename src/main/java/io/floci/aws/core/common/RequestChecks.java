@@ -498,7 +498,8 @@ public final class RequestChecks {
                         contexts.forEach(context -> {
                             Map<String, List<String>> keyed = new HashMap<>(context);
                             keyed.putAll(keys);
-                            checks.add(new Check(companion.action(), resource, Map.copyOf(keyed)));
+                            checks.add(new Check(companion.action(), resource, Map.copyOf(companion.namesRegion()
+                                    ? IamConditionContextResolver.invokedIn(keyed, where) : keyed)));
                         });
                     }
                 }

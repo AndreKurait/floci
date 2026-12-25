@@ -58,6 +58,8 @@ table of that name, the one DynamoDB acts on.
   that Region, `CreateTable`, `Query`, `Scan`, `UpdateItem`, `PutItem`, `GetItem`, `DeleteItem` and
   `BatchWriteItem`. One updating a replica is checked as `dynamodb:UpdateTable` on the table in the replica's Region, and
   one removing a replica as `dynamodb:DeleteTableReplica`, which its request invokes there, and `dynamodb:DeleteTable`.
+  `aws:RequestedRegion` is the replica's Region in these checks, as in the policies that page gives, and the Region the
+  request is sent to in the one of `UpdateTable` on the table there.
 
 ### Tables encrypted with a KMS key {#kms-keys}
 

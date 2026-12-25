@@ -981,8 +981,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 List<Map<String, List<String>>> keyed = named.isEmpty() ? targetContexts
                         : withCompanionKeys(targetContexts, companion, credentialScope, ctx, region);
                 for (String where : named) {
+                    List<Map<String, List<String>>> there = !companion.namesRegion() ? keyed : keyed.stream()
+                            .map(context -> IamConditionContextResolver.invokedIn(context, where)).toList();
                     if (abortIfDenied(ctx, caller, principal, companion.action(), action, credentialScope,
-                            RequestResources.inRegion(own, where, requestPartition()), keyed, region, accountId,
+                            RequestResources.inRegion(own, where, requestPartition()), there, region, accountId,
                             akid)) {
                         return;
                     }
