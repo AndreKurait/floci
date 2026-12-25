@@ -891,7 +891,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // The AppConfig agent is an extension AWS starts before the function's init, which may already read from it.
         agentRelay = startAppConfigAgent(fn, containerId, vpcNetwork, runtimeApiServer, hostAddress,
                 new AppConfigAgent.Scope(lambdaAccountId, lambdaRegion, fn.getFunctionArn(),
-                        roleCredentials.map(SessionCreds::accessKeyId).orElse(null)));
+                        roleCredentials.map(SessionCreds::accessKeyId).orElse(null), fn.getEnvironment()));
         // Initialization may make authenticated calls while invocation admission waits on the probe.
         LambdaContainerReadiness.await(dockerClient, containerId,
                 config.services().lambda().containerReadinessCommand(),
