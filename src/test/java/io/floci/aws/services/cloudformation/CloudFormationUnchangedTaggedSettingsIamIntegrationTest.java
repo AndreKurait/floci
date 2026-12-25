@@ -278,6 +278,15 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
     static Stream<Kept> others() {
         return Stream.of(
+                kept("AWS::ACMPCA::CertificateAuthority", """
+                        'Type':'ROOT','KeyAlgorithm':'RSA_2048','SigningAlgorithm':'SHA256WITHRSA',
+                        'Subject':{'CommonName':'kept'},
+                        'RevocationConfiguration':{'OcspConfiguration':{'Enabled':false}}""" + LIST)
+                        .change(json("acm-pca", "ACMPrivateCA.TagCertificateAuthority",
+                                "{'CertificateAuthorityArn':'{ref}','Tags':[{'Key':'team','Value':'outside'}]}"))
+                        .read(json("acm-pca", "ACMPrivateCA.ListTags", "{'CertificateAuthorityArn':'{ref}'}"),
+                                "outside")
+                        .then("'OcspConfiguration'", "'CrlConfiguration'", "acm-pca:UpdateCertificateAuthority"),
                 kept("AWS::Backup::LogicallyAirGappedBackupVault", """
                         'BackupVaultName':'{name}','MinRetentionDays':7,'MaxRetentionDays':30,
                         'BackupVaultTags':{'team':'red'},'AccessPolicy':{'Version':'2012-10-17','Statement':[

@@ -105,8 +105,11 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
             Map<String, String> kept = withoutOwnId(tags, arn);
             acmPcaService.validateRevocationConfiguration(create);
             snapshotTags(r, arn, ctx.region());
-            reconcileTags(arn, kept, ctx.region());
-            if (revocation != null && Set.of("ACTIVE", "DISABLED").contains(existing.path("Status").asString())) {
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(arn, kept, ctx.region());
+            }
+            if (revocation != null && !ctx.leaves(TYPE, props, "RevocationConfiguration")
+                    && Set.of("ACTIVE", "DISABLED").contains(existing.path("Status").asString())) {
                 ObjectNode update = request(arn);
                 update.set("RevocationConfiguration", revocation);
                 acmPcaService.update(update, ctx.region());
