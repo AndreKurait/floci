@@ -5340,7 +5340,7 @@ public class IamConditionContextResolver {
         if (isDynamoDbBatch(action)) {
             return dynamoDbBatchConditionContext(action, ctx, null);
         }
-        TableDefinition table = describeTargetTable(targetTableName(body));
+        TableDefinition table = describeTargetTable(DynamoDbConditionKeys.requestTable(action, body));
         Map<String, List<String>> conditions = dynamoDbKeys(action, body, table, ctx).conditionKeys();
         return conditions.isEmpty() ? null : new LinkedHashMap<>(conditions);
     }
@@ -5486,7 +5486,8 @@ public class IamConditionContextResolver {
                             (entry, reference) -> DynamoDbConditionKeys.extract(action, entry,
                                     describeTable(reference, region, accountId)))
                     : List.of(DynamoDbConditionKeys.extract(action, body,
-                            describeTable(targetTableName(body), region, accountId)).conditionKeys());
+                            describeTable(DynamoDbConditionKeys.requestTable(action, body), region, accountId))
+                            .conditionKeys());
         }
         List<Map<String, List<String>>> contexts = new ArrayList<>();
         for (Map<String, List<String>> keys : own) {
@@ -5596,17 +5597,6 @@ public class IamConditionContextResolver {
             return null;
         }
         return dynamoDbFacade.get().tables().findTable(new Scope(accountId, region), tableName).orElse(null);
-    }
-
-    /** The table targeted by a non-batch request. */
-    private String targetTableName(JsonNode body) {
-        if (body.hasNonNull("TableName")) {
-            String tableName = JsonNodes.asText(body.get("TableName")).trim();
-            if (!tableName.isEmpty()) {
-                return tableName;
-            }
-        }
-        return null;
     }
 
     private Map<String, List<String>> redshiftConditionContext(String action, ContainerRequestContext ctx) {

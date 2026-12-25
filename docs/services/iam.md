@@ -6138,7 +6138,8 @@ floci populates:
   `BatchWriteItem` (`dynamodb:Select` for the reads [DynamoDB's page](dynamodb.md#iam-selection) lists,
   and for no PartiQL statement). `LeadingKeys` holds the
   partition-key values the request names: from `Key`, `Item`, the `KeyConditionExpression`
-  equality, the legacy `KeyConditions` `EQ` entry, or each `RequestItems` entry. `Attributes`
+  equality, the legacy `KeyConditions` `EQ` entry, each `RequestItems` entry, or a
+  [PartiQL statement](dynamodb.md#iam-leading-keys). `Attributes`
   holds the attribute names the request *names* (item and key fields, `AttributesToGet`,
   projection / update / filter / condition / key-condition expressions, and
   `ExpressionAttributeNames`); a request with no projection returns every attribute while
@@ -6783,7 +6784,8 @@ Transaction reads derive selection and requested attributes from the transaction
 Transaction item authorization uses the effective local table ARN, matching execution.
 A permission on a foreign account table cannot grant access to a same-named local table.
 
-**Not yet supported**: `dynamodb:LeadingKeys` for `Scan` and the PartiQL operations.
+A `Scan` gives no `dynamodb:LeadingKeys`, as on AWS; [DynamoDB's page](dynamodb.md#iam-leading-keys) lists what
+each request gives.
 
 ### Assumed roles
 
