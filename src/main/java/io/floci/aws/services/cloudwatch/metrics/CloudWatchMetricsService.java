@@ -15,6 +15,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.StorageOperations;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
@@ -72,6 +73,10 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -112,8 +117,16 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
+    /** How old a datapoint is before it joins others in one entry, and how often that is done. */
+    private static final int SETTLED_SECONDS = 300;
+
     private final StorageBackend<String, MetricDatum> metricStore;
     private final MetricKeyIndex metricKeys = new MetricKeyIndex();
+    /** Held for reading while datapoints are looked up, so that none is missed or found twice while it joins others. */
+    private final ReadWriteLock joining = new ReentrantReadWriteLock();
+    /** When settled datapoints are next joined, in epoch seconds, or 0 before the first datapoint. */
+    private final AtomicLong nextJoin = new AtomicLong();
+    Executor joins = task -> Thread.ofVirtual().name("cloudwatch-metrics-join").start(task);
     private final StorageBackend<String, Alarm> alarmStore;
     private final StorageBackend<String, AlarmHistoryItem> historyStore;
     private final RegionResolver regionResolver;
@@ -264,7 +277,17 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
     /** Empties the metric key index before storage is wiped, so a datum written after the wipe keeps its key. */
     @Override
     public void beforeReset() {
-        metricKeys.clear();
+        betweenJoins(metricKeys::clear);
+    }
+
+    /** Runs {@code change} while no datapoints are joined, which could bring back what it takes away. */
+    private void betweenJoins(Runnable change) {
+        joining.writeLock().lock();
+        try {
+            change.run();
+        } finally {
+            joining.writeLock().unlock();
+        }
     }
 
     @Override
@@ -283,7 +306,8 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
      */
     @Override
     public void purgeAccount(String accountId) {
-        metricKeys.removeAccount(metricKeyAccount(accountId));
+        String keyAccount = metricKeyAccount(accountId);
+        betweenJoins(() -> metricKeys.removeAccount(keyAccount));
         synchronized (this) {
             contributorHistoryCounts.keySet()
                     .removeIf(arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null)));
@@ -332,6 +356,63 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
             storeDatum(accountId, namespace, datum, region, UUID.randomUUID().toString());
         }
         LOG.debugv("PutMetricData: {0} datums for namespace {1}", datums.size(), namespace);
+        joinWhenDue(nowSeconds);
+    }
+
+    private void joinWhenDue(long nowSeconds) {
+        long due = nextJoin.get();
+        if (nowSeconds >= due && nextJoin.compareAndSet(due, nowSeconds + SETTLED_SECONDS) && due > 0) {
+            joins.execute(this::joinSettledDatapoints);
+        }
+    }
+
+    /**
+     * Joins the datapoints of a metric that are older than {@link #SETTLED_SECONDS}, so that those of one hour and unit
+     * share an entry. An entry takes more than a kilobyte, nearly all of it for names, and a sample in it some twenty
+     * bytes. Each keeps its second and its statistics, so no answer changes. Until then a datapoint has an entry of its
+     * own, which a repeated publication replaces.
+     */
+    void joinSettledDatapoints() {
+        if (metricKeys.isBuilt()) {
+            metricKeys.eachHourWithSeveral(clock.instant().getEpochSecond() - SETTLED_SECONDS, this::join);
+        }
+    }
+
+    private void join(String account, List<String> keys) {
+        joining.writeLock().lock();
+        try {
+            Map<String, Map<String, MetricDatum>> byUnit = new HashMap<>();
+            for (String key : keys) {
+                // One that a ceiling, a purge or a reset has taken since the keys were listed stays gone.
+                if (metricKeys.contains(account, key)) {
+                    AccountAwareStorageBackend.readInAccount(metricStore, account, key).ifPresent(datum -> byUnit
+                            .computeIfAbsent(String.valueOf(datum.getUnit()), unit -> new LinkedHashMap<>())
+                            .put(key, datum));
+                }
+            }
+            for (Map<String, MetricDatum> datums : byUnit.values()) {
+                if (datums.size() > 1) {
+                    replace(account, datums.keySet(), MetricValues.joined(datums.values()));
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "{0} datapoints keep an entry each: {1}", keys.size(),
+                    MetricKeyIndex.seriesOf(keys.getFirst()));
+        } finally {
+            joining.writeLock().unlock();
+        }
+    }
+
+    private void replace(String account, Set<String> keys, MetricDatum joined) {
+        String key = MetricKeyIndex.seriesOf(keys.iterator().next())
+                + MetricKeyIndex.timestampSegment(joined.getTimestamp()) + "::" + UUID.randomUUID();
+        if (metricStore instanceof AccountAwareStorageBackend<MetricDatum> aware) {
+            aware.applyAtomicallyForAccount(account, Map.of(key, joined), keys);
+        } else {
+            StorageOperations.applyAtomically(metricStore, Map.of(key, joined), keys);
+        }
+        metricKeys.add(account, key);
+        keys.forEach(old -> metricKeys.remove(account, old));
     }
 
     /**
@@ -392,6 +473,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         sample.setMinimum(datum.getValue());
         sample.setMaximum(datum.getValue());
         storeDatum(accountId, namespace, sample, region, "publication-" + publicationId);
+        joinWhenDue(clock.instant().getEpochSecond());
         if (vendedEnrichment != null && resource != null) {
             vendedEnrichment.enrich(accountId, region, namespace, List.of(sample), resource);
         }
@@ -414,6 +496,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
     /**
      * Drops the {@code namespace} datapoints stamped before {@code cutoff}, in every account. A service
      * that writes its own metrics each minute, such as SQS, calls it so that history stays bounded.
+     * Joined datapoints go together, once the first of them is that old.
      */
     public void deleteMetricDataBefore(String namespace, Instant cutoff) {
         long cutoffSeconds = cutoff.getEpochSecond();
@@ -423,7 +506,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
     }
 
     /**
-     * Drops the oldest {@code namespace} datapoints of every account holding more than {@code ceiling} of
+     * Drops the oldest {@code namespace} datapoints of every account holding more than {@code ceiling} entries of
      * them, down to nine tenths of it so that the next calls find nothing to sort. A service that writes
      * its own metrics each minute calls it: that history grows without a request, and would outgrow the
      * heap well inside the 15 days it is kept for. Counting reads the key index, so nothing is dropped
@@ -680,9 +763,17 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         long endExclusive = endTime == null ? Long.MAX_VALUE
                 : endTime.getEpochSecond() + (endTime.getNano() > 0 ? 1 : 0);
 
-        List<MetricDatum> matching = metricKeys.isBuilt()
-                ? indexedDatapoints(prefix, startEpoch, endExclusive)
-                : scannedDatapoints(prefix, startEpoch, endExclusive);
+        // An entry that starts up to an hour before can hold datapoints of the period.
+        long firstEntry = Math.max(0, startEpoch - MetricKeyIndex.HOUR_SECONDS);
+        List<MetricDatum> matching;
+        joining.readLock().lock();
+        try {
+            matching = metricKeys.isBuilt()
+                    ? indexedDatapoints(prefix, firstEntry, endExclusive)
+                    : scannedDatapoints(prefix, firstEntry, endExclusive);
+        } finally {
+            joining.readLock().unlock();
+        }
 
         if (unit != null && !unit.isBlank() && !"None".equals(unit)) {
             matching = matching.stream()
@@ -690,7 +781,8 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                     .collect(Collectors.toList());
         }
 
-        matching = matching.stream().flatMap(MetricValues::expand).toList();
+        matching = matching.stream().flatMap(datum -> MetricValues.expand(datum, startEpoch, endExclusive))
+                .sorted(Comparator.comparingLong(MetricDatum::getTimestamp)).toList();
 
         // Group by period bucket
         Map<Long, List<MetricDatum>> buckets = new LinkedHashMap<>();

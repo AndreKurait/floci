@@ -426,7 +426,7 @@ publisher state, and process loss can lose pending metrics. Publication checks
 the current table identity and GSI membership, but does not serialize CloudWatch
 storage with a concurrent table or index deletion. Metric history older than
 15 days is removed, and an account keeps at most
-`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` samples in the namespace.
+`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` [entries](cloudwatch.md#metric-storage) in the namespace.
 Five-minute gauges sample observed changes rather than reconstructing an exact time-weighted history.
 
 This covers the eight native item APIs. Transactions, PartiQL, TTL, imports,

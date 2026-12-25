@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -10,6 +11,7 @@ import java.util.NavigableSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListSet;
+import java.util.function.BiConsumer;
 
 /**
  * The metric store's keys per account, sorted, so a read of one metric's datapoints between two
@@ -20,10 +22,12 @@ import java.util.concurrent.ConcurrentSkipListSet;
  * series is held once, with its keys' {@code timestamp::id} endings sorted by time.</p>
  *
  * <p>The index serves reads once {@link #markBuilt} runs on a store that has finished loading;
- * until then {@link #isBuilt} is false and callers scan the store. Only {@link #clear} removes keys
- * other than by retention, so a key added while the store is being read in is kept.</p>
+ * until then {@link #isBuilt} is false and callers scan the store. No key goes until then, other than by
+ * {@link #clear} and by retention, so a key added while the store is being read in is kept.</p>
  */
 final class MetricKeyIndex {
+
+    static final int HOUR_SECONDS = 3600;
 
     private final Map<String, Map<String, NavigableSet<String>>> endingsBySeriesByAccount = new ConcurrentHashMap<>();
     private volatile boolean built;
@@ -53,10 +57,63 @@ final class MetricKeyIndex {
     }
 
     void add(String account, String key) {
-        int endingStart = key.lastIndexOf("::", key.lastIndexOf("::") - 1) + 2;
+        String series = seriesOf(key);
         endingsBySeriesByAccount.computeIfAbsent(account, ignored -> new ConcurrentHashMap<>())
-                .computeIfAbsent(key.substring(0, endingStart), ignored -> new ConcurrentSkipListSet<>())
-                .add(key.substring(endingStart));
+                .computeIfAbsent(series, ignored -> new ConcurrentSkipListSet<>())
+                .add(key.substring(series.length()));
+    }
+
+    /** The part of a key before its timestamp. */
+    static String seriesOf(String key) {
+        return key.substring(0, key.lastIndexOf("::", key.lastIndexOf("::") - 1) + 2);
+    }
+
+    private NavigableSet<String> endings(String account, String series) {
+        return endingsBySeriesByAccount.getOrDefault(account, Map.of())
+                .getOrDefault(series, Collections.emptyNavigableSet());
+    }
+
+    boolean contains(String account, String key) {
+        String series = seriesOf(key);
+        return endings(account, series).contains(key.substring(series.length()));
+    }
+
+    void remove(String account, String key) {
+        String series = seriesOf(key);
+        NavigableSet<String> endings = endings(account, series);
+        if (!endings.isEmpty()) {
+            endings.remove(key.substring(series.length()));
+        }
+    }
+
+    /**
+     * Hands over, with their account, the keys of a series that are stamped within the same hour and before
+     * {@code cutoffSeconds}, for each hour that has more than one.
+     */
+    void eachHourWithSeveral(long cutoffSeconds, BiConsumer<String, List<String>> accountAndKeys) {
+        String cutoff = timestampSegment(cutoffSeconds);
+        endingsBySeriesByAccount.forEach((account, endingsBySeries) -> endingsBySeries.forEach((series, endings) -> {
+            List<String> hour = new ArrayList<>();
+            for (String ending : endings.headSet(cutoff)) {
+                if (!hour.isEmpty() && hourOf(hour.getFirst()) != hourOf(ending)) {
+                    handOver(account, series, hour, accountAndKeys);
+                    hour.clear();
+                }
+                hour.add(ending);
+            }
+            handOver(account, series, hour, accountAndKeys);
+        }));
+    }
+
+    private static void handOver(String account, String series, List<String> endings,
+                                 BiConsumer<String, List<String>> accountAndKeys) {
+        if (endings.size() > 1) {
+            accountAndKeys.accept(account, endings.stream().map(ending -> series + ending).toList());
+        }
+    }
+
+    private static long hourOf(String ending) {
+        return Long.parseLong(ending.substring(0, ending.indexOf("::"))) / HOUR_SECONDS;
     }
 
     /** Removes the keys of every {@code namespace} series, in every account, stamped before {@code cutoffSeconds}. */
@@ -117,9 +174,8 @@ final class MetricKeyIndex {
 
     /** The account's keys of {@code series} stamped in {@code [fromSeconds, toSeconds)}, oldest first. */
     List<String> keysBetween(String account, String series, long fromSeconds, long toSeconds) {
-        Map<String, NavigableSet<String>> endingsBySeries = endingsBySeriesByAccount.get(account);
-        NavigableSet<String> endings = endingsBySeries == null ? null : endingsBySeries.get(series);
-        if (endings == null || fromSeconds >= toSeconds) {
+        NavigableSet<String> endings = endings(account, series);
+        if (fromSeconds >= toSeconds) {
             return List.of();
         }
         List<String> keys = new ArrayList<>();

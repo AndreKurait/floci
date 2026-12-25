@@ -6,9 +6,11 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.IntToLongFunction;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -146,15 +148,79 @@ final class MetricValues {
     }
 
     static Stream<MetricDatum> expand(MetricDatum stored) {
+        return expand(stored, Long.MIN_VALUE, Long.MAX_VALUE);
+    }
+
+    /** The samples of {@code stored} from the second {@code from} until before {@code to}, a record for each. */
+    static Stream<MetricDatum> expand(MetricDatum stored, long from, long to) {
+        long start = stored.getTimestamp();
         double[] values = stored.getSampleValues();
         double[] weights = stored.getSampleWeights();
         if (values == null && weights == null) {
-            return Stream.of(stored);
+            return start >= from && start < to ? Stream.of(stored) : Stream.empty();
         }
         if (values == null || weights == null || values.length != weights.length || values.length == 0) {
             throw new IllegalStateException("Stored weighted metric has inconsistent values and weights");
         }
-        return IntStream.range(0, values.length).mapToObj(index -> sample(stored, values[index], weights[index]));
+        int[] offsets = stored.getSampleOffsets();
+        double[] sums = stored.getSampleSums();
+        double[] maxima = stored.getSampleMaxima();
+        IntToLongFunction second = index -> offsets == null ? start : start + offsets[index];
+        return IntStream.range(0, values.length)
+                .filter(index -> second.applyAsLong(index) >= from && second.applyAsLong(index) < to)
+                .mapToObj(index -> {
+                    MetricDatum sample = sample(stored, values[index], weights[index]);
+                    sample.setTimestamp(second.applyAsLong(index));
+                    if (sums != null) {
+                        sample.setSum(sums[index]);
+                        sample.setMaximum(maxima[index]);
+                    }
+                    return sample;
+                });
+    }
+
+    /**
+     * One record for all samples of {@code datums}, which are of one metric and unit and lie within an hour or so. Each
+     * sample keeps its second and its statistics, so that {@link #expand} gives back the same ones.
+     */
+    static MetricDatum joined(Collection<MetricDatum> datums) {
+        int size = datums.stream()
+                .mapToInt(datum -> datum.hasPackedSamples() ? datum.getSampleValues().length : 1).sum();
+        int[] offsets = new int[size];
+        double[] values = new double[size];
+        double[] weights = new double[size];
+        double[] sums = new double[size];
+        double[] maxima = new double[size];
+        long start = datums.stream().mapToLong(MetricDatum::getTimestamp).min().orElseThrow();
+        boolean statisticSets = false;
+        int at = 0;
+        for (MetricDatum datum : datums) {
+            for (MetricDatum sample : (Iterable<MetricDatum>) expand(datum)::iterator) {
+                offsets[at] = Math.toIntExact(sample.getTimestamp() - start);
+                values[at] = sample.getMinimum();
+                weights[at] = sample.getSampleCount();
+                sums[at] = sample.getSum();
+                maxima[at] = sample.getMaximum();
+                statisticSets |= maxima[at] != values[at] || sums[at] != values[at] * weights[at];
+                at++;
+            }
+        }
+        MetricDatum template = datums.iterator().next();
+        MetricDatum joined = MetricDatum.of(template.getMetricName(), template.getUnit(), 0,
+                List.copyOf(template.getDimensions()), start);
+        joined.setNamespace(template.getNamespace());
+        joined.setSampleOffsets(offsets);
+        joined.setSampleValues(values);
+        joined.setSampleWeights(weights);
+        if (statisticSets) {
+            joined.setSampleSums(sums);
+            joined.setSampleMaxima(maxima);
+        }
+        joined.setSampleCount(Arrays.stream(weights).sum());
+        joined.setSum(Arrays.stream(sums).sum());
+        joined.setMinimum(Arrays.stream(values).min().orElseThrow());
+        joined.setMaximum(Arrays.stream(maxima).max().orElseThrow());
+        return joined;
     }
 
     private static MetricDatum sample(MetricDatum template, double value, double weight) {
