@@ -219,6 +219,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
+    /** The same of a request that {@link #requireImport} asks for. */
+    void undoneBy(StackResource resource, Needed request, JsonNode body) {
+        if (handlerWork != null) {
+            handlerWork.undoneBy(resource, request, body, this);
+        }
+    }
+
     /** Requires what deleting the resource an update replaces needs, for a provisioner that does so itself. */
     void requireDelete(StackResource resource) {
         if (handlerWork != null && isUpdate()) {

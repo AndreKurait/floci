@@ -64,6 +64,18 @@ class CloudFormationApiDefinitionIamIntegrationTest extends CloudFormationEnforc
         deploy("UpdateStack", root, api(type, "second", location), "UPDATE_COMPLETE");
     }
 
+    /** The rollback of an HTTP API's update puts the former routes back, so it needs what that definition makes. */
+    @Test
+    void theFormerDefinitionIsPutBackOnlyByWhoMayMakeWhatItMakes() {
+        Map<String, String> caller = caller(STACKS_ONLY, allow("apigateway:*"), noOpenRoute(IMPORTS));
+        deploy("CreateStack", root, api(HTTP, "first", body(SIGNED)), "CREATE_COMPLETE");
+        deploy("UpdateStack", caller, failing(api(HTTP, "second", body(SIGNED.replace("get", "put")))),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        deploy("UpdateStack", root, api(HTTP, "second", body(OPEN)), "UPDATE_COMPLETE");
+        deploy("UpdateStack", caller, failing(api(HTTP, "third", body(SIGNED))), "UPDATE_ROLLBACK_FAILED");
+    }
+
     /** AWS does not say which of the two requests gives a new REST API its definition, so either right will do. */
     @ParameterizedTest
     @ValueSource(strings = {"\"apigateway:POST\"", "\"apigateway:PUT\""})
@@ -117,6 +129,13 @@ class CloudFormationApiDefinitionIamIntegrationTest extends CloudFormationEnforc
 
     private String api(String type, String description, String definition) {
         return resource(type, "\"Name\":\"" + stack + "\",\"Description\":\"" + description + "\"," + definition);
+    }
+
+    /** {@code template} with a resource that fails once the API is updated. */
+    private static String failing(String template) {
+        return template.substring(0, template.length() - 2) + """
+                ,"Broken":{"Type":"AWS::ApiGateway::Resource","DependsOn":"Resource",
+                 "Properties":{"RestApiId":"missing0","ParentId":"missing0","PathPart":"broken"}}}}""";
     }
 
     private static String body(String path) {

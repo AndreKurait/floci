@@ -447,23 +447,41 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Requires what importing {@code body}, null for none, into the API {@code apiId}, or into a new one where that is
-     * null, needs by what it makes. A template that disables the default endpoint beside a definition that says nothing
-     * of it is taken to have it do so: AWS does not say what the stack's request holds then.
+     * null, needs by what it makes, and has the rollback of an update ask for the import of the former one. What a
+     * former {@code BodyS3Location} named may be another object by now, so that one is not asked for.
      */
     private void requireImport(StackResource resource, JsonNode body, Map<String, Object> request, String apiId,
                                ProvisionContext ctx) {
-        ObjectNode imported = null;
-        if (body instanceof ObjectNode document) {
-            ObjectNode definition = document.deepCopy();
-            if (Boolean.TRUE.equals(request.get("disableExecuteApiEndpoint"))) {
-                definition.putArray("servers").addObject().put("url", "/")
-                        .putObject(ApiGatewayV2OpenApiImporter.EXT_ENDPOINT_CONFIGURATION)
-                        .put("disableExecuteApiEndpoint", true);
-            }
-            imported = objectMapper.createObjectNode().put("body", definition.toString());
-        }
+        ObjectNode imported = imported(body, Boolean.TRUE.equals(request.get("disableExecuteApiEndpoint")));
         ctx.requireImport(resource, List.of(apiId == null ? IMPORT : REIMPORT), imported,
                 apiId == null ? Map.of() : Map.of("ApiId", apiId));
+        JsonNode prior = ctx.priorProperties();
+        if (apiId == null || prior == null || !prior.hasNonNull("Body")) {
+            return;
+        }
+        ObjectNode former = imported(ctx.priorEngine().resolveNode(prior.get("Body")),
+                Boolean.parseBoolean(ctx.priorEngine().resolve(prior.path("DisableExecuteApiEndpoint"))));
+        if (former != null && !former.equals(imported)) {
+            ctx.undoneBy(resource, REIMPORT, former.put("ApiId", apiId));
+        }
+    }
+
+    /**
+     * The request that imports {@code body}, or null for none. A template that disables the default endpoint beside a
+     * definition that says nothing of it is taken to have it do so: AWS does not say what the stack's request holds
+     * then.
+     */
+    private ObjectNode imported(JsonNode body, boolean disablesEndpoint) {
+        if (!(body instanceof ObjectNode document)) {
+            return null;
+        }
+        ObjectNode definition = document.deepCopy();
+        if (disablesEndpoint) {
+            definition.putArray("servers").addObject().put("url", "/")
+                    .putObject(ApiGatewayV2OpenApiImporter.EXT_ENDPOINT_CONFIGURATION)
+                    .put("disableExecuteApiEndpoint", true);
+        }
+        return objectMapper.createObjectNode().put("body", definition.toString());
     }
 
     /** The role of the integration a quick create makes and those the OpenAPI document names. */

@@ -775,7 +775,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   `BodyS3Location` with those of the methods, routes and authorizers its definition makes: when it is created, and when
   an update imports another definition. AWS does not say whether the definition of a new REST API is in the request that
   makes it or in one after that, so a policy refuses it only where it refuses both, `apigateway:POST` and
-  `apigateway:PUT` with such a definition.
+  `apigateway:PUT` with such a definition. The rollback of an HTTP API's update is checked with what the former `Body`
+  makes, and ends in `UPDATE_ROLLBACK_FAILED` where that is refused.
 - Attaching an `AWS::Organizations::Policy` to a target and detaching it from one need `organizations:AttachPolicy` and
   `organizations:DetachPolicy` on the policy and on that target, and its `Content` needs `organizations:UpdatePolicy`. An
   `AWS::Organizations::Account` that the template puts elsewhere than at the root needs `organizations:MoveAccount`

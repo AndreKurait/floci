@@ -343,6 +343,15 @@ public final class CfnHandlerWork {
         }
     }
 
+    /** The same for one that is asked for as {@link CfnHandlerAccess#requireOneOf} asks for it. */
+    void undoneBy(StackResource resource, Needed request, JsonNode body, ProvisionContext ctx) {
+        if (!restores && access.enforces() && ctx.isUpdate()) {
+            ArrayNode calls = calls(resource);
+            calls.addObject().put("action", request.action()).put("operation", request.operation()).set("body", body);
+            resource.getAttributes().put(CALLS_ATTR, calls.toString());
+        }
+    }
+
     /**
      * Requires what creating the resource takes, once for a provision: for an update or a rollback that finds it gone
      * too. A rollback fails then either way, as what it would make is not the resource it puts back.
@@ -456,7 +465,13 @@ public final class CfnHandlerWork {
                     UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(), undone, region);
         }
         for (JsonNode call : calls(resource)) {
-            access.require(JsonNodes.asText(call.path("operation")), call.path("body"), region);
+            String operation = JsonNodes.asText(call.path("operation"));
+            if (call.has("action")) {
+                Needed request = CfnHandlerAccess.request(JsonNodes.asText(call.path("action")), operation);
+                handlers.requireOneOf(List.of(request), call.path("body"), region);
+            } else {
+                access.require(operation, call.path("body"), region);
+            }
         }
         return true;
     }
