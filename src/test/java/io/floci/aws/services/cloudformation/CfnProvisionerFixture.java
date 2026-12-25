@@ -809,7 +809,7 @@ final class CfnProvisionerFixture {
                             }
                             backend.deleteTable(call.scope(), call.body().path("TableName").asText());
                             return new Reply(200, null, Map.of());
-                        }, mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked()));
+                        }, mock(ApplicationAutoScalingService.class), null, access));
             }
             if (ssmService != null) {
                 discovered.add(new SsmCfnProvisioner(ssmService));
