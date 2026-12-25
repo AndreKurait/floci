@@ -320,7 +320,7 @@ public class NativeDynamoDbJsonHandler {
             case "UpdateGlobalTable" -> handleUpdateGlobalTable(request, region);
             case "ListGlobalTables" -> handleListGlobalTables(request, region);
             case "DescribeGlobalTableSettings" -> handleDescribeGlobalTableSettings(request, region);
-            case "UpdateGlobalTableSettings" -> handleUpdateGlobalTableSettings(request, region);
+            case "UpdateGlobalTableSettings" -> handleUpdateGlobalTableSettings(request, region, caller);
             case "DescribeExport" -> handleDescribeExport(request, region);
             case "ListExports" -> handleListExports(request, region);
             case "ImportTable" -> handleImportTable(request, region, caller);
@@ -729,7 +729,7 @@ public class NativeDynamoDbJsonHandler {
      * Everything is checked before anything is written: the replicas and indexes named, then the auto scaling
      * changes, then the table's own changes, which go through UpdateTable and are refused by its rules.
      */
-    private Response handleUpdateGlobalTableSettings(JsonNode request, String region) {
+    private Response handleUpdateGlobalTableSettings(JsonNode request, String region, Caller caller) {
         String name = JsonNodes.asText(request.path("GlobalTableName"));
         TableDefinition updated;
         Runnable autoScalingChanges;
@@ -738,7 +738,8 @@ public class NativeDynamoDbJsonHandler {
             TableDefinition table = dynamoDbService.describeGlobalTable(name, region);
             globalTableSettings.validate(request, table);
             ObjectNode autoScaling = globalTableSettings.autoScalingUpdate(request, table);
-            autoScalingChanges = autoScaling == null ? null : replicaAutoScalingService.plan(autoScaling, region);
+            autoScalingChanges = autoScaling == null ? null
+                    : replicaAutoScalingService.planSettings(autoScaling, region, caller);
             ObjectNode tableUpdate = globalTableSettings.tableUpdate(request, table);
             if (tableUpdate != null) {
                 dynamoDbService.updateReplicaSettings(name, region,

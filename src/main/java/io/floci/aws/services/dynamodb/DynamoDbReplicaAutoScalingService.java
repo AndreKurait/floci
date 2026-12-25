@@ -80,12 +80,21 @@ public class DynamoDbReplicaAutoScalingService {
         return response(table(request, region), region);
     }
 
-    /** Checks an update and returns what applies it, for a caller with other changes to check first. */
-    Runnable plan(JsonNode request, String region) {
-        return plan(request, region, (regions, changes) -> { });
+    /**
+     * Checks the auto scaling changes of an UpdateGlobalTableSettings and returns what applies them, once the
+     * operation's other changes are checked too. DynamoDB sets them itself, but {@code caller} needs the permissions
+     * to remove a scaling policy that is there, "so that the global tables service can remove the old scaling policy
+     * before attaching the new policy to the table or secondary index"
+     * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gt_IAM.html).
+     */
+    Runnable planSettings(JsonNode request, String region, Caller caller) {
+        return plan(request, region, (regions, changes) -> requireMayReplace(caller, changes));
     }
 
-    /** As above, with {@code allowed} given the Region of each replica and the changes, to refuse them. */
+    /**
+     * Checks an update and returns what applies it, with {@code allowed} given the Region of each replica and the
+     * changes, to refuse them.
+     */
     private Runnable plan(JsonNode request, String region, BiConsumer<List<String>, List<Change>> allowed) {
         List<String> violations = new ArrayList<>();
         sizeAtLeastOne(request, "GlobalSecondaryIndexUpdates", "globalSecondaryIndexUpdates", violations);
@@ -171,17 +180,33 @@ public class DynamoDbReplicaAutoScalingService {
         }
     }
 
+    private void requireMayReplace(Caller caller, List<Change> changes) {
+        for (Change change : changes) {
+            boolean policies = !policies(change).isEmpty();
+            if (policies) {
+                require(caller, "DeleteScalingPolicy", change);
+            }
+            if (policies || change.turnsOff() && change.existing() != null) {
+                require(caller, "DeregisterScalableTarget", change);
+            }
+        }
+    }
+
     private void require(Caller caller, String operation, Change change) {
         access.require(caller, operation, change.resourceId(), change.dimension(), change.region());
     }
 
     /** The policies {@code change} removes: all of a target it turns off, and those its own takes the place of. */
     private List<ScalingPolicy> removedPolicies(Change change) {
-        return autoScaling.describeScalingPolicies(NAMESPACE, change.resourceId(), change.dimension(), null,
-                change.region()).stream()
+        return policies(change).stream()
                 .filter(policy -> change.turnsOff() || !change.policyName().equals(policy.getPolicyName())
                         && TARGET_TRACKING.equals(policy.getPolicyType()))
                 .toList();
+    }
+
+    private List<ScalingPolicy> policies(Change change) {
+        return autoScaling.describeScalingPolicies(NAMESPACE, change.resourceId(), change.dimension(), null,
+                change.region());
     }
 
     /** Every Region named must hold a replica and every index exist, all named in one refusal (AWS, measured). */

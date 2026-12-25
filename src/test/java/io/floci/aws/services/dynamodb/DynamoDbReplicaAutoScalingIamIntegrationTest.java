@@ -186,6 +186,60 @@ class DynamoDbReplicaAutoScalingIamIntegrationTest {
         }
     }
 
+    /**
+     * An UpdateGlobalTableSettings needs no permission of Application Auto Scaling's to set a scaling policy where
+     * there is none, and the ones removing it where there is, in the Region of each replica.
+     */
+    @Test
+    void aSettingsUpdateNeedsTheRemovalOfAPolicyThatIsThere() {
+        String table = "replica-autoscale-settings-" + UUID.randomUUID();
+        String name = "replica-settings-" + UUID.randomUUID();
+        try (DynamoDbClient root = AwsTestClients.create(DynamoDbClient.builder(), ACCOUNT, Region.US_EAST_1);
+                ApplicationAutoScalingClient home = scaling(Region.US_EAST_1);
+                ApplicationAutoScalingClient replica = scaling(Region.US_EAST_2);
+                DynamoDbClient user = user(name)) {
+            createGlobal(root, table);
+            cleanup.register(() -> deleteTable(table));
+            String own = allow("dynamodb:UpdateGlobalTableSettings", "*");
+            policy(name, own);
+            setWriteOfSettings(user, table, "first");
+            assertEquals(List.of("first"), policyNames(replica, table));
+
+            String homeTarget = targetArns(home, table).getFirst();
+            refused("DeleteScalingPolicy", homeTarget, () -> setWriteOfSettings(user, table, "second"));
+            String delete = allow("application-autoscaling:DeleteScalingPolicy", TARGETS);
+            policy(name, own, delete);
+            refused("DeregisterScalableTarget", homeTarget, () -> setWriteOfSettings(user, table, "second"));
+            policy(name, own, delete, allow("application-autoscaling:DeregisterScalableTarget", homeTarget));
+            refused("DeregisterScalableTarget", targetArns(replica, table).getFirst(),
+                    () -> setWriteOfSettings(user, table, "second"));
+            assertEquals(List.of("first"), policyNames(home, table), "a refused update writes nothing");
+            policy(name, own, delete, allow("application-autoscaling:DeregisterScalableTarget", TARGETS));
+            setWriteOfSettings(user, table, "second");
+            assertEquals(List.of("second"), policyNames(home, table));
+            assertEquals(List.of("second"), policyNames(replica, table));
+
+            policy(name, own);
+            refused("DeleteScalingPolicy", homeTarget, () -> turnOffWriteOfSettings(user, table));
+            policy(name, own, delete, allow("application-autoscaling:DeregisterScalableTarget", TARGETS));
+            turnOffWriteOfSettings(user, table);
+            assertEquals(List.of(), targetArns(home, table));
+            assertEquals(List.of(), targetArns(replica, table));
+        }
+    }
+
+    private static void setWriteOfSettings(DynamoDbClient client, String table, String policy) {
+        client.updateGlobalTableSettings(b -> b.globalTableName(table)
+                .globalTableProvisionedWriteCapacityAutoScalingSettingsUpdate(s -> s.minimumUnits(4L).maximumUnits(40L)
+                        .scalingPolicyUpdate(p -> p.policyName(policy)
+                                .targetTrackingScalingPolicyConfiguration(t -> t.targetValue(50.0)))));
+    }
+
+    private static void turnOffWriteOfSettings(DynamoDbClient client, String table) {
+        client.updateGlobalTableSettings(b -> b.globalTableName(table)
+                .globalTableProvisionedWriteCapacityAutoScalingSettingsUpdate(s -> s.autoScalingDisabled(true)));
+    }
+
     private DynamoDbClient user(String name) {
         EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port,
                 auth(ACCOUNT, "iam"), name);

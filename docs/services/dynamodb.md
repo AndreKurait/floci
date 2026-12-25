@@ -75,6 +75,12 @@ table of that name, the one DynamoDB acts on.
   but none of the actions is on a table: they are on a `scalable-target`, or on `*` for the reads, so a policy naming
   only the table's ARN does not allow them. The page's actions on scheduled actions and scaling activities are not
   checked, as the request makes no such call.
+- An `UpdateGlobalTableSettings` that changes or turns off auto scaling where there is a scaling policy needs
+  `application-autoscaling:DeleteScalingPolicy` and `DeregisterScalableTarget` on the target, in the Region of each
+  replica it changes: the
+  [page for these global tables](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gt_IAM.html) says
+  they are required "when updating an existing scaling policy". It names no other of Application Auto Scaling's
+  actions, so setting auto scaling where there is none needs none.
 - A `StartBulkPutItems` is checked as each action the
   [bulk put items page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
   lists for it, on its scope: `dynamodb:StartBulkOperation` on `bulk-operation/*` and `dynamodb:BulkPutItems` on
