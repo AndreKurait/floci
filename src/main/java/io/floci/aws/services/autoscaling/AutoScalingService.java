@@ -880,7 +880,11 @@ public class AutoScalingService implements PassedRoleLookup {
                 }
                 if (minSize != null) { asg.setMinSize(minSize); }
                 if (maxSize != null) { asg.setMaxSize(maxSize); }
-                if (desiredCapacity != null) { asg.setDesiredCapacity(desiredCapacity); }
+                if (desiredCapacity != null) {
+                    asg.setDesiredCapacity(desiredCapacity);
+                } else {
+                    moveToNewLimits(asg, minSize, maxSize);
+                }
                 if (defaultCooldown != null) { asg.setDefaultCooldown(defaultCooldown); }
                 if (updatedZones != null) { asg.setAvailabilityZones(new ArrayList<>(updatedZones)); }
                 if (subnetIds != null) { asg.setSubnetIds(new ArrayList<>(subnetIds)); }
@@ -893,6 +897,19 @@ public class AutoScalingService implements PassedRoleLookup {
                 groups.put(key, asg);
                 requestReconciliation(asg);
             }
+        }
+    }
+
+    /**
+     * A new minimum or maximum size that comes without a desired capacity becomes the desired capacity of a group that
+     * does not keep it: https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_UpdateAutoScalingGroup.html
+     */
+    private static void moveToNewLimits(AutoScalingGroup asg, Integer minSize, Integer maxSize) {
+        if (minSize != null && asg.getDesiredCapacity() < minSize) {
+            asg.setDesiredCapacity(minSize);
+        }
+        if (maxSize != null && asg.getDesiredCapacity() > maxSize) {
+            asg.setDesiredCapacity(maxSize);
         }
     }
 
