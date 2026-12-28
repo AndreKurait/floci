@@ -1116,11 +1116,12 @@ class OpenSearchDomainManagerTest {
     /** A configured directory takes its owner from, and is bound at, the path the engine's image keeps its data in. */
     @ParameterizedTest
     @CsvSource({
-            "OpenSearch_2.19, opensearchproject/opensearch:2.19.5, /usr/share/opensearch/data",
-            "Elasticsearch_7.10, docker.elastic.co/elasticsearch/elasticsearch-oss:7.10.2, /usr/share/elasticsearch/data"
+            "OpenSearch_2.19, /usr/share/opensearch/data",
+            "Elasticsearch_7.10, /usr/share/elasticsearch/data"
     })
-    void aConfiguredDirectoryIsBoundWhereTheEngineKeepsItsData(String engineVersion, String image, String dataPath,
+    void aConfiguredDirectoryIsBoundWhereTheEngineKeepsItsData(String engineVersion, String dataPath,
                                                                @TempDir Path dataRoot) {
+        String image = OpenSearchVersions.resolveImage(Optional.empty(), engineVersion);
         when(opensearch.defaultImage()).thenReturn(Optional.empty());
         when(opensearch.dataVolume()).thenReturn(Optional.of(dataRoot.toString()));
         Domain domain = domain("000000000000", "us-east-1");
@@ -1154,7 +1155,8 @@ class OpenSearchDomainManagerTest {
                 .toAbsolutePath().normalize().toString();
         InOrder order = inOrder(lifecycleManager);
         order.verify(lifecycleManager).ensureBindDirectory(directory,
-                "docker.elastic.co/elasticsearch/elasticsearch-oss:7.10.2", "/usr/share/elasticsearch/data");
+                OpenSearchVersions.resolveImage(Optional.empty(), "Elasticsearch_7.10"),
+                "/usr/share/elasticsearch/data");
         order.verify(lifecycleManager).createAndStart(any());
         verify(builder).withBind(directory, "/usr/share/elasticsearch/data");
     }
