@@ -259,7 +259,8 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         SettledValues.record(r, digest);
     }
 
-    private void undo(StackResource r) {
+    /** Puts back what the update found, for a failure of the update itself as for a rollback. */
+    void undo(StackResource r) {
         JsonNode snapshot = CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
         if (snapshot == null) {
             return;
