@@ -156,10 +156,10 @@ class CloudFormationMovedParameterIntegrationTest {
 
     @Test
     void aContinuedRollbackHasTheValuesOfTheFirst() {
-        put("display", "then");
-        String template = notifications(reference("display"), "5");
+        put("threshold", "5");
+        String template = notifications("then", reference("threshold"));
         Stack created = stack.create(template.formatted(""));
-        put("display", "now");
+        put("threshold", "9");
         AtomicBoolean refused = new AtomicBoolean();
         doAnswer(call -> {
             if (refused.compareAndSet(false, true)) {
@@ -171,8 +171,8 @@ class CloudFormationMovedParameterIntegrationTest {
 
         stack.update(template.formatted(failingResourceAfter("Alarm")), "UPDATE_ROLLBACK_FAILED");
         assertTrue(refused.get());
-        assertNotifications(created, "now", 5);
-        put("display", "later");
+        assertNotifications(created, "then", 9);
+        put("threshold", "12");
 
         cloudFormation().continueUpdateRollback(request -> request.stackName(stack.name()));
         CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_ROLLBACK_COMPLETE");
@@ -180,14 +180,14 @@ class CloudFormationMovedParameterIntegrationTest {
         assertNotifications(created, "then", 5);
     }
 
-    /** What a stack of an older Floci has: nothing says what the topic had, so it stays, and the stack says so. */
+    /** What a stack of an older Floci has: nothing says what the alarm had, so it stays, and the stack says so. */
     @Test
     void aStackThatKeptNoValuesDoesNotPutTheResourceBack() {
-        put("display", "then");
-        String template = notifications(reference("display"), "5");
+        put("threshold", "5");
+        String template = notifications("then", reference("threshold"));
         Stack created = stack.create(template.formatted(""));
         cloudFormationService.describeStacks(stack.name(), REGION).getFirst().replaceSsmReferenceValues(Map.of());
-        put("display", "now");
+        put("threshold", "9");
 
         assertNotPutBack(created, template);
     }
@@ -197,11 +197,11 @@ class CloudFormationMovedParameterIntegrationTest {
     void aResourceWithTheValueOfASecretIsNotPutBack() {
         SecretsManagerClient secrets = stack.client(SecretsManagerClient.builder());
         String secret = stack.name() + "-secret";
-        secrets.createSecret(request -> request.name(secret).secretString("then"));
+        secrets.createSecret(request -> request.name(secret).secretString("5"));
         try {
-            String template = notifications("{{resolve:secretsmanager:" + secret + ":SecretString}}", "5");
+            String template = notifications("then", "{{resolve:secretsmanager:" + secret + ":SecretString}}");
             Stack created = stack.create(template.formatted(""));
-            secrets.putSecretValue(request -> request.secretId(secret).secretString("now"));
+            secrets.putSecretValue(request -> request.secretId(secret).secretString("9"));
 
             assertNotPutBack(created, template);
         } finally {
@@ -212,10 +212,10 @@ class CloudFormationMovedParameterIntegrationTest {
     private void assertNotPutBack(Stack created, String template) {
         stack.update(template.formatted(failingResourceAfter("Alarm")), "UPDATE_ROLLBACK_FAILED");
 
-        assertEquals("Rollback is not implemented for AWS::SNS::Topic", cloudFormation().describeStackResource(
-                request -> request.stackName(stack.name()).logicalResourceId("Topic"))
+        assertEquals("Rollback is not implemented for AWS::CloudWatch::Alarm", cloudFormation().describeStackResource(
+                request -> request.stackName(stack.name()).logicalResourceId("Alarm"))
                 .stackResourceDetail().resourceStatusReason());
-        assertNotifications(created, "now", 5);
+        assertNotifications(created, "then", 9);
         assertEquals(Map.of(), keptValues());
     }
 
