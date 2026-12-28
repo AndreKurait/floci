@@ -9,6 +9,7 @@ import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -41,6 +42,10 @@ import static org.mockito.Mockito.withSettings;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SsmDirectCommandExecutorTest {
 
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+    private static final RegionResolver SCOPE = new RegionResolver(REGION, ACCOUNT);
+
     @Test
     void executesRunShellScriptInsideEc2Container() throws Exception {
         DockerClient dockerClient = mock(DockerClient.class);
@@ -49,7 +54,7 @@ class SsmDirectCommandExecutorTest {
         DockerClient streamingDockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
         Instance instance = instance("i-container", "container-1");
-        when(ec2Service.findInstanceById("i-container")).thenReturn(instance);
+        when(ec2Service.findInstanceForAccount(ACCOUNT, REGION, "i-container")).thenReturn(Optional.of(instance));
         when(ec2Service.isInstanceContainerRunning("i-container")).thenReturn(true);
 
         ExecCreateCmd execCreate = mock(ExecCreateCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
@@ -78,7 +83,7 @@ class SsmDirectCommandExecutorTest {
         when(dockerClient.inspectExecCmd("exec-1")).thenReturn(inspectExec);
 
         SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, streamingDockerClient,
-                ec2Service);
+                ec2Service, SCOPE);
         Optional<SsmDirectCommandExecutor.ExecutionResult> result = executor.executeIfSupported(
                 "i-container",
                 "AWS-RunShellScript",
@@ -105,13 +110,13 @@ class SsmDirectCommandExecutorTest {
         DockerClient streamingDockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
         Instance instance = instance("i-guestvm", "emulator-1");
-        when(ec2Service.findInstanceById("i-guestvm")).thenReturn(instance);
+        when(ec2Service.findInstanceForAccount(ACCOUNT, REGION, "i-guestvm")).thenReturn(Optional.of(instance));
         when(ec2Service.findInstanceById("000000000000", "i-guestvm")).thenReturn(instance);
         when(ec2Service.isInstanceContainerRunning("i-guestvm")).thenReturn(true);
         when(ec2Service.isInstanceContainerRunning("000000000000", "i-guestvm")).thenReturn(true);
         when(ec2Service.isGuestVmInstance(instance)).thenReturn(true);
         SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, streamingDockerClient,
-                ec2Service);
+                ec2Service, SCOPE);
 
         assertFalse(executor.isContainerBacked("i-guestvm"));
         assertFalse(executor.isContainerBacked("000000000000", "i-guestvm"));
@@ -155,9 +160,8 @@ class SsmDirectCommandExecutorTest {
     void returnsEmptyWhenInstanceIsNotContainerBacked() {
         DockerClient dockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
-        when(ec2Service.findInstanceById("i-agent")).thenReturn(null);
 
-        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service);
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service, SCOPE);
         Optional<SsmDirectCommandExecutor.ExecutionResult> result = executor.executeIfSupported(
                 "i-agent",
                 "AWS-RunShellScript",
@@ -177,13 +181,12 @@ class SsmDirectCommandExecutorTest {
         Instance stopped = new Instance();
         stopped.setInstanceId("i-stopped");
         stopped.setDockerContainerId("container-2");
-        when(ec2Service.findInstanceById("i-running")).thenReturn(running);
-        when(ec2Service.findInstanceById("i-stopped")).thenReturn(stopped);
-        when(ec2Service.findInstanceById("mi-agent-only")).thenReturn(null);
+        when(ec2Service.findInstanceForAccount(ACCOUNT, REGION, "i-running")).thenReturn(Optional.of(running));
+        when(ec2Service.findInstanceForAccount(ACCOUNT, REGION, "i-stopped")).thenReturn(Optional.of(stopped));
         when(ec2Service.isInstanceContainerRunning("i-running")).thenReturn(true);
         when(ec2Service.isInstanceContainerRunning("i-stopped")).thenReturn(false);
 
-        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service);
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service, SCOPE);
 
         assertTrue(executor.isContainerBacked("i-running"));
         assertFalse(executor.isContainerBacked("i-stopped"));
@@ -195,7 +198,7 @@ class SsmDirectCommandExecutorTest {
         DockerClient dockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
 
-        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service);
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service, SCOPE);
         Optional<SsmDirectCommandExecutor.ExecutionResult> result = executor.executeIfSupported(
                 "i-container",
                 "AWS-RunPowerShellScript",
@@ -210,10 +213,10 @@ class SsmDirectCommandExecutorTest {
         DockerClient dockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
         Instance instance = instance("i-container", "container-1");
-        when(ec2Service.findInstanceById("i-container")).thenReturn(instance);
+        when(ec2Service.findInstanceForAccount(ACCOUNT, REGION, "i-container")).thenReturn(Optional.of(instance));
         when(ec2Service.isInstanceContainerRunning("i-container")).thenReturn(true);
 
-        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service);
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service, SCOPE);
         Optional<SsmDirectCommandExecutor.ExecutionResult> result = executor.executeIfSupported(
                 "i-container",
                 "AWS-RunShellScript",
@@ -232,7 +235,7 @@ class SsmDirectCommandExecutorTest {
         DockerClient dockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
         Instance instance = instance("i-container", "container-1");
-        when(ec2Service.findInstanceById("i-container")).thenReturn(instance);
+        when(ec2Service.findInstanceForAccount(ACCOUNT, REGION, "i-container")).thenReturn(Optional.of(instance));
         when(ec2Service.isInstanceContainerRunning("i-container")).thenReturn(true);
 
         ExecCreateCmd execCreate = mock(ExecCreateCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
@@ -257,7 +260,7 @@ class SsmDirectCommandExecutorTest {
         when(inspectExec.exec()).thenReturn(inspectExecResponse);
         when(dockerClient.inspectExecCmd("exec-1")).thenReturn(inspectExec);
 
-        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service);
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service, SCOPE);
         Optional<SsmDirectCommandExecutor.ExecutionResult> result = executor.executeIfSupported(
                 "i-container",
                 "AWS-RunShellScript",
@@ -276,7 +279,7 @@ class SsmDirectCommandExecutorTest {
         DockerClient dockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
         Instance instance = instance("i-container", "container-1");
-        when(ec2Service.findInstanceById("i-container")).thenReturn(instance);
+        when(ec2Service.findInstanceForAccount(ACCOUNT, REGION, "i-container")).thenReturn(Optional.of(instance));
         when(ec2Service.isInstanceContainerRunning("i-container")).thenReturn(true);
 
         ExecCreateCmd execCreate = mock(ExecCreateCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
@@ -298,7 +301,7 @@ class SsmDirectCommandExecutorTest {
         when(inspectExec.exec()).thenReturn(inspectExecResponse);
         when(dockerClient.inspectExecCmd("exec-1")).thenReturn(inspectExec);
 
-        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service);
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service, SCOPE);
         Optional<SsmDirectCommandExecutor.ExecutionResult> result = executor.executeIfSupported(
                 "i-container",
                 "AWS-RunShellScript",
@@ -317,7 +320,7 @@ class SsmDirectCommandExecutorTest {
         DockerClient dockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
         Instance instance = instance("i-container", "container-1");
-        when(ec2Service.findInstanceById("i-container")).thenReturn(instance);
+        when(ec2Service.findInstanceForAccount(ACCOUNT, REGION, "i-container")).thenReturn(Optional.of(instance));
         when(ec2Service.isInstanceContainerRunning("i-container")).thenReturn(true);
 
         ExecCreateCmd execCreate = mock(ExecCreateCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
@@ -342,7 +345,7 @@ class SsmDirectCommandExecutorTest {
         when(inspectExec.exec()).thenReturn(inspectExecResponse);
         when(dockerClient.inspectExecCmd("exec-1")).thenReturn(inspectExec);
 
-        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service);
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service, SCOPE);
         Optional<SsmDirectCommandExecutor.ExecutionResult> result = executor.executeIfSupported(
                 "i-container",
                 "AWS-RunShellScript",
@@ -360,7 +363,7 @@ class SsmDirectCommandExecutorTest {
         DockerClient dockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
         Instance instance = instance("i-container", "container-1");
-        when(ec2Service.findInstanceById("i-container")).thenReturn(instance);
+        when(ec2Service.findInstanceForAccount(ACCOUNT, REGION, "i-container")).thenReturn(Optional.of(instance));
         when(ec2Service.isInstanceContainerRunning("i-container")).thenReturn(true);
 
         ExecCreateCmd execCreate = mock(ExecCreateCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
@@ -389,7 +392,7 @@ class SsmDirectCommandExecutorTest {
         when(inspectExec.exec()).thenReturn(inspectExecResponse);
         when(dockerClient.inspectExecCmd("exec-1")).thenReturn(inspectExec);
 
-        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service);
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service, SCOPE);
         Optional<SsmDirectCommandExecutor.ExecutionResult> result = executor.executeIfSupported(
                 "i-container",
                 "AWS-RunShellScript",
@@ -406,7 +409,7 @@ class SsmDirectCommandExecutorTest {
         DockerClient dockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
         Instance instance = instance("i-container", "container-1");
-        when(ec2Service.findInstanceById("i-container")).thenReturn(instance);
+        when(ec2Service.findInstanceForAccount(ACCOUNT, REGION, "i-container")).thenReturn(Optional.of(instance));
         when(ec2Service.isInstanceContainerRunning("i-container")).thenReturn(true);
 
         ExecCreateCmd execCreate = mock(ExecCreateCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
@@ -435,7 +438,7 @@ class SsmDirectCommandExecutorTest {
         when(inspectExec.exec()).thenReturn(inspectExecResponse);
         when(dockerClient.inspectExecCmd("exec-1")).thenReturn(inspectExec);
 
-        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service);
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service, SCOPE);
         Optional<SsmDirectCommandExecutor.ExecutionResult> result = executor.executeIfSupported(
                 "i-container",
                 "AWS-RunShellScript",
@@ -452,12 +455,29 @@ class SsmDirectCommandExecutorTest {
         DockerClient dockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
         Instance instance = instance("i-container", "container-1");
-        when(ec2Service.findInstanceById("111122223333", "i-container")).thenReturn(instance);
+        when(ec2Service.findInstanceForAccount("111122223333", REGION, "i-container"))
+                .thenReturn(Optional.of(instance));
         when(ec2Service.isInstanceContainerRunning("111122223333", "i-container")).thenReturn(true);
 
-        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service);
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service, SCOPE);
         assertTrue(executor.supports("111122223333", "i-container", "AWS-RunShellScript"));
         assertFalse(executor.supports("444455556666", "i-container", "AWS-RunShellScript"));
+    }
+
+    @Test
+    void anInstanceOfAnotherRegionIsNotExecutedOn() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        Instance instance = instance("i-container", "container-1");
+        when(ec2Service.findInstanceForAccount(ACCOUNT, "us-west-2", "i-container")).thenReturn(Optional.of(instance));
+        when(ec2Service.findInstanceById(ACCOUNT, "i-container")).thenReturn(instance);
+        when(ec2Service.isInstanceContainerRunning(ACCOUNT, "i-container")).thenReturn(true);
+
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service, SCOPE);
+        assertFalse(executor.supports(ACCOUNT, "i-container", "AWS-RunShellScript"));
+        assertTrue(executor.executeIfSupported(ACCOUNT, "i-container", "AWS-RunShellScript",
+                Map.of("commands", List.of("true")), 30).isEmpty());
+        verifyNoInteractions(dockerClient);
     }
 
     private static Instance instance(String instanceId, String containerId) {

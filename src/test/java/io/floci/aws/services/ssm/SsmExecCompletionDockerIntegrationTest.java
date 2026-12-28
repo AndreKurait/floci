@@ -6,6 +6,7 @@ import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -21,6 +22,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.io.Closeable;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -65,13 +67,15 @@ class SsmExecCompletionDockerIntegrationTest {
             Ec2Service ec2 = mock(Ec2Service.class);
             Instance instance = new Instance();
             instance.setDockerContainerId(container.containerId());
-            when(ec2.findInstanceById("i-completion")).thenReturn(instance);
+            when(ec2.findInstanceForAccount("000000000000", "us-east-1", "i-completion"))
+                    .thenReturn(Optional.of(instance));
             when(ec2.isInstanceContainerRunning("i-completion")).thenReturn(true);
             AtomicReference<String> commandId = new AtomicReference<>();
             AtomicInteger completions = new AtomicInteger();
             DockerClient delayed = delayFirstCompletion(commandId, completions);
 
-            SsmDirectCommandExecutor.ExecutionResult result = new SsmDirectCommandExecutor(docker, delayed, ec2)
+            SsmDirectCommandExecutor.ExecutionResult result = new SsmDirectCommandExecutor(docker, delayed, ec2,
+                    new RegionResolver("us-east-1", "000000000000"))
                     .executeIfSupported("i-completion", "AWS-RunShellScript",
                             Map.of("commands", List.of("printf finished; printf command-stderr >&2; exit " + exitCode)),
                             1).orElseThrow();
