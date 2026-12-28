@@ -2021,6 +2021,11 @@ class RdsCfnProvisionerTest {
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
                 anyBoolean(), any(), anyBoolean(), any(), isNull(), any())).thenAnswer(echo);
+        when(rdsService.setNewDbClusterKmsKeyId(any(), any(), any())).thenAnswer(invocation -> {
+            DbCluster keyed = mock(DbCluster.class);
+            doReturn(invocation.getArgument(1)).when(keyed).getDbClusterIdentifier();
+            return keyed;
+        });
     }
 
     private void createDbClusterInGlobalClusterEchoesRequestedId() {
