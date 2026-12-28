@@ -2857,18 +2857,23 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Requires what taking a role off the database {@code id} of this {@code kind} needs, where the stack gave it one
-     * that the template does not have. One that a skipped rollback left goes, too, which the templates do not tell.
+     * that the template does not have. One that a skipped rollback left goes, too, which the templates do not tell. The
+     * rollback gives each back, which needs the right to pass it.
      */
     private static void requireDroppedRoles(StackResource r, JsonNode props, ProvisionContext ctx,
                                             List<DbRoleAssociation> current, List<DbRoleAssociation> roles,
                                             String kind, String id) {
-        if (ctx.leaves(r.getResourceType(), props, "AssociatedRoles")
-                || droppedRoles(r, roles).stream().noneMatch(role -> containsRole(current, role))) {
+        if (ctx.leaves(r.getResourceType(), props, "AssociatedRoles")) {
             return;
         }
-        ObjectNode request = MAPPER.createObjectNode().put(kind + "Identifier", id);
-        ctx.requireUpdateCall(r, "rds:RemoveRoleFrom" + kind, request);
-        ctx.undoneBy(r, "rds:AddRoleTo" + kind, request);
+        for (DbRoleAssociation dropped : droppedRoles(r, roles)) {
+            if (containsRole(current, dropped)) {
+                ObjectNode request = MAPPER.createObjectNode().put(kind + "Identifier", id);
+                putRole(request, dropped);
+                ctx.requireUpdateCall(r, "rds:RemoveRoleFrom" + kind, request);
+                ctx.undoneBy(r, "rds:AddRoleTo" + kind, request);
+            }
+        }
     }
 
     /** The roles the last template declared that this one does not. */
@@ -2929,12 +2934,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static String associatedRolesRecord(List<DbRoleAssociation> roles) {
         ArrayNode record = MAPPER.createArrayNode();
         for (DbRoleAssociation role : roles) {
-            ObjectNode entry = record.addObject().put("RoleArn", role.getRoleArn());
-            if (blankToNull(role.getFeatureName()) != null) {
-                entry.put("FeatureName", role.getFeatureName());
-            }
+            putRole(record.addObject(), role);
         }
         return record.toString();
+    }
+
+    private static void putRole(ObjectNode named, DbRoleAssociation role) {
+        named.put("RoleArn", role.getRoleArn());
+        if (blankToNull(role.getFeatureName()) != null) {
+            named.put("FeatureName", role.getFeatureName());
+        }
     }
 
     private static List<DbRoleAssociation> readAssociatedRoles(String raw) {
