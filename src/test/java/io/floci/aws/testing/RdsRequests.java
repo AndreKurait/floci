@@ -5,6 +5,7 @@ import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.restassured.RestAssured;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.jboss.logging.Logger;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -45,9 +46,28 @@ public final class RdsRequests {
     }
 
     public static RequestSpecification rds(String action, String accessKey) {
+        return rds(action, accessKey, "us-east-1");
+    }
+
+    public static RequestSpecification rds(String action, String accessKey, String region) {
         return given().header("Authorization",
-                        "AWS4-HMAC-SHA256 Credential=" + accessKey + "/20261011/us-east-1/rds/aws4_request")
+                        "AWS4-HMAC-SHA256 Credential=" + accessKey + "/20261011/" + region + "/rds/aws4_request")
                 .contentType(URLENC).formParam("Action", action).formParam("Version", "2014-10-31");
+    }
+
+    /** A DeleteDBCluster with {@code DeleteDBInstances} as given, or without where null, which the SDK has not yet. */
+    public static ValidatableResponse deleteClusterWithInstances(String accessKey, String region, String id,
+                                                                 String finalSnapshot, String deleteInstances) {
+        RequestSpecification request = rds("DeleteDBCluster", accessKey, region).formParam("DBClusterIdentifier", id);
+        if (finalSnapshot == null) {
+            request.formParam("SkipFinalSnapshot", "true");
+        } else {
+            request.formParam("FinalDBSnapshotIdentifier", finalSnapshot);
+        }
+        if (deleteInstances != null) {
+            request.formParam("DeleteDBInstances", deleteInstances);
+        }
+        return request.post("/").then();
     }
 
     /**

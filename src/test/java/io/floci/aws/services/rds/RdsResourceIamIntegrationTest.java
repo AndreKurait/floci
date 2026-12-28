@@ -752,7 +752,7 @@ class RdsResourceIamIntegrationTest {
      * A DeleteDBCluster setting {@code DeleteDBInstances} needs rds:DeleteDBInstance on each DB instance in the
      * cluster, as the RDS user guide says ("In addition to rds:DeleteDBCluster on the DB cluster, you must have permission for
      * rds:DeleteDBInstance on every DB instance in the DB cluster"); one leaving it unset needs only its own action. A
-     * caller the checks allow reaches the cluster, which still holds its instance.
+     * caller the checks allow deletes both.
      */
     @Test
     void deletingAClusterWithItsInstancesNeedsDeleteDBInstanceOnEachOfThem() {
@@ -778,11 +778,14 @@ class RdsResourceIamIntegrationTest {
                         [{"Effect":"Allow","Action":"rds:DeleteDBCluster","Resource":"%s"},
                          {"Effect":"Allow","Action":"rds:DeleteDBInstance","Resource":"%s"}]
                         """.formatted(clusterArn, "arn:aws:rds:us-east-1:" + ACCOUNT + ":db:" + member));
-                deleteCluster(credentials, name, "true").statusCode(400)
-                        .body(containsString("InvalidDBClusterStateFault"));
+                deleteCluster(credentials, name, "true").statusCode(200);
+                assertEquals(List.of(), root.describeDBClusters().dbClusters().stream()
+                        .filter(cluster -> cluster.dbClusterIdentifier().equals(name)).toList());
             } finally {
-                delete(root, "db", member);
-                delete(root, "cluster", name);
+                root.describeDBInstances().dbInstances().stream().filter(left ->
+                        left.dbInstanceIdentifier().equals(member)).forEach(left -> delete(root, "db", member));
+                root.describeDBClusters().dbClusters().stream().filter(left ->
+                        left.dbClusterIdentifier().equals(name)).forEach(left -> delete(root, "cluster", name));
             }
         }
     }

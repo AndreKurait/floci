@@ -155,7 +155,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DeleteDBSubnetGroup` | Delete a DB subnet group |
 | `CreateDBCluster` | Create an Aurora-compatible cluster, with a `ReplicationSourceIdentifier` as a [read replica](#read-replica-clusters) |
 | `DescribeDBClusters` | List clusters — the list form covers the RDS family, DocumentDB and Neptune clusters included, and takes an `engine` filter |
-| `DeleteDBCluster` | Delete a cluster, after its [final snapshot](#final-snapshots) unless `SkipFinalSnapshot` is `true`; refused with `InvalidParameterCombination` while deletion protection is on |
+| `DeleteDBCluster` | Delete a cluster, after its [final snapshot](#final-snapshots) unless `SkipFinalSnapshot` is `true`; refused with `InvalidParameterCombination` while deletion protection is on. `DeleteDBInstances` deletes [its instances too](#deleting-a-cluster-with-its-instances) |
 | `ModifyDBCluster` | Update cluster settings, including deletion protection, [upgrade its engine](#engine-version-of-a-db-cluster) or [rename](#renaming) the cluster |
 | `CreateDBParameterGroup` | Create a parameter group |
 | `DescribeDBParameterGroups` | List parameter groups |
@@ -1511,6 +1511,19 @@ deleted by the same rules.
 
 A snapshot has the tags its request gives. Without any, it has those of its database if that has `CopyTagsToSnapshot`
 ([AWS's guide](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Tagging.html)), a final snapshot included.
+
+## Deleting a cluster with its instances
+
+`DeleteDBCluster` is refused while the cluster has DB instances, unless `DeleteDBInstances` is `true`. Then Floci takes
+the final snapshot, deletes the instances, the writer last, and then the cluster. The caller needs
+`rds:DeleteDBInstance` on each instance. As on AWS, either everything is deleted or nothing: the request is refused for
+
+- a cluster of another engine than Aurora MySQL and Aurora PostgreSQL, one in a global cluster, one with a zero-ETL
+  integration, and one that is a read replica cluster of another cluster or the source of a replica cluster
+- an instance with deletion protection, one registered with a DB proxy, and one that is already being deleted
+
+If deleting fails halfway, the cluster stays `deleting`, and the same request goes on with what is left. For a cluster
+without instances `DeleteDBInstances` changes nothing.
 
 ## Automated backups
 

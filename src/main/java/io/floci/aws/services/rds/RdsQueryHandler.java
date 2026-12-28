@@ -1855,13 +1855,26 @@ public class RdsQueryHandler {
         }
         try {
             DbCluster cluster = service.getDbCluster(id, region);
+            boolean withInstances = Boolean.TRUE.equals(parseOptionalBoolean(params, "DeleteDBInstances"));
+            if (withInstances) {
+                requireNoIntegration(cluster);
+            }
             service.deleteDbCluster(id, region,
                     !Boolean.FALSE.equals(parseOptionalBoolean(params, "DeleteAutomatedBackups")),
-                    RdsFamilyQuerySupport.finalSnapshot(params));
+                    RdsFamilyQuerySupport.finalSnapshot(params), withInstances);
             String result = dbClusterXml(cluster);
             return Response.ok(AwsQueryResponse.envelope("DeleteDBCluster", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
+        }
+    }
+
+    /** A cluster with "an active zero-ETL integration" is not deleted together with its instances, if it has any. */
+    private void requireNoIntegration(DbCluster cluster) {
+        if (!cluster.getDbClusterMembers().isEmpty()
+                && integrationService.hasIntegrationOf(cluster.getDbClusterArn())) {
+            throw new AwsException("InvalidDBClusterStateFault", "DB cluster " + cluster.getDbClusterIdentifier()
+                    + " has a zero-ETL integration and cannot be deleted with its DB instances.", 400);
         }
     }
 

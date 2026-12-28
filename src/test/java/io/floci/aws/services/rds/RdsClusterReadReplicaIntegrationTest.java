@@ -20,7 +20,9 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
+import static io.floci.aws.testing.RdsRequests.deleteClusterWithInstances;
 import static io.floci.aws.testing.RdsRequests.rdsClient;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -113,6 +115,12 @@ class RdsClusterReadReplicaIntegrationTest {
                 .skipFinalSnapshot(true));
         refused("InvalidDBClusterStateFault", "Cannot delete the last instance of the read replica DB cluster",
                 deleteLast);
+        deleteClusterWithInstances(account, "us-west-2", "orders-west", null, "true").statusCode(400)
+                .body(containsString("Cannot delete the last instance of the read replica DB cluster"));
+        deleteClusterWithInstances(account, "us-east-1", "orders", null, "true").statusCode(400)
+                .body(containsString("is the source of a read replica DB cluster"));
+        assertEquals(1, cluster(elsewhere, "orders-west").dbClusterMembers().size());
+        assertEquals(1, cluster(rds, "orders").dbClusterMembers().size());
         elsewhere.promoteReadReplicaDBCluster(request -> request.dbClusterIdentifier("orders-west"));
         assertEquals(List.of(), cluster(rds, "orders").readReplicaIdentifiers());
         elsewhere.deleteDBInstance(request -> request.dbInstanceIdentifier("west-1").skipFinalSnapshot(true));

@@ -3136,6 +3136,41 @@ class RdsServiceTest {
                 : service.describeDbClusterSnapshots("last", null, null).size());
     }
 
+    /** The final snapshot comes before the first instance goes, and a delete sent again goes on with what is left. */
+    @Test
+    void aDeleteWithInstancesIsTakenUpAgainWhereItFailed() {
+        InMemoryStorage<String, DbInstance> instances = spy(new InMemoryStorage<>());
+        RdsService service = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        service.createDbCluster("ending", "aurora-postgresql", "16.3", "admin", "password",
+                "dbname", false, null, null, null, false);
+        for (String member : List.of("writer", "reader")) {
+            service.createDbInstance(member, "aurora-postgresql", "16.3", null, null, "dbname", "db.r5.large", 20,
+                    false, null, null, "ending", null, false);
+        }
+        when(containerManager.createPostgresSnapshot("cont-id", "admin"))
+                .thenThrow(new IllegalStateException("no space left")).thenReturn("last-dump")
+                .thenThrow(new IllegalStateException("taken twice"));
+        Executable delete = () -> service.deleteDbCluster("ending", "us-east-1", true, "last", true);
+
+        assertTrue(assertThrows(AwsException.class, delete).getMessage().contains("no space left"));
+
+        assertEquals(DbInstanceStatus.AVAILABLE, service.getDbCluster("ending").getStatus());
+        assertEquals(List.of("writer", "reader"), service.getDbCluster("ending").getDbClusterMembers());
+
+        IllegalStateException failure = new IllegalStateException("the disk is full");
+        doThrow(failure).doCallRealMethod().when(instances).delete("us-east-1::writer");
+        assertSame(failure, assertThrows(IllegalStateException.class, delete));
+        assertEquals(DbInstanceStatus.DELETING, service.getDbCluster("ending").getStatus());
+        assertThrows(AwsException.class, () -> service.getDbInstance("reader"));
+
+        assertDoesNotThrow(delete);
+
+        assertThrows(AwsException.class, () -> service.getDbInstance("writer"));
+        assertThrows(AwsException.class, () -> service.getDbCluster("ending"));
+        verify(containerManager, times(2)).createPostgresSnapshot("cont-id", "admin");
+    }
+
     /** Nothing is lost without a word: a database Floci has no data of is deleted only by a request that skips it. */
     @Test
     void aDatabaseThatNeverStartedHasNoFinalSnapshot() {

@@ -8300,14 +8300,88 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private void requireNotLastOfClusterReplica(DbInstance instance, String region) {
         DbCluster cluster = isClusterMember(instance)
                 ? findClusterForScope(currentAccountId(), region, instance.getDbClusterIdentifier()) : null;
-        if (cluster == null || !isAuroraEngine(engineName(cluster))
-                || !namesResource(cluster.getReplicationSourceIdentifier(), RdsResourceType.DB_CLUSTER)) {
-            return;
+        if (cluster != null && isReplicaOfACluster(cluster)
+                && cluster.getDbClusterMembers().stream().allMatch(instance.getDbInstanceIdentifier()::equals)) {
+            throw lastOfClusterReplica();
         }
-        if (cluster.getDbClusterMembers().stream().allMatch(instance.getDbInstanceIdentifier()::equals)) {
-            throw new AwsException("InvalidDBClusterStateFault", "Cannot delete the last instance of the read replica "
-                    + "DB cluster. Promote the DB cluster to a standalone DB cluster in order to delete it.", 400);
+    }
+
+    private static boolean isReplicaOfACluster(DbCluster cluster) {
+        return isAuroraEngine(engineName(cluster))
+                && namesResource(cluster.getReplicationSourceIdentifier(), RdsResourceType.DB_CLUSTER);
+    }
+
+    private static AwsException lastOfClusterReplica() {
+        return new AwsException("InvalidDBClusterStateFault", "Cannot delete the last instance of the read replica "
+                + "DB cluster. Promote the DB cluster to a standalone DB cluster in order to delete it.", 400);
+    }
+
+    /**
+     * What keeps a DB cluster from being deleted together with its DB instances, before anything of it changes: the
+     * constraints of {@code DeleteDBInstances}
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DeleteDBCluster.html), and whatever keeps one of
+     * the instances from being deleted by itself.
+     */
+    private void requireDeletableWithInstances(DbCluster cluster, String region) {
+        String id = cluster.getDbClusterIdentifier();
+        if (!isAuroraEngine(engineName(cluster))) {
+            throw new AwsException("InvalidParameterCombination", "DeleteDBInstances is supported for Aurora DB "
+                    + "clusters only, and DB cluster " + id + " is none.", 400);
         }
+        if (cluster.getGlobalClusterIdentifier() != null
+                && findGlobalCluster(currentAccountId(), cluster.getGlobalClusterIdentifier()) != null) {
+            throw new AwsException("InvalidDBClusterStateFault", "DB cluster " + id + " is a member of global cluster "
+                    + cluster.getGlobalClusterIdentifier() + "; remove it from the global cluster before deleting it "
+                    + "with its DB instances.", 400);
+        }
+        if (cluster.getStatus() == DbInstanceStatus.STOPPING) {
+            throw new AwsException("InvalidDBClusterStateFault", "DB cluster " + id + " is stopping.", 400);
+        }
+        if (isReplicaOfACluster(cluster)) {
+            throw lastOfClusterReplica();
+        }
+        if (!replicaClustersOf(cluster.getDbClusterArn()).isEmpty()) {
+            throw new AwsException("InvalidDBClusterStateFault", "DB cluster " + id + " is the source of a read "
+                    + "replica DB cluster and cannot be deleted with its DB instances.", 400);
+        }
+        for (DbInstance member : instancesOf(cluster, region)) {
+            // One this cluster's own delete began to delete before it failed is taken up again.
+            if (member.getStatus() == DbInstanceStatus.DELETING && cluster.getStatus() != DbInstanceStatus.DELETING) {
+                throw new AwsException("InvalidDBInstanceState",
+                        "DB instance " + member.getDbInstanceIdentifier() + " is already being deleted.", 400);
+            }
+            requireDeletable(member);
+        }
+    }
+
+    /** Deletes the DB instances of a cluster, the writer last, so that no reader is promoted on the way. */
+    private void deleteInstancesOf(DbCluster cluster, String region) {
+        String writer = cluster.resolveWriterIdentifier();
+        List<DbInstance> members = new ArrayList<>(instancesOf(cluster, region));
+        members.sort(Comparator.comparing(member -> member.getDbInstanceIdentifier().equals(writer)));
+        for (DbInstance member : members) {
+            doDeleteDbInstance(member.getDbInstanceIdentifier(), region, true, null);
+        }
+    }
+
+    private List<DbInstance> instancesOf(DbCluster cluster, String region) {
+        String accountId = currentAccountId();
+        return cluster.getDbClusterMembers().stream().map(member -> findInstanceForScope(accountId, region, member))
+                .filter(Objects::nonNull).toList();
+    }
+
+    private void requireDeletable(DbInstance instance) {
+        String id = instance.getDbInstanceIdentifier();
+        if (instance.isDeletionProtection()) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Cannot delete protected DB Instance, please disable deletion protection and try again.", 400);
+        }
+        if (isRegisteredProxyTarget(
+                "RDS_INSTANCE", id, regionResolver.regionOf(instance.getDbInstanceArn()))) {
+            throw new AwsException("InvalidDBInstanceState",
+                    "DB instance " + id + " is registered with a DB proxy target group.", 400);
+        }
+        requireNoBlueGreenCreate(instance);
     }
 
     private synchronized void doDeleteDbInstance(String id, String region, boolean deleteAutomatedBackups,
@@ -8318,17 +8392,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 .orElseThrow(() ->
                 new AwsException("DBInstanceNotFound", "DB instance " + id + " not found.", 404));
 
-        if (instance.isDeletionProtection()) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Cannot delete protected DB Instance, please disable deletion protection and try again.", 400);
-        }
-
-        if (isRegisteredProxyTarget(
-                "RDS_INSTANCE", id, regionResolver.regionOf(instance.getDbInstanceArn()))) {
-            throw new AwsException("InvalidDBInstanceState",
-                    "DB instance " + id + " is registered with a DB proxy target group.", 400);
-        }
-        requireNoBlueGreenCreate(instance);
+        requireDeletable(instance);
         requireNotLastOfClusterReplica(instance, effectiveRegion);
 
         if (finalSnapshotId != null) {
@@ -9639,6 +9703,16 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /** As {@link #deleteDbCluster(String, String, boolean)}, after a snapshot {@code finalSnapshotId} unless null. */
     public void deleteDbCluster(String id, String region, boolean deleteAutomatedBackups, String finalSnapshotId) {
+        deleteDbCluster(id, region, deleteAutomatedBackups, finalSnapshotId, false);
+    }
+
+    /**
+     * As {@link #deleteDbCluster(String, String, boolean, String)}, with every DB instance of the cluster where
+     * {@code withInstances}, or none of it: "If RDS can't delete a DB instance in the DB cluster, the request fails and
+     * RDS doesn't delete the DB cluster or any of its DB instances."
+     */
+    public void deleteDbCluster(String id, String region, boolean deleteAutomatedBackups, String finalSnapshotId,
+                                boolean withInstances) {
         String effectiveRegion = effectiveRegion(region);
         while (true) {
             DbCluster cluster = getDbCluster(id, effectiveRegion);
@@ -9647,7 +9721,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     if (findClusterForScope(currentAccountId(), effectiveRegion, id) != cluster) {
                         continue;
                     }
-                    doDeleteDbCluster(id, region, deleteAutomatedBackups, finalSnapshotId);
+                    doDeleteDbCluster(id, region, deleteAutomatedBackups, finalSnapshotId, withInstances);
                     return;
                 }
             }
@@ -9655,7 +9729,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private void doDeleteDbCluster(String id, String region, boolean deleteAutomatedBackups,
-                                   String finalSnapshotId) {
+                                   String finalSnapshotId, boolean withInstances) {
         String effectiveRegion = effectiveRegion(region);
         DbCluster cluster = Optional.ofNullable(
                         findClusterForScope(currentAccountId(), effectiveRegion, id))
@@ -9667,9 +9741,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterCombination",
                     "Cannot delete protected Cluster, please disable deletion protection and try again.", 400);
         }
-        if (!cluster.getDbClusterMembers().isEmpty()) {
+        boolean hasInstances = !cluster.getDbClusterMembers().isEmpty();
+        if (hasInstances && !withInstances) {
             throw new AwsException("InvalidDBClusterStateFault",
                     "DB cluster " + id + " still has DB instances.", 400);
+        }
+        if (hasInstances) {
+            requireDeletableWithInstances(cluster, effectiveRegion);
         }
         if (isRegisteredProxyTarget(
                 "TRACKED_CLUSTER", id, regionResolver.regionOf(cluster.getDbClusterArn()))) {
@@ -9683,6 +9761,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // Taken before the cluster changes, so a failed copy of its data leaves it as it was.
         DbClusterAutomatedBackup retained = deleteAutomatedBackups ? null
                 : retainedClusterBackupOf(cluster, effectiveRegion);
+        if (hasInstances) {
+            // Deleting from here on, so that a delete sent again after a failure goes on with what is left.
+            cluster.setStatus(DbInstanceStatus.DELETING);
+            putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
+            deleteInstancesOf(cluster, effectiveRegion);
+        }
         detachFromGlobalClusterBeforeDelete(cluster);
         detachReadReplicasBeforeDelete(cluster);
 
