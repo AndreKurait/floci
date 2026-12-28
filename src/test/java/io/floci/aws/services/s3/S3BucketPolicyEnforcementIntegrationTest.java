@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.CloudTrailRequests.acceptLogFiles;
@@ -1570,8 +1571,9 @@ class S3BucketPolicyEnforcementIntegrationTest {
                 """.formatted(bucket, keyArn), inBucketRegion);
 
         String path = "/" + bucket + "/presigned.txt";
-        given().urlEncodingEnabled(false).header(SSE, "aws:kms").header(SSE_KEY, alias).body("presigned")
-                .put(path + "?" + owner.signer().presignedQuery("PUT", endpoint.resolve(path), 60))
+        Map<String, String> encryption = Map.of(SSE, "aws:kms", SSE_KEY, alias);
+        given().urlEncodingEnabled(false).headers(encryption).body("presigned")
+                .put(path + "?" + owner.signer().presignedQuery("PUT", endpoint.resolve(path), encryption, 60))
                 .then().statusCode(200);
 
         String uploadId = given().filter(inBucketRegion).header(SSE, "aws:kms").header(SSE_KEY, alias)

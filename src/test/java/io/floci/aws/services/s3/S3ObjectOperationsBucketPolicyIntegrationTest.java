@@ -10,6 +10,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -370,11 +371,11 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
 
     /** A CopyObject replacing the source's tags, presigned by the owner over the destination's own query. */
     private static Response presignedCopy(String source, String destinationAndQuery) throws Exception {
+        Map<String, String> headers = Map.of("x-amz-copy-source", source, "x-amz-tagging-directive", "REPLACE");
         String query = OWNER.presignedQuery("PUT",
-                URI.create("http://localhost:" + RestAssured.port + destinationAndQuery), 300);
+                URI.create("http://localhost:" + RestAssured.port + destinationAndQuery), headers, 300);
         String destination = destinationAndQuery.substring(0, destinationAndQuery.indexOf('?'));
-        return given().urlEncodingEnabled(false).header("x-amz-copy-source", source)
-                .header("x-amz-tagging-directive", "REPLACE").when().put(destination + "?" + query);
+        return given().urlEncodingEnabled(false).headers(headers).when().put(destination + "?" + query);
     }
 
     private static Response attributes(String path) {

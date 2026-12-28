@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -194,6 +195,15 @@ public final class S3RequestSigner implements Filter {
      * encoding off, since it is already encoded.
      */
     public String presignedQuery(String method, URI uri, int expiresSeconds) throws Exception {
+        return presignedQuery(method, uri, Map.of(), expiresSeconds);
+    }
+
+    /**
+     * As {@link #presignedQuery(String, URI, int)}, signing {@code amzHeaders} as well, by lowercase name, which the
+     * request has to be sent with.
+     */
+    public String presignedQuery(String method, URI uri, Map<String, String> amzHeaders, int expiresSeconds)
+            throws Exception {
         String uriQuery = uri.getRawQuery() == null ? "" : uri.getRawQuery();
         for (String pair : uriQuery.split("&")) {
             String name = URLDecoder.decode(pair.split("=", 2)[0], StandardCharsets.UTF_8);
@@ -214,8 +224,12 @@ public final class S3RequestSigner implements Filter {
         if (sessionToken != null) {
             params.put("X-Amz-Security-Token", sessionToken);
         }
-        boolean hashHeader = contentSha256Override != null && !uriQuery.contains("X-Amz-Content-Sha256=");
-        params.put("X-Amz-SignedHeaders", hashHeader ? "host;x-amz-content-sha256" : "host");
+        Map<String, String> headers = new TreeMap<>(amzHeaders);
+        headers.put("host", host(uri));
+        if (contentSha256Override != null && !uriQuery.contains("X-Amz-Content-Sha256=")) {
+            headers.put("x-amz-content-sha256", contentSha256Override);
+        }
+        params.put("X-Amz-SignedHeaders", String.join(";", headers.keySet()));
         String query = params.entrySet().stream()
                 .map(param -> uriEncode(param.getKey()) + "=" + uriEncode(param.getValue()))
                 .collect(Collectors.joining("&"));
@@ -227,9 +241,7 @@ public final class S3RequestSigner implements Filter {
         String canonicalRequest = method + "\n"
                 + rawPath + "\n"
                 + canonicalQueryString(query) + "\n"
-                + "host:" + host(uri) + "\n"
-                + (hashHeader ? "x-amz-content-sha256:" + contentSha256Override + "\n" : "")
-                + "\n"
+                + canonicalHeaders(headers) + "\n"
                 + params.get("X-Amz-SignedHeaders") + "\n"
                 + (contentSha256Override == null ? "UNSIGNED-PAYLOAD" : contentSha256Override);
         String stringToSign = ALGORITHM + "\n"
@@ -240,6 +252,12 @@ public final class S3RequestSigner implements Filter {
                 ? signatureOverride
                 : hexEncode(hmacSha256(signingKey(scopeDate), stringToSign));
         return query + "&X-Amz-Signature=" + signature;
+    }
+
+    static String canonicalHeaders(Map<String, String> headers) {
+        return headers.entrySet().stream()
+                .map(header -> header.getKey() + ":" + header.getValue().trim().replaceAll(" +", " ") + "\n")
+                .collect(Collectors.joining());
     }
 
     static String host(URI uri) {
