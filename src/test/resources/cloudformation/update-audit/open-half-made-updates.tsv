@@ -1,3 +1,1 @@
-AWS::EMRServerless::Application	emr-serverless-applications.autoStopConfiguration	rollback, continued rollback, next operation	the setting of the update stays where the default was
-AWS::EMRServerless::Application	emr-serverless-applications.maximumCapacity	rollback, continued rollback, next operation	the value of the update stays where the template had none
 AWS::SNS::Topic	[sns-topics.Attributes.FifoThroughputScope = Topic]	continued rollback, next operation	an undo that was refused itself writes the default where the template had no value
