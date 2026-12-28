@@ -18,6 +18,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -237,9 +238,13 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
         if (prior != null && name.equals(prior.getName())) {
             secret = prior;
             r.setPhysicalId(prior.getArn());
+            boolean leavesReplicas = ctx.leaves(TYPE, props, "ReplicaRegions");
+            if (!leavesReplicas) {
+                requireReplicas(r, prior, missing(prior, replicas), ctx);
+            }
             change(r, ctx, () -> {
                 reconcileExisting(r, prior, props, description, kmsKeyId, tags, generate, generateIdentity, ctx);
-                if (!ctx.leaves(TYPE, props, "ReplicaRegions")) {
+                if (!leavesReplicas) {
                     reconcileReplicas(prior, replicas, ctx);
                 }
             });
@@ -273,6 +278,32 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
         return replicas;
     }
 
+    /** The declared replicas that the secret does not have, or has with another key. */
+    private static List<ReplicaRegion> missing(Secret secret, List<ReplicaRegion> desired) {
+        List<Secret.ReplicaStatus> held = secret.getReplicationStatus() == null
+                ? List.of() : secret.getReplicationStatus();
+        return desired.stream().filter(replica -> held.stream().noneMatch(status ->
+                status.region().equals(replica.region())
+                        && Objects.equals(status.kmsKeyId(), replica.kmsKeyId()))).toList();
+    }
+
+    /** Requires the request that makes the {@code missing} replicas, one that both templates have among them. */
+    private static void requireReplicas(StackResource r, Secret secret, List<ReplicaRegion> missing,
+                                        ProvisionContext ctx) {
+        if (missing.isEmpty()) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("SecretId", secret.getArn());
+        ArrayNode added = request.putArray("AddReplicaRegions");
+        ArrayNode removed = request.putArray("RemoveReplicaRegions");
+        for (ReplicaRegion replica : missing) {
+            added.addObject().put("Region", replica.region()).put("KmsKeyId", replica.kmsKeyId());
+            removed.add(replica.region());
+        }
+        ctx.requireMove(r, "secretsmanager:ReplicateSecretToRegions", "secretsmanager:RemoveRegionsFromReplication",
+                request);
+    }
+
     /**
      * Adds the declared replicas the secret does not have, or has with another key, and deletes those of the Regions
      * the previous template declared and this one drops: a replica added outside the stack stays.
@@ -285,10 +316,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
                 .filter(region -> desired.stream().noneMatch(replica -> replica.region().equals(region)))
                 .filter(region -> held.stream().anyMatch(status -> status.region().equals(region)))
                 .toList();
-        List<ReplicaRegion> missing = desired.stream()
-                .filter(replica -> held.stream().noneMatch(status -> status.region().equals(replica.region())
-                        && Objects.equals(status.kmsKeyId(), replica.kmsKeyId())))
-                .toList();
+        List<ReplicaRegion> missing = missing(secret, desired);
         if (!missing.isEmpty()) {
             replicate(secret.getArn(), missing, ctx.region());
         }
