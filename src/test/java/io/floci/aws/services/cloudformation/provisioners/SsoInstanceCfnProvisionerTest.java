@@ -99,6 +99,7 @@ class SsoInstanceCfnProvisionerTest {
         when(service.describeInstance(any())).thenReturn(INSTANCE);
         when(service.storedTags(ARN)).thenReturn(Map.of("team", "blue", "stale", "x"));
         StackResource resource = resource();
+        TagFixtures.gave(resource, "stale");
 
         provisioner.provision(resource,
                 props("{\"Name\":\"second\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"green\"}]}"), ctx(ARN));
