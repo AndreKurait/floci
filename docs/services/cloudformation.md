@@ -1910,10 +1910,10 @@ previous template resolved to once the parameter has another value, or once it o
 CloudFormation [uses the latest version](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/dynamic-references-ssm.html)
 of a parameter whenever you update the stack. So an update sends a property whose parameter moved, though the
 template is as it was, and takes away what only the kept value named, such as a rule or a tag. With IAM
-enforcement on it needs the actions for that. The change set says where a create-only property whose parameter moved
-replaces the resource. A DB instance keeps its `AvailabilityZone` and the source it was made from. An index of a
-DynamoDB table whose name moved fails the update, as another name in the template does: one update creates or deletes
-one index.
+enforcement on it needs the actions for that. A create-only property whose parameter moved, such as the `TableName` of
+a DynamoDB table, replaces the resource like any other change of it, and the change set says so. A DB instance keeps
+its `AvailabilityZone` and the source it was made from. An index of a DynamoDB table whose name moved fails the update,
+as another name in the template does: one update creates or deletes one index.
 
 The rollback of an update, one that `ContinueUpdateRollback` goes on with, and `RollbackStack` put back the kept
 value also when the parameter has another one by now, and replace or delete no resource only because a parameter
