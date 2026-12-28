@@ -4556,6 +4556,13 @@ def test_a_record_key_listed_on_each_action_on_a_type_is_the_type_s_and_read_fro
         r.resource_keys([document], Path("."), {"svc": ["svc"]})
 
 
+def test_the_vendored_table_reads_a_secret_s_keys_from_what_describe_secret_answers():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]["secretsmanager"]
+    assert keys == {"Secret": {"secretsmanager:SecretPrimaryRegion": {"member": "PrimaryRegion"},
+                               "secretsmanager:resource/AllowRotationLambdaArn": {"member": "RotationLambdaARN"},
+                               "secretsmanager:resource/Type": {"member": "Type"}}}
+
+
 def test_the_vendored_table_reads_a_rule_s_creator_from_its_record():
     keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]["events"]
     assert keys == {kind: {"events:creatorAccount": {"member": "CreatedBy"}}

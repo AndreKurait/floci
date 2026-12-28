@@ -17,6 +17,19 @@ ROWS = {
                                           "modified",
     # A key a member is named as, which no page is needed for.
     "secretsmanager:Name": "Filters access by the friendly name of the secret in the request"}
+# The keys of the secret itself, each with the member of DescribeSecret's answer holding it and what its page says.
+STORED_ROWS = {
+    "secretsmanager:SecretPrimaryRegion": "Filters access by primary region in which the secret is created if the "
+                                          "secret is a multi-Region secret",
+    "secretsmanager:resource/AllowRotationLambdaArn": "Filters access by the ARN of the rotation Lambda function "
+                                                      "associated with the secret",
+    "secretsmanager:resource/Type": "Filters access by the managed external secret type associated with the secret"}
+ANSWERED = {
+    "PrimaryRegion": "The Region the secret is in. If a secret is replicated to other Regions, the replicas are listed "
+                     "in ReplicationStatus.",
+    "RotationLambdaARN": "The ARN of the Lambda function that Secrets Manager invokes to rotate the secret.",
+    "Type": "The exact string that identifies the partner that holds the external secret. For more information, see "
+            "Using Secrets Manager managed external secrets."}
 KEY = "The ARN, key ID, or alias of the {}KMS key that Secrets Manager uses to encrypt {}."
 REPLICAS = "A list of Regions {}."
 REGION = "A Region code. For a list of Region codes, see Name and code of Regions."
@@ -45,7 +58,9 @@ OPERATIONS = {
     "UpdateSecret": member("UpdateSecret-request", "KmsKeyId", KEY.format("", "new secret versions")),
     "ReplicateSecretToRegions": member("ReplicateSecretToRegions-request", "AddReplicaRegions",
                                        REPLICAS.format("in which to replicate the secret"), ARRAY),
-    "RotateSecret": member("RotateSecret-request", "RotationRules", RULES, "RotationRulesType object")}
+    "RotateSecret": member("RotateSecret-request", "RotationRules", RULES, "RotationRulesType object"),
+    "DescribeSecret": member("DescribeSecret-request", "SecretId", "The ARN or name of the secret.")
+    + "".join(member("DescribeSecret-response", name, said) for name, said in ANSWERED.items())}
 REPLICA = member("Type-ReplicaRegionType", "KmsKeyId", "The ARN, key ID, or alias of the KMS key to encrypt the secret."
                  ) + member("Type-ReplicaRegionType", "Region", REGION)
 INDEX = ('<a href="./list_secretsmanager.html">AWS Secrets Manager (secretsmanager)</a>'
@@ -56,7 +71,7 @@ TYPES = row("alias", "arn:${Partition}:kms:${Region}:${Account}:alias/${Alias}")
 def pages(rows: dict | None = None, index: str = INDEX, kms: str | None = None, replica: str = REPLICA,
           **operations: str) -> dict[str, str]:
     given = {**OPERATIONS, **operations}
-    return {f.PAGE: page("secretsmanager", "".join(row(*each) for each in {**ROWS, **(rows or {})}.items())),
+    return {f.PAGE: page("secretsmanager", "".join(row(*each) for each in {**ROWS, **STORED_ROWS, **(rows or {})}.items())),
             f.INDEX: index, f.KMS_PAGE: page("kms", TYPES) if kms is None else kms,
             **{f"{f.API}API_{name}.html": said for name, said in given.items()},
             f"{f.API}API_ReplicaRegionType.html": replica}
@@ -84,6 +99,29 @@ def test_each_key_is_read_from_the_member_the_operations_pages_give():
     assert (rules["operations"], rules["present"]) == (["RotateSecret"], "RotationRules")
     assert all(keys[key]["row"] == ROWS[key] for key in keys)
     assert rules["memberSentences"] == {"RotateSecret": RULES}
+
+
+def test_each_key_of_the_secret_is_read_from_the_member_describe_secret_answers():
+    stored = {entry["key"]: entry for entry in f.build(pages().__getitem__)["storedKeys"]}
+    assert {key: (entry["operation"], entry["member"]) for key, entry in stored.items()} == {
+        "secretsmanager:SecretPrimaryRegion": ("DescribeSecret", "PrimaryRegion"),
+        "secretsmanager:resource/AllowRotationLambdaArn": ("DescribeSecret", "RotationLambdaARN"),
+        "secretsmanager:resource/Type": ("DescribeSecret", "Type")}
+    assert {key: entry["row"] for key, entry in stored.items()} == STORED_ROWS
+    assert {entry["member"]: entry["memberSentence"] for entry in stored.values()} == ANSWERED
+
+
+def test_a_key_of_the_secret_no_one_member_holds_is_refused():
+    for key in STORED_ROWS:
+        with pytest.raises(ValueError, match="gives 0 keys .* 1 members .* their wording changed"):
+            build(rows={key: "Filters access by something else"})
+        with pytest.raises(ValueError, match="gives 2 keys .* their wording changed"):
+            build(rows={"secretsmanager:resource/Other": STORED_ROWS[key]})
+    for name, said in ANSWERED.items():
+        with pytest.raises(ValueError, match="gives 1 keys .* 0 members .* their wording changed"):
+            build(DescribeSecret=OPERATIONS["DescribeSecret"].replace(said, "Something else."))
+        with pytest.raises(ValueError, match="gives 1 keys .* 2 members .* their wording changed"):
+            build(DescribeSecret=OPERATIONS["DescribeSecret"] + member("DescribeSecret-response", "Other", said))
 
 
 def test_a_page_whose_words_changed_is_refused():
