@@ -90,6 +90,8 @@ public class NetworkFirewallCfnProvisioner extends InPlaceCfnLifecycle {
             JsonNode made = firewalls.createFirewall(tagged(request, tags), region, ctx.accountId());
             r.setPhysicalId(text(made.path("Firewall"), "FirewallArn"));
         } else {
+            requireNetworks(r, request, "SubnetMappings", "Subnets", left, ctx);
+            requireNetworks(r, request, "AvailabilityZoneMappings", "AvailabilityZones", left, ctx);
             change(r, r.getPhysicalId(), tags, ctx,
                     () -> update(r.getPhysicalId(), request, left, region, ctx.accountId()));
         }
@@ -139,6 +141,17 @@ public class NetworkFirewallCfnProvisioner extends InPlaceCfnLifecycle {
                 firewalls.updateFirewall(operation, of(arn, wanted, protection), region, account);
             }
         });
+    }
+
+    /** Requires the requests that give the firewall the {@code networks} of a list it lacks, and take its others. */
+    private void requireNetworks(StackResource r, JsonNode wanted, String name, String networks,
+                                 Predicate<String> left, ProvisionContext ctx) {
+        if (wanted.hasNonNull(name) && !left.test(name)) {
+            JsonNode firewall = held(FIREWALL, r.getPhysicalId(), ctx.region());
+            ctx.requireMoves(r, firewall.path(name).valueStream().toList(), wanted.get(name).valueStream().toList(),
+                    "network-firewall:Associate" + networks, "network-firewall:Disassociate" + networks,
+                    of(r.getPhysicalId(), wanted));
+        }
     }
 
     /** Attaches the new subnets or zones of the list {@code name} before it detaches those that left it. */
