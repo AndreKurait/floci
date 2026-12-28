@@ -6037,6 +6037,8 @@ public class CloudFormationService implements ResourceProvider {
         Map<StackResource, UpdateCleanupFailure> failed = new HashMap<>();
         for (StackResource resource : resources) {
             dispatcher.releaseTakenOver(resource, stack);
+            dispatcher.leaveRemade(resource).forEach((physicalId, reason) -> addEvent(stack, resource.getLogicalId(),
+                    physicalId, resource.getResourceType(), "DELETE_SKIPPED", reason));
             String cleanupPhysicalId = dispatcher.updateCleanupPhysicalId(resource);
             if (cleanupPhysicalId != null) {
                 announced.put(resource, cleanupPhysicalId);

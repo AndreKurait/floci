@@ -3,9 +3,12 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.configservice.AwsConfigService;
+import io.floci.aws.services.configservice.model.ConfigRule;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.Bucket;
@@ -16,6 +19,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -28,11 +32,12 @@ import java.util.Optional;
  * {@code DeleteStack}, and the retry would remove what the stack never made. So a failed delete keeps, with the
  * resource, what the service gave the entity: an id or a creation time, which a later entity under the same name does
  * not share. A retry reads it again. An entity that is not the one kept stays as it is, reported
- * {@code DELETE_SKIPPED} with the reason.
+ * {@code DELETE_SKIPPED} with the reason. The same holds for an entity a replacement left behind, which the resource
+ * owes a delete ({@link ReplacementCleanup}).
  *
- * <p>Every reader is here, one per type whose physical id is only a name and that holds data. A type with no reader
- * keeps nothing and is deleted on a retry as before, and so is a resource whose delete failed before this was kept:
- * with nothing to compare, the retry goes ahead.
+ * <p>Every reader is here, one per type whose physical id is only a name and that holds data, and for the rules whose
+ * name an update may take back. A type with no reader keeps nothing and is deleted on a retry as before, and so is a
+ * resource whose delete failed before this was kept: with nothing to compare, the retry goes ahead.
  */
 @ApplicationScoped
 public class CfnEntityIdentities {
@@ -55,18 +60,21 @@ public class CfnEntityIdentities {
 
     @Inject
     public CfnEntityIdentities(S3Service s3, SqsService sqs, SnsService sns, DynamoDbFacade dynamoDb,
-                               CloudWatchLogsService logs, KinesisService kinesis, CfnIam iam) {
+                               CloudWatchLogsService logs, KinesisService kinesis, CfnIam iam,
+                               AwsConfigService config, EventBridgeService eventBridge) {
         Reader table = (name, region, account) -> table(dynamoDb, name, region, account);
-        this.readers = Map.of(
-                "AWS::S3::Bucket", (name, region, account) -> bucket(s3, name),
-                "AWS::SQS::Queue", (url, region, account) -> queue(sqs, url, region),
-                "AWS::SNS::Topic", (arn, region, account) -> topic(sns, arn, region, account),
-                "AWS::DynamoDB::Table", table,
-                "AWS::DynamoDB::GlobalTable", table,
-                "AWS::Logs::LogGroup", (name, region, account) -> logGroup(logs, name, region),
-                "AWS::Kinesis::Stream", (name, region, account) -> stream(kinesis, name, region, account),
-                "AWS::IAM::Role", (name, region, account) -> role(iam, name),
-                "AWS::IAM::ManagedPolicy", (arn, region, account) -> policy(iam, arn));
+        this.readers = Map.ofEntries(
+                Map.entry("AWS::S3::Bucket", (name, region, account) -> bucket(s3, name)),
+                Map.entry("AWS::SQS::Queue", (url, region, account) -> queue(sqs, url, region)),
+                Map.entry("AWS::SNS::Topic", (arn, region, account) -> topic(sns, arn, region, account)),
+                Map.entry("AWS::DynamoDB::Table", table),
+                Map.entry("AWS::DynamoDB::GlobalTable", table),
+                Map.entry("AWS::Logs::LogGroup", (name, region, account) -> logGroup(logs, name, region)),
+                Map.entry("AWS::Kinesis::Stream", (name, region, account) -> stream(kinesis, name, region, account)),
+                Map.entry("AWS::IAM::Role", (name, region, account) -> role(iam, name)),
+                Map.entry("AWS::IAM::ManagedPolicy", (arn, region, account) -> policy(iam, arn)),
+                Map.entry("AWS::Config::ConfigRule", (name, region, account) -> configRule(config, name, region)),
+                Map.entry("AWS::Events::Rule", (id, region, account) -> eventRule(eventBridge, id, region)));
     }
 
     private CfnEntityIdentities() {
@@ -91,14 +99,22 @@ public class CfnEntityIdentities {
         }
         attributes.remove(IDENTITY_ATTR);
         attributes.remove(IDENTITY_OF_ATTR);
+        of(resource.getResourceType(), physicalId, region, accountId).ifPresent(identity -> {
+            attributes.put(IDENTITY_ATTR, identity);
+            attributes.put(IDENTITY_OF_ATTR, physicalId);
+        });
+    }
+
+    /**
+     * What tells the entity of a physical id from one made later under it, or empty when the type cannot tell, no
+     * entity has the id or it cannot be read.
+     */
+    Optional<String> of(String resourceType, String physicalId, String region, String accountId) {
         try {
-            read(resource, region, accountId).ifPresent(identity -> {
-                attributes.put(IDENTITY_ATTR, identity);
-                attributes.put(IDENTITY_OF_ATTR, physicalId);
-            });
+            return read(resourceType, physicalId, region, accountId);
         } catch (RuntimeException e) {
-            LOG.debugv(e, "Could not read the identity of {0} ({1}) after its delete failed",
-                    resource.getResourceType(), physicalId);
+            LOG.debugv(e, "Could not read the identity of {0} ({1})", resourceType, physicalId);
+            return Optional.empty();
         }
     }
 
@@ -118,9 +134,20 @@ public class CfnEntityIdentities {
                 || !physicalId.equals(attributes.get(IDENTITY_OF_ATTR))) {
             return Optional.empty();
         }
-        String subject = resource.getResourceType() + " " + physicalId;
+        return replacedSince(kept, resource.getResourceType(), physicalId, region, accountId);
+    }
+
+    /**
+     * Why a delete leaves the entity of a physical id alone, or empty when it goes ahead: it is not the one that
+     * {@link #of} gave {@code kept} for.
+     *
+     * @throws IllegalStateException when the entity cannot be read to tell
+     */
+    Optional<String> replacedSince(String kept, String resourceType, String physicalId, String region,
+                                   String accountId) {
+        String subject = resourceType + " " + physicalId;
         try {
-            return read(resource, region, accountId).filter(live -> !live.equals(kept))
+            return read(resourceType, physicalId, region, accountId).filter(live -> !live.equals(kept))
                     .map(live -> subject + " is no longer the one this stack created, so it is left in place");
         } catch (RuntimeException e) {
             LOG.debugv(e, "Could not read the identity of {0} to retry its delete", subject);
@@ -130,9 +157,9 @@ public class CfnEntityIdentities {
         }
     }
 
-    private Optional<String> read(StackResource resource, String region, String accountId) {
-        Reader reader = readers.get(resource.getResourceType());
-        return reader == null ? Optional.empty() : reader.read(resource.getPhysicalId(), region, accountId);
+    private Optional<String> read(String resourceType, String physicalId, String region, String accountId) {
+        Reader reader = readers.get(resourceType);
+        return reader == null ? Optional.empty() : reader.read(physicalId, region, accountId);
     }
 
     /** The creation date of the bucket under the name. */
@@ -208,6 +235,27 @@ public class CfnEntityIdentities {
             return Optional.ofNullable(iam.getPolicy(policyArn).getPolicyId());
         } catch (AwsException e) {
             return absent(e, "NoSuchEntity");
+        }
+    }
+
+    /** The id AWS Config gave the rule. */
+    private static Optional<String> configRule(AwsConfigService config, String ruleName, String region) {
+        try {
+            return config.describeConfigRules(region, List.of(ruleName)).stream().findFirst()
+                    .map(ConfigRule::configRuleId);
+        } catch (AwsException e) {
+            return absent(e, "NoSuchConfigRuleException");
+        }
+    }
+
+    /** The creation time of the rule, on the event bus its physical id carries. */
+    private static Optional<String> eventRule(EventBridgeService eventBridge, String physicalId, String region) {
+        try {
+            return Optional.ofNullable(eventBridge.describeRule(EventsCfnProvisioner.ruleNameOf(physicalId),
+                            EventsCfnProvisioner.busNameOf(physicalId), region).getCreatedAt())
+                    .map(Object::toString);
+        } catch (AwsException e) {
+            return absent(e, "ResourceNotFoundException");
         }
     }
 

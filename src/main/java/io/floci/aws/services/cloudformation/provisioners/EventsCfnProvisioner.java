@@ -285,8 +285,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             ctx.requireCreate(r, props);
         }
         // Read before putRule, which changes the stored rule in place.
-        JsonNode settingsBefore = exists
-                ? MAPPER.valueToTree(eventBridgeService.describeRule(ruleName, busName, ctx.region())) : null;
+        Rule before = exists ? eventBridgeService.describeRule(ruleName, busName, ctx.region()) : null;
+        JsonNode settingsBefore = MAPPER.valueToTree(before);
         // CloudFormation makes no call for what the update leaves: the rule's role is not checked again, and what
         // was changed outside the stack stays.
         boolean leavesTargets = kept && ctx.leaves(r.getResourceType(), props, "Targets");
@@ -319,7 +319,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             if (ctx.isUpdate()) {
-                snapshotBeforeUpdate(r, ruleName, busName, ctx.region(), priorIdentity, settingsBefore);
+                snapshotBeforeUpdate(r, ruleName, busName, ctx.region(), priorIdentity, settingsBefore,
+                        before == null ? null : before.getCreatedAt());
             }
             if (!leavesTargets) {
                 if (!targets.isEmpty()) {
@@ -457,13 +458,14 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
      * handed the stack resource alone, and those three are how targets are addressed.
      */
     private void snapshotBeforeUpdate(StackResource r, String ruleName, String busName, String region,
-                                      ObjectNode priorIdentity, JsonNode settingsBefore) {
+                                      ObjectNode priorIdentity, JsonNode settingsBefore, Instant createdAt) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("ruleName", ruleName);
         snapshot.put("busName", busName);
         snapshot.put("region", region);
         snapshot.set("identity", priorIdentity);
         snapshot.set("settings", settingsBefore);
+        snapshot.put("createdAt", createdAt == null ? null : createdAt.toString());
         snapshot.set("targets", MAPPER.valueToTree(
                 eventBridgeService.listTargetsByRule(ruleName, busName, region)));
         r.getAttributes().put(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR, snapshot.toString());
@@ -545,7 +547,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Puts the rule's settings and targets back to what the snapshot holds and spends it. Exact rather than
      * additive: a target the failed update added is removed, and every snapshotted target is put
-     * again, so one the update modified goes back to the configuration it was found with.
+     * again, so one the update modified goes back to the configuration it was found with. A replacement
+     * has nothing to go back to and is only deleted ({@link #putsBack}).
      *
      * <p>This is the hook for an update a <em>later</em> resource failed: this rule's own
      * reconciliation committed, so its snapshot is still unspent. When the rule's own
@@ -594,6 +597,51 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String ruleName = snapshotText(snapshot, "ruleName");
         String busName = snapshotText(snapshot, "busName");
         String region = JsonNodes.asText(snapshot.get("region"));
+        if (putsBack(resource, snapshot, ruleName, busName, region)) {
+            restoreRule(resource, snapshot, ruleName, busName, region);
+        }
+        ReplacementCleanup.rollback(resource, this::delete);
+        JsonNode identity = snapshot.path("identity");
+        if (identity.isObject()) {
+            resource.setPhysicalId(snapshotText(identity, "physicalId"));
+            for (String attribute : RULE_IDENTITY_ATTRIBUTES) {
+                String value = snapshotText(identity, attribute);
+                if (value == null) {
+                    resource.getAttributes().remove(attribute);
+                } else {
+                    resource.getAttributes().put(attribute, value);
+                }
+            }
+        }
+        resource.getAttributes().remove(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
+    }
+
+    /**
+     * Whether an undo gives the rule of the snapshot back what the snapshot holds: the rule the resource had before
+     * the update, or one the update took back, as long as that one is still there. A replacement the update made had
+     * nothing before. When its delete failed and the rollback is continued later, somebody may have deleted it by hand
+     * and even made another rule of its name, whose targets are not the stack's to remove.
+     */
+    private boolean putsBack(StackResource resource, JsonNode snapshot, String ruleName, String busName,
+                             String region) {
+        JsonNode identity = snapshot.path("identity");
+        String prior = identity.isObject() ? snapshotText(identity, "physicalId") : resource.getPhysicalId();
+        if (prior != null && ruleNameOf(prior).equals(ruleName)) {
+            String storedBus = identity.isObject() ? snapshotText(identity, "EventBusName")
+                    : resource.getAttributes().get("EventBusName");
+            String priorBus = busNameOf(prior) != null ? busNameOf(prior) : storedBus;
+            if (EventBridgeService.resolvedBusName(priorBus).equals(EventBridgeService.resolvedBusName(busName))) {
+                return true;
+            }
+        }
+        String createdAt = snapshotText(snapshot, "createdAt");
+        return createdAt != null && eventBridgeService.ruleExists(ruleName, busName, region)
+                && createdAt.equals(Objects.toString(
+                        eventBridgeService.describeRule(ruleName, busName, region).getCreatedAt(), null));
+    }
+
+    private void restoreRule(StackResource resource, JsonNode snapshot, String ruleName, String busName,
+                             String region) {
         List<Target> restored = MAPPER.convertValue(
                 snapshot.path("targets"), new TypeReference<List<Target>>() { });
         Set<String> restoredIds = restored.stream().map(Target::getId).collect(Collectors.toSet());
@@ -612,20 +660,6 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             eventBridgeService.restoreAcceptedTargets(ruleName, busName, restored, region);
         }
         MovedTags.restore(resource, this::tagCalls);
-        ReplacementCleanup.rollback(resource, this::delete);
-        JsonNode identity = snapshot.path("identity");
-        if (identity.isObject()) {
-            resource.setPhysicalId(snapshotText(identity, "physicalId"));
-            for (String attribute : RULE_IDENTITY_ATTRIBUTES) {
-                String value = snapshotText(identity, attribute);
-                if (value == null) {
-                    resource.getAttributes().remove(attribute);
-                } else {
-                    resource.getAttributes().put(attribute, value);
-                }
-            }
-        }
-        resource.getAttributes().remove(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
     }
 
     /** A snapshotted string, or null when the rule carried none. */
@@ -1179,13 +1213,13 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** The rule name a rule's physical id carries: all of it, or what follows its custom bus. */
-    private static String ruleNameOf(String physicalId) {
+    static String ruleNameOf(String physicalId) {
         int separator = physicalId.indexOf(RULE_ID_SEPARATOR);
         return separator < 0 ? physicalId : physicalId.substring(separator + 1);
     }
 
     /** The custom bus, by name or ARN, a rule's physical id carries, or null for the default bus. */
-    private static String busNameOf(String physicalId) {
+    static String busNameOf(String physicalId) {
         int separator = physicalId.indexOf(RULE_ID_SEPARATOR);
         return separator < 0 ? null : physicalId.substring(0, separator);
     }

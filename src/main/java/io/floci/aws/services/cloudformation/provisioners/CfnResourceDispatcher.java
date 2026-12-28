@@ -335,6 +335,9 @@ public class CfnResourceDispatcher {
         boolean unfinished = CfnHandlerWork.begin(resource);
 
         try {
+            // First, as a provisioner takes back what the resource still owes a delete.
+            leaveRemade(resource).forEach((physicalId, reason) ->
+                    ProvisionContext.report(progress, physicalId, "DELETE_SKIPPED", reason));
             CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
             if (owner != null) {
                 List<String> ignored = inStack
@@ -470,6 +473,7 @@ public class CfnResourceDispatcher {
             resource.setErrorCode(e instanceof AwsException failure ? failure.getErrorCode() : null);
             CfnHandlerWork.failed(resource, existingPhysicalId);
         }
+        ReplacementCleanup.keepIdentities(resource, accountId, identities);
         return resource;
     }
 
@@ -912,6 +916,19 @@ public class CfnResourceDispatcher {
     }
 
     /**
+     * Has the resource owe no delete any more for an entity that somebody removed and made again under its name since;
+     * see {@link ReplacementCleanup#leaveRemade}.
+     *
+     * @return the physical ids of the entities left in place, each with the reason
+     */
+    public Map<String, String> leaveRemade(StackResource resource) {
+        Map<String, String> left = ReplacementCleanup.leaveRemade(resource, identities);
+        left.forEach((physicalId, reason) -> LOG.warnv("Left {0} of {1} in place: {2}", physicalId,
+                resource.getLogicalId(), reason));
+        return left;
+    }
+
+    /**
      * The logical ID of the resource of {@code stack} that took over the entity {@code resource} is about to delete:
      * one the update added under the name of a resource it removed. Empty when none did.
      */
@@ -1060,7 +1077,8 @@ public class CfnResourceDispatcher {
      * The same, for a stack operation in {@code region}: it needs what the update needed ({@link CfnHandlerWork}).
      * Deleting the replacement the update made needs what a delete does. One that is refused leaves the replacement
      * standing, reported {@code DELETE_FAILED} and owed to the next cleanup, with the resource put back: CloudFormation
-     * removes new resources once the rollback is complete, so that failing to does not fail it.
+     * removes new resources once the rollback is complete, so that failing to does not fail it. A replacement that
+     * somebody removed and made again under its name since stays too, reported {@code DELETE_SKIPPED}.
      *
      * @return whether the update is undone: not where the resource owes that and its provisioner had no record of it
      * @throws AwsException {@code AccessDenied} when undoing the update is not allowed
@@ -1098,13 +1116,23 @@ public class CfnResourceDispatcher {
         if (!new CfnHandlerWork(access, handlers, owner, true).requireUndo(resource, region)) {
             return true;
         }
-        String replacement = handlers.enforces() ? ReplacementCleanup.rollbackDeletes(resource) : null;
-        Optional<String> refused = replacement == null ? Optional.empty()
-                : handlers.refusal(resource.getResourceType(), Work.DELETE, replacement,
+        String replacement = ReplacementCleanup.rollbackDeletes(resource);
+        boolean remade = false;
+        Optional<String> refused = Optional.empty();
+        if (replacement != null) {
+            try {
+                remade = ReplacementCleanup.remade(resource, replacement, identities).isPresent();
+            } catch (IllegalStateException unreadable) {
+                refused = Optional.of(unreadable.getMessage());
+            }
+            if (!remade && refused.isEmpty() && handlers.enforces()) {
+                refused = handlers.refusal(resource.getResourceType(), Work.DELETE, replacement,
                         replacement.equals(resource.getPhysicalId()) ? resource.getAttributes()
                                 : ReplacementCleanup.owedAttributes(resource, replacement), region);
-        if (refused.isPresent()) {
-            ReplacementCleanup.keepReplacement(resource);
+            }
+            if (remade || refused.isPresent()) {
+                ReplacementCleanup.keepReplacement(resource);
+            }
         }
         String physicalId = resource.getPhysicalId();
         Map<String, String> attributes = SettledValues.without(resource);
@@ -1121,6 +1149,10 @@ public class CfnResourceDispatcher {
         }
         if (refused.isPresent()) {
             ProvisionContext.report(progress, replacement, "DELETE_FAILED", refused.get());
+        }
+        if (remade) {
+            leaveRemade(resource).forEach((left, reason) ->
+                    ProvisionContext.report(progress, left, "DELETE_SKIPPED", reason));
         }
         if (rolledBack) {
             CfnHandlerWork.endOwedUndo(resource);
