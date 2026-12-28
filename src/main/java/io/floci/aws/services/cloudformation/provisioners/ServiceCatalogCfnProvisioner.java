@@ -83,7 +83,7 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
                 if (creates) {
                     createProduct(r, values, tags, ctx);
                 } else {
-                    updateProduct(r, values, tags, ctx);
+                    updateProduct(r, props, values, tags, ctx);
                 }
                 JsonNode product = catalog.describeProduct(r.getPhysicalId());
                 r.getAttributes().put("Id", r.getPhysicalId());
@@ -170,10 +170,13 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
      * page of the type: one that matches keeps its ID, unless {@code ReplaceProvisioningArtifacts} is on, and the
      * others of the template before go once the new ones are there. Without the property the product keeps its own.
      */
-    private void updateProduct(StackResource r, JsonNode values, Map<String, String> tags, ProvisionContext ctx) {
+    private void updateProduct(StackResource r, JsonNode props, JsonNode values, Map<String, String> tags,
+                               ProvisionContext ctx) {
         String id = r.getPhysicalId();
         ObjectNode held = catalog.describeProduct(id);
-        ObjectNode settings = product(values).put("Id", id);
+        // What the update leaves is not written again: it may have been changed outside the stack since.
+        JsonNode written = ctx.written(PRODUCT, props, values);
+        ObjectNode settings = product(written).put("Id", id);
         List.copyOf(settings.propertyNames()).stream()
                 .filter(name -> settings.get(name).equals(held.get(name))).filter(name -> !"Id".equals(name))
                 .forEach(settings::remove);
@@ -181,12 +184,13 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
         if (changes) {
             require("UpdateProduct", settings, ctx);
         }
-        JsonNode versions = values.path(VERSIONS);
+        boolean replaces = Boolean.TRUE.equals(flag(values, "ReplaceProvisioningArtifacts"));
+        // Where they are replaced, any update of the product gives its versions new IDs.
+        JsonNode versions = (replaces ? values : written).path(VERSIONS);
         Map<String, JsonNode> before = versionsBefore(held, ctx);
         Set<String> dropped = new LinkedHashSet<>(versions.isEmpty() ? Set.of() : before.keySet());
         List<ObjectNode> made = new ArrayList<>();
         List<ObjectNode> described = new ArrayList<>();
-        boolean replaces = Boolean.TRUE.equals(flag(values, "ReplaceProvisioningArtifacts"));
         for (JsonNode version : versions) {
             String kept = replaces ? null : dropped.stream()
                     .filter(artifact -> sameVersion(before.get(artifact), version)).findFirst().orElse(null);
