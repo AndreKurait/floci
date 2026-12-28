@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ce.model.CostCategory;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -65,6 +66,31 @@ class CostCategoryServiceTest {
         assertEquals("2025-11-01T00:00:00Z", text(describe(arn, "2025-12-31T00:00:00Z"), "EffectiveStart"));
         assertEquals("2025-11-01T00:00:00Z", text(describe(arn, null), "EffectiveStart"));
         assertEquals("2025-10-31T23:59:59Z", text(describe(arn, "2025-10-31T00:00:00Z"), "EffectiveEnd"));
+    }
+
+    @Test
+    void aCategoryThatUpstreamsImageStoredIsReadWithAllItsDefinitions() {
+        String arn = "arn:aws:ce::" + ACCOUNT + ":costcategory/0f0f";
+        stored.putForAccount(ACCOUNT, arn, StorageJson.mapper().readValue("""
+                {"name": "Team", "arn": "%s", "definitions": [
+                  {"effectiveStart": "2025-10-01T00:00:00Z", "endsBefore": "2025-12-01T00:00:00Z",
+                   "ruleVersion": "CostCategoryExpression.v1", "rules": %s, "defaultValue": "rest",
+                   "splitChargeRules": [{"Source": "A", "Targets": ["B"], "Method": "EVEN"}]},
+                  {"effectiveStart": "2025-12-01T00:00:00Z", "endsBefore": null,
+                   "ruleVersion": "CostCategoryExpression.v1", "rules": %s, "defaultValue": null,
+                   "splitChargeRules": null}], "tags": {"k": "v"}}""".formatted(arn, ALL, ALL), CostCategory.class));
+
+        JsonNode before = describe(arn, "2025-11-30T00:00:00Z");
+        assertEquals(List.of("Team", "2025-10-01T00:00:00Z", "2025-11-30T23:59:59Z", "rest"),
+                List.of(text(before, "Name"), text(before, "EffectiveStart"), text(before, "EffectiveEnd"),
+                        text(before, "DefaultValue")));
+        assertEquals("EVEN", before.path("SplitChargeRules").path(0).path("Method").asString());
+        JsonNode now = describe(arn, null);
+        assertEquals("2025-12-01T00:00:00Z", text(now, "EffectiveStart"));
+        assertEquals(mapper.readTree(ALL), now.path("Rules"));
+        assertEquals(List.of(false, false, false),
+                List.of(now.has("EffectiveEnd"), now.has("DefaultValue"), now.has("SplitChargeRules")));
+        assertEquals(Map.of("k", "v"), service.storedTags(arn));
     }
 
     @Test
