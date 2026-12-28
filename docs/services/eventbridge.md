@@ -277,7 +277,9 @@ source's name, so `Name` must equal `EventSourceName`, and the name must match
 source name is accepted without one being created or activated first. Once created, the bus works
 like a custom bus: rules, targets, tags and `PutEvents` address it by name or ARN. A rule name
 can't contain a slash on any bus: `PutRule` rejects a name outside `[\.\-_A-Za-z0-9]+` or longer
-than 64 characters with `ValidationException`, as AWS does.
+than 64 characters with `ValidationException`, as AWS does. It rejects a `ScheduleExpression` longer than
+256 characters, an `EventPattern` longer than 4,096, a `Description` longer than 512 and a `RoleArn` that is
+empty or longer than 1,600 in the same way, and an existing rule stays as it was.
 
 Two calls differ from a custom bus. `PutPermission` and `RemovePermission` reject a partner bus
 with `ValidationException`, since the API types their `EventBusName` as a non-partner bus name.
