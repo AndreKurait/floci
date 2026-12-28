@@ -25,6 +25,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -229,7 +230,7 @@ class Route53ServiceTest {
         Ec2Service ec2Service = Mockito.mock(Ec2Service.class);
         RegionResolver regionResolver = new RegionResolver("us-east-1", ACCOUNT);
 
-        return new Route53Service(storageFactory, config, regionResolver, ec2Service, destinations);
+        return new Route53Service(storageFactory, config, regionResolver, ec2Service, destinations, Clock.systemUTC());
     }
 
     @Test

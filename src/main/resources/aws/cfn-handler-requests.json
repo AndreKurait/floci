@@ -32912,7 +32912,13 @@
         ],
         "route53:UpdateHostedZoneFeatures": [
           "HostedZoneFeatures"
+        ],
+        "route53:UpdateHostedZoneTier": [
+          "HostedZoneConfig/HostedZoneTier"
         ]
+      },
+      "missing": {
+        "HostedZoneConfig": {}
       },
       "granting": {
         "QueryLoggingConfig": {

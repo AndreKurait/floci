@@ -492,10 +492,13 @@ PROJECT = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility"
         "with": {"codebuild:UpdateWebhook": ("Triggers/Webhook",)}}
 # "associate an additional Amazon VPC with a private hosted zone", "disassociate an Amazon Virtual Private Cloud from
 # a Route 53 private hosted zone", "create a configuration for DNS query logging", "delete [one]", "update the comment
-# for a specified hosted zone". CreateHostedZone takes the first VPC.
+# for a specified hosted zone", "update the tier for a specified hosted zone". CreateHostedZone takes the first VPC.
 ZONE_LOGGING = {"QueryLoggingConfig": ("route53:CreateQueryLoggingConfig", "route53:DeleteQueryLoggingConfig")}
-ZONE = reference("route53", by("route53:UpdateHostedZoneComment", "HostedZoneConfig"), VPCs=(
-    "route53:AssociateVPCWithHostedZone", "route53:DisassociateVPCFromHostedZone"), **ZONE_LOGGING)
+ZONE = reference("route53", by("route53:UpdateHostedZoneComment", "HostedZoneConfig")
+                 | by("route53:UpdateHostedZoneTier", "HostedZoneConfig/HostedZoneTier"), VPCs=(
+    "route53:AssociateVPCWithHostedZone", "route53:DisassociateVPCFromHostedZone"), **ZONE_LOGGING) | {
+        # "If you don't want to specify a comment or a service tier, omit the HostedZoneConfig element".
+        "missing": {"HostedZoneConfig": {}}}
 # "modify the attributes of the specified load balancer", "modify the capacity reservation for a load balancer",
 # "associate the specified security groups with the specified load balancer": CreateLoadBalancer takes the groups, and
 # nothing else of these.

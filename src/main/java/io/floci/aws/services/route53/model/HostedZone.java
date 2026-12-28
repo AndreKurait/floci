@@ -21,6 +21,8 @@ public class HostedZone {
     private List<VpcAssociation> vpcAssociations = new ArrayList<>();
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private HostedZoneSigning signing;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private HostedZoneFeatures features;
 
     public HostedZone() {}
 
@@ -81,4 +83,8 @@ public class HostedZone {
     /** Its DNSSEC signing, null for a zone that has had none. */
     public HostedZoneSigning getSigning() { return signing; }
     public void setSigning(HostedZoneSigning signing) { this.signing = signing; }
+
+    /** Its tier and features, null for a zone that has never had others than those of a new one. */
+    public HostedZoneFeatures getFeatures() { return features; }
+    public void setFeatures(HostedZoneFeatures features) { this.features = features; }
 }

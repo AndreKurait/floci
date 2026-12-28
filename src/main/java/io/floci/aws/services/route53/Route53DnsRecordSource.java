@@ -137,6 +137,9 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         // A delegation ends this zone's authority. Serving the parent's negative answer below
         // that cut, or flattening an unsupported routing policy, would hide real records.
         if (Route53Service.isDelegated(zone, name)) {
+            if (isClientQuery()) {
+                route53Service.noteReferral(zone, name);
+            }
             return Optional.of(DnsAnswer.refused());
         }
         ResourceRecordSet soaSet = zone.records().stream()
@@ -186,11 +189,19 @@ public class Route53DnsRecordSource implements DnsRecordSource {
             DnsRecord.Soa soa = new DnsRecord.Soa(soaValue.getValue());
             soa.data();
             DnsAnswer authoritative = answer.withAuthority(apex, soa, publicTtlOf(soaSet));
+            if (isClientQuery()) {
+                route53Service.noteQuery(zone, recordType);
+            }
             return Optional.of(upstream ? authoritative.viaUpstream() : authoritative);
         } catch (IllegalArgumentException e) {
             LOG.debugv("Cannot encode public DNS records for {0}: {1}", name, e.getMessage());
             return Optional.of(DnsAnswer.refused());
         }
+    }
+
+    /** Not the query for the target of a CNAME record: "The queries count for the CNAME record, not for its target." */
+    private static boolean isClientQuery() {
+        return OWNED_TARGET_HOPS.get() == 0;
     }
 
     @Override
@@ -414,14 +425,24 @@ public class Route53DnsRecordSource implements DnsRecordSource {
 
     @Override
     public Optional<DnsAnswer> resolve(String name, int type, ClientVpc origin, String clientAddress) {
-        if (type == 33) {
-            return resolvePrivateValues(name, "SRV", Route53DnsRecordSource::srvRecord, origin);
+        Optional<DnsAnswer> answer = switch (type) {
+            case 33 -> resolvePrivateValues(name, "SRV", Route53DnsRecordSource::srvRecord, origin);
+            case 12 -> resolvePrivateValues(name, "PTR", value -> new PtrRecord(value.trim()), origin);
+            case 1 -> resolveIpv4(name, origin, clientAddress);
+            default -> resolveIpv4(name, origin, clientAddress)
+                    .map(address -> address.nameExists() ? DnsAnswer.noData() : DnsAnswer.nxDomain());
+        };
+        boolean refused = answer.map(given -> given.responseCode() == DnsAnswer.refused().responseCode()).orElse(true);
+        if (!refused && isClientQuery()) {
+            route53Service.notePrivateQuery(name, switch (type) {
+                case 1 -> "A";
+                case 12 -> "PTR";
+                case 28 -> "AAAA";
+                case 33 -> "SRV";
+                default -> "";
+            }, origin);
         }
-        if (type == 12) {
-            return resolvePrivateValues(name, "PTR", value -> new PtrRecord(value.trim()), origin);
-        }
-        return resolveIpv4(name, origin, clientAddress).map(answer -> type == 1 ? answer
-                : answer.nameExists() ? DnsAnswer.noData() : DnsAnswer.nxDomain());
+        return answer;
     }
 
     private Optional<DnsAnswer> resolveIpv4(String name, ClientVpc origin) {

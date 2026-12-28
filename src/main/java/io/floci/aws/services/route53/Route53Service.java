@@ -21,6 +21,7 @@ import io.floci.aws.services.route53.model.GeoLocation;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
+import io.floci.aws.services.route53.model.HostedZoneFeatures;
 import io.floci.aws.services.route53.model.HostedZoneSigning;
 import io.floci.aws.services.route53.model.QueryLoggingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
@@ -34,7 +35,9 @@ import tools.jackson.core.type.TypeReference;
 
 import java.math.BigInteger;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -49,9 +52,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class Route53Service implements Resettable, AccountPurgeable, RequestConditionSpelling {
@@ -87,6 +92,9 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
     private final RegionResolver regionResolver;
     private final Ec2Service ec2Service;
     private final long vpcAssociationControlPlaneDelayMs;
+    private final Clock clock;
+    private final Route53QueryActivity queryActivity;
+    private final Route53ChangeGuardrails guardrails;
     private final Map<String, Long> hostedZoneMutationBusyUntilNanos = new ConcurrentHashMap<>();
     private final Map<String, Long> authorizationMutationBusyUntilNanos = new ConcurrentHashMap<>();
     private final Map<String, Integer> privateZoneNameCounts = new ConcurrentHashMap<>();
@@ -96,12 +104,12 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
     /** For a caller that has no CloudWatch Logs behind it: any log group is taken as a destination for query logs. */
     public Route53Service(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
                           Ec2Service ec2Service) {
-        this(factory, config, regionResolver, ec2Service, (logGroupArn, hostedZoneId) -> { });
+        this(factory, config, regionResolver, ec2Service, (logGroupArn, hostedZoneId) -> { }, Clock.systemUTC());
     }
 
     @Inject
     public Route53Service(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
-                          Ec2Service ec2Service, Route53QueryLogDestinations queryLogDestinations) {
+                          Ec2Service ec2Service, Route53QueryLogDestinations queryLogDestinations, Clock clock) {
         this.zoneStore = factory.create("route53", "route53-zones.json",
                 new TypeReference<Map<String, HostedZone>>() {});
         this.delegationSetStore = factory.create("route53", "route53-delegation-sets.json",
@@ -120,6 +128,9 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
                 new TypeReference<Map<String, QueryLoggingConfig>>() {});
         this.cidrCollections = new CidrCollections(factory, regionResolver);
         this.queryLogDestinations = queryLogDestinations;
+        this.clock = clock;
+        this.queryActivity = new Route53QueryActivity(clock);
+        this.guardrails = new Route53ChangeGuardrails(queryActivity, this::servedZones);
 
         EmulatorConfig.Route53ServiceConfig r53 = config.services().route53();
         List<Optional<String>> configuredNames = List.of(
@@ -297,18 +308,35 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
 
     public synchronized CreateZoneResult createHostedZone(String name, String callerReference, String comment,
                                                            VpcAssociation vpcAssociation, String delegationSetId) {
-        return createHostedZone(name, callerReference, comment, vpcAssociation, delegationSetId, DEFAULT_SOA_TTL);
+        return createHostedZone(name, callerReference, comment, vpcAssociation, delegationSetId, null,
+                Route53ZoneFeatures.Change.NONE);
+    }
+
+    /**
+     * Creates a zone of a tier and with features that are off by default.
+     *
+     * @param tier null for the {@code STANDARD} tier
+     */
+    public synchronized CreateZoneResult createHostedZone(String name, String callerReference, String comment,
+                                                           VpcAssociation vpcAssociation, String delegationSetId,
+                                                           String tier, Route53ZoneFeatures.Change features) {
+        HostedZoneFeatures inTier = tier == null ? HostedZoneFeatures.DEFAULT
+                : Route53ZoneFeatures.inTier(HostedZoneFeatures.DEFAULT, tier, now());
+        return createHostedZone(name, callerReference, comment, vpcAssociation, delegationSetId, DEFAULT_SOA_TTL,
+                Route53ZoneFeatures.changed(inTier, vpcAssociation != null, features));
     }
 
     /** Creates a zone for a service that sets the time to live of the zone's SOA record itself. */
     public synchronized CreateZoneResult createHostedZoneWithSoaTtl(String name, String callerReference,
                                                                      String comment, VpcAssociation vpcAssociation,
                                                                      long soaTtl) {
-        return createHostedZone(name, callerReference, comment, vpcAssociation, null, soaTtl);
+        return createHostedZone(name, callerReference, comment, vpcAssociation, null, soaTtl,
+                HostedZoneFeatures.DEFAULT);
     }
 
     private CreateZoneResult createHostedZone(String name, String callerReference, String comment,
-                                              VpcAssociation vpcAssociation, String delegationSetId, long soaTtl) {
+                                              VpcAssociation vpcAssociation, String delegationSetId, long soaTtl,
+                                              HostedZoneFeatures features) {
         // Route 53 stores alphabetic characters of a domain name lowercased
         String normalizedName = lowerName(name);
 
@@ -332,6 +360,7 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         validateVpcOwnershipIfKnown(vpcAssociation, callerAccountId);
         HostedZone zone = new HostedZone(id, normalizedName, callerReference, comment, vpcAssociation);
         zone.setOwnerAccountId(callerAccountId);
+        zone.setFeatures(features.equals(HostedZoneFeatures.DEFAULT) ? null : features);
         zone.setDelegationSetId(set == null ? null : set.id());
         zone.setDelegationNameServers(set != null ? set.nameServers()
                 : vpcAssociation != null ? nameServers : newNameServers(id));
@@ -392,6 +421,10 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
             throw new AwsException("HostedZoneNotEmpty",
                     "The hosted zone has DNSSEC signing enabled. Disable it before you delete the hosted zone.", 400);
         }
+        if (featuresOf(zone).acceleratedRecovery()) {
+            throw new AwsException("InvalidInput", "The hosted zone has accelerated recovery enabled. "
+                    + "Disable it before you delete the hosted zone.", 400);
+        }
         zoneStore.delete(id);
         recordStore.delete(id);
         tagStore.delete(Route53ResourceType.HOSTED_ZONE.prefix() + id);
@@ -400,6 +433,7 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         zoneNameCounts(zone.isPrivateZone()).computeIfPresent(lowerName(zone.getName()),
                 (k, v) -> v > 1 ? v - 1 : null);
         unindexPublicAliases(zone, ownerAccountId(zone));
+        queryActivity.forget(id);
         return newChange(null);
     }
 
@@ -412,6 +446,87 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         zone.setComment(comment);
         zoneStore.put(id, zone);
         return zone;
+    }
+
+    // ── Tier and features ─────────────────────────────────────────────────────
+
+    public static HostedZoneFeatures featuresOf(HostedZone zone) {
+        return zone.getFeatures() == null ? HostedZoneFeatures.DEFAULT : zone.getFeatures();
+    }
+
+    /** Turns features of a hosted zone on or off, all or none. A dry run is refused alike and changes nothing. */
+    public void updateHostedZoneFeatures(String id, Route53ZoneFeatures.Change change, boolean dryRun) {
+        changeFeatures(id, dryRun, zone -> Route53ZoneFeatures.changed(featuresOf(zone), zone.isPrivateZone(), change));
+    }
+
+    /** Moves a hosted zone to another tier. A dry run is refused alike and changes nothing. */
+    public void updateHostedZoneTier(String id, String tier, boolean dryRun) {
+        changeFeatures(id, dryRun, zone -> Route53ZoneFeatures.inTier(featuresOf(zone), tier, now()));
+    }
+
+    /** Gives a hosted zone back the tier and features it had, for the rollback of a stack. */
+    public void restoreHostedZoneFeatures(String id, HostedZoneFeatures features) {
+        changeFeatures(id, false, zone -> features);
+    }
+
+    private synchronized void changeFeatures(String id, boolean dryRun,
+                                             Function<HostedZone, HostedZoneFeatures> change) {
+        HostedZone zone = getHostedZoneOwnedByCaller(id);
+        HostedZoneFeatures changed = change.apply(zone);
+        if (!dryRun) {
+            zone.setFeatures(changed);
+            zoneStore.put(id, zone);
+        }
+    }
+
+    private String now() {
+        return clock.instant().truncatedTo(ChronoUnit.MILLIS).toString();
+    }
+
+    /** The public hosted zones with exactly this name, of every account, for the Change Guardrails. */
+    private List<Route53ChangeGuardrails.ServedZone> servedZones(String name) {
+        String asked = normalizeRecordName(name);
+        return allHostedZonesAcrossAccounts().stream()
+                .filter(owned -> !owned.zone().isPrivateZone()
+                        && asked.equals(normalizeRecordName(owned.zone().getName())))
+                .map(owned -> new Route53ChangeGuardrails.ServedZone(owned.zone().getId(), storedNameServers(owned)))
+                .toList();
+    }
+
+    /** The name servers of a zone of any account; an older one has them in its NS record at the apex alone. */
+    private List<String> storedNameServers(OwnedZone owned) {
+        List<String> assigned = owned.zone().getDelegationNameServers();
+        return !assigned.isEmpty() ? assigned
+                : getRecordsForZoneAcrossAccounts(owned.accountId(), owned.zone().getId()).stream()
+                .filter(record -> "NS".equals(record.getType()) && isApexSoaOrNs(record, owned.zone().getName()))
+                .flatMap(record -> record.getRecords().stream()).map(ResourceRecord::getValue).toList();
+    }
+
+    /** Notes a DNS query for a name of a public hosted zone and which of the zone's records answered it. */
+    void noteQuery(PublicDnsZone zone, String recordType) {
+        queryActivity.asked(zone.id());
+        noteAnswer(zone.id(), zone.matchingRecords(), recordType);
+    }
+
+    /** Notes that a public hosted zone does not answer for {@code name} because it delegates a name above it. */
+    void noteReferral(PublicDnsZone zone, String name) {
+        queryActivity.asked(zone.id());
+        delegations(zone, name).forEach(record -> queryActivity.answered(zone.id(), record.getName(), "NS"));
+    }
+
+    /** As {@link #noteQuery} for the private hosted zones that answer for a name in a VPC. */
+    void notePrivateQuery(String name, String recordType, ClientVpc origin) {
+        for (OwnedZone owned : privateDnsZones(name, origin)) {
+            String id = owned.zone().getId();
+            queryActivity.asked(id);
+            noteAnswer(id, findRecordsForName(lowerName(name),
+                    List.of(getRecordsForZoneAcrossAccounts(owned.accountId(), id))), recordType);
+        }
+    }
+
+    private void noteAnswer(String zoneId, List<ResourceRecordSet> matching, String recordType) {
+        matching.stream().filter(record -> recordType.equals(record.getType()) || "CNAME".equals(record.getType()))
+                .forEach(record -> queryActivity.answered(zoneId, record.getName(), record.getType()));
     }
 
     public List<HostedZone> listHostedZones(String marker, int maxItems) {
@@ -719,6 +834,10 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
                 validateCidrRouting((ResourceRecordSet) change.get("rrs"), current, zone, restores);
             }
         }
+
+        guardrails.check(zone, recordStore.get(zoneId).orElse(List.of()), current, changes.stream()
+                .filter(change -> !"DELETE".equals(change.get("action")))
+                .map(change -> (ResourceRecordSet) change.get("rrs")).toList());
 
         zone.setResourceRecordSetCount(current.size());
         zoneStore.put(zoneId, zone);
@@ -1185,13 +1304,35 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         if (origin == null || qname == null || qname.isBlank()) {
             return List.of();
         }
-        return mostSpecificZones(lowerName(qname), true, owned ->
+        String name = lowerName(qname);
+        List<OwnedZone> zones = mostSpecificZones(name, true, owned ->
                 owned.zone().getVpcAssociations().stream().anyMatch(association ->
                         origin.vpcId().equals(association.getVpcId())
                                 && origin.region().equals(association.getVpcRegion())
                                 && origin.accountId().equals(association.getOwnerAccountId() != null
                                 ? association.getOwnerAccountId()
                                 : resolveVpcOwnerAccount(association).orElse(owned.accountId()))));
+        return !zones.isEmpty() && zones.stream().allMatch(owned -> fallsBackToPublicDns(owned, name))
+                ? List.of() : zones;
+    }
+
+    /**
+     * Whether a private hosted zone leaves {@code name} to public DNS: it has no records of the name or beneath it, and
+     * "fallback does not occur when the name exists but has no record of the requested type"
+     * (https://docs.aws.amazon.com/Route53/latest/APIReference/API_UpdateHostedZoneFeatures.html). A name it delegates
+     * is not one it knows to be missing.
+     */
+    private boolean fallsBackToPublicDns(OwnedZone owned, String name) {
+        if (!featuresOf(owned.zone()).publicDnsFallback()) {
+            return false;
+        }
+        String asked = normalizeRecordName(name);
+        List<ResourceRecordSet> records = getRecordsForZoneAcrossAccounts(owned.accountId(), owned.zone().getId());
+        return findRecordsForName(name, List.of(records)).isEmpty() && records.stream().noneMatch(record -> {
+            String recordName = normalizeRecordName(record.getName());
+            return recordName.endsWith("." + asked) || "NS".equals(record.getType())
+                    && !isApexSoaOrNs(record, owned.zone().getName()) && DomainNames.isWithin(asked, recordName);
+        });
     }
 
     static List<ResourceRecordSet> findRecordsForName(String normalizedQname,
@@ -1505,9 +1646,13 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
      * that ends the zone's authority for the name.
      */
     static boolean isDelegated(PublicDnsZone zone, String name) {
+        return delegations(zone, name).findAny().isPresent();
+    }
+
+    private static Stream<ResourceRecordSet> delegations(PublicDnsZone zone, String name) {
         String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
         String apex = normalizeName(zone.name());
-        return zone.records().stream().anyMatch(record -> "NS".equals(record.getType())
+        return zone.records().stream().filter(record -> "NS".equals(record.getType())
                 && !normalizeName(record.getName()).equalsIgnoreCase(apex)
                 && DomainNames.isWithin(normalized, normalizeName(record.getName())));
     }
@@ -1906,6 +2051,7 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         privateZoneNameCounts.clear();
         publicZoneNameCounts.clear();
         publicAliasZones.clear();
+        queryActivity.clear();
     }
 
     /**
@@ -1930,6 +2076,7 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
             unindexPublicAliases(zone, accountId);
             hostedZoneMutationBusyUntilNanos.remove(zone.getId());
             authorizationMutationBusyUntilNanos.remove(zone.getId());
+            queryActivity.forget(zone.getId());
         }
     }
 

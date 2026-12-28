@@ -77,13 +77,13 @@ class Route53TestDnsAnswerIntegrationTest {
 
     @Test
     void apexAnswersAndDelegationUseTheSelectedZone() {
-        try (Zone zone = new Zone()) {
+        try (Zone zone = new Zone(); Zone child = new Zone(ACCOUNT, "child." + zone.name)) {
             List<String> apexNs = zone.query(zone.name, "NS").recordData();
             assertEquals(Set.copyOf(zone.nameServers.stream().map(ns -> ns + ".").toList()), Set.copyOf(apexNs));
             assertEquals(1, zone.query(zone.name, "SOA").recordData().size());
-            zone.put(record("child." + zone.name, "NS", apexNs.toArray(String[]::new)));
-            assertAnswer(zone.query("child." + zone.name, "NS"), "NOERROR", List.of());
-            assertAnswer(zone.query("below.child." + zone.name, "A"), "NOERROR", List.of());
+            zone.put(record(child.name, "NS", child.nameServers.toArray(String[]::new)));
+            assertAnswer(zone.query(child.name, "NS"), "NOERROR", List.of());
+            assertAnswer(zone.query("below." + child.name, "A"), "NOERROR", List.of());
         }
     }
 
