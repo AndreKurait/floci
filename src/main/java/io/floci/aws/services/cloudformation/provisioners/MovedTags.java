@@ -95,6 +95,28 @@ final class MovedTags {
         return dropped;
     }
 
+    /**
+     * As {@link #after}, for a type whose update takes the whole list of tags, so that those the template does not have
+     * go, whoever gave them: the right to take one that the stack did not give is asked for here.
+     */
+    static Map<String, String> whole(StackResource resource, Map<String, String> held, Map<String, String> wanted,
+                                     ProvisionContext ctx) {
+        requireOthers(resource, held, wanted, ctx);
+        return after(resource, held, wanted, ctx);
+    }
+
+    /** Requires what taking those of the tags {@code held} needs that neither the stack gave nor is {@code wanted}. */
+    private static void requireOthers(StackResource resource, Map<String, String> held, Map<String, String> wanted,
+                                      ProvisionContext ctx) {
+        Set<String> others = new HashSet<>(held.keySet());
+        others.removeIf(SystemTags::isSystem);
+        others.removeAll(wanted.keySet());
+        others.removeAll(owned(resource, ctx));
+        if (!others.isEmpty()) {
+            ctx.requireUntag(resource);
+        }
+    }
+
     /** What {@code resource} has of the tags {@code held} and {@code wanted} after the update that changes them. */
     static Map<String, String> after(StackResource resource, Map<String, String> held, Map<String, String> wanted,
                                      ProvisionContext ctx) {
@@ -158,12 +180,7 @@ final class MovedTags {
             Map<String, String> held = calls.held().get();
             Set<String> owned = held.keySet().stream()
                     .filter(key -> !SystemTags.isSystem(key)).collect(Collectors.toSet());
-            Set<String> others = new HashSet<>(owned);
-            others.removeAll(wanted.keySet());
-            others.removeAll(owned(resource, ctx));
-            if (!others.isEmpty()) {
-                ctx.requireUntag(resource);
-            }
+            requireOthers(resource, held, wanted, ctx);
             if (!held.entrySet().containsAll(wanted.entrySet()) && ctx.onlyTakesTags(resource)) {
                 ctx.requireTag(resource);
             }

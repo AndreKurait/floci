@@ -861,7 +861,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   `AWS::EMRServerless::Application`, `AWS::Logs::LogGroup` and `AWS::Redshift::ClusterSubnetGroup`. Taking a tag that
   the stack did not give needs the action that takes tags away, and a rollback gives it back. An
   `AWS::CodeBuild::Project` and an `AWS::CloudFormation::StackSet` get their whole list of tags with the update, so a
-  tag given outside the stack goes there, too.
+  tag given outside the stack goes there, too; for a stack set that [needs
+  `cloudformation:UntagResource`](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStackSet.html).
 - An update that only takes tags away gives none: another tag of the template that was changed or lost outside the stack
   stays as it is until an update gives a tag. The eleven types put it back, and need the action that gives tags for it.
 - AWS has not published the handlers of other types. Where each request that writes a property has to have a value for

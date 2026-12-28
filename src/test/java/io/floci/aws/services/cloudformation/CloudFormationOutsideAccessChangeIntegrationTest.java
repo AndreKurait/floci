@@ -16,6 +16,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
@@ -40,6 +41,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -273,6 +275,34 @@ class CloudFormationOutsideAccessChangeIntegrationTest extends CloudFormationEnf
         String without = template.replace(", {\"Key\": \"cost\", \"Value\": \"1\"}", "");
         assertNotEquals(template, without);
         return without;
+    }
+
+    /** Its update gives a stack set the whole list of its tags. */
+    @Test
+    void aStackSetLosesATagFromOutsideTheStackOnlyToWhoMayTakeOne() {
+        String name = "s-" + suffix;
+        String body = "Resources: {Handle: {Type: 'AWS::CloudFormation::WaitConditionHandle'}}";
+        String template = resource("AWS::CloudFormation::StackSet", """
+                "StackSetName": "%s", "PermissionModel": "SELF_MANAGED", "TemplateBody": "%s",
+                "Tags": [{"Key": "team", "Value": "blue"}, {"Key": "cost", "Value": "1"}]""".formatted(name, body));
+        try (CloudFormationClient stackSets = AwsTestClients.create(CloudFormationClient.builder(), account,
+                Region.US_EAST_1)) {
+            Supplier<Set<String>> tags = () -> stackSets.describeStackSet(request -> request.stackSetName(name))
+                    .stackSet().tags().stream().map(tag -> tag.key()).filter(key -> !key.startsWith("aws:"))
+                    .collect(Collectors.toSet());
+            deploy("CreateStack", root, withoutCost(template), "CREATE_COMPLETE");
+            stackSets.updateStackSet(request -> request.stackSetName(name).templateBody(body)
+                    .tags(tag -> tag.key("team").value("blue"), tag -> tag.key("owner").value("one")));
+            assertEquals(Set.of("team", "owner"), tags.get());
+
+            deploy("UpdateStack", caller(STACKS_ONLY, statement("Deny", "cloudformation:UntagResource", "*")), template,
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(stackEvents(), containsString("perform: cloudformation:UntagResource"));
+            assertEquals(Set.of("team", "owner"), tags.get());
+
+            deploy("UpdateStack", caller(STACKS_ONLY), template, "UPDATE_COMPLETE");
+            assertEquals(Set.of("team", "cost"), tags.get());
+        }
     }
 
     /** Its update gives a log group exactly the tags of the template. */

@@ -151,13 +151,14 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                 if (!dropped.isEmpty()) {
                     requireInstances(r, DELETE_INSTANCES, CREATE_INSTANCES, stackSet, ctx);
                 }
+                Map<String, String> given = ctx.leavesTags(r) ? stackSet.getTags()
+                        : MovedTags.whole(r, stackSet.getTags(), tags, ctx);
                 ObjectNode snapshot = MAPPER.createObjectNode().put("account", ctx.accountId()).put("region", ctx.region());
                 snapshot.set("stackSet", MAPPER.valueToTree(stackSet));
                 snapshot.set("targets", MAPPER.valueToTree(deployed));
                 r.getAttributes().put(CfnRollback.STACK_SET_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
                 requireSuccess(stackSets.updateStackSetResource(name, templateBody, parameters, capabilities,
-                        ctx.leavesTags(r) ? stackSet.getTags() : MovedTags.after(r, stackSet.getTags(), tags, ctx),
-                        description,
+                        given, description,
                         optionalBoolean(autoDeployment, "Enabled", ctx),
                         optionalBoolean(autoDeployment, "RetainStacksOnAccountRemoval", ctx),
                         optionalBoolean(props.path("ManagedExecution"), "Active", ctx),
