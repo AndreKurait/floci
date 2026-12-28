@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CostAndUsageReportFixtures;
+import io.floci.aws.testing.DataExportFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -161,6 +162,8 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
     void aDataExportIsPutBackOnlyByWhoMay() {
         String put = "cur:PutReportDefinition";
         String tag = "bcm-data-exports:TagResource";
+        EnforcementFixtures.createBucketWithPolicy(cleanup, port(), auth(account, "s3"), stack + "-exports",
+                DataExportFixtures.bucketPolicy(stack + "-exports", account));
         deploy("CreateStack", root, export("a", ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"),
                 "CREATE_COMPLETE");
         assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", tag, "*")), export("b", ""), tag);
@@ -172,12 +175,12 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
     private String export(String description, String more) {
         return resource("AWS::BCMDataExports::Export", """
-                "Export": {"Name": "%s", "Description": "%s",
+                "Export": {"Name": "%1$s", "Description": "%2$s",
                   "DataQuery": {"QueryStatement": "SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT"},
                   "RefreshCadence": {"Frequency": "SYNCHRONOUS"}, "DestinationConfigurations": {"S3Destination": {
-                    "S3Bucket": "reports", "S3Prefix": "p", "S3Region": "us-east-1", "S3OutputConfigurations": {
+                    "S3Bucket": "%1$s-exports", "S3Prefix": "p", "S3Region": "us-east-1", "S3OutputConfigurations": {
                       "Compression": "PARQUET", "Format": "PARQUET", "OutputType": "CUSTOM",
-                      "Overwrite": "OVERWRITE_REPORT"}}}}%s""".formatted(stack, description, more));
+                      "Overwrite": "OVERWRITE_REPORT"}}}}%3$s""".formatted(stack, description, more));
     }
 
     @ParameterizedTest

@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.DataExportFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -388,6 +389,8 @@ class StoredResourceTagIamIntegrationTest {
     @Test
     void aBcmDataExportIsCheckedWithItsTags() {
         String admin = auth(ACCOUNT, REGION.id(), "bcm-data-exports");
+        EnforcementFixtures.createBucketWithPolicy(cleanup, endpoint.getPort(), auth(ACCOUNT, REGION.id(), "s3"),
+                "tags-bucket", DataExportFixtures.bucketPolicy("tags-bucket", ACCOUNT));
         String[] arns = new String[2];
         for (int i = 0; i < 2; i++) {
             String team = i == 0 ? "blue" : "red";

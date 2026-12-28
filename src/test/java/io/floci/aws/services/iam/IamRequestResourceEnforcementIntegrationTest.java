@@ -10,6 +10,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudTrailRequests;
 import io.floci.aws.testing.CostAndUsageReportFixtures;
+import io.floci.aws.testing.DataExportFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
@@ -3842,6 +3843,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void anExportIsCheckedOnItsArnAndOnTheTableItsQuerySelectsFrom() {
+        createBucketWithPolicy(DataExportFixtures.bucketPolicy(REPORT_BUCKET, ACCOUNT));
         String name = "res-export-" + suffix();
         String arn = adminJson("bcm-data-exports", "AWSBillingAndCostManagementDataExports.CreateExport")
                 .body("{\"Export\":" + export(name, null) + "}").post("/").then().statusCode(200).extract()
@@ -3900,6 +3902,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     void anExportOfACostAndUsageTableNeedsPutReportDefinitionToo() {
         String create = "AWSBillingAndCostManagementDataExports.CreateExport";
         String update = "AWSBillingAndCostManagementDataExports.UpdateExport";
+        createBucketWithPolicy(DataExportFixtures.bucketPolicy(REPORT_BUCKET, ACCOUNT));
         String name = "res-cur-export-" + suffix();
         String exports = allowOn("bcm-data-exports:*", "*");
         String put = allowOn("cur:PutReportDefinition", "*");
@@ -3933,6 +3936,11 @@ class IamRequestResourceEnforcementIntegrationTest {
         String made = madeExport(user, focus);
         String same = "{\"ExportArn\":\"" + made + "\"," + focus.substring(1);
         send(user, "bcm-data-exports", update, "1.1", same).statusCode(200);
+    }
+
+    private void createBucketWithPolicy(String document) {
+        EnforcementFixtures.createBucketWithPolicy(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), REPORT_BUCKET,
+                document);
     }
 
     private ValidatableResponse storedExport(String arn) {
@@ -4472,8 +4480,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     void aReportDefinitionIsCheckedOnTheArnItsNameGives() {
         String name = "res-report-" + suffix();
         String arn = "arn:aws:cur:" + REGION + ":" + ACCOUNT + ":definition/" + name;
-        EnforcementFixtures.createBucketWithPolicy(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), REPORT_BUCKET,
-                CostAndUsageReportFixtures.bucketPolicy(REPORT_BUCKET, ACCOUNT));
+        createBucketWithPolicy(CostAndUsageReportFixtures.bucketPolicy(REPORT_BUCKET, ACCOUNT));
         User user = user("res-report");
         user.policy(allowOn("cur:PutReportDefinition", arn) + "," + allowOn("cur:ModifyReportDefinition", arn) + ","
                 + allowOn("cur:DeleteReportDefinition", arn));
@@ -7270,7 +7277,8 @@ class IamRequestResourceEnforcementIntegrationTest {
     private static String export(String name, String exportArn) {
         return "{\"Name\":\"" + name + "\"," + (exportArn == null ? "" : "\"ExportArn\":\"" + exportArn + "\",")
                 + "\"DataQuery\":{\"QueryStatement\":\"SELECT * FROM COST_AND_USAGE_REPORT\"},"
-                + "\"DestinationConfigurations\":{\"S3Destination\":{\"S3Bucket\":\"my-bucket\",\"S3Prefix\":\"out/\","
+                + "\"DestinationConfigurations\":{\"S3Destination\":{\"S3Bucket\":\"" + REPORT_BUCKET + "\","
+                + "\"S3Prefix\":\"out/\","
                 + "\"S3Region\":\"" + REGION + "\",\"S3OutputConfigurations\":{\"Format\":\"PARQUET\",\"Compression\":"
                 + "\"PARQUET\",\"OutputType\":\"CUSTOM\",\"Overwrite\":\"OVERWRITE_REPORT\"}}},"
                 + "\"RefreshCadence\":{\"Frequency\":\"SYNCHRONOUS\"}}";

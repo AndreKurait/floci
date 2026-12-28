@@ -1629,7 +1629,9 @@ class PartitionCrossServiceSmokeIntegrationTest {
             .extract().jsonPath().getString("ExportArn");
         cleanup.register(() -> json11(region, "bcm-data-exports", target + "DeleteExport",
                 "{\"ExportArn\":\"" + arn + "\"}").when().post("/"));
-        PartitionMatrix.assertArnIn(partitionCase, arn);
+        // The service has one Region in a partition, which the ARN names.
+        PartitionMatrix.assertArnIn(new PartitionCase(partitionCase.partition(), AwsRegions.globalRegionFor(region),
+                partitionCase.dnsSuffix()), arn);
     }
 
     @ParameterizedTest
