@@ -2385,11 +2385,12 @@ public class AthenaService {
                 ATHENA_PRINCIPAL, call);
     }
 
+    /** Makes a missing result bucket in the Region of the query, whose KMS keys its results may be encrypted with. */
     private void ensureOutputBucket(String s3Path) {
         String bucket = extractBucket(s3Path);
         if (bucket != null) {
             try {
-                s3Service.createBucket(bucket, config.defaultRegion());
+                s3Service.createBucket(bucket, regionResolver.getRegion());
             } catch (Exception ignored) {}
         }
     }
