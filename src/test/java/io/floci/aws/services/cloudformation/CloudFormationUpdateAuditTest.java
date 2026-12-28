@@ -8,6 +8,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
+import org.awaitility.core.ConditionTimeoutException;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -48,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -202,6 +204,8 @@ class CloudFormationUpdateAuditTest {
 
     /** What was read of each file of the storage, which the parts run one after the other and so share. */
     private static final Map<Path, StoredFile> FILES = new HashMap<>();
+    /** The EMR instance groups whose scaling was waited for and did not come, or did not go. */
+    private static final Set<String> HALF_SCALED = new HashSet<>();
     /** The multi-Region key of each stack that has a {@code {KEY}}: a key has one replica in a Region, deleted or not. */
     private static final Map<String, String> PRIMARY_KEYS = new HashMap<>();
     /** {@code cases.json} with the outputs of the common stack filled in. */
@@ -301,6 +305,7 @@ class CloudFormationUpdateAuditTest {
     @AfterAll
     static void forgetTheFiles() {
         FILES.clear();
+        HALF_SCALED.clear();
         PRIMARY_KEYS.clear();
         deployableCases = null;
     }
@@ -431,7 +436,6 @@ class CloudFormationUpdateAuditTest {
         String updated = "u" + stack;
         Map<String, String> before = stored();
         CfnStackWaits.createStack(cloudFormation, created, template(one, second, created), "CREATE_COMPLETE");
-        awaitScaling(one, second, created);
         Map<String, String> between = stored();
         Map<String, List<Held>> wanted = held(before, between, created);
         if (one.has("single")) {
@@ -439,9 +443,7 @@ class CloudFormationUpdateAuditTest {
             between = stored();
         }
         CfnStackWaits.createStack(cloudFormation, updated, template(one, first, updated), "CREATE_COMPLETE");
-        awaitScaling(one, first, updated);
         CfnStackWaits.updateStack(cloudFormation, updated, template(one, second, updated), "UPDATE_COMPLETE");
-        awaitScaling(one, second, updated);
         Map<String, List<Held>> has = held(between, stored(), updated);
         if (one.has("single")) {
             CfnStackWaits.deleteStack(cloudFormation, updated);
@@ -456,13 +458,11 @@ class CloudFormationUpdateAuditTest {
         String id = CfnStackWaits.createStack(cloudFormation, stack, template(one, first, stack), "CREATE_COMPLETE")
                 .stackId();
         try {
-            awaitScaling(one, first, stack);
             Map<String, String> before = stored();
             ObjectNode failing = (ObjectNode) MAPPER.readTree(template(one, second, stack));
             ((ObjectNode) failing.get("Resources")).setAll((ObjectNode) MAPPER.readTree(
                     "{" + CfnStackWaits.failingResourceAfter("R").strip().substring(1) + "}"));
             CfnStackWaits.updateStack(cloudFormation, stack, failing.toString(), "UPDATE_ROLLBACK_COMPLETE");
-            awaitScaling(one, first, stack);
             Map<String, String> after = stored();
             return differences(held(after, before, stack), held(before, after, stack));
         } finally {
@@ -470,21 +470,6 @@ class CloudFormationUpdateAuditTest {
             cloudFormation.deleteStack(request -> request.stackName(id));
             CfnStackWaits.awaitTerminal(cloudFormation, id);
         }
-    }
-
-    /** EMR attaches the scaling policy of an instance group, or takes it down, after it has answered. */
-    private void awaitScaling(JsonNode one, JsonNode properties, String stack) {
-        if (!"AWS::EMR::InstanceGroupConfig".equals(one.get("type").asString())) {
-            return;
-        }
-        String group = cloudFormation.describeStackResource(request -> request.stackName(stack).logicalResourceId("R"))
-                .stackResourceDetail().physicalResourceId();
-        boolean scales = properties.has("AutoScalingPolicy");
-        // The policy comes after its target, and neither may be left.
-        String records = scales ? "application-autoscaling-policies " : "application-autoscaling-";
-        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(20)).until(() ->
-                stored().entrySet().stream().anyMatch(record -> record.getKey().startsWith(records)
-                        && record.getValue().contains(group)) == scales);
     }
 
     private static void compare(Audit audit, String name, JsonNode one, String direction, JsonNode first,
@@ -532,8 +517,52 @@ class CloudFormationUpdateAuditTest {
         return stored(OTHER_FILES);
     }
 
-    /** What the services hold in the files whose names {@code others} does not find. */
+    /**
+     * What the services hold in the files whose names {@code others} does not find. EMR attaches the scaling policy of
+     * an instance group, and takes it down, after it has answered: this waits for the groups that are not done, once
+     * for each, so that one that stays so is left to the comparison.
+     */
     Map<String, String> stored(Pattern others) throws IOException {
+        Map<String, String> stored = storedNow(others);
+        if (HALF_SCALED.containsAll(halfScaled(stored))) {
+            return stored;
+        }
+        try {
+            return await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(20))
+                    .until(() -> storedNow(others), now -> HALF_SCALED.containsAll(halfScaled(now)));
+        } catch (ConditionTimeoutException stays) {
+            stored = storedNow(others);
+            HALF_SCALED.addAll(halfScaled(stored));
+            return stored;
+        }
+    }
+
+    /** The EMR instance groups whose scaling is not what they have: a target and a policy with one, neither without. */
+    private static Set<String> halfScaled(Map<String, String> stored) {
+        Set<String> scaled = new HashSet<>();
+        Set<String> targets = new HashSet<>();
+        Set<String> policies = new HashSet<>();
+        stored.forEach((key, value) -> {
+            if (key.startsWith("emr-clusters ")) {
+                JsonNode cluster = MAPPER.readTree(value);
+                if (!cluster.path("state").asString().startsWith("TERMINATED")) {
+                    cluster.path("instanceGroups").valueStream().filter(group -> group.hasNonNull("autoScalingPolicy"))
+                            .forEach(group -> scaled.add(group.get("id").asString()));
+                }
+            } else if (key.contains("::instancegroup/")) {
+                Set<String> groups = key.startsWith("application-autoscaling-targets ") ? targets
+                        : key.startsWith("application-autoscaling-policies ") ? policies : new HashSet<>();
+                groups.add(MAPPER.readTree(value).path("resourceId").asString().replaceFirst(".*/", ""));
+            }
+        });
+        Set<String> half = new HashSet<>(scaled);
+        half.addAll(targets);
+        half.addAll(policies);
+        half.removeIf(group -> scaled.contains(group) && targets.contains(group) && policies.contains(group));
+        return half;
+    }
+
+    private Map<String, String> storedNow(Pattern others) throws IOException {
         Map<String, String> stored = new HashMap<>();
         Path folder = Path.of(storage);
         for (Path path : storedFiles(folder)) {
