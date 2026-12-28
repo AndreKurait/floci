@@ -156,7 +156,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `CreateDBCluster` | Create an Aurora-compatible cluster |
 | `DescribeDBClusters` | List clusters — the list form covers the RDS family, DocumentDB and Neptune clusters included, and takes an `engine` filter |
 | `DeleteDBCluster` | Delete a cluster; refused with `InvalidParameterCombination` while deletion protection is on |
-| `ModifyDBCluster` | Update cluster settings, including deletion protection, or [rename](#renaming) the cluster |
+| `ModifyDBCluster` | Update cluster settings, including deletion protection, [upgrade its engine](#engine-version-of-a-db-cluster) or [rename](#renaming) the cluster |
 | `CreateDBParameterGroup` | Create a parameter group |
 | `DescribeDBParameterGroups` | List parameter groups |
 | `DeleteDBParameterGroup` | Delete a parameter group |
@@ -278,7 +278,8 @@ and one that drops `ManageMasterUserPassword` ends the management of the passwor
 `EnableIAMDatabaseAuthentication`, `EnableLocalWriteForwarding`, `MasterUserAuthenticationType`,
 `MasterUserPassword`, the two windows, `ServerlessV2ScalingConfiguration` and `VpcSecurityGroupIds` only when the template changes them, so one changed outside the stack stays until then, also when
 the update fails and rolls back. The other settings that Floci changes in an update are sent every time when the
-template declares them, and go back to its value. `Port` and `EngineVersion` count for a create alone.
+template declares them, and go back to its value. `Port` counts for a create alone, and a changed `EngineVersion`
+[upgrades the cluster](#engine-version-of-a-db-cluster).
 When an update fails, the rollback puts back the cluster settings the previous template declared. Of the ones it
 left out, `BackupRetentionPeriod` goes to `1`, `EnableCloudwatchLogsExports` to what the cluster had,
 `EnableLocalWriteForwarding` goes off again, and `ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.
@@ -425,6 +426,36 @@ Two differences from AWS remain. Floci models three zones per region, so the zon
 topping a list up are not the ones AWS would pick. AWS lists the zones in no stable order, while
 Floci lists the named zones first and then the added ones; Terraform compares them as a set, so
 this does not change a plan.
+
+### Engine version of a DB cluster
+
+`ModifyDBCluster` with another `EngineVersion` upgrades the cluster and all its instances at once, without waiting for
+the maintenance window. A new major version needs `AllowMajorVersionUpgrade`, else the request fails with
+`InvalidParameterCombination`, and so does an earlier version than the cluster has. A prefix of the current version,
+such as `16` for `16.3`, is no change.
+
+- The database is stopped and started again with the image of the new version, on the same storage and behind the same
+  endpoint. When that fails the cluster reports `failed`, and keeps the former version unless the new one had started.
+- A cluster with a database in a container gets minor versions only. Floci converts no data, so a new major version is
+  refused with `InvalidParameterCombination`, and so is a version that your own `FLOCI_SERVICES_RDS_DEFAULT_*_IMAGE`
+  can't follow. Aurora MySQL versions on the same MySQL version need no restart. In
+  [mock mode](#mock-mode-ci-tests), and before the database has started for the first time, any later version is taken.
+- A new major version puts the cluster and its instances on that version's default parameter groups, unless the request
+  names one with `DBClusterParameterGroupName` or, for Aurora, `DBInstanceParameterGroupName`. AWS
+  [asks to name one](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraMySQL.Upgrading.Procedure.html)
+  for a cluster with custom groups. A group of another family is refused. `DBInstanceParameterGroupName` counts
+  [for a major version upgrade only](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBCluster.html).
+- A read replica of a Multi-AZ DB cluster gets a minor version
+  [before the cluster](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/multi-az-db-clusters-upgrading.html).
+- A member of a global cluster can get a minor version on its own, and the global cluster has the version of its
+  primary. A new major version comes
+  [with the global cluster](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-upgrade.html):
+  `ModifyGlobalCluster` upgrades every member by the rules above, the primary last, with the default parameter groups.
+
+A CloudFormation update sends `EngineVersion` when the template changes it, allows a new major version, and sends a
+changed `DBInstanceParameterGroupName` with it. `DBClusterParameterGroupName` is sent with every change of a setting. A
+rollback leaves the new version, as AWS's handler sends none then, and puts the parameter group of the previous template
+back. The stack ends in `UPDATE_ROLLBACK_FAILED` when that is one of the former major version, which RDS refuses.
 
 ## Cluster parameter groups
 
@@ -876,7 +907,7 @@ PostgreSQL 10 and later use the leading component as the major version; older Po
 MySQL, and MariaDB use the first two components. Existing databases need a migration for a major
 upgrade, which Floci does not perform. `AllowMajorVersionUpgrade` does not bypass this limitation.
 Custom image overrides and SQL Server do not map `EngineVersion` to a new image, so their version
-changes are also refused. Cluster members must use cluster-level engine management. Repeating the
+changes are also refused. The members of a cluster are [upgraded with it](#engine-version-of-a-db-cluster). Repeating the
 current version is allowed alongside other changes without restarting the database.
 
 A standalone instance created while Docker is unavailable may change its version before its first

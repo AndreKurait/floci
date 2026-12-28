@@ -47,6 +47,7 @@ import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
+import io.floci.aws.services.rds.model.DbClusterUpgrade;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
@@ -6505,6 +6506,183 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return response;
     }
 
+    /**
+     * Refuses an engine version that a modification can't give the cluster, before the request changes anything.
+     *
+     * @return whether the request changes the engine version
+     */
+    public boolean requireClusterUpgrade(String region, String id, DbClusterUpgrade upgrade) {
+        String effectiveRegion = effectiveRegion(region);
+        return requireClusterUpgrade(getDbCluster(id, effectiveRegion), upgrade, false, effectiveRegion);
+    }
+
+    private boolean requireClusterUpgrade(DbCluster cluster, DbClusterUpgrade upgrade, boolean withGlobalCluster,
+                                          String region) {
+        String engine = engineName(cluster);
+        String current = versionOrDefault(cluster.getEngineVersion(), engine);
+        String target = upgrade.engineVersion();
+        if (isBlank(target) || RdsEngineCatalog.versionMatches(current, target)) {
+            return false;
+        }
+        String id = cluster.getDbClusterIdentifier();
+        String family = expectedClusterParameterGroupFamily(engine, target);
+        boolean major = !family.equals(expectedClusterParameterGroupFamily(engine, current));
+        if (RdsEngineCatalog.compareVersions(target, current) < 0) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Cannot upgrade " + engine + " from " + current + " to " + target + ".", 400);
+        }
+        if (major && !upgrade.allowMajorVersionUpgrade()) {
+            throw new AwsException("InvalidParameterCombination",
+                    "The AllowMajorVersionUpgrade flag must be present when upgrading to a new major version.", 400);
+        }
+        if (major && !withGlobalCluster && cluster.getGlobalClusterIdentifier() != null) {
+            throw new AwsException("InvalidParameterCombination", "DB cluster " + id + " is upgraded to a new major "
+                    + "version with its global cluster " + cluster.getGlobalClusterIdentifier() + ".", 400);
+        }
+        if (cluster.getStatus() != null && cluster.getStatus() != DbInstanceStatus.AVAILABLE) {
+            throw new AwsException("InvalidDBClusterStateFault",
+                    "DB cluster " + id + " is not in available state.", 400);
+        }
+        if (!major) {
+            requireReplicasUpgradedFirst(cluster, target, region);
+        }
+        if (!upgradesInPlace(cluster, current, target, major)) {
+            throw new AwsException("InvalidParameterCombination", "Only minor engine upgrades with version-specific "
+                    + "images are supported for container-backed DB clusters.", 400);
+        }
+        validateClusterParameterGroup(upgrade.clusterParameterGroup(), engine, target, region);
+        if (major && isAuroraEngine(engine) && !isBlank(upgrade.instanceParameterGroup())
+                && !family.equalsIgnoreCase(getDbParameterGroup(upgrade.instanceParameterGroup(), region)
+                        .getDbParameterGroupFamily())) {
+            throw new AwsException("InvalidParameterCombination", invalidParameterCombinationMessage(), 400);
+        }
+        return true;
+    }
+
+    /** The version stored for a cluster or an instance, or the engine's default where its create named none. */
+    private static String versionOrDefault(String stored, String engine) {
+        return isBlank(stored) ? RdsEngineCatalog.defaultVersion(engine) : stored;
+    }
+
+    /**
+     * "All replicas must be running an engine version that's the same or later than the version you specify"
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBCluster.html). That holds for a minor
+     * version upgrade: a major one ends the replication instead
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/multi-az-db-clusters-upgrading.html).
+     */
+    private void requireReplicasUpgradedFirst(DbCluster cluster, String target, String region) {
+        List<String> behind = cluster.getReadReplicaIdentifiers().stream()
+                .map(replica -> findInstanceForScope(currentAccountId(), region, replica))
+                .filter(replica -> replica != null && RdsEngineCatalog.compareVersions(
+                        versionOrDefault(replica.getEngineVersion(), engineName(replica)), target) < 0)
+                .map(DbInstance::getDbInstanceIdentifier).toList();
+        if (!behind.isEmpty()) {
+            throw new AwsException("InvalidParameterCombination", "Read replicas of DB cluster "
+                    + cluster.getDbClusterIdentifier() + " need to be upgraded first: " + String.join(", ", behind),
+                    400);
+        }
+    }
+
+    /**
+     * Whether the cluster's data can be used with {@code target}: Floci starts the version's image on it and converts
+     * none for a new major version. A cluster whose backend is yet to start has no data.
+     */
+    private boolean upgradesInPlace(DbCluster cluster, String current, String target, boolean major) {
+        return config.services().rds().mock() || cluster.isBackendNeverStarted()
+                || !major && (upgradeChangesImage(cluster, current, target)
+                        || communityVersion(current).equals(communityVersion(target)));
+    }
+
+    private boolean upgradeChangesImage(DbCluster cluster, String current, String target) {
+        return !imageForEngine(cluster.getEngine(), current).equals(imageForEngine(cluster.getEngine(), target));
+    }
+
+    /**
+     * Gives the cluster and its instances the engine version that {@code upgrade} names, and nothing where they have
+     * it. After a major version upgrade a parameter group that {@code upgrade} doesn't name is the version's default.
+     */
+    public DbCluster upgradeDbCluster(String region, String id, DbClusterUpgrade upgrade) {
+        return upgradeDbCluster(effectiveRegion(region), id, upgrade, false);
+    }
+
+    private DbCluster upgradeDbCluster(String region, String id, DbClusterUpgrade upgrade, boolean withGlobalCluster) {
+        return withClusterPublication(id, region, () -> {
+            DbCluster cluster = getDbCluster(id, region);
+            if (requireClusterUpgrade(cluster, upgrade, withGlobalCluster, region)) {
+                doUpgradeDbCluster(cluster, upgrade, region);
+                if (!withGlobalCluster) {
+                    upgradeGlobalClusterOf(cluster);
+                }
+            }
+            return cluster;
+        });
+    }
+
+    private void doUpgradeDbCluster(DbCluster cluster, DbClusterUpgrade upgrade, String region) {
+        String accountId = currentAccountId();
+        String id = cluster.getDbClusterIdentifier();
+        String engine = engineName(cluster);
+        String storedVersion = cluster.getEngineVersion();
+        String storedGroup = cluster.getParameterGroupName();
+        String current = versionOrDefault(storedVersion, engine);
+        String target = upgrade.engineVersion();
+        boolean major = !expectedClusterParameterGroupFamily(engine, target)
+                .equals(expectedClusterParameterGroupFamily(engine, current));
+        boolean restarts = !config.services().rds().mock() && !cluster.isBackendNeverStarted()
+                && upgradeChangesImage(cluster, current, target);
+        cluster.setEngineVersion(target);
+        if (major || !isBlank(upgrade.clusterParameterGroup())) {
+            cluster.setParameterGroupName(blankToNull(upgrade.clusterParameterGroup()));
+        }
+        if (restarts) {
+            String previousContainerId = cluster.getContainerId();
+            try {
+                stopDbClusterRuntime(cluster, id, region, accountId);
+                startClusterBackend(cluster, id, region);
+                if (!hasBackend(cluster.getContainerHost(), cluster.getContainerPort())) {
+                    throw new AwsException("InvalidDBClusterStateFault",
+                            "The database backend could not be started for the engine version upgrade.", 400);
+                }
+            } catch (RuntimeException | Error failure) {
+                // Once the new image has started on the storage, no other version may use it any more.
+                boolean started = hasBackend(cluster.getContainerHost(), cluster.getContainerPort())
+                        && !Objects.equals(previousContainerId, cluster.getContainerId());
+                if (!started) {
+                    cluster.setEngineVersion(storedVersion);
+                    cluster.setParameterGroupName(storedGroup);
+                }
+                cluster.setStatus(DbInstanceStatus.FAILED);
+                try {
+                    putClusterForScope(accountId, region, id, cluster);
+                    if (started) {
+                        upgradeClusterMembers(cluster, upgrade, major, accountId, region);
+                    }
+                } catch (RuntimeException persistFailure) {
+                    failure.addSuppressed(persistFailure);
+                }
+                throw failure;
+            }
+        }
+        putClusterForScope(accountId, region, id, cluster);
+        upgradeClusterMembers(cluster, upgrade, major, accountId, region);
+        if (restarts) {
+            restoreClusterMemberBackends(cluster, region, true);
+        }
+        LOG.infov("DB cluster {0} upgraded from engine version {1} to {2}", id, current, target);
+    }
+
+    private void upgradeClusterMembers(DbCluster cluster, DbClusterUpgrade upgrade, boolean major, String accountId,
+                                       String region) {
+        for (DbInstance member : membersOf(cluster)) {
+            member.setEngineVersion(upgrade.engineVersion());
+            if (major) {
+                member.setParameterGroupName(isAuroraEngine(engineName(cluster))
+                        ? blankToNull(upgrade.instanceParameterGroup()) : null);
+            }
+            putInstanceForScope(accountId, region, member.getDbInstanceIdentifier(), member);
+        }
+    }
+
     private void stopDbClusterRuntime(DbCluster cluster, String id, String effectiveRegion, String accountId) {
         if (config.services().rds().mock()) {
             return;
@@ -9480,24 +9658,61 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * Renames the global cluster, toggles deletion protection or upgrades the engine version,
      * which member clusters follow. A rename is reflected on every member.
      */
-    public synchronized GlobalCluster modifyGlobalCluster(String id, String newGlobalClusterIdentifier,
-                                                          Boolean deletionProtection, String engineVersion,
-                                                          Boolean allowMajorVersionUpgrade) {
+    public GlobalCluster modifyGlobalCluster(String id, String newGlobalClusterIdentifier,
+                                             Boolean deletionProtection, String engineVersion,
+                                             Boolean allowMajorVersionUpgrade) {
+        DbClusterUpgrade upgrade = new DbClusterUpgrade(engineVersion, Boolean.TRUE.equals(allowMajorVersionUpgrade),
+                null, null);
+        for (DbCluster member : clustersToUpgrade(id, newGlobalClusterIdentifier, upgrade)) {
+            upgradeDbCluster(regionResolver.regionOf(member.getDbClusterArn()), member.getDbClusterIdentifier(),
+                    upgrade, true);
+        }
+        return changeGlobalCluster(id, newGlobalClusterIdentifier, deletionProtection, engineVersion);
+    }
+
+    /**
+     * The clusters that an upgrade of their global cluster is for, its primary last, once the modification has passed
+     * its checks. They are upgraded after this returns: the monitor of a cluster is entered before this service's.
+     */
+    private synchronized List<DbCluster> clustersToUpgrade(String id, String newGlobalClusterIdentifier,
+                                                           DbClusterUpgrade upgrade) {
         String accountId = currentAccountId();
         GlobalCluster global = requireGlobalCluster(accountId, id);
+        String engineVersion = upgrade.engineVersion();
         if (hasText(engineVersion) && !engineVersion.equals(global.getEngineVersion())
                 && !sameMajorVersion(global.getEngineVersion(), engineVersion)
-                && !Boolean.TRUE.equals(allowMajorVersionUpgrade)) {
+                && !upgrade.allowMajorVersionUpgrade()) {
             throw new AwsException("InvalidParameterCombination",
                     "The AllowMajorVersionUpgrade flag must be present when upgrading to a new major version.", 400);
         }
-        if (hasText(newGlobalClusterIdentifier)
-                && !newGlobalClusterIdentifier.equalsIgnoreCase(global.getGlobalClusterIdentifier())) {
-            String newId = newGlobalClusterIdentifier.toLowerCase(Locale.ROOT);
+        requireFreeGlobalClusterName(accountId, global, newGlobalClusterIdentifier);
+        if (!hasText(engineVersion)) {
+            return List.of();
+        }
+        return global.getMembers().stream().sorted(Comparator.comparing(GlobalClusterMember::isWriter))
+                .map(member -> findClusterByArn(accountId, member.getDbClusterArn())).filter(Objects::nonNull)
+                .filter(member -> requireClusterUpgrade(member, upgrade, true,
+                        regionResolver.regionOf(member.getDbClusterArn()))).toList();
+    }
+
+    private void requireFreeGlobalClusterName(String accountId, GlobalCluster global, String newIdentifier) {
+        if (hasText(newIdentifier) && !newIdentifier.equalsIgnoreCase(global.getGlobalClusterIdentifier())) {
+            String newId = newIdentifier.toLowerCase(Locale.ROOT);
             if (findGlobalCluster(accountId, newId) != null) {
                 throw new AwsException("GlobalClusterAlreadyExistsFault",
                         "Global cluster " + newId + " already exists.", 400);
             }
+        }
+    }
+
+    private synchronized GlobalCluster changeGlobalCluster(String id, String newGlobalClusterIdentifier,
+                                                           Boolean deletionProtection, String engineVersion) {
+        String accountId = currentAccountId();
+        GlobalCluster global = requireGlobalCluster(accountId, id);
+        requireFreeGlobalClusterName(accountId, global, newGlobalClusterIdentifier);
+        if (hasText(newGlobalClusterIdentifier)
+                && !newGlobalClusterIdentifier.equalsIgnoreCase(global.getGlobalClusterIdentifier())) {
+            String newId = newGlobalClusterIdentifier.toLowerCase(Locale.ROOT);
             deleteGlobalClusterRecord(accountId, global.getGlobalClusterIdentifier());
             global.setGlobalClusterIdentifier(newId);
             global.setGlobalClusterArn(globalClusterArn(regionResolver.getPartition(), accountId, newId));
@@ -9515,17 +9730,21 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         if (hasText(engineVersion)) {
             global.setEngineVersion(engineVersion);
-            for (GlobalClusterMember member : global.getMembers()) {
-                DbCluster cluster = findClusterByArn(accountId, member.getDbClusterArn());
-                if (cluster != null) {
-                    cluster.setEngineVersion(engineVersion);
-                    putClusterForScope(accountId, regionResolver.regionOf(cluster.getDbClusterArn()),
-                            cluster.getDbClusterIdentifier(), cluster);
-                }
-            }
         }
         putGlobalCluster(accountId, global);
         return global;
+    }
+
+    /** A global cluster has the engine version of its primary, which can get a minor version of its own. */
+    private void upgradeGlobalClusterOf(DbCluster cluster) {
+        String accountId = currentAccountId();
+        GlobalCluster global = cluster.getGlobalClusterIdentifier() == null ? null
+                : findGlobalCluster(accountId, cluster.getGlobalClusterIdentifier());
+        if (global != null && global.findMember(cluster.getDbClusterArn()).filter(GlobalClusterMember::isWriter)
+                .isPresent()) {
+            global.setEngineVersion(cluster.getEngineVersion());
+            putGlobalCluster(accountId, global);
+        }
     }
 
     /** Deletes an empty global cluster; one with members or deletion protection is refused. */
@@ -12144,17 +12363,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return "Parameters that must not be used together were used together. Remove one of the conflicting parameters and try again.";
     }
 
+    /** Aurora MySQL versions read {@code 8.0.mysql_aurora.3.08.0}. The MySQL image tag is the part in front. */
+    private static String communityVersion(String engineVersion) {
+        String version = engineVersion.trim();
+        int auroraSuffix = version.indexOf(".mysql_aurora.");
+        return auroraSuffix > 0 ? version.substring(0, auroraSuffix) : version;
+    }
+
     static String imageForRequestedVersion(String defaultImage, String engineVersion) {
         if (engineVersion == null || engineVersion.isBlank()) {
             return defaultImage;
         }
 
-        String requestedTag = engineVersion.trim();
-        // Aurora MySQL versions read 8.0.mysql_aurora.3.08.0. The MySQL image tag is the part in front.
-        int auroraSuffix = requestedTag.indexOf(".mysql_aurora.");
-        if (auroraSuffix > 0) {
-            requestedTag = requestedTag.substring(0, auroraSuffix);
-        }
+        String requestedTag = communityVersion(engineVersion);
         if (!SAFE_IMAGE_TAG_PATTERN.matcher(requestedTag).matches()) {
             throw new AwsException("InvalidParameterValue",
                     "Unsupported engine version tag: " + engineVersion, 400);

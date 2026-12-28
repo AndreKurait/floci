@@ -167,7 +167,6 @@ AWS::OpenSearchService::Domain	SkipShardMigrationWait	accepted and ignored: a do
 AWS::RAM::ResourceShare	PermissionTemplateParameters	accepted and ignored: Floci has no permission templates
 AWS::RAM::ResourceShare	ResourceShareConfiguration	accepted and ignored: Floci keeps no share of an account that leaves its organization
 AWS::RAM::ResourceShare	Sources	accepted and ignored: Floci shares nothing with service principals
-AWS::RDS::DBCluster	DBInstanceParameterGroupName	accepted and ignored
 AWS::RDS::DBCluster	Domain	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
 AWS::RDS::DBCluster	DomainIAMRoleName	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
 AWS::RDS::DBCluster	EnableInternetAccessGateway	accepted and ignored

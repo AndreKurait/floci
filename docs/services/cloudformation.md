@@ -2575,14 +2575,15 @@ create-only.
   previous template, such as an option group of an engine version before the one that the instance keeps.
 - A failed update of a kept `AWS::RDS::DBCluster` puts back what the update changed in place, as AWS
   sends the previous template's declared values on rollback: the master password, IAM authentication,
-  backup and maintenance windows and `DeletionProtection` when that template declared them,
+  backup and maintenance windows, `DBClusterParameterGroupName` and `DeletionProtection` when that template declared them,
   and always the groups the cluster had (the VPC default if no template declared any),
   `EnableHttpEndpoint`, Serverless v2 scaling the cluster had, and its `AssociatedRoles`: roles the
   update added are removed and roles it removed are associated again. A role that cannot be put back
   leaves the stack in `UPDATE_ROLLBACK_FAILED`. The stack otherwise reaches `UPDATE_ROLLBACK_COMPLETE`. A property the
   previous template did not declare keeps the update's value, and so does scaling the cluster did not have, as AWS
   sends nothing for them. The retention period, the log exports, the local forwarding of writes and the management of
-  the master password are the exceptions that the [RDS](rds.md) page describes.
+  the master password are the exceptions that the [RDS](rds.md) page describes. A
+  [new engine version](rds.md#engine-version-of-a-db-cluster) stays, too.
   The rollback record, which is saved with the stack, holds no password: Floci holds the previous
   one in memory for the update, and the record keeps only the previous template's dynamic reference
   to it, when it gave one. Both go when the update commits or rolls back. After a restart during the

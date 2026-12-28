@@ -30,6 +30,7 @@ import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
+import io.floci.aws.services.rds.model.DbClusterUpgrade;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
@@ -1884,10 +1885,15 @@ public class RdsQueryHandler {
             if (masterAuthentication != null) {
                 service.requireClusterMasterAuthentication(region, id, masterAuthentication);
             }
+            String parameterGroup = params.getFirst("DBClusterParameterGroupName");
+            DbClusterUpgrade upgrade = new DbClusterUpgrade(params.getFirst("EngineVersion"),
+                    Boolean.TRUE.equals(parseOptionalBoolean(params, "AllowMajorVersionUpgrade")), parameterGroup,
+                    params.getFirst("DBInstanceParameterGroupName"));
+            boolean upgrades = service.requireClusterUpgrade(region, id, upgrade);
             DbCluster cluster = service.modifyDbCluster(id, newPassword, iamEnabled,
                     serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
                     manageMasterUserPassword, masterUserSecretKmsKeyId,
-                    params.getFirst("DBClusterParameterGroupName"),
+                    upgrades ? null : parameterGroup,
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "RotateMasterUserPassword")),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "ApplyImmediately")), region, caller);
             if (masterAuthentication != null) {
@@ -1909,6 +1915,9 @@ public class RdsQueryHandler {
             }
             if (!engineSettings.isEmpty()) {
                 cluster = service.setClusterEngineSettings(region, id, engineSettings);
+            }
+            if (upgrades) {
+                cluster = service.upgradeDbCluster(region, id, upgrade);
             }
             if (deletionProtection != null) {
                 cluster = service.setDeletionProtection(region, id, deletionProtection);

@@ -41,6 +41,7 @@ import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
+import io.floci.aws.services.rds.model.DbClusterUpgrade;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
@@ -119,6 +120,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -16208,6 +16210,12 @@ class RdsServiceTest {
         AwsException major = assertThrows(AwsException.class, () ->
                 rdsService.modifyGlobalCluster("gdb-renamed", null, null, "16.3", null));
         assertEquals("InvalidParameterCombination", major.getErrorCode());
+        // Floci starts the image of a new version on the data there is, which works for a minor version alone.
+        AwsException container = assertThrows(AwsException.class, () ->
+                rdsService.modifyGlobalCluster("gdb-renamed", null, null, "16.3", true));
+        assertEquals("InvalidParameterCombination", container.getErrorCode());
+        assertEquals("15.4", rdsService.describeGlobalCluster("gdb-renamed").getEngineVersion());
+        when(rdsConfig.mock()).thenReturn(true);
         GlobalCluster upgraded = rdsService.modifyGlobalCluster("gdb-renamed", null, null, "16.3", true);
         assertEquals("16.3", upgraded.getEngineVersion());
         assertEquals("16.3", rdsService.getDbCluster("gdb-primary").getEngineVersion());
@@ -16216,6 +16224,201 @@ class RdsServiceTest {
         AwsException taken = assertThrows(AwsException.class, () ->
                 rdsService.modifyGlobalCluster("gdb-renamed", "other", null, null, null));
         assertEquals("GlobalClusterAlreadyExistsFault", taken.getErrorCode());
+    }
+
+    /** The writer's member has the DB parameter group {@code writerGroup}, or the default one. */
+    private DbCluster clusterToUpgrade(String engine, String version, String clusterGroup, String writerGroup) {
+        rdsService.createDbCluster("up", engine, version, "admin", "password", "appdb", false, clusterGroup);
+        rdsService.createDbInstance("up-writer", engine, version, null, null, null, "db.r6g.large", 0, false,
+                writerGroup, null, "up");
+        clearInvocations(containerManager, proxyManager);
+        return rdsService.getDbCluster("up");
+    }
+
+    private DbCluster upgrade(String version, boolean allowMajor) {
+        return rdsService.upgradeDbCluster("us-east-1", "up", new DbClusterUpgrade(version, allowMajor, null, null));
+    }
+
+    private void assertUpgradeRefused(String code, DbClusterUpgrade upgrade) {
+        DbCluster before = rdsService.getDbCluster("up");
+        String version = before.getEngineVersion();
+        String group = before.getParameterGroupName();
+        assertEquals(code, assertThrows(AwsException.class,
+                () -> rdsService.upgradeDbCluster("us-east-1", "up", upgrade)).getErrorCode());
+        assertEquals(version, rdsService.getDbCluster("up").getEngineVersion());
+        assertEquals(group, rdsService.getDbCluster("up").getParameterGroupName());
+        assertEquals(version, rdsService.getDbInstance("up-writer").getEngineVersion());
+    }
+
+    @Test
+    void aMinorUpgradeOfAClusterStartsTheNewImageOnItsStorage() {
+        DbCluster cluster = clusterToUpgrade("aurora-postgresql", "16.3", null, null);
+        String volume = cluster.getDockerVolumeName();
+        DbEndpoint endpoint = cluster.getEndpoint();
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new RdsContainerHandle("upgraded", "up", "localhost", 15432));
+
+        DbCluster upgraded = upgrade("16.14", false);
+
+        assertEquals(List.of("16.14", "upgraded", volume, endpoint, DbInstanceStatus.AVAILABLE),
+                List.of(upgraded.getEngineVersion(), upgraded.getContainerId(), upgraded.getDockerVolumeName(),
+                        upgraded.getEndpoint(), upgraded.getStatus()));
+        DbInstance writer = rdsService.getDbInstance("up-writer");
+        assertEquals(List.of("16.14", 15432, DbInstanceStatus.AVAILABLE),
+                List.of(writer.getEngineVersion(), writer.getContainerPort(), writer.getStatus()));
+        verify(containerManager).stop(any());
+        verify(containerManager).tryStart(eq(cluster.getDbClusterArn()), eq("up"), any(), eq(volume),
+                eq(DatabaseEngine.POSTGRES), eq("postgres:16.14-alpine"), eq("admin"), eq("password"), eq("appdb"),
+                any());
+
+        clearInvocations(containerManager, proxyManager);
+        for (String same : Arrays.asList("16.14", "16", "", null)) {
+            assertEquals("16.14", upgrade(same, false).getEngineVersion());
+        }
+        verifyNoInteractions(containerManager, proxyManager);
+    }
+
+    /** Both run the same MySQL version, so the image is the right one already. */
+    @Test
+    void anAuroraMysqlVersionOnTheSameMysqlVersionNeedsNoRestart() {
+        clusterToUpgrade("aurora-mysql", "8.0.mysql_aurora.3.05.2", null, null);
+
+        upgrade("8.0.mysql_aurora.3.08.0", false);
+
+        assertEquals("8.0.mysql_aurora.3.08.0", rdsService.getDbCluster("up").getEngineVersion());
+        assertEquals("8.0.mysql_aurora.3.08.0", rdsService.getDbInstance("up-writer").getEngineVersion());
+        verifyNoInteractions(containerManager, proxyManager);
+    }
+
+    @Test
+    void aClusterWithDataKeepsAVersionThatItsImageCanNotFollow() {
+        clusterToUpgrade("aurora-postgresql", "16.3", null, null);
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("17.4", true, null, null));
+        when(rdsConfig.defaultPostgresImage()).thenReturn(Optional.of("postgres:16.3-alpine"));
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("16.14", false, null, null));
+        verifyNoInteractions(containerManager, proxyManager);
+    }
+
+    @Test
+    void aClusterWhoseBackendIsYetToStartTakesAnyLaterVersion() {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(null);
+        clusterToUpgrade("aurora-postgresql", "16.3", null, null);
+
+        assertEquals("17.4", upgrade("17.4", true).getEngineVersion());
+
+        verifyNoInteractions(containerManager, proxyManager);
+        rdsService.rebootDbCluster("up", "us-east-1");
+        verify(containerManager).tryStart(any(), eq("up"), any(), any(), any(), eq("postgres:17.4-alpine"), any(),
+                any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"stop", "start", "unavailable", "proxy"})
+    void aFailedUpgradeOfAClusterDoesNotReportAnAvailableDatabase(String failurePhase) {
+        clusterToUpgrade("aurora-postgresql", "16.3", null, null);
+        if ("stop".equals(failurePhase)) {
+            doThrow(new IllegalStateException("stop failed")).when(containerManager).stop(any());
+        } else if ("start".equals(failurePhase)) {
+            when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                    .thenThrow(new IllegalStateException("start failed"));
+        } else {
+            when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                    .thenReturn("unavailable".equals(failurePhase) ? null
+                            : new RdsContainerHandle("new-container", "up", "localhost", 15432));
+            doThrow(new IllegalStateException("proxy failed")).when(proxyManager).startProxy(any(), any(), any(),
+                    anyBoolean(), anyInt(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        }
+
+        assertThrows(RuntimeException.class, () -> upgrade("16.14", false));
+
+        DbCluster failed = rdsService.getDbCluster("up");
+        assertEquals(DbInstanceStatus.FAILED, failed.getStatus());
+        // Once the new image has started on the storage, the version is what the storage has been used with.
+        assertEquals("proxy".equals(failurePhase) ? "16.14" : "16.3", failed.getEngineVersion());
+        verify(containerManager, never()).removeVolume(any(), any(), any());
+        assertUpgradeRefused("InvalidDBClusterStateFault", new DbClusterUpgrade("16.15", false, null, null));
+    }
+
+    @Test
+    void aMajorUpgradeGivesAClusterAndItsInstancesParameterGroupsOfTheNewVersion() {
+        when(rdsConfig.mock()).thenReturn(true);
+        for (String version : List.of("16", "17", "18")) {
+            rdsService.createDbClusterParameterGroup("cluster-" + version, "aurora-postgresql" + version, "test");
+            rdsService.createDbParameterGroup("writer-" + version, "aurora-postgresql" + version, "test");
+        }
+        clusterToUpgrade("aurora-postgresql", "16.3", "cluster-16", "writer-16");
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("17.4", false, null, null));
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("17.4", true, "cluster-16", null));
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("17.4", true, null, "writer-16"));
+        assertUpgradeRefused("DBParameterGroupNotFound", new DbClusterUpgrade("17.4", true, null, "missing"));
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("15.12", true, null, null));
+
+        rdsService.upgradeDbCluster("us-east-1", "up", new DbClusterUpgrade("16.14", true, null, "writer-17"));
+        assertEquals("cluster-16", rdsService.getDbCluster("up").getParameterGroupName());
+        assertEquals("writer-16", rdsService.getDbInstance("up-writer").getParameterGroupName());
+
+        rdsService.upgradeDbCluster("us-east-1", "up", new DbClusterUpgrade("17.4", true, null, "writer-17"));
+        assertNull(rdsService.getDbCluster("up").getParameterGroupName());
+        assertEquals("writer-17", rdsService.getDbInstance("up-writer").getParameterGroupName());
+
+        rdsService.upgradeDbCluster("us-east-1", "up", new DbClusterUpgrade("18.6", true, "cluster-18", null));
+        assertEquals("cluster-18", rdsService.getDbCluster("up").getParameterGroupName());
+        assertNull(rdsService.getDbInstance("up-writer").getParameterGroupName());
+        assertEquals("18.6", rdsService.getDbInstance("up-writer").getEngineVersion());
+    }
+
+    @Test
+    void aReadReplicaGetsAMinorVersionBeforeItsCluster() {
+        multiAzCluster("pool");
+        when(containerManager.createPostgresSnapshot(any(), any())).thenReturn("DUMP");
+        replicaOfCluster("replica", "pool");
+        when(rdsConfig.mock()).thenReturn(true);
+        DbClusterUpgrade minor = new DbClusterUpgrade("16.14", false, null, null);
+        AwsException refused = assertThrows(AwsException.class,
+                () -> rdsService.upgradeDbCluster("us-east-1", "pool", minor));
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("replica"), refused.getMessage());
+
+        rdsService.modifyDbInstance("replica", null, null, null, null, null, null, null,
+                DbInstanceSettings.unchanged(), null, new DbInstanceScalingChanges(null, null, "16.14", null));
+        assertEquals("16.14", rdsService.upgradeDbCluster("us-east-1", "pool", minor).getEngineVersion());
+        // A major version ends the replication, so no replica is waited for.
+        assertEquals("17.4", rdsService.upgradeDbCluster("us-east-1", "pool",
+                new DbClusterUpgrade("17.4", true, null, null)).getEngineVersion());
+    }
+
+    @Test
+    void aGlobalClusterUpgradesItsSecondariesBeforeItsPrimary() {
+        when(containerManager.createPostgresSnapshot(any(), any())).thenReturn("DUMP");
+        rdsService.createGlobalCluster("gdb", null, "aurora-postgresql", "16.3", null, null, null, Map.of(), null);
+        createGlobalMember("gdb", "gdb-primary", null, "admin", "password");
+        createGlobalMember("gdb", "gdb-secondary", "eu-west-1", null, null);
+        clearInvocations(containerManager);
+
+        assertEquals("16.10", rdsService.modifyGlobalCluster("gdb", null, null, "16.10", null).getEngineVersion());
+
+        InOrder order = inOrder(containerManager);
+        for (String id : List.of("gdb-secondary", "gdb-primary")) {
+            order.verify(containerManager).tryStart(any(), eq(id), any(), any(), any(), eq("postgres:16.10-alpine"),
+                    any(), any(), any(), any());
+        }
+        assertEquals("16.10", rdsService.getDbCluster("gdb-secondary", "eu-west-1").getEngineVersion());
+
+        // Each can get a minor version on its own, and the global cluster has its primary's.
+        DbClusterUpgrade minor = new DbClusterUpgrade("16.14", false, null, null);
+        rdsService.upgradeDbCluster("eu-west-1", "gdb-secondary", minor);
+        assertEquals("16.10", rdsService.describeGlobalCluster("gdb").getEngineVersion());
+        rdsService.upgradeDbCluster("us-east-1", "gdb-primary", minor);
+        assertEquals("16.14", rdsService.describeGlobalCluster("gdb").getEngineVersion());
+
+        when(rdsConfig.mock()).thenReturn(true);
+        DbClusterUpgrade major = new DbClusterUpgrade("17.4", true, null, null);
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.upgradeDbCluster("us-east-1", "gdb-primary", major)).getErrorCode());
+        rdsService.modifyGlobalCluster("gdb", null, null, "17.4", true);
+        assertEquals("17.4", rdsService.getDbCluster("gdb-primary").getEngineVersion());
+        assertEquals("17.4", rdsService.getDbCluster("gdb-secondary", "eu-west-1").getEngineVersion());
     }
 
     @Test
