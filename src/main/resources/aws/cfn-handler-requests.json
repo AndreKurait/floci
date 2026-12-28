@@ -35965,6 +35965,32 @@
         ]
       },
       "granting": {
+        "PatchGroups": {
+          "create": [
+            {
+              "action": "ssm:RegisterPatchBaselineForPatchGroup",
+              "call": "ssm:RegisterPatchBaselineForPatchGroup"
+            }
+          ],
+          "take": [
+            {
+              "action": "ssm:DeregisterPatchBaselineForPatchGroup",
+              "call": "ssm:DeregisterPatchBaselineForPatchGroup",
+              "members": {
+                "BaselineId": "Id"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "ssm:RegisterPatchBaselineForPatchGroup",
+              "call": "ssm:RegisterPatchBaselineForPatchGroup",
+              "members": {
+                "BaselineId": "Id"
+              }
+            }
+          ]
+        },
         "DefaultBaseline": {
           "create": [
             {

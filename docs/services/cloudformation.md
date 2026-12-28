@@ -876,8 +876,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   needs `iam:PassRole`.
 - What a resource is joined to counts the same where AWS has an action to add it and one to take it away: the
   `SshPublicKeys` of a Transfer user, the `Targets` of a target group, the `AssociatedRoles` of a database, the `Users`
-  of a broker or the `VPCs` of a hosted zone. A create needs that action too where its own request does not take the
-  property, as for `Targets`.
+  of a broker, the `VPCs` of a hosted zone or the `PatchGroups` of a patch baseline. A create needs that action too where
+  its own request does not take the property, as for `Targets`.
 - A setting of the template that the service's create request has no member for needs the action that sets it, unless it
   is the default: the attributes, the capacity and the PrivateLink rule of a load balancer, the retention of a log
   group, the flow logs of a Global Accelerator accelerator, the `AggregationConfigurations` of a trail, the

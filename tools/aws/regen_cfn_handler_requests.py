@@ -1345,11 +1345,15 @@ PAGES = {
     # "The Targets parameter for each resource in the account isn't checked for that InstanceId."
     ("AWS::SSM::Association", CREATE): NODES_BY_TARGET,
     ("AWS::SSM::Association", UPDATE): NODES_BY_TARGET,
-    # "specify the default patch baseline for an operating system type".
-    ("AWS::SSM::PatchBaseline", CREATE): reference("ssm", DefaultBaseline=("ssm:RegisterDefaultPatchBaseline",)) | {
-        "unless": {"DefaultBaseline": "false"}},
+    # "specify the default patch baseline for an operating system type", "specify the default patch baseline for a
+    # specified patch group", "deregister a specified patch baseline from being the default patch baseline for a
+    # specified patch group". The handler lists the second for a create alone.
+    ("AWS::SSM::PatchBaseline", CREATE): reference(
+        "ssm", DefaultBaseline=("ssm:RegisterDefaultPatchBaseline",),
+        PatchGroups=("ssm:RegisterPatchBaselineForPatchGroup",)) | {"unless": {"DefaultBaseline": "false"}},
     ("AWS::SSM::PatchBaseline", UPDATE): reference(
-        "ssm", by("ssm:RegisterDefaultPatchBaseline", "DefaultBaseline")),
+        "ssm", by("ssm:RegisterDefaultPatchBaseline", "DefaultBaseline"), PatchGroups=(
+            "ssm:RegisterPatchBaselineForPatchGroup", "ssm:DeregisterPatchBaselineForPatchGroup")),
     # "activate a certificate authority for an Amazon EKS cluster".
     ("AWS::EKS::Cluster", UPDATE): reference(
         "eks", by("eks:ActivateCertificateAuthority", "ActiveCertificateAuthorityId")),
