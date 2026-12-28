@@ -158,6 +158,19 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** A sampling rule stands for the types that {@code InPlaceCfnLifecycle} changes. */
+    @Test
+    void aSamplingRuleStaysWhereItsTagsArePutBack() {
+        changeBeforeTheTagsArePutBack("AWS::XRay::SamplingRule", """
+                "SamplingRule": {"RuleName": "undo-%s", "Priority": 10, "FixedRate": 0.1, "ReservoirSize": 1,
+                 "ServiceName": "*", "ServiceType": "*", "Host": "*", "HTTPMethod": "*", "URLPath": "*",
+                 "ResourceARN": "*", "Version": 1}""".formatted(suffix), "xray", "UpdateSamplingRule",
+                "{\"SamplingRuleUpdate\": {\"RuleName\": \"undo-" + suffix + "\", \"FixedRate\": 0.5}}");
+
+        assertThat(call("xray", "GetSamplingRules", "{}"), containsString("\"FixedRate\":0.5"));
+        deleteStack(root);
+    }
+
     @Test
     void theLoggingOfAVectorBucketStaysWhereItsTagsArePutBack() {
         String target = "target-" + suffix;

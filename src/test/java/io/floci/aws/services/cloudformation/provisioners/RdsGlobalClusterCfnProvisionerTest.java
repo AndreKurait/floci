@@ -9,6 +9,7 @@ import io.floci.aws.services.rds.model.GlobalClusterMember;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
@@ -92,6 +93,23 @@ class RdsGlobalClusterCfnProvisionerTest {
 
         verify(rds).modifyGlobalCluster(ID, null, true, null, null);
         verify(rds).replaceTags(global.getGlobalClusterArn(), Map.of("env", "dev"), List.of("new"));
+    }
+
+    /** Only the right to the tags is asked for then, so deletion protection given in the meantime stays. */
+    @Test
+    void aRollbackOfTheTagsAloneLeavesDeletionProtection() {
+        JsonNode before = mapper.readTree(BEFORE);
+        JsonNode after = mapper.readTree(BEFORE.replace("false", """
+                false,"Tags":[{"Key":"env","Value":"prod"}]"""));
+        StackResource updated = ProvisionContexts.resource(TYPE, "World");
+        updated.setPhysicalId(ID);
+        provisioner.provision(updated, after, ProvisionContexts.changing(TYPE, ID, before, after));
+        verify(rds).replaceTags(global.getGlobalClusterArn(), Map.of("env", "prod"), List.of());
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        verify(rds).replaceTags(global.getGlobalClusterArn(), Map.of("env", "dev"), List.of());
+        verify(rds, never()).modifyGlobalCluster(any(), any(), any(), any(), any());
     }
 
     @Test
