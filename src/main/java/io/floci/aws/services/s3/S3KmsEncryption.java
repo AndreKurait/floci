@@ -39,6 +39,7 @@ public class S3KmsEncryption {
 
     /** The operations whose requests to KMS the generated table gives, for a write a role makes and a session's read. */
     private static final String PUT_OBJECT = "s3:PutObject";
+    private static final String COMPLETE_MULTIPART_UPLOAD = "s3:CompleteMultipartUpload";
     private static final String GET_OBJECT = "s3:GetObject";
 
     private final KmsService kms;
@@ -105,8 +106,23 @@ public class S3KmsEncryption {
                       Map<String, String> providedContext, String callerRole, Caller.Session callerSession,
                       ServiceWriter serviceWriter) {
         return generate(bucket, object, keyId, region, bucketKey, providedContext, callerRole, callerSession,
-                serviceWriter,
-                IamAuthorizedActions.forwarded(PUT_OBJECT).stream().filter(use -> !use.source()).toList());
+                serviceWriter, false);
+    }
+
+    /**
+     * As above. {@code inParts} is for an object that is written as a multipart upload is, which takes what completing
+     * one does too: S3 reads the parts with the key then.
+     */
+    Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
+                      Map<String, String> providedContext, String callerRole, Caller.Session callerSession,
+                      ServiceWriter serviceWriter, boolean inParts) {
+        List<IamAuthorizedActions.Forwarded> uses = new ArrayList<>(IamAuthorizedActions.forwarded(PUT_OBJECT)
+                .stream().filter(use -> !use.source()).toList());
+        if (inParts) {
+            uses.addAll(IamAuthorizedActions.forwarded(COMPLETE_MULTIPART_UPLOAD));
+        }
+        return generate(bucket, object, keyId, region, bucketKey, providedContext, callerRole, callerSession,
+                serviceWriter, uses);
     }
 
     /**

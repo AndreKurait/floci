@@ -152,6 +152,12 @@ public class PutObjectOptions {
         return this;
     }
 
+    // Whether callerRole, callerSession or serviceWriter writes the object as a multipart upload, so that it needs what
+    // completing one does on the key of an SSE-KMS write too.
+    private boolean inParts;
+    public boolean isInParts() { return inParts; }
+    public PutObjectOptions withInParts(boolean inParts) { this.inParts = inParts; return this; }
+
     // The account the write expects to own the bucket (x-amz-expected-bucket-owner), null where it names none.
     private String expectedBucketOwner;
     public String getExpectedBucketOwner() { return expectedBucketOwner; }
