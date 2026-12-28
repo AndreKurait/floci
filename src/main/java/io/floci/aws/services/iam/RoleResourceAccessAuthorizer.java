@@ -297,9 +297,10 @@ public class RoleResourceAccessAuthorizer {
             }
             List<Set<String>> notTaken = own && !passed.contains(check)
                     ? RequestChecks.tagKeysNotTaken(operation, check.resource(), resources) : List.of(Set.of());
-            // What the request asks for of what it names; what it makes, or doesn't say, stays open.
-            Map<String, String> asks = operation != null && operation.startsWith("ec2:")
-                    && !resource.contains(ANY_RESOURCE) ? request.parameters() : Map.of();
+            // What the request asks for of what EC2 holds; what it makes, or doesn't say, stays open.
+            Map<String, String> asks = operation != null && operation.startsWith("ec2:") && !makes.orElse(false)
+                    && !resource.contains(ANY_RESOURCE) && conditionContext.holds(resource)
+                    ? request.parameters() : Map.of();
             for (Map<String, List<String>> keys : carried) {
                 Map<String, List<String>> known = action.startsWith("ec2:")
                         ? conditionContext.withEc2EntryContext(action, resource, region, accountId, asks, keys) : keys;

@@ -930,7 +930,7 @@ public class IamConditionContextResolver {
         String partition = AwsArnUtils.parse(resource).partition();
         Map<String, RequestResourceMembers.ResourceKey> keys = new LinkedHashMap<>();
         typeKeys(namespace, resource).forEach((key, spec) -> {
-            if (spec.arn() == null && spec.fill().isEmpty() && spec.readIn(partition)) {
+            if (spec.member() != null && spec.arn() == null && spec.fill().isEmpty() && spec.readIn(partition)) {
                 keys.put(key, spec);
             }
         });
@@ -5387,13 +5387,22 @@ public class IamConditionContextResolver {
         result.keySet().removeIf(key -> prefixes.stream().anyMatch(key::startsWith) || keys.containsKey(key));
         if (!keys.isEmpty()) {
             inArnScope(resource, () -> {
-                putResourceKeys(result, resourceRegion, action, parts[0], ec2Service.get()
+                Supplier<Optional<Object>> held = () -> Optional.ofNullable(ec2Service.get()
                         .heldResources(resourceRegion, parts[0], List.of(parts[1])).get(parts[1]));
+                Supplier<Optional<Object>> made = () -> storedResourceArns("ec2").stream()
+                        .<Object>flatMap(reader -> reader.made(action, parts[0], form, resourceRegion).stream())
+                        .findFirst();
+                // What a create names itself, a key pair, has the keys the request gives it, whatever has its name.
+                putResourceKeys(result, resourceRegion, action, parts[0], (action.startsWith("ec2:Create")
+                        ? made.get().or(held) : held.get().or(made)).orElse(null));
                 return result;
             });
             // What the request asks for goes before what EC2 holds: a policy on it is not met by the value it replaces.
             keys.forEach((key, spec) -> {
-                String asked = spec.asked().containsKey(action) ? form.get(spec.asked().get(action)) : null;
+                String parameter = spec.asked().get(action);
+                String asked = parameter == null ? null : spec.member() != null ? form.get(parameter)
+                        : ec2Service.get().iamReadProfileArn(form.get(parameter + ".Name"),
+                                form.get(parameter + ".Arn"));
                 if (asked != null && !asked.isBlank()) {
                     result.put(key, List.of(asked));
                 }
@@ -5621,7 +5630,7 @@ public class IamConditionContextResolver {
         String account = requestContext.getAccountId();
         String partition = regionResolver.partitionForRegion(region);
         keys.forEach((key, spec) -> {
-            if (unlisted.contains(key)) {
+            if (unlisted.contains(key) || spec.member() == null) {
                 return;
             }
             String given = spec.fill().isEmpty() ? aliasOrMemberValue(resource, spec)

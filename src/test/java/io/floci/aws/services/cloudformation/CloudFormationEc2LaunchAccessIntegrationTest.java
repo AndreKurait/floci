@@ -231,6 +231,40 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
                 "CREATE_COMPLETE");
     }
 
+    /** A stack's key pair by the type it asks for, and its change of an instance's profile by the new one. */
+    @Test
+    void aKeyPairAndANewProfileOfAStackAreCheckedOnWhatTheyAskFor() {
+        String curves = "{\"Effect\":\"Allow\",\"Action\":\"ec2:CreateKeyPair\",\"Resource\":\"*\",\"Condition\":{"
+                + "\"StringEquals\":{\"ec2:KeyPairType\":\"ed25519\"}}}";
+        String others = allow("ec2:DeleteKeyPair", "ssm:PutParameter", "ssm:DeleteParameter", "ssm:GetParameters",
+                "ssm:AddTagsToResource", "ec2:CreateTags");
+        Map<String, String> caller = caller(STACKS_ONLY, curves, others);
+        String pair = "\"KeyName\":\"" + named("pair") + "\"";
+        String curved = resource("AWS::EC2::KeyPair", pair + ",\"KeyType\":\"ed25519\"");
+        assertCreateRefused(caller, resource("AWS::EC2::KeyPair", pair), "ec2:CreateKeyPair", ":key-pair/");
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, allow("ec2:CreateKeyPair"), curves.replace("Allow", "Deny"), others),
+                curved, "ec2:CreateKeyPair", ":key-pair/");
+        deleteStack(root);
+        deploy("CreateStack", caller, curved, "CREATE_COMPLETE");
+        deleteStack(root);
+
+        String named = "\"LaunchTemplateId\":\"" + template + "\"";
+        String profile = ",\"IamInstanceProfile\":\"%s\"";
+        String web = profile("web");
+        String other = profile("other");
+        String further = profile("further");
+        String replace = "ec2:ReplaceIamInstanceProfileAssociation";
+        deploy("CreateStack", root, launch(named, "1", profile.formatted(web)), "CREATE_COMPLETE");
+        Map<String, String> changer = launcher(allow("iam:PassRole", "iam:GetInstanceProfile"),
+                conditional("Allow", "instance/*", "ArnLike", "ec2:NewInstanceProfile",
+                        "arn:aws:iam::" + account + ":instance-profile/" + other).replace(RUN, replace));
+        deploy("UpdateStack", changer, launch(named, "1", profile.formatted(further)), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + replace));
+        deploy("UpdateStack", changer, launch(named, "1", profile.formatted(other)), "UPDATE_COMPLETE");
+    }
+
     /** The name of an instance profile holding a role of that name. */
     private String profile(String stem) {
         String name = named(stem);

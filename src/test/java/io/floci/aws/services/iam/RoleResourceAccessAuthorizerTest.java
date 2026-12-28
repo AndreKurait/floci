@@ -180,9 +180,11 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(neededRefusal(policy, needed, body).orElse(""), containsString(instance));
     }
 
-    /** What a request known by its body asks for of an instance is read as a Query request's parameters are. */
+    /** What a request known by its body asks for of an instance EC2 holds is read as a Query request's parameters. */
     @Test
     void aNeededEc2ActionIsCheckedOnTheValuesItsBodyAsksFor() {
+        when(conditionContext.holds("arn:aws:ec2:us-east-1:" + ACCOUNT + ":instance/i-0123456789abcdef0"))
+                .thenReturn(true);
         when(conditionContext.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), anyMap(),
                 any())).thenAnswer(call -> {
                     Map<String, String> asked = call.getArgument(4);
