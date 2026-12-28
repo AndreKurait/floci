@@ -540,6 +540,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
         PriorService restore = null;
         boolean clearDeploymentConfiguration = false;
+        // UpdateService takes no tags. The service may have been changed outside the stack since.
+        boolean leavesService = inPlace && ctx.changesTagsAlone(r);
         if (inPlace) {
             UpdateServiceRequest update = new UpdateServiceRequest();
             update.setCluster(clusterRef);
@@ -575,12 +577,17 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             update.setHealthCheckGracePeriodSeconds(healthCheckGracePeriodSeconds);
             clearDeploymentConfiguration = deploymentConfiguration == null
                     && dropped.contains("DeploymentConfiguration");
+            if (leavesService) {
+                update = new UpdateServiceRequest();
+                update.setCluster(clusterRef);
+                update.setService(serviceName);
+            }
             // Built before updateService, which changes this same model in place.
             EcsServiceModel prior = ecsService.serviceByArn(ctx.priorPhysicalId());
             Set<String> ownedTags = prior == null || ctx.leavesTags(r) ? null
                     : Ec2Tags.ownedKeys(r, SERVICE_TAG_KEYS_ATTR, ctx);
             PriorService undo = priorService(update, prior, ctx,
-                    deploymentConfiguration != null || clearDeploymentConfiguration,
+                    !leavesService && (deploymentConfiguration != null || clearDeploymentConfiguration),
                     ownedTags == null ? null : Ec2Tags.touched(ownedTags, tags));
             restore = undo;
             if (prior != null) {
@@ -594,7 +601,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                     // Before updateService, so the tasks it starts get the new tags when the service propagates them.
                     reconcileServiceTags(prior.getServiceArn(), ownedTags, tags);
                 }
-                svc = ecsService.updateService(update, ctx.region());
+                svc = leavesService && prior != null ? prior : ecsService.updateService(update, ctx.region());
             } catch (RuntimeException refused) {
                 restoreInPlace(r, ctx, refused, () -> {
                     restoreServiceTags(undo);
@@ -635,7 +642,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Name", svc.getServiceName());
         r.getAttributes().put("ServiceArn", svc.getServiceArn());
         Ec2Tags.recordKeys(r, SERVICE_TAG_KEYS_ATTR, tags);
-        if (inPlace) {
+        if (inPlace && !leavesService) {
             PriorService before = restore;
             try {
                 if (deploymentConfiguration != null) {
@@ -653,7 +660,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 });
                 throw failure;
             }
-        } else {
+        } else if (!inPlace) {
             awaitCreatedServiceStable(r, svc, ctx);
         }
     }
