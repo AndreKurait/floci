@@ -225,6 +225,60 @@ class CloudFormationKmsKeyPropertiesIntegrationTest {
         assertEquals(120, rotationPeriod(account, keyId));
     }
 
+    /** A new name replaces the queue, whose ARN the key policy reads with the same text as before. */
+    @Test
+    void updateWritesAKeyPolicyThatNamesAReplacedQueueAlthoughItsTextIsTheSame() {
+        String account = TestAccounts.randomId();
+        String stack = "kms-cfn-queue-" + account;
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        String template = """
+                {"Resources": {
+                  "Queue": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "kms-queue-one"}},
+                  "Key": {"Type": "AWS::KMS::Key", "Properties": {"KeyPolicy": {"Version": "2012-10-17", "Statement": [
+                    {"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"},
+                    {"Effect": "Deny", "Principal": "*", "Action": "kms:Decrypt", "Resource": "*",
+                     "Condition": {"ArnEquals": {"aws:SourceArn": {"Fn::GetAtt": ["Queue", "Arn"]}}}}]}}}}}""";
+        CfnRequests.deploy("CreateStack", stack, template, auth, "CREATE_COMPLETE");
+        String key = "{\"KeyId\":\"%s\"}".formatted(CfnRequests.physicalId(stack, KEY_RESOURCE, auth));
+        assertTrue(kms(account, "GetKeyPolicy", key).getString("Policy").contains(":kms-queue-one"));
+
+        CfnRequests.deploy("UpdateStack", stack, template.replace("queue-one", "queue-two"), auth, "UPDATE_COMPLETE");
+
+        String policy = kms(account, "GetKeyPolicy", key).getString("Policy");
+        assertTrue(policy.contains(":kms-queue-two"), policy);
+    }
+
+    /** The template is the same, and the parameter that the policy reads has another value in Parameter Store. */
+    @Test
+    void updateWritesAKeyPolicyWhoseStoredParameterMovedAlthoughItsTextIsTheSame() {
+        String account = TestAccounts.randomId();
+        String stack = "kms-cfn-stored-" + account;
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        String template = """
+                {"Parameters": {"Id": {"Type": "AWS::SSM::Parameter::Value<String>", "Default": "/kms/policy-id"}},
+                 "Resources": {"Key": {"Type": "AWS::KMS::Key", "Properties": {"KeyPolicy": {"Version": "2012-10-17",
+                   "Id": {"Ref": "Id"}, "Statement": [
+                     {"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}]}}}}}""";
+        putParameter(account, "IdOne");
+        CfnRequests.deploy("CreateStack", stack, template, auth, "CREATE_COMPLETE");
+        String key = "{\"KeyId\":\"%s\"}".formatted(CfnRequests.physicalId(stack, KEY_RESOURCE, auth));
+        assertTrue(kms(account, "GetKeyPolicy", key).getString("Policy").contains("IdOne"));
+
+        putParameter(account, "IdTwo");
+        CfnRequests.deploy("UpdateStack", stack, template, auth, "UPDATE_COMPLETE");
+
+        String policy = kms(account, "GetKeyPolicy", key).getString("Policy");
+        assertTrue(policy.contains("IdTwo"), policy);
+    }
+
+    private static void putParameter(String account, String value) {
+        given().header("Authorization", EnforcementFixtures.auth(account, "ssm"))
+                .header("X-Amz-Target", "AmazonSSM.PutParameter").contentType("application/x-amz-json-1.1")
+                .body("{\"Name\":\"/kms/policy-id\",\"Type\":\"String\",\"Overwrite\":true,\"Value\":\"%s\"}"
+                        .formatted(value))
+                .post("/").then().statusCode(200);
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {89, 2561})
     void aRotationPeriodOutsideTheRangeFailsBeforeAKeyIsCreated(int period) {
