@@ -141,13 +141,18 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         // Where the update fails and is not undone, what it gave may be there still, for the next one to take off.
         Set<String> given = new LinkedHashSet<>(desired.managedArns());
         given.removeAll(current.getAttachedPolicyArns());
-        recordPolicies(r, union(ownedArns, given), union(ownedNames, desired.inlinePolicies().keySet()));
+        recordPolicies(r, union(ownedArns, given), ownedNames);
+        InlinePolicyWriter recorded = (group, policy, document) -> {
+            iam.putGroupPolicy(group, policy, document);
+            CfnTrackedSets.write(r, INLINE_NAMES_ATTR,
+                    union(CfnTrackedSets.read(r, INLINE_NAMES_ATTR), Set.of(policy)));
+        };
         JsonNode before = MAPPER.valueToTree(current);
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> {
                     restore(r, snapshot);
                     r.getAttributes().remove(SNAPSHOT_ATTR);
                 },
-                () -> settle(current.getGroupName(), desired, touchedArns, touchedNames, iam::putGroupPolicy),
+                () -> settle(current.getGroupName(), desired, touchedArns, touchedNames, recorded),
                 () -> CfnRollback.leftAsFound(r, found, SNAPSHOT_ATTR,
                         () -> before.equals(MAPPER.valueToTree(iam.getGroup(current.getGroupName())))));
         recordPolicies(r, CfnTrackedSets.after(leavesManaged, ownedArns, template.managedArns()),
