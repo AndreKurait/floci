@@ -90,7 +90,8 @@ public class IamOidcProviderCfnProvisioner implements CfnResourceProvisioner {
         if (current == null) {
             create(r, url, desired, tags, ctx);
         } else {
-            update(r, current, desired.over(Settings.of(current)), tags, ctx);
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            update(r, current, settings(ctx.written(TYPE, props), ctx).over(Settings.of(current)), tags, ctx);
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         publish(r, ctx.accountId());
