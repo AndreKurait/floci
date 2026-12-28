@@ -491,6 +491,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // then resolve the name once, in the call.
     @Inject
     jakarta.enterprise.inject.Instance<Ec2SecurityGroupSelections> securityGroupSelections;
+    // The results of the instance status checks. With the hand-built constructors nobody checks, so all pass.
+    @Inject
+    Ec2InstanceStatusChecks statusChecks = new Ec2InstanceStatusChecks();
     // Whether a volume or snapshot may use its KMS key; the hand-built constructors have none (volumeKeysUnchecked).
     @Inject
     EbsKeyAuthorizer ebsKeys;
@@ -2492,6 +2495,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         return attachments;
+    }
+
+    /** A running instance of {@code accountId}. {@code containerId} is null where no container stands for it. */
+    public record RunningInstance(String accountId, String region, String instanceId, String containerId) {
+    }
+
+    /** Every account's running instances. */
+    public List<RunningInstance> runningInstances() {
+        List<RunningInstance> running = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<Instance> entry : entriesOfEveryAccount(instances)) {
+            Instance instance = entry.value();
+            if (instance != null && instance.getState() != null && "running".equals(instance.getState().getName())) {
+                running.add(new RunningInstance(entry.accountId() != null ? entry.accountId() : defaultAccountId,
+                        instance.getRegion(), instance.getInstanceId(), instance.getDockerContainerId()));
+            }
+        }
+        return running;
+    }
+
+    /** What the instance status checks say of an instance that fails them; empty for one that passes. */
+    public Optional<Ec2InstanceStatusChecks.Failure> statusCheckFailure(String instanceId) {
+        return statusChecks.failure(instanceId);
     }
 
     /** A volume of {@code accountId} and the running instances that it is attached to. */
@@ -11428,7 +11453,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "system-status.status");
 
     /**
-     * The documented names the stored instance answers. The status checks of every instance Floci reports are
+     * The documented names the stored instance answers. The system status checks of every instance Floci reports are
      * {@code ok} and {@code passed}; the application status, the status of the attached volumes and the scheduled
      * events are not reported, so a filter on one of them has nothing to match.
      */
@@ -11481,8 +11506,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private boolean matchesInstanceStatusFilter(Instance instance, Ec2InstanceFilters.Lookups lookups, String name,
                                                 List<String> values) {
         return switch (name) {
-            case "instance-status.status", "system-status.status" -> matchesValue(values, "ok");
-            case "instance-status.reachability", "system-status.reachability" -> matchesValue(values, "passed");
+            case "instance-status.status" -> matchesValue(values,
+                    statusCheckFailure(instance.getInstanceId()).isPresent() ? "impaired" : "ok");
+            case "instance-status.reachability" -> matchesValue(values,
+                    statusCheckFailure(instance.getInstanceId()).isPresent() ? "failed" : "passed");
+            case "system-status.status" -> matchesValue(values, "ok");
+            case "system-status.reachability" -> matchesValue(values, "passed");
             default -> INSTANCE_STATUS_INSTANCE_FILTERS.contains(name)
                     && Ec2InstanceFilters.matches(instance, lookups, name, values);
         };

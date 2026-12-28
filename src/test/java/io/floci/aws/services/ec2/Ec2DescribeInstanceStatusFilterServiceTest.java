@@ -5,6 +5,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.AbstractMap.SimpleEntry;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +79,22 @@ class Ec2DescribeInstanceStatusFilterServiceTest {
             assertEquals(List.of(instance.getInstanceId()), status(filter(name, "passed")));
             assertEquals(List.of(), status(filter(name, "failed")));
         }
+    }
+
+    @Test
+    void theInstanceStatusOfAnInstanceThatFailsItsCheckIsImpairedAndFailed() {
+        Instance instance = launch();
+        launch();
+        List<String> own = List.of(instance.getInstanceId());
+
+        service.statusChecks.checked(Set.of(instance.getInstanceId()), false, Instant.EPOCH);
+
+        assertEquals(own, status(filter("instance-status.status", "impaired")));
+        assertEquals(own, status(filter("instance-status.reachability", "failed")));
+        assertEquals(List.of(), status(filter("system-status.status", "impaired")));
+        assertEquals(1, status(filter("instance-status.status", "ok")).size());
+        assertEquals(1, status(filter("instance-status.reachability", "passed")).size());
+        assertEquals(2, status(filter("system-status.reachability", "passed")).size());
     }
 
     @Test
