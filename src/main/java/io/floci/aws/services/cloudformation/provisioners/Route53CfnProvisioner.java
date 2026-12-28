@@ -70,6 +70,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
 
     private static final String ASSOCIATE_VPC = "route53:AssociateVPCWithHostedZone";
     private static final String DISASSOCIATE_VPC = "route53:DisassociateVPCFromHostedZone";
+    private static final String DELETE_QUERY_LOGGING = "route53:DeleteQueryLoggingConfig";
     private static final String UPDATE_FEATURES = "route53:UpdateHostedZoneFeatures";
     private static final String UPDATE_TIER = "route53:UpdateHostedZoneTier";
 
@@ -1202,6 +1203,10 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             if (!leavesNetworks) {
                 requireNetworks(resource, id, vpcs, prior, ctx);
             }
+            if (isSet(queryLogGroupArn) && !ctx.leaves(HOSTED_ZONE, props, "QueryLoggingConfig")) {
+                otherQueryLogging(id, queryLogGroupArn).ifPresent(config ->
+                        ctx.requireUpdateCall(resource, DELETE_QUERY_LOGGING, queryLogging(config)));
+            }
             if (ctx.isUpdate()) {
                 snapshotZone(resource, id);
             }
@@ -1235,7 +1240,11 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                     String.join(",", route53Service.getAssignedNameServers(id)));
             if (isSet(queryLogGroupArn)
                     && (createdHere || !ctx.leaves(HOSTED_ZONE, props, "QueryLoggingConfig"))) {
-                logQueries(id, queryLogGroupArn);
+                Optional<QueryLoggingConfig> made = logQueries(id, queryLogGroupArn);
+                if (!createdHere) {
+                    // Only now is it known which one the rollback deletes.
+                    made.ifPresent(config -> ctx.undoneBy(resource, DELETE_QUERY_LOGGING, queryLogging(config)));
+                }
             }
 
             List<Map<String, String>> tags = parseTags(resolved.path("HostedZoneTags"));
@@ -1253,14 +1262,26 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
      * Gives the zone the log group its DNS queries go to. A zone has one query logging configuration, so a changed log
      * group replaces it, and one the template no longer declares is left alone, as a comment or a network no template
      * declared is. The log group is checked as the service's own call checks it.
+     *
+     * @return the configuration made, or empty where the zone's queries go to the log group already
      */
-    private void logQueries(String zoneId, String logGroupArn) {
-        Optional<QueryLoggingConfig> held = route53Service.findQueryLoggingConfig(zoneId);
-        if (held.isPresent() && logGroupArn.equals(held.get().getCloudWatchLogsLogGroupArn())) {
-            return;
+    private Optional<QueryLoggingConfig> logQueries(String zoneId, String logGroupArn) {
+        Optional<QueryLoggingConfig> other = otherQueryLogging(zoneId, logGroupArn);
+        if (other.isEmpty() && route53Service.findQueryLoggingConfig(zoneId).isPresent()) {
+            return Optional.empty();
         }
-        held.ifPresent(config -> route53Service.deleteQueryLoggingConfig(config.getId()));
-        route53Service.createQueryLoggingConfig(zoneId, logGroupArn);
+        other.ifPresent(config -> route53Service.deleteQueryLoggingConfig(config.getId()));
+        return Optional.of(route53Service.createQueryLoggingConfig(zoneId, logGroupArn));
+    }
+
+    /** The query logging configuration of the zone that has to go before its queries go to {@code logGroupArn}. */
+    private Optional<QueryLoggingConfig> otherQueryLogging(String zoneId, String logGroupArn) {
+        return route53Service.findQueryLoggingConfig(zoneId)
+                .filter(config -> !logGroupArn.equals(config.getCloudWatchLogsLogGroupArn()));
+    }
+
+    private static ObjectNode queryLogging(QueryLoggingConfig config) {
+        return MAPPER.createObjectNode().put("Id", config.getId());
     }
 
     /** Requires what each network an update gives the zone and each it takes away needs, before anything is written. */

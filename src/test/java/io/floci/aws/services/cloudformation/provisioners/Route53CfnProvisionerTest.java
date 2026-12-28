@@ -1941,6 +1941,8 @@ class Route53CfnProvisionerTest {
         when(service.createHostedZone(any(), any(), any(), any()))
                 .thenReturn(new Route53Service.CreateZoneResult(created, null));
         when(service.getAssignedNameServers(any())).thenReturn(List.of("ns-1.example"));
+        when(service.createQueryLoggingConfig("ZNEW", LOG_GROUP_A))
+                .thenReturn(new QueryLoggingConfig("q-1", "ZNEW", LOG_GROUP_A));
         StackResource resource = new StackResource();
         resource.setLogicalId("Zone");
         resource.setResourceType(ZONE);
@@ -1976,6 +1978,8 @@ class Route53CfnProvisionerTest {
     @Test
     void hostedZoneUpdateStartsQueryLoggingWhenTheTemplateAddsIt() throws Exception {
         Route53Service service = serviceWithOldZone();
+        when(service.createQueryLoggingConfig("ZOLD", LOG_GROUP_A))
+                .thenReturn(new QueryLoggingConfig("q-1", "ZOLD", LOG_GROUP_A));
 
         provisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_A)),
                 zoneUpdateContext("{\"Name\":\"old.example.test\"}"));
@@ -1989,6 +1993,8 @@ class Route53CfnProvisionerTest {
         Route53Service service = serviceWithOldZone();
         when(service.findQueryLoggingConfig("ZOLD"))
                 .thenReturn(Optional.of(new QueryLoggingConfig("q-1", "ZOLD", LOG_GROUP_A)));
+        when(service.createQueryLoggingConfig("ZOLD", LOG_GROUP_B))
+                .thenReturn(new QueryLoggingConfig("q-2", "ZOLD", LOG_GROUP_B));
 
         provisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_B)),
                 zoneUpdateContext(loggedZone(LOG_GROUP_A)));

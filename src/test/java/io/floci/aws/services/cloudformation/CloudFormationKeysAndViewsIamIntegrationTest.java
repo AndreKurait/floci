@@ -178,6 +178,34 @@ class CloudFormationKeysAndViewsIamIntegrationTest extends CloudFormationEnforce
         deleteStack(root);
     }
 
+    /** A zone has one such configuration, so another log group takes the delete of the one before. */
+    @Test
+    void aHostedZonesQueriesGoToAnotherLogGroupOnlyForWhoMayDeleteWhereTheyWent() {
+        String create = allow("route53:CreateQueryLoggingConfig");
+        String delete = "route53:DeleteQueryLoggingConfig";
+        deploy("CreateStack", root, loggedZone(""), "CREATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, create), loggedZone("Red"), delete);
+        continueRollback(caller(STACKS_ONLY, allow(delete)), "UPDATE_ROLLBACK_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY, create), loggedZone("Red"), "UPDATE_COMPLETE");
+        assertUpdateRefused(caller(STACKS_ONLY, create), loggedZone("Blue"), delete);
+        deploy("UpdateStack", caller(STACKS_ONLY, create, allow(delete)), loggedZone("Blue"), "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private String loggedZone(String group) {
+        return """
+                {"Resources": {"Red": {"Type": "AWS::Logs::LogGroup"}, "Blue": {"Type": "AWS::Logs::LogGroup"},
+                  "Writes": {"Type": "AWS::Logs::ResourcePolicy", "Properties": {"PolicyName": "p-%1$s",
+                    "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                      "Principal": {"Service": "route53.amazonaws.com"}, "Action": "logs:PutLogEvents",
+                      "Resource": "*"}]}}},
+                  "Resource": {"Type": "AWS::Route53::HostedZone", "DependsOn": "Writes", "Properties": {
+                    "Name": "%1$s.example.com"%2$s}}}}""".formatted(suffix, group.isEmpty() ? "" : """
+                , "QueryLoggingConfig": {"CloudWatchLogsLogGroupArn": {"Fn::GetAtt": ["%s", "Arn"]}}"""
+                .formatted(group));
+    }
+
     private static String key(String more) {
         return resource(KEY, FIXED + more);
     }
