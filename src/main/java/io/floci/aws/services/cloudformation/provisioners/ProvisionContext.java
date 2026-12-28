@@ -371,23 +371,6 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
-    /**
-     * As {@link #requireUpdateCall}, for one {@code action} of those the request needs, where the ones AWS lists for
-     * the handler that makes it are not all the service documents for a caller of its own.
-     */
-    void requireUpdateAction(String action, String operation, JsonNode body) {
-        if (handlerWork != null) {
-            handlerWork.requireAction(action, operation, body, this);
-        }
-    }
-
-    /** Has the rollback ask for {@code action} for the request that undoes one of {@link #requireUpdateAction}. */
-    void undoneByAction(StackResource resource, String action, String operation, JsonNode body) {
-        if (handlerWork != null) {
-            handlerWork.undoneByAction(resource, action, operation, body, this);
-        }
-    }
-
     /** As {@link #requireUpdateCall}, for a request made in {@code region}, which need not be the stack's. */
     void requireUpdateCallIn(String region, String operation, JsonNode body) {
         if (handlerWork != null) {
