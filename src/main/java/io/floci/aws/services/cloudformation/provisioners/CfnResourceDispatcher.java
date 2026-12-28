@@ -565,12 +565,14 @@ public class CfnResourceDispatcher {
                     () -> owner.undoFailedCreate(resource, ctx, e));
             // The record of an earlier update, which this one never came to replace, is no sign that this one wrote.
             if (!restores && keptItsPlace(resource, properties, ctx)) {
+                boolean recordedNothing = CfnHandlerWork.recordedNothing(resource, before);
                 if (resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)
-                        || owner.leavesUndoToTheStack(resource)
-                                && !CfnHandlerWork.recordedNothing(resource, before)) {
+                        || owner.leavesUndoToTheStack(resource) && !recordedNothing) {
                     CfnHandlerWork.oweUndo(resource);
                 } else if (CfnRollbackPolicy.replays(resource.getResourceType())
-                        && !(e instanceof CfnRequestRefusedException)) {
+                        && !(e instanceof CfnRequestRefusedException)
+                        && !(recordedNothing && (owner.leavesUndoToTheStack(resource)
+                                || owner.retainsFailedUpdateState(resource)))) {
                     // These types ask for all they need before they write, so a refusal left nothing to undo.
                     CfnHandlerWork.oweReplay(resource);
                 }
@@ -1044,7 +1046,7 @@ public class CfnResourceDispatcher {
 
     /** As {@link #completeUpdate(StackResource, String)}, with the {@link #claimingPeers} of the resource. */
     public UpdateCleanupResult completeUpdate(StackResource resource, String region, Collection<StackResource> peers) {
-        CfnHandlerWork.done(resource);
+        forgetUndo(resource);
         refuseCleanup(resource, region);
         Optional<UpdateCleanupResult> refused = refusedOwedDelete(resource, region);
         if (refused.isPresent()) {
@@ -1192,9 +1194,15 @@ public class CfnResourceDispatcher {
                 .ifPresent(owner -> owner.clearUpdate(resource));
     }
 
+    /** Drops what undoes the last update of the resource, which is done ({@link CfnResourceProvisioner#forgetUndo}). */
+    public void forgetUndo(StackResource resource) {
+        CfnHandlerWork.done(resource);
+        registry.forType(resource.getResourceType()).ifPresent(owner -> owner.forgetUndo(resource));
+    }
+
     /** Ends the resource's part of an update that another one failed ({@link CfnResourceProvisioner#oweReplaced}). */
     public void oweReplaced(StackResource resource) {
-        CfnHandlerWork.done(resource);
+        forgetUndo(resource);
         registry.forType(resource.getResourceType()).ifPresent(owner -> owner.oweReplaced(resource));
     }
 

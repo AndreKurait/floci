@@ -151,10 +151,15 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public void clearUpdate(StackResource resource) {
+    public void forgetUndo(StackResource resource) {
         resource.getAttributes().keySet().removeIf(key -> key.startsWith(DISPLAY_UNDO));
         resource.getAttributes().remove(PRIOR_INLINE_ATTR);
         resource.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        forgetUndo(resource);
         resource.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
         resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
         ReplacementCleanup.clear(resource);
@@ -326,6 +331,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean retainsFailedUpdateState(StackResource resource) {
         return resource.getAttributes().containsKey(DISPLAY_UNDO + "Arn");
+    }
+
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(TOPIC_SNAPSHOT_ATTR);
     }
 
     @Override
@@ -550,6 +560,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> priorAttributes = new HashMap<>();
         if (snapshotTopic) {
             desired.keySet().forEach(name -> priorAttributes.put(name, topic.getAttributes().get(name)));
+        }
+        // The topic is written from here on, so what is still to be undone of an update before is not any more.
+        r.getAttributes().remove(PRIOR_INLINE_ATTR);
+        r.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
+        if (!displayNameUndo) {
+            r.getAttributes().keySet().removeIf(key -> key.startsWith(DISPLAY_UNDO));
         }
         // Ref returns the topic ARN, which is why the physical id is the ARN and not the name.
         r.setPhysicalId(topic.getTopicArn());
