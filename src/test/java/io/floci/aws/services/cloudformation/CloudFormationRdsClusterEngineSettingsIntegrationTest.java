@@ -112,13 +112,27 @@ class CloudFormationRdsClusterEngineSettingsIntegrationTest {
         assertEquals(3000, unchanged.iops());
     }
 
-    /** The first is refused before the cluster is made, the second by the cluster that then goes again. */
+    /**
+     * The first is refused before the cluster is made. The second takes its engine from its global cluster, so that
+     * the feature of its role is refused by the cluster, which then goes again.
+     */
     @ParameterizedTest
-    @ValueSource(strings = {"\"EnableGlobalWriteForwarding\": true", "\"VpcSecurityGroupIds\": [\"sg-missing\"]"})
+    @ValueSource(strings = {
+            "\"Engine\": \"aurora-postgresql\", \"EnableGlobalWriteForwarding\": true",
+            "\"GlobalClusterIdentifier\": {\"Ref\": \"Global\"}, \"AssociatedRoles\": [{\"FeatureName\": \"unknown\", "
+                    + "\"RoleArn\": \"arn:aws:iam::000000000000:role/feature\"}]"})
     void aRefusedCreateLeavesNoClusterBehind(String refused) {
-        stack.create(template(", \"DBClusterIdentifier\": \"" + stack.name() + "\", \"DeletionProtection\": true, "
-                + refused, false), "ROLLBACK_COMPLETE");
+        stack.create("""
+                {"Resources": {
+                  "Global": {"Type": "AWS::RDS::GlobalCluster", "Properties": {"Engine": "aurora-postgresql"}},
+                  "Cluster": {"Type": "AWS::RDS::DBCluster", "DependsOn": "Global", "Properties": {
+                    "DBClusterIdentifier": "%s", "DeletionProtection": true, "MasterUsername": "dbadmin",
+                    "MasterUserPassword": "password123", %s}}}}
+                """.formatted(stack.name(), refused), "ROLLBACK_COMPLETE");
 
+        String reason = CfnStackWaits.failedResourceReason(stack.name());
+        assertTrue(reason.contains("EnableGlobalWriteForwarding is only supported")
+                || reason.contains("The feature unknown is not supported"), reason);
         assertThrows(DbClusterNotFoundException.class, () -> describe(stack.name()));
     }
 

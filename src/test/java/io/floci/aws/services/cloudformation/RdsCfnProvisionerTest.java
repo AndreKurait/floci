@@ -449,14 +449,7 @@ class RdsCfnProvisionerTest {
 
     @Test
     void dbClusterWithAGlobalClusterIsCreatedAsAMemberOfIt() {
-        Answer<DbCluster> echo = invocation -> {
-            DbCluster created = mock(DbCluster.class);
-            doReturn(invocation.getArgument(1)).when(created).getDbClusterIdentifier();
-            return created;
-        };
-        when(rdsService.createDbClusterInGlobalCluster(any(), any(), any(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull())).thenAnswer(echo);
+        createDbClusterInGlobalClusterEchoesRequestedId();
 
         StackResource r = provision("Cluster", "AWS::RDS::DBCluster", """
                 {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql","GlobalClusterIdentifier":"global-1"}
@@ -2028,6 +2021,17 @@ class RdsCfnProvisionerTest {
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
                 anyBoolean(), any(), anyBoolean(), any(), isNull(), any())).thenAnswer(echo);
+    }
+
+    private void createDbClusterInGlobalClusterEchoesRequestedId() {
+        Answer<DbCluster> echo = invocation -> {
+            DbCluster created = mock(DbCluster.class);
+            doReturn(invocation.getArgument(1)).when(created).getDbClusterIdentifier();
+            return created;
+        };
+        when(rdsService.createDbClusterInGlobalCluster(any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull())).thenAnswer(echo);
     }
 
     /** The unnamed cluster a previous CreateStack left on file under a generated physical id. */
@@ -4070,8 +4074,9 @@ class RdsCfnProvisionerTest {
         DbClusterEngineSettings on = new DbClusterEngineSettings(null, null, null, null, null, null, null, null,
                 true, true);
         DbClusterEngineSettings off = DbClusterEngineSettings.NONE.withLocalWriteForwarding(false);
-        createDbClusterEchoesRequestedId();
-        provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + forwarding + "}");
+        createDbClusterInGlobalClusterEchoesRequestedId();
+        provision("Cluster", "AWS::RDS::DBCluster",
+                "{" + CLUSTER_BASE + forwarding + ",\"GlobalClusterIdentifier\":\"global\"}");
         verify(rdsService).setClusterEngineSettings("us-east-1", "mycluster", on);
 
         assertEquals("CREATE_COMPLETE", tryUpdatingCluster("{" + CLUSTER_BASE + forwarding + "}",
