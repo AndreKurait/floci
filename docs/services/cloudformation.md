@@ -2715,8 +2715,16 @@ endpoint, the `AccessPolicies` of an EKS access entry or the `StreamEncryption` 
 Dropping a property from the template is a change of it. An update that replaces the resource, and one that finishes a
 create that failed, write every property.
 
-A few types write more than the update changes: a stack set is given its template, its roles and its instances again
-when only its tags change, and a launch template gets a new version when only its tags change.
+What decides access is left in the same way. A rule that was revoked from an `AWS::EC2::SecurityGroup`, a target that an
+`AWS::Organizations::Policy` was detached from, a principal that was taken off an `AWS::RAM::ResourceShare`, a client that
+was removed from an `AWS::IAM::OIDCProvider`, the metadata an `AWS::IAM::SAMLProvider` was given and an
+`AWS::RolesAnywhere::TrustAnchor` that was disabled stay so until the template changes `SecurityGroupIngress` or
+`SecurityGroupEgress`, `TargetIds`, `Principals`, `ClientIdList`, `SamlMetadataDocument` or `Enabled`.
+
+A few types write more than the update changes. A stack set is given its template, its roles and its instances again
+when only its tags change. The one request that updates an `AWS::SSO::PermissionSet`, an `AWS::Amplify::App`, an
+`AWS::Amplify::Branch` or one of the three `AWS::AmplifyUIBuilder` types has all settings of the template. So has the
+one that changes a setting of an `AWS::Cognito::IdentityPool`, `AllowUnauthenticatedIdentities` among them.
 
 ## S3 properties an update leaves
 
