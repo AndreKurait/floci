@@ -239,8 +239,8 @@ AWS::EC2::PrefixList	engine
 AWS::EC2::Route	engine
 AWS::EC2::RouteTable	engine
 AWS::EC2::SecurityGroup	unchecked:not read yet
-AWS::EC2::SecurityGroupEgress	inline:Provision revokes the previous rule after authorizing the new one; a replacement with a rule equal to the default egress is recorded instead.
-AWS::EC2::SecurityGroupIngress	inline:Provision revokes the previous rule after authorizing the new one.
+AWS::EC2::SecurityGroupEgress	own:The rule that EC2 has decides. Another resource of the stack may have the previous rule or the new one.
+AWS::EC2::SecurityGroupIngress	own:The rule that EC2 has decides. Another resource of the stack may have the previous rule or the new one.
 AWS::EC2::SecurityGroupVpcAssociation	engine
 AWS::EC2::Snapshot	engine
 AWS::EC2::SnapshotBlockPublicAccess	engine
@@ -262,7 +262,7 @@ AWS::EC2::VPCCidrBlock	provisioner
 AWS::EC2::VPCDHCPOptionsAssociation	provisioner
 AWS::EC2::VPCEndpoint	provisioner
 AWS::EC2::VPCEndpointService	own:Every property updates in place, so no resource is displaced.
-AWS::EC2::VPCEndpointServicePermissions	inline:Provision revokes the previous service's permissions when ServiceId changes.
+AWS::EC2::VPCEndpointServicePermissions	engine
 AWS::EC2::VPCGatewayAttachment	provisioner
 AWS::EC2::VPCPeeringConnection	engine
 AWS::EC2::VPNConnection	engine

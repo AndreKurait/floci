@@ -153,9 +153,7 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
                 "CREATE_COMPLETE");
 
         String moved = resource(type, rule + "\"10.2.0.0/16\"");
-        assertUpdateRefused(moved, revoke, allow(authorize));
-        assertUpdateRefused(moved, revoke, allow(authorize, revoke), statement("Deny", revoke,
-                arn("security-group/" + id)));
+        assertUpdateRefused(moved, authorize, allow(revoke));
         assertEquals(Set.of("10.1.0.0/16"), sources(id, egress));
         deploy("UpdateStack", caller(STACKS_ONLY, allow(authorize, revoke)), moved, "UPDATE_COMPLETE");
         assertEquals(Set.of("10.2.0.0/16"), sources(id, egress));
@@ -163,6 +161,43 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         assertDeleteRefused(revoke, statement("Allow", revoke, arn("security-group/sg-0123456789abcdef0")));
         deleteStack(caller(STACKS_ONLY, statement("Allow", revoke, arn("security-group/" + id))));
         assertEquals(Set.of(), sources(id, egress));
+    }
+
+    /**
+     * The rule that an update replaces goes after it, and the one that a rolled back update made goes with the
+     * rollback: either is asked for on its group and stays where it may not be revoked.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"Ingress", "Egress"})
+    void aRuleThatAnUpdateLeavesStaysWhereItMayNotBeRevoked(String direction) {
+        boolean egress = "Egress".equals(direction);
+        String authorize = "ec2:AuthorizeSecurityGroup" + direction;
+        String revoke = "ec2:RevokeSecurityGroup" + direction;
+        String id = ec2.createSecurityGroup(request -> request.groupName("shared-" + suffix).description("shared"))
+                .groupId();
+        String rule = resource("AWS::EC2::SecurityGroup" + direction, "\"GroupId\":\"" + id
+                + "\",\"IpProtocol\":\"tcp\",\"FromPort\":443,\"ToPort\":443,\"CidrIp\":\"10.%d.0.0/16\"");
+        String notHere = statement("Deny", revoke, arn("security-group/" + id));
+        deploy("CreateStack", caller(STACKS_ONLY, allow(authorize)), rule.formatted(1), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", deployer(allow(authorize)), rule.formatted(2), "UPDATE_COMPLETE");
+        assertLeft(revoke);
+        assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16"), sources(id, egress));
+        deploy("UpdateStack", deployer(allow(authorize, revoke), notHere), rule.formatted(3), "UPDATE_COMPLETE");
+        assertLeft(revoke);
+        assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16"), sources(id, egress));
+
+        deploy("UpdateStack", deployer(allow(authorize, revoke), notHere), failingAfter("Resource", rule.formatted(4)),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16", "10.4.0.0/16"), sources(id, egress));
+        deleteStack(caller(STACKS_ONLY, allow(revoke)));
+        assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16"), sources(id, egress));
+    }
+
+    /** The last update left the resource's other rule behind, as its caller may not revoke it. */
+    private void assertLeft(String revoke) {
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + revoke));
     }
 
     /** The group's first separate egress rule takes the place of the default one, which is revoked on the group too. */
@@ -215,19 +250,26 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
 
     /** Of two sources that are groups, neither has a CIDR the rules could be told apart by. */
     @Test
-    void aRuleTakesAnotherSourceGroupOnlyWhereTheOldRuleMayBeRevoked() {
+    void aRuleTakesAnotherSourceGroupAndLosesTheOldOneOnlyWhereThatMayBeRevoked() {
         List<String> groups = Stream.of("shared-", "first-", "second-").map(name -> ec2.createSecurityGroup(
                 request -> request.groupName(name + suffix).description("shared")).groupId()).toList();
         String rule = resource("AWS::EC2::SecurityGroupIngress", "\"GroupId\":\"" + groups.getFirst()
                 + "\",\"IpProtocol\":\"tcp\",\"FromPort\":443,\"ToPort\":443,\"SourceSecurityGroupId\":\"%s\"");
         deploy("CreateStack", caller(STACKS_ONLY, allow(AUTHORIZE)), rule.formatted(groups.get(1)), "CREATE_COMPLETE");
 
-        assertUpdateRefused(rule.formatted(groups.get(2)), REVOKE, allow(AUTHORIZE, REVOKE), statement("Deny", REVOKE,
-                arn("security-group/" + groups.getFirst())));
-        assertEquals(List.of(groups.get(1)), ec2.describeSecurityGroupRules(request -> request.filters(
-                filter("group-id", groups.getFirst()))).securityGroupRules().stream().filter(made -> !made.isEgress())
-                .map(made -> made.referencedGroupInfo().groupId()).toList());
+        deploy("UpdateStack", deployer(allow(AUTHORIZE, REVOKE), statement("Deny", REVOKE,
+                arn("security-group/" + groups.getFirst()))), rule.formatted(groups.get(2)), "UPDATE_COMPLETE");
+        assertLeft(REVOKE);
+        assertEquals(Set.of(groups.get(1), groups.get(2)), sourceGroups(groups.getFirst()));
+        deploy("UpdateStack", deployer(allow(AUTHORIZE, REVOKE)), rule.formatted(groups.getFirst()), "UPDATE_COMPLETE");
+        assertEquals(Set.of(groups.get(1), groups.getFirst()), sourceGroups(groups.getFirst()));
         deleteStack(root);
+    }
+
+    private Set<String> sourceGroups(String group) {
+        return ec2.describeSecurityGroupRules(request -> request.filters(filter("group-id", group)))
+                .securityGroupRules().stream().filter(made -> !made.isEgress())
+                .map(made -> made.referencedGroupInfo().groupId()).collect(Collectors.toSet());
     }
 
     @Test

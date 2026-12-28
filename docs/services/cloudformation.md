@@ -55,8 +55,10 @@ them replaces the instance too.
 Standalone `AWS::EC2::SecurityGroupIngress` and `AWS::EC2::SecurityGroupEgress`
 resources update or remove `Description` without replacing the permission, rule
 ID or tags. `Ref` and `Fn::GetAtt Id` retain that ID. Changes to the resolved
-access properties replace the rule; the new permission is authorized before
-the previous one is revoked.
+access properties replace the rule: the new permission is authorized with the
+update and the previous one is revoked once that is done, so a failed update
+leaves the rule as it was. A previous rule that may not be revoked then stays,
+with a `DELETE_FAILED` event.
 
 A rule resource may repeat a rule that its stack has already: one that another
 resource of the stack made, or any rule of a group in the same stack, such as the

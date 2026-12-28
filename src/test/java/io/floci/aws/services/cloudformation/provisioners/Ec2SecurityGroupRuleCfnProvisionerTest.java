@@ -314,11 +314,85 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         provisioner.provision(second, https().put("FromPort", 8443).put("ToPort", 8443), ctx);
 
         assertEquals("sgr-second", second.getPhysicalId());
+        assertNull(provisioner.updateCleanupPhysicalId(second));
+        assertTrue(provisioner.completeUpdate(second).complete());
+        provisioner.clearUpdate(second);
         verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
 
         provisioner.provision(second, https().put("FromPort", 9443).put("ToPort", 9443), ctx("sgr-second"));
+        assertTrue(provisioner.completeUpdate(second).complete());
 
         verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-second");
+        verify(ec2, never()).deleteSecurityGroupRule("us-east-1", "sgr-first");
+    }
+
+    /** As that rule is no debt of this resource, a rollback has it name the rule again and takes only the new one. */
+    @Test
+    void rollingBackTheMoveAwayFromASharedRuleNamesItAgain() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-second")));
+        ProvisionContext ctx = ctx("sgr-first");
+        when(ctx.engine().attributesOfOtherResources("FromVpcAgain")).thenReturn(List.of(Map.of("Id", "sgr-first")));
+        StackResource second = resource(INGRESS, "FromVpcAgain");
+        second.setPhysicalId("sgr-first");
+        provisioner.provision(second, https().put("FromPort", 8443).put("ToPort", 8443), ctx);
+
+        assertTrue(provisioner.rollbackUpdate(second));
+
+        assertEquals("sgr-first", second.getPhysicalId());
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-second");
+        verify(ec2, never()).deleteSecurityGroupRule("us-east-1", "sgr-first");
+    }
+
+    /**
+     * What one resource leaves in an update stands until that is done, so another that takes it finds it there. After
+     * a restart, and on a group outside the stack, only the first one's debt tells that the rule is the stack's.
+     */
+    @Test
+    void aRuleThatAnotherResourceLeavesIsTheStandingOne() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-second")))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of()))
+                .thenReturn(List.of(standingHttps()));
+        StackResource first = resource(INGRESS, "FromVpc");
+        first.setPhysicalId("sgr-first");
+        provisioner.provision(first, https().put("FromPort", 8443).put("ToPort", 8443), ctx("sgr-first"));
+        ProvisionContext ctx = ctx("sgr-third");
+        when(ctx.engine().attributesOfOtherResources("FromVpcAgain")).thenReturn(List.of(first.getAttributes()));
+        StackResource second = resource(INGRESS, "FromVpcAgain");
+        second.setPhysicalId("sgr-third");
+
+        provisioner.provision(second, https(), ctx);
+
+        assertEquals("sgr-second", first.getPhysicalId());
+        assertEquals("sgr-first", second.getPhysicalId());
+        for (StackResource done : List.of(first, second)) {
+            assertTrue(provisioner.completeUpdate(done,
+                    CfnWrittenPolicy.claimingPeers(done, List.of(first, second))).complete());
+        }
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-third");
+        verify(ec2, times(1)).deleteSecurityGroupRule(anyString(), anyString());
+    }
+
+    /** An update that failed with rollback disabled left both rules, and the next one goes back to the first. */
+    @Test
+    void theRuleThatTheResourceLeftInAFailedUpdateIsTheStandingOne() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-second")))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of()))
+                .thenReturn(List.of(standingHttps()));
+        StackResource r = resource(INGRESS, "FromVpc");
+        r.setPhysicalId("sgr-first");
+        provisioner.provision(r, https().put("FromPort", 8443).put("ToPort", 8443), ctx("sgr-first"));
+
+        provisioner.provision(r, https(), ctx("sgr-second"));
+
+        assertEquals("sgr-first", r.getPhysicalId());
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-second");
+        verify(ec2, never()).deleteSecurityGroupRule("us-east-1", "sgr-first");
     }
 
     @Test
@@ -718,7 +792,7 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     }
 
     @Test
-    void updateAuthorizesTheNewRuleBeforeRevokingThePrevious() {
+    void anUpdateRevokesThePreviousRuleOnceItIsDone() {
         when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
                 .thenReturn(List.of(rule("sgr-new")));
         StackResource r = resource(INGRESS, "WebIngress");
@@ -732,10 +806,12 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx("sgr-old"));
 
-        InOrder order = inOrder(ec2);
-        order.verify(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList());
-        order.verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-old");
         assertEquals("sgr-new", r.getPhysicalId());
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+        assertEquals("sgr-old", provisioner.updateCleanupPhysicalId(r));
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-old");
+        verify(ec2, times(1)).deleteSecurityGroupRule(anyString(), anyString());
     }
 
     /**

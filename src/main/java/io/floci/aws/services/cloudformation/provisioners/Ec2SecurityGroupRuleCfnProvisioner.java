@@ -167,9 +167,6 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 return;
             }
             ctx.requireCreate(r, props);
-            if (hadPrevious && !isHeldByAnother(previousRuleId, r, ctx)) {
-                requireRevoke(ctx.region(), previousRuleId);
-            }
         }
 
         synchronized (ruleCreation.lockFor(String.valueOf(groupId))) {
@@ -227,8 +224,8 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         String ruleId = !rules.isEmpty() && rules.get(0).getSecurityGroupRuleId() != null
                 ? rules.get(0).getSecurityGroupRuleId()
                 : r.getLogicalId();
-        boolean leavesPrevious = hadPrevious && !previousRuleId.equals(ruleId)
-                && !isHeldByAnother(previousRuleId, r, ctx);
+        boolean leavesPrevious = hadPrevious && !previousRuleId.equals(ruleId);
+        boolean held = leavesPrevious && isHeldByAnother(previousRuleId, r, ctx);
         Map<String, String> priorAttributes = new HashMap<>(r.getAttributes());
         if (groupsDefault) {
             // Nothing else declares it, so it is this resource's now, as it declares it. The other default goes first:
@@ -242,15 +239,14 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
             CfnRollback.guarded(r, ctx, true, () -> remove(ctx.region(), ruleId), () -> { },
                     () -> otherDefaults.forEach(rule -> remove(ctx.region(), rule.getSecurityGroupRuleId())));
         }
-        if (!leavesPrevious) {
-            return;
-        }
-        boolean allTraffic = rules.stream().anyMatch(Ec2SecurityGroupRuleCfnProvisioner::isAllTrafficEgress);
-        if (ctx.isUpdate() && (!created || allTraffic)) {
+        if (leavesPrevious && ctx.isUpdate()) {
             // The update can still fail, so the previous rule stands until it commits. A rule that something else
             // of the stack has stays when it fails, and the group's default one goes with this resource.
             ReplacementCleanup.record(r, ctx, priorAttributes, true, created || groupsDefault);
-        } else {
+            if (held) {
+                ReplacementCleanup.release(r, Set.of(previousRuleId));
+            }
+        } else if (leavesPrevious && !held) {
             revoke(ctx.region(), previousRuleId);
         }
     }
@@ -321,6 +317,11 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     }
 
     @Override
+    public UpdateCleanupResult completeDeleteCleanup(StackResource resource, Collection<StackResource> peers) {
+        return completeUpdate(resource, peers);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(DESCRIPTION_SNAPSHOT_ATTR);
         CfnResourceProvisioner.super.clearUpdate(resource);
@@ -378,16 +379,24 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     }
 
     /**
-     * Whether the group is the stack's own, or another resource of the stack made the rule. Its own by its type: a
-     * custom resource can return the id of any group.
+     * Whether the group is the stack's own, or a resource of the stack made the rule, also one that an update gave
+     * another since. Its own by its type: a custom resource can return the id of any group.
      */
     private boolean madeByStack(String groupId, String ruleId, StackResource resource, ProvisionContext ctx) {
         return stackKey(ctx).equals(stackByRuleId.get(ruleId)) || isNamedByAnother(ruleId, resource, ctx)
+                || isOwed(ruleId, resource, ctx)
                 || ctx.engine().attributesOf(GROUP, groupId).isPresent();
     }
 
     private static boolean isNamedByAnother(String ruleId, StackResource resource, ProvisionContext ctx) {
         return CfnWrittenPolicy.peersOf(ctx, resource).stream().anyMatch(attributes -> ruleId.equals(attributes.get("Id")));
+    }
+
+    /** Whether a resource of the stack, this one or another, is to delete the rule yet. */
+    private static boolean isOwed(String ruleId, StackResource resource, ProvisionContext ctx) {
+        return ReplacementCleanup.owesDelete(resource.getAttributes(), ruleId)
+                || CfnWrittenPolicy.peersOf(ctx, resource).stream()
+                        .anyMatch(attributes -> ReplacementCleanup.owesDelete(attributes, ruleId));
     }
 
     /** The recorded rule, if it is the CIDR rule {@code perm} declares. */
@@ -454,9 +463,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         String ruleId = rule.getSecurityGroupRuleId();
         return isAllTrafficEgress(rule) && rule.getDescription() == null
                 && !isNamedByAnother(ruleId, resource, ctx)
-                && !ReplacementCleanup.owesDelete(resource.getAttributes(), ruleId)
-                && CfnWrittenPolicy.peersOf(ctx, resource).stream()
-                        .noneMatch(attributes -> ReplacementCleanup.owesDelete(attributes, ruleId))
+                && !isOwed(ruleId, resource, ctx)
                 && !declaredInline.test(rule);
     }
 

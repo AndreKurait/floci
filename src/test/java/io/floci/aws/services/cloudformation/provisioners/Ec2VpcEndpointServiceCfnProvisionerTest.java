@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -35,6 +36,8 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
 
     private static final String SERVICE_ID = "vpce-svc-0123456789abcdef0";
     private static final String REGION = "us-east-1";
+    private static final String SERVICE_ARN = "arn:aws:ec2:*:*:vpc-endpoint-service/";
+    private static final String MODIFY_PERMISSIONS = "ec2:ModifyVpcEndpointServicePermissions";
 
     private final Ec2PrivateLinkService privateLink = mock(Ec2PrivateLinkService.class);
     private final Ec2Service ec2 = mock(Ec2Service.class);
@@ -150,25 +153,55 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
         verify(privateLink, never()).modifyPayerResponsibility(anyString(), anyString(), anyString());
     }
 
+    /** The update may still fail, so the service keeps its permissions until that is done. */
     @Test
-    void permissionsMoveToAnotherServiceOnlyWhereTheOldOnesMayBeRevoked() {
+    void permissionsThatMoveToAnotherServiceAreRevokedAfterwardsWhereTheyMayBe() {
+        StackResource moved = movedPermissions();
+
+        assertEquals("CREATE_COMPLETE", moved.getStatus(), moved.getStatusReason());
+        assertEquals(SERVICE_ID, moved.getPhysicalId());
+        verify(privateLink).replaceAllPermissions(REGION, SERVICE_ID, List.of("*"), List.of());
+        UpdateCleanupResult refused = dispatcher(MODIFY_PERMISSIONS, SERVICE_ARN + SERVICE_ID)
+                .completeUpdate(moved, REGION);
+        assertFalse(refused.complete());
+        assertTrue(refused.failureReason().contains("vpc-endpoint-service/vpce-svc-old"), refused.failureReason());
+        verify(privateLink, never()).replaceAllPermissions(eq(REGION), eq("vpce-svc-old"), any(), any());
+
+        assertTrue(dispatcher(MODIFY_PERMISSIONS, SERVICE_ARN + "vpce-svc-old")
+                .completeUpdate(movedPermissions(), REGION).complete());
+        verify(privateLink).replaceAllPermissions(REGION, "vpce-svc-old", List.of(), List.of());
+    }
+
+    @Test
+    void permissionsThatMovedToAnotherServiceAreThoseOfTheOldOneAgainAfterARollback() {
+        StackResource moved = movedPermissions();
+
+        assertTrue(dispatcher(MODIFY_PERMISSIONS, SERVICE_ARN + SERVICE_ID)
+                .rollbackUpdate(moved, REGION, event -> { }));
+
+        assertEquals("vpce-svc-old", moved.getPhysicalId());
+        verify(privateLink).replaceAllPermissions(REGION, SERVICE_ID, List.of(), List.of());
+        verify(privateLink, never()).replaceAllPermissions(eq(REGION), eq("vpce-svc-old"), any(), any());
+    }
+
+    private StackResource movedPermissions() {
         String permissions = "{\"ServiceId\":\"%s\",\"AllowedPrincipals\":[\"*\"]}";
+        return provisionAs("AWS::EC2::VPCEndpointServicePermissions", "vpce-svc-old", permissions.formatted(SERVICE_ID),
+                permissions.formatted("vpce-svc-old"), MODIFY_PERMISSIONS, SERVICE_ARN + SERVICE_ID);
+    }
 
-        StackResource refused = provisionAs("AWS::EC2::VPCEndpointServicePermissions", "vpce-svc-old",
-                permissions.formatted(SERVICE_ID), permissions.formatted("vpce-svc-old"),
-                "ec2:ModifyVpcEndpointServicePermissions", "arn:aws:ec2:*:*:vpc-endpoint-service/" + SERVICE_ID);
-
-        assertTrue(refused.getStatusReason().contains("vpc-endpoint-service/vpce-svc-old"), refused.getStatusReason());
-        verify(privateLink, never()).replaceAllPermissions(anyString(), anyString(), any(), any());
+    private CfnResourceDispatcher dispatcher(String action, String resource) {
+        CfnResourceAccess access = CfnResourceAccesses.enforcing("""
+                {"Statement": {"Effect": "Allow", "Action": "%s", "Resource": "%s"}}""".formatted(action, resource));
+        return new CfnResourceDispatcher(JacksonConfig.jsonMapper(),
+                new CloudFormationResourceRegistry(List.of(provisioner)), mock(CfnDynamicReferences.class), null,
+                access);
     }
 
     private StackResource provisionAs(String type, String prior, String properties, String priorProperties,
                                       String action, String resource) {
-        CfnResourceAccess access = CfnResourceAccesses.enforcing("""
-                {"Statement": {"Effect": "Allow", "Action": "%s", "Resource": "%s"}}""".formatted(action, resource));
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
-                mock(CfnDynamicReferences.class), null, access).provision("Resource", type, props(properties),
+        return dispatcher(action, resource).provision("Resource", type, props(properties),
                 CloudFormationTemplateEngine.standalone("000000000000", REGION, "my-stack", mapper, value -> value),
                 REGION, "000000000000", "my-stack", prior, prior == null ? null : Map.of(), event -> { },
                 priorProperties == null ? null : props(priorProperties));

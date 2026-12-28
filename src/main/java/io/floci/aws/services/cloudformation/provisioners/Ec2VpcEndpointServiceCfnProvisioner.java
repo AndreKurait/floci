@@ -193,10 +193,8 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
             attachmentPrincipals = ctx.leaves(PERMISSIONS, props, "TransitGatewayAttachmentAllowedPrincipals")
                     ? principals(held.getTransitGatewayAttachmentPrincipals()) : attachmentPrincipals;
         }
+        // The dispatcher records those of another service: replacement-policy.tsv has them as engine.
         privateLink.replaceAllPermissions(ctx.region(), serviceId, principals, attachmentPrincipals);
-        if (prior != null && !prior.equals(serviceId)) {
-            revokeAll(prior, ctx.region());
-        }
         r.setPhysicalId(serviceId);
     }
 

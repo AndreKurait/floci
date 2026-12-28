@@ -266,6 +266,58 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
         }
     }
 
+    /** Those that another service gets are the resource's. The first service has its own until the update is done. */
+    @Test
+    void permissionsThatMoveToAnotherServiceAreBackAfterAFailedUpdate() {
+        String stack = "vpce-moved-" + UUID.randomUUID().toString().substring(0, 8);
+        String principal = "arn:aws:iam::111122223333:root";
+        List<Parameter> parameters = List.of(parameter("Acceptance", "true"), parameter("Principal", principal),
+                parameter("Marker", "one"));
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
+                Region.US_EAST_1);
+             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
+            cfn.createStack(r -> r.stackName(stack).templateBody(movedTemplate(stack, "Service").toString())
+                    .parameters(parameters));
+            try {
+                Map<String, String> outputs = outputs(CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE"));
+                String first = outputs.get("ServiceRef");
+                String second = outputs.get("OtherRef");
+
+                ObjectNode failing = movedTemplate(stack, "Other");
+                ObjectNode later = ((ObjectNode) failing.path("Resources")).putObject("Later");
+                later.put("Type", "AWS::EC2::Instance").put("DependsOn", "Permissions");
+                later.putObject("Properties").putObject("LaunchTemplate")
+                        .put("LaunchTemplateId", "lt-0123456789abcdef0").put("Version", "1");
+                cfn.updateStack(r -> r.stackName(stack).templateBody(failing.toString()).parameters(parameters));
+                assertEquals(first, outputs(CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_ROLLBACK_COMPLETE"))
+                        .get("PermissionsRef"));
+                assertEquals(List.of(principal), principals(ec2, first));
+                assertEquals(List.of(), principals(ec2, second));
+
+                cfn.updateStack(r -> r.stackName(stack).templateBody(movedTemplate(stack, "Other").toString())
+                        .parameters(parameters));
+                assertEquals(second, outputs(CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE"))
+                        .get("PermissionsRef"));
+                assertEquals(List.of(), principals(ec2, first));
+                assertEquals(List.of(principal), principals(ec2, second));
+            } finally {
+                cfn.deleteStack(r -> r.stackName(stack));
+                cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(stack));
+            }
+        }
+    }
+
+    /** The template with a second service, and the permissions of the one that {@code service} names. */
+    private static ObjectNode movedTemplate(String name, String service) {
+        ObjectNode root = (ObjectNode) JacksonConfig.jsonMapper().readTree(template(name));
+        ObjectNode resources = (ObjectNode) root.path("Resources");
+        resources.putObject("Other").put("Type", "AWS::EC2::VPCEndpointService").putObject("Properties")
+                .putArray("NetworkLoadBalancerArns").addObject().put("Ref", "Nlb");
+        ((ObjectNode) resources.path("Permissions").path("Properties")).putObject("ServiceId").put("Ref", service);
+        ((ObjectNode) root.path("Outputs")).putObject("OtherRef").putObject("Value").put("Ref", "Other");
+        return root;
+    }
+
     private static ObjectNode attachmentTemplate(String name, String... attachmentPrincipals) {
         ObjectNode root = (ObjectNode) JacksonConfig.jsonMapper().readTree(template(name));
         if (attachmentPrincipals.length > 0) {
