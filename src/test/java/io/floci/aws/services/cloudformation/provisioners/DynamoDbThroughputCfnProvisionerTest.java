@@ -141,6 +141,8 @@ class DynamoDbThroughputCfnProvisionerTest {
         table.setBillingMode(onDemand ? "PAY_PER_REQUEST" : "PROVISIONED");
         GlobalSecondaryIndex gsi = new GlobalSecondaryIndex();
         gsi.setIndexName(INDEX);
+        // The templates here leave it out.
+        gsi.setKeySchema(List.of());
         gsi.setProvisionedThroughput(new ProvisionedThroughput(indexCapacity, indexCapacity));
         table.getGlobalSecondaryIndexes().add(gsi);
         return table;
