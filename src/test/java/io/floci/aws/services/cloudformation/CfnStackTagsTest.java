@@ -201,6 +201,31 @@ class CfnStackTagsTest {
     }
 
     @Test
+    void aResourceMayHaveWhatAFailedUpdateAddedUntilTheNextOneGivesItsTags() {
+        StackResource resource = resource(TOPIC);
+        CfnStackTags.remember(resource, TEAM);
+
+        CfnStackTags.tried(resource, Map.of("Team", "red", "Zone", "a"));
+
+        assertEquals(TEAM, CfnStackTags.given(resource));
+        assertEquals(Map.of("Team", "blue", "Zone", "a"), CfnStackTags.held(TOPIC, resource));
+
+        CfnStackTags.remember(resource, TEAM);
+
+        assertEquals(TEAM, CfnStackTags.held(TOPIC, resource));
+    }
+
+    @Test
+    void aResourceThatOnlyGetsTagsWhenItIsMadeHasNoneOfAFailedUpdate() {
+        StackResource resource = resource(KEY_PAIR);
+        CfnStackTags.remember(resource, TEAM);
+
+        CfnStackTags.tried(resource, Map.of("Zone", "a"));
+
+        assertEquals(TEAM, CfnStackTags.held(KEY_PAIR, resource));
+    }
+
+    @Test
     void aResourceThatOnlyGetsTagsWhenItIsMadeKeepsThoseItHas() {
         StackResource resource = resource(KEY_PAIR);
         CfnStackTags.remember(resource, TEAM);

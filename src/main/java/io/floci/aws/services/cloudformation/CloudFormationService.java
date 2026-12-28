@@ -5194,7 +5194,7 @@ public class CloudFormationService implements ResourceProvider {
                                 || (updating && resolvedCreateOnlyChanged(type, logicalId, deployedProps,
                                         provisionProps, engine, previousEngine));
                         // After that decision: the tags of the stack are no reason to replace a resource.
-                        Map<String, String> priorStackTags = CfnStackTags.given(resource);
+                        Map<String, String> priorStackTags = CfnStackTags.held(type, resource);
                         Map<String, String> stackTags = CfnStackTags.of(type, operationTags,
                                 updating && !replaces ? resource : null);
                         priorProps = !declaredBefore && priorProps == null ? null

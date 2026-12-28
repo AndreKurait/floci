@@ -227,6 +227,18 @@ public final class CfnStackTags {
         return kept(resource, resource.getAttributes().containsKey(TRIED_ATTR) ? TRIED_ATTR : GIVEN_ATTR);
     }
 
+    /**
+     * The tags of its stack that {@code resource} may have: those it was given, and what an update that failed added
+     * beside them where the rollback was made to skip the resource, so nothing took it away. One that can only be given
+     * tags when it is made has no others.
+     */
+    static Map<String, String> held(String type, StackResource resource) {
+        Map<String, String> held = property(type).filter(Tags::update).isPresent() ? attempted(resource)
+                : new TreeMap<>();
+        held.putAll(given(resource));
+        return held;
+    }
+
     private static Map<String, String> kept(StackResource resource, String attribute) {
         String kept = resource == null ? null : resource.getAttributes().get(attribute);
         Map<String, String> tags = new TreeMap<>();
