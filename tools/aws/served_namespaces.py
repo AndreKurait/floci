@@ -1,18 +1,16 @@
-"""The IAM namespaces Floci serves, read from its service catalog rather than listed by hand.
+"""The credential scopes Floci's service catalog serves, and every IAM namespace AWS's Service Reference has.
 
 Each `descriptor(...)` call in `ResolvedServiceCatalog` names the credential scopes the service's requests are signed
-with (its `credentialScopes` argument, the second `Set.of(...)` of the call, after its target prefixes). Each scope is
-read as the namespace the vendored `scopeNamespaces` of iam-authorized-actions.json authorizes it under, as
-`ResolvedServiceCatalog.canonicalCredentialScope` reads it at run time (`IamAuthorizedActions.namespaceOf`):
-CloudWatch's `monitoring` as `cloudwatch`, the IoT data plane's `iotdata` as `iot`.
+with (its `credentialScopes` argument, the second `Set.of(...)` of the call, after its target prefixes), which
+`credential_scopes` reads rather than a list by hand (regen_sdk_models).
 
-A client of a served scope may sign an operation of its own for another service, whose endpoint serves it
-(rest-routes.json's `signedElsewhere`, from botocore's endpoint rules: S3's WriteGetObjectResponse, signed for
-`s3-object-lambda`). Each such name is read as well, as its scope is, so the operations a served client makes through
-that service are read too, served or not.
+The IAM tables of passed roles, tag on create and request resources read every namespace AWS has, served by Floci or
+not (`reference_namespaces`), so a service Floci adds finds its data already there.
 
-The IAM tables that read the namespaces Floci serves (tag-on-create, passed roles, request resources) read these, so a
-service Floci adds is read as soon as the tables are regenerated, and their `--check` fails until they are.
+The request condition keys are read from the pages of the namespaces Floci serves (`served_namespaces`), each scope as
+the namespace the vendored `scopeNamespaces` of iam-authorized-actions.json authorizes it under, CloudWatch's
+`monitoring` as `cloudwatch`, and each name a client of one signs an operation of its own for (rest-routes.json's
+`signedElsewhere`: S3's WriteGetObjectResponse, signed for `s3-object-lambda`).
 """
 from __future__ import annotations
 
@@ -22,6 +20,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CATALOG = REPO_ROOT / "src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java"
+REFERENCE_NAMESPACES = REPO_ROOT / "src/main/resources/aws/iam-service-namespaces.json"
 AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
 REST_ROUTES = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 
@@ -52,6 +51,11 @@ def credential_scopes(java_source: str) -> list[set[str]]:
     if not found:
         raise ValueError("the service catalog has no descriptor(...) call")
     return found
+
+
+def reference_namespaces(path: Path = REFERENCE_NAMESPACES) -> tuple[str, ...]:
+    """Every namespace the Service Reference has, served by Floci or not, from its vendored index."""
+    return tuple(json.loads(path.read_text(encoding="utf-8"))["serviceNamespaces"])
 
 
 def served_namespaces(catalog: Path = CATALOG, authorized: Path = AUTHORIZED_ACTIONS,
