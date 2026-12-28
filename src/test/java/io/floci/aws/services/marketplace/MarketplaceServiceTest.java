@@ -38,7 +38,9 @@ class MarketplaceServiceTest {
                 policies,
                 new AccountAwareStorageBackend<>(tagEntries, null, "000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
-                null);
+                null,
+                new MarketplaceSellerTesting(mapper, new MarketplaceIntegrationCalls(mapper,
+                        AccountAwareStorageBackend.inMemory("000000000000"))));
     }
 
     /**
@@ -290,6 +292,17 @@ class MarketplaceServiceTest {
             assertEquals("ValidationException", assertThrows(AwsException.class,
                     () -> start(create.substring(0, create.length() - 1) + invalid)).getErrorCode());
         }
+    }
+
+    /** A change of a product's dimensions makes the entity where it names none, so the entity has its tags too. */
+    @Test
+    void anEntityMadeByAChangeOfDimensionsHasItsTags() throws Exception {
+        JsonNode change = applied(start("{\"ChangeType\":\"AddDimensions\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"},"
+                + "\"DetailsDocument\":[{\"Key\":\"seats\",\"Types\":[\"Entitled\"]}],"
+                + "\"EntityTags\":[{\"Key\":\"team\",\"Value\":\"new\"}]}")).path("ChangeSet").get(0);
+
+        assertEquals(mapper.readTree("[{\"Key\":\"team\",\"Value\":\"new\"}]"),
+                tagsOf(change.path("EntityArn").asString()));
     }
 
     private JsonNode tagsOf(String arn) throws Exception {

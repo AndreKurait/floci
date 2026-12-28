@@ -79,7 +79,7 @@ class KmsManagedKeyGrantFlagTest {
         denied.put("CancelKeyDeletion", () -> kms.cancelKeyDeletion(MANAGED, REGION));
         denied.put("PutKeyPolicy", () -> kms.putKeyPolicy(MANAGED, "{}", REGION));
         denied.put("UpdateKeyDescription", () -> kms.updateKeyDescription(MANAGED, "mine now", REGION));
-        denied.put("EnableKeyRotation", () -> kms.enableKeyRotation(MANAGED, REGION));
+        denied.put("EnableKeyRotation", () -> kms.enableKeyRotation(MANAGED, null, REGION));
         denied.put("DisableKeyRotation", () -> kms.disableKeyRotation(MANAGED, REGION));
         denied.put("EnableKey", () -> kms.enableKey(MANAGED, REGION));
         denied.put("DisableKey", () -> kms.disableKey(MANAGED, REGION));

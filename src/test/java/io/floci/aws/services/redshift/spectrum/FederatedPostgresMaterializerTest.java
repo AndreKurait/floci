@@ -95,7 +95,7 @@ class FederatedPostgresMaterializerTest {
         txStatement = mock(Statement.class);
         catalogStatement = mock(PreparedStatement.class);
         queryStatement = mock(Statement.class);
-        when(targetResolver.resolve(any(), anyString(), any())).thenReturn(
+        when(targetResolver.resolve(any(), any(), any())).thenReturn(
                 new ResolvedBackend("runtime-1", DatabaseEngine.POSTGRES, "orders", "u", "p"));
         when(targetResolver.openConnection(any())).thenReturn(new BackendConnection(connection, RdsBackendGate.Lease.NONE));
         when(connection.createStatement()).thenReturn(txStatement, queryStatement);

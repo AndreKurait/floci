@@ -7,9 +7,10 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
-import io.floci.core.storage.InMemoryStorage;
+import io.floci.aws.services.kinesisanalytics.model.VpcConfiguration;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
@@ -32,11 +34,16 @@ class KinesisAnalyticsV2JsonHandlerTest {
     private static final String ROLE = "arn:aws:iam::000000000000:role/x";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
+    private Ec2Service ec2;
+    private KinesisAnalyticsV2Service service;
     private KinesisAnalyticsV2JsonHandler handler;
 
     @BeforeEach
     void setUp() {
-        handler = new KinesisAnalyticsV2JsonHandler(mockModeService(), MAPPER);
+        ec2 = Mockito.mock(Ec2Service.class);
+        service = mockModeService();
+        handler = new KinesisAnalyticsV2JsonHandler(service, new ApplicationConfigurations(service, ec2,
+                new RegionResolver(REGION, "000000000000")), MAPPER);
     }
 
     private ObjectNode entity(Response response) {
@@ -82,10 +89,13 @@ class KinesisAnalyticsV2JsonHandlerTest {
     /** The VPC an application was created in, with the VPC of its subnets as EC2 has it; none for one given none. */
     @Test
     void describeApplicationReturnsTheVpcConfigurationItWasCreatedWith() {
-        handler.ec2 = Mockito.mock(Ec2Service.class);
         Subnet subnet = new Subnet();
         subnet.setVpcId("vpc-1");
-        when(handler.ec2.subnetMetadata(REGION, List.of("subnet-1", "subnet-2"))).thenReturn(List.of(subnet));
+        when(ec2.requireSubnet(REGION, "subnet-1")).thenReturn(subnet);
+        when(ec2.requireSubnet(REGION, "subnet-2")).thenReturn(subnet);
+        SecurityGroup group = new SecurityGroup();
+        group.setVpcId("vpc-1");
+        when(ec2.describeSecurityGroups(REGION, List.of("sg-1"), List.of(), Map.of())).thenReturn(List.of(group));
         ObjectNode create = (ObjectNode) MAPPER.readTree("""
                 {"ApplicationName":"in-vpc","RuntimeEnvironment":"FLINK-1_18","ServiceExecutionRole":"%s",
                  "ApplicationConfiguration":{
@@ -103,6 +113,21 @@ class KinesisAnalyticsV2JsonHandlerTest {
                   "SecurityGroupIds":["sg-1"]}]
                 """), described("in-vpc").path("VpcConfigurationDescriptions"));
         assertThat(described("in-none").has("VpcConfigurationDescriptions"), is(false));
+    }
+
+    /** One stored before Floci kept the VPC with its subnets is described with the VPC EC2 has them in. */
+    @Test
+    void theVpcOfAConfigurationStoredWithoutOneIsThatOfItsSubnets() {
+        createApplication("in-vpc");
+        service.describeApplication("in-vpc", REGION).setVpcConfigurations(
+                List.of(new VpcConfiguration("1.1", null, List.of("subnet-1"), List.of("sg-1"))));
+        Subnet subnet = new Subnet();
+        subnet.setVpcId("vpc-1");
+        when(ec2.subnetMetadata(REGION, List.of("subnet-1"))).thenReturn(List.of(subnet), List.of());
+
+        assertEquals("vpc-1", described("in-vpc").path("VpcConfigurationDescriptions").path(0).path("VpcId")
+                .asString());
+        assertThat(described("in-vpc").path("VpcConfigurationDescriptions").path(0).has("VpcId"), is(false));
     }
 
     private JsonNode described(String name) {

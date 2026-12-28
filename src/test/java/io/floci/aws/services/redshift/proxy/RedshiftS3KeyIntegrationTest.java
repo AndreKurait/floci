@@ -69,11 +69,12 @@ class RedshiftS3KeyIntegrationTest {
         try (ExecutorService connection = Executors.newSingleThreadExecutor()) {
             loaded = connection.submit(() -> {
                 try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(unload, s3, iam,
-                        ACCOUNT, List.of(role), null)) {
+                        new RedshiftRoleCaller(ACCOUNT, List.of(role)), null)) {
                     collector.accept("1\n".getBytes(StandardCharsets.UTF_8));
                     collector.complete();
                 }
-                S3CopySimulator.CopyInput input = S3CopySimulator.prepareCopy(copy, s3, iam, ACCOUNT, List.of(role));
+                S3CopySimulator.CopyInput input = S3CopySimulator.prepareCopy(copy, s3, iam,
+                        new RedshiftRoleCaller(ACCOUNT, List.of(role)));
                 ByteArrayOutputStream backend = new ByteArrayOutputStream();
                 S3CopySimulator.streamCopyInput(input, backend);
                 S3CopySimulator.releaseCopySession(input);

@@ -26,7 +26,7 @@ class OpenSearchEndpointTest {
         when(service.deleteDomain(anyString(), anyString())).thenReturn(domain);
         when(service.clientEndpoint(domain)).thenAnswer(answer -> domain.getEndpoint());
         when(service.endpointHost(domain)).thenCallRealMethod();
-        OpenSearchController controller = new OpenSearchController(service, resolver, JacksonConfig.jsonMapper());
+        OpenSearchController controller = new OpenSearchController(service, null, resolver, JacksonConfig.jsonMapper());
 
         String[][] cases = {{"http://host:9200", "host:9200"}, {"HTTPS://host:443", "host:443"},
                 {"host", "host"}, {"http://[::1]:9200", "[::1]:9200"}, {null, ""}, {"", ""}};
@@ -59,7 +59,7 @@ class OpenSearchEndpointTest {
         when(service.describeDomain(anyString(), anyString())).thenReturn(domain);
         when(service.clientEndpoint(domain)).thenReturn("floci:9500");
         when(service.endpointHost(domain)).thenCallRealMethod();
-        OpenSearchController controller = new OpenSearchController(service, resolver, JacksonConfig.jsonMapper());
+        OpenSearchController controller = new OpenSearchController(service, null, resolver, JacksonConfig.jsonMapper());
 
         JsonNode describe = (JsonNode) controller.describeDomain(null, "test").getEntity();
 
