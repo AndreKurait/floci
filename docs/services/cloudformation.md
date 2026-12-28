@@ -1860,6 +1860,8 @@ actions.
 - `AWS::Batch::JobDefinition` registers a new revision with the tags of the template and leaves the one before as it is.
 - `AWS::AppConfig::Deployment`, `AWS::SSM::Association` and `AWS::SSM::Document` do not take `Tags`: a resource with them
   fails.
+- Floci cannot roll back an update in place of an `AWS::Redshift::Cluster` or an `AWS::RedshiftServerless::Workgroup`,
+  except one that changed nothing but the tags.
 
 ## Updates With Nothing to Change
 

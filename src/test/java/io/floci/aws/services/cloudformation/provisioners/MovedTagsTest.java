@@ -78,6 +78,20 @@ class MovedTagsTest {
         assertEquals(Map.of(), resource.getAttributes());
     }
 
+    /** The rollback asks whether the update of the tags is undone, and there is nothing to undo. */
+    @Test
+    void anUpdateToTheTagsTheResourceHasAlreadyIsUndoneToo() {
+        held.remove("dropped");
+        held.putAll(Map.of("changed", "new", "added", "y"));
+        Map<String, String> found = Map.copyOf(held);
+
+        MovedTags.move(resource, AFTER, changing(BEFORE, AFTER), ARN, this::tagging);
+
+        assertTrue(MovedTags.restore(resource, this::tagging));
+        assertEquals(List.of(), calls);
+        assertEquals(found, held);
+    }
+
     @Test
     void whatWasTakenAwayComesBackWhereGivingFails() {
         IllegalStateException failure = new IllegalStateException("no");

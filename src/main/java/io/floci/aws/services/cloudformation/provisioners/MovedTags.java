@@ -65,9 +65,6 @@ final class MovedTags {
                              BiFunction<String, String, Calls> tagging, Calls calls, Map<String, String> held,
                              Set<String> owned) {
         Map<String, String> wanted = ctx.resolveTags(props, "Tags");
-        if (!Ec2Tags.changesOwned(owned, wanted, held)) {
-            return;
-        }
         ObjectNode snapshot = JacksonConfig.jsonMapper().createObjectNode().put("arn", arn)
                 .put("region", ctx.region());
         CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, wanted), held);
@@ -81,7 +78,7 @@ final class MovedTags {
     /**
      * Puts back the tags {@link #move} found.
      *
-     * @return whether the update had moved any
+     * @return whether the update was to move any, also where the resource had them already
      */
     static boolean restore(StackResource resource, BiFunction<String, String, Calls> tagging) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);

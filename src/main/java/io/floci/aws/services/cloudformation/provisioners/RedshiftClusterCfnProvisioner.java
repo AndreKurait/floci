@@ -194,7 +194,12 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return ReplacementCleanup.rollback(resource, this::delete);
+        return ReplacementCleanup.rollback(resource, this::delete) || MovedTags.restore(resource, this::tagCalls);
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> redshiftService.storedTags(arn),
+                keys -> redshiftService.deleteTags(arn, keys), tags -> redshiftService.createTags(arn, tags));
     }
 
     private void provisionCluster(StackResource r, JsonNode props, ProvisionContext ctx,
@@ -314,7 +319,10 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         try {
             cluster = reconcileCluster(id, props, ctx, cluster, settings, modifies);
-            if (writes(CLUSTER, props, ctx, id, "Tags")) {
+            if (ctx.reusesPriorEntity(id) && ctx.changesTagsAlone(r)) {
+                // The only update of a cluster whose rollback puts everything back.
+                MovedTags.moveAll(r, props, ctx, redshiftService.clusterArn(id), this::tagCalls);
+            } else if (writes(CLUSTER, props, ctx, id, "Tags")) {
                 reconcileTags(redshiftService.clusterArn(id), cluster.getTags(), tags);
             }
             cluster = carryOutResourceAction(id, resourceAction, cluster);

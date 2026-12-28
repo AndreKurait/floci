@@ -253,7 +253,7 @@ AWS::EC2::TransitGatewayVpcAttachment	own
 AWS::EC2::VPC	own
 AWS::EC2::VPCCidrBlock	own
 AWS::EC2::VPCDHCPOptionsAssociation	own
-AWS::EC2::VPCEndpoint	none:no property is updated in place
+AWS::EC2::VPCEndpoint	own
 AWS::EC2::VPCEndpointService	replay
 AWS::EC2::VPCEndpointServicePermissions	replay
 AWS::EC2::VPCGatewayAttachment	own
@@ -491,7 +491,7 @@ AWS::RDS::GlobalCluster	own
 AWS::RDS::Integration	own
 AWS::RDS::OptionGroup	own
 AWS::RUM::AppMonitor	own
-AWS::Redshift::Cluster	none:the update cannot clear every property
+AWS::Redshift::Cluster	none:the update cannot clear every property, and only one of the tags alone is undone
 AWS::Redshift::ClusterParameterGroup	replay
 AWS::Redshift::ClusterSecurityGroup	none:an update changes nothing
 AWS::Redshift::ClusterSubnetGroup	replay
@@ -502,7 +502,7 @@ AWS::Redshift::SnapshotCopyGrant	own
 AWS::Redshift::SnapshotSchedule	own
 AWS::RedshiftServerless::Namespace	own
 AWS::RedshiftServerless::Snapshot	own
-AWS::RedshiftServerless::Workgroup	none:the update cannot clear every property
+AWS::RedshiftServerless::Workgroup	none:the update cannot clear every property, and only one of the tags alone is undone
 AWS::Rekognition::Collection	own
 AWS::ResourceExplorer2::DefaultViewAssociation	own
 AWS::ResourceExplorer2::Index	own
