@@ -127,10 +127,7 @@ class Ec2VpcEndpointClientTokenTest {
         assertEquals(List.of(first), endpointIds(handler));
     }
 
-    /**
-     * The creation string an endpoint keeps is the one earlier builds wrote: the same fields in the same order, with the
-     * values the request gave as sent. A retry under the token answers with the endpoint that string belongs to.
-     */
+    /** Earlier builds stored what the request sent, without its defaults, and their endpoints still answer a retry. */
     @Test
     void anEndpointStoredWithTheCreationStringOfEarlierBuildsAnswersItsRetry() {
         String subnet = createSubnet("10.0.1.0/24");
@@ -139,11 +136,13 @@ class Ec2VpcEndpointClientTokenTest {
         String first = endpointId(ok(handler, "CreateVpcEndpoint", request));
 
         AccountAwareStorageBackend<VpcEndpoint> endpoints = storage.create("ec2", "ec2-vpc-endpoints.json", null);
-        assertEquals(List.of(vpcId, ECS, "Interface", "[]", "[" + subnet + "]", "[]", "null", "null", "[]", "null",
-                "null", "null", "null", "null", "null", "null", "null"),
-                endpoints.getForAccount(ACCOUNT, "us-east-1::" + first).orElseThrow().getCreationParameters());
+        VpcEndpoint stored = endpoints.getForAccount(ACCOUNT, "us-east-1::" + first).orElseThrow();
+        stored.setCreationParameters(List.of(vpcId, ECS, "Interface", "[]", "[" + subnet + "]", "[]", "null", "null",
+                "[]", "null", "null", "null", "null", "null", "null", "null", "[]"));
+        endpoints.putForAccount(ACCOUNT, "us-east-1::" + first, stored);
 
         assertEquals(first, endpointId(ok(handler, "CreateVpcEndpoint", request)));
+        assertMismatch(with(request, "PrivateDnsEnabled", "false"));
         assertEquals(List.of(first), endpointIds(handler));
     }
 

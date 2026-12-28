@@ -14149,13 +14149,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // Looked up before the VPC and the ids the request names, so a retry still finds the endpoint after a route
             // table, subnet or security group it was created with was taken off it and deleted. A record marked
             // deleted, which a stale tag write can store back, no longer holds its token.
+            List<String> parameters = creationParameters(vpcId, serviceName, endpointType, routeTableIds, subnetIds,
+                    securityGroupIds, privateDnsEnabled, policyDocument, subnetConfigurations, ipAddressType, extras);
+            List<String> asSent = creationParametersAsSent(vpcId, serviceName, endpointType, routeTableIds, subnetIds,
+                    securityGroupIds, privateDnsEnabled, policyDocument, subnetConfigurations, ipAddressType, extras);
             Optional<VpcEndpoint> first = dryRun ? Optional.empty() : Ec2ClientTokens.replay(token,
                     () -> vpcEndpoints.scan(k -> k.startsWith(region + "::")).stream()
                             .filter(existing -> !"deleted".equals(existing.getState())),
-                    VpcEndpoint::getClientToken,
-                    creationParameters(vpcId, serviceName, endpointType, routeTableIds, subnetIds, securityGroupIds,
-                            privateDnsEnabled, policyDocument, subnetConfigurations, ipAddressType, extras),
-                    tagMap(endpointTags), VpcEndpoint::getCreationParameters, VpcEndpoint::getCreationTags);
+                    VpcEndpoint::getClientToken, parameters, tagMap(endpointTags),
+                    existing -> asSent.equals(existing.getCreationParameters()) ? parameters
+                            : existing.getCreationParameters(), VpcEndpoint::getCreationTags);
             if (first.isPresent()) {
                 return first.get();
             }
@@ -14172,13 +14175,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return endpoint;
     }
 
-    /** What a request that repeats a client token has to say again, in a fixed order. IDs may come in another one. */
+    /**
+     * What a request that repeats a client token has to say again, in a fixed order. IDs may come in another order, and
+     * a parameter sent with the value it defaults to is the same as one left out.
+     */
     private static List<String> creationParameters(String vpcId, String serviceName, String endpointType,
                                                    List<String> routeTableIds, List<String> subnetIds,
                                                    List<String> securityGroupIds, Boolean privateDnsEnabled,
                                                    String policyDocument,
                                                    List<VpcEndpointSubnetConfiguration> subnetConfigurations,
                                                    String ipAddressType, VpcEndpointExtras extras) {
+        String type = isSet(endpointType) ? endpointType : "Gateway";
+        List<String> subnets = Stream.concat(subnetIds.stream(), subnetConfigurations.stream()
+                .map(VpcEndpointSubnetConfiguration::getSubnetId).filter(Objects::nonNull)).toList();
+        VpcEndpointDnsOptions dns = extras.dnsOptions() != null ? extras.dnsOptions() : new VpcEndpointDnsOptions();
+        return Stream.of(vpcId, serviceName, type, ipAddressType != null ? ipAddressType : "ipv4",
+                privateDnsEnabled != null ? privateDnsEnabled : "Interface".equalsIgnoreCase(type), policyDocument,
+                sortedIds(routeTableIds), sortedIds(subnets), sortedIds(securityGroupIds),
+                addressesBySubnet(subnetConfigurations), extras.serviceRegion(), extras.resourceConfigurationArn(),
+                extras.serviceNetworkArn(), dns.getDnsRecordIpType(),
+                dns.getPrivateDnsOnlyForInboundResolverEndpoint(), dns.getPrivateDnsPreference(),
+                dns.getPrivateDnsSpecifiedDomains()).map(String::valueOf).toList();
+    }
+
+    /** The form earlier builds stored: the request as it was sent, without its defaults. */
+    private static List<String> creationParametersAsSent(String vpcId, String serviceName, String endpointType,
+                                                         List<String> routeTableIds, List<String> subnetIds,
+                                                         List<String> securityGroupIds, Boolean privateDnsEnabled,
+                                                         String policyDocument,
+                                                         List<VpcEndpointSubnetConfiguration> subnetConfigurations,
+                                                         String ipAddressType, VpcEndpointExtras extras) {
         VpcEndpointDnsOptions dns = extras.dnsOptions() != null ? extras.dnsOptions() : new VpcEndpointDnsOptions();
         return Stream.of(vpcId, serviceName, endpointType, new TreeSet<>(routeTableIds), new TreeSet<>(subnetIds),
                 new TreeSet<>(securityGroupIds), privateDnsEnabled, policyDocument,
