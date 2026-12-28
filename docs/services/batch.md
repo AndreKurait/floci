@@ -142,6 +142,7 @@ as ECS gives them to a task's container:
   attempt's container; it can be mounted at one path. EFS and S3 Files volumes are not mounted.
 - `privileged`.
 - [`secrets`](#job-secrets), as environment variables.
+- [`jobRoleArn`](#job-role), whose credentials the container gets.
 - [`logConfiguration`](#job-logs) of the `awslogs` driver.
 
 `repositoryCredentials`, the options of other log drivers and `secretOptions` are returned but not applied.
@@ -157,6 +158,22 @@ What reaches the Docker host fails the job, with the reason in its container's `
 
 The settings of ECS with the same names do not apply to jobs. In `immediate` mode no container runs, and nothing is
 refused.
+
+### Job role
+
+In `docker` mode, the container of a job with a `jobRoleArn` (each node's, for a multi-node job) calls AWS as that role,
+in the job's account, [as a task of Amazon ECS does](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html):
+`GetCallerIdentity` answers `assumed-role/<role-name>/<job-id>`. The AWS SDKs and the AWS CLI read the credentials from
+the endpoint that `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` names, and renew them there. Where the container's Docker
+network cannot serve the endpoint, as on the default bridge, the container gets them as `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, which are not renewed. They end with the attempt. Keys that the job sets
+in its own environment are used instead.
+
+With IAM enforcement on, the role must exist in the job's account and let `ecs-tasks.amazonaws.com` assume it. The
+`aws:SourceArn` of its trust policy is `arn:aws:ecs:<region>:<account-id>:*`, as the ECS guide has it. Otherwise the job
+fails before its container starts, with "ECS was unable to assume the role ..." as its `statusReason`. With enforcement
+off the trust policy is not evaluated, and a job whose role does not exist runs as before, with the placeholder keys
+that a job without a role gets.
 
 ### Job secrets
 
@@ -347,7 +364,7 @@ Fargate declarations, log configuration and ephemeral storage are accepted as me
   `SerializationException`.
 - A `SubmitJob` request is checked on the consumable resources it names itself, not on those of its job definition,
   which `RegisterJobDefinition` was checked on.
-- A job's `jobRoleArn` is not vended: with IAM enforcement on, a job's container gets no AWS credentials from Floci
+- With IAM enforcement on, the container of a job without a `jobRoleArn` gets no AWS credentials from Floci
   (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 - Security groups are not enforced, and only `docker` mode places jobs on their VPC's network.
 - No AWS-faithful capacity scheduling.
