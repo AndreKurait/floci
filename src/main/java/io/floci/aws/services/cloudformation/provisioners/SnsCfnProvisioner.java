@@ -452,8 +452,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
         // The attributes, the subscriptions and the tags each have an action of their own, so those the update leaves
         // are not written.
-        boolean leavesAttributes = !created
-                && ctx.leavesAllBut(TOPIC, props, "DataProtectionPolicy", "Subscription", "Tags");
+        boolean leavesAttributes = !created && ctx.leavesAllBut(TOPIC, props, "Subscription", "Tags");
         boolean leavesSubscriptions = !created && ctx.leaves(TOPIC, props, "Subscription");
         if (ctx.isUpdate() && !created && !leavesSubscriptions) {
             requireSubscribing(r, topic.getTopicArn(), desiredSubscriptions, ctx);
