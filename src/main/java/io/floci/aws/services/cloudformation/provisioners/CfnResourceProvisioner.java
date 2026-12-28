@@ -313,6 +313,11 @@ public interface CfnResourceProvisioner {
         return false;
     }
 
+    /** As above, with the peers of {@link #delete(StackResource, String, Collection)}. The default ignores them. */
+    default boolean undoTakeover(StackResource resource, String region, Collection<StackResource> peers) {
+        return undoTakeover(resource, region);
+    }
+
     /** The attribute that has what a create found and changed, until its rollback puts that back. */
     default String takeoverRecord() {
         return CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR;
@@ -338,7 +343,8 @@ public interface CfnResourceProvisioner {
     /**
      * Whether an update that failed half way changed {@code resource} in place, and nothing here undoes it. The
      * rollback of the stack then runs {@link #rollbackUpdate}, as for an update that succeeded, so the attempt has to
-     * carry what that takes.
+     * carry what that takes. That is a record of its own, as with {@link #retainsFailedUpdateState}, also where the one
+     * of the update before stays beside it: an update that has none of its own counts as one that wrote nothing.
      */
     default boolean leavesUndoToTheStack(StackResource resource) {
         return false;

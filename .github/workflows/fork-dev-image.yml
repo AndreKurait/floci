@@ -52,9 +52,23 @@ jobs:
       contents: read
       packages: read
     steps:
+      # Three minutes for the checkout, then one more try if the first failed or was cut off. The jobs read the
+      # tree only, so the history is not fetched.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.build.outputs.source-sha }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+          fetch-depth: 1
           ref: ${{ needs.build.outputs.source-sha }}
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -91,9 +105,23 @@ jobs:
       contents: read
       packages: read
     steps:
+      # Three minutes for the checkout, then one more try if the first failed or was cut off. The jobs read the
+      # tree only, so the history is not fetched.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ needs.build.outputs.source-sha }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+          fetch-depth: 1
           ref: ${{ needs.build.outputs.source-sha }}
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0

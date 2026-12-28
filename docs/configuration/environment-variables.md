@@ -853,6 +853,9 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_AMPLIFYUIBUILDER_ENABLED` | `true` | Enable the AWS Amplify UI Builder service |
 | `FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE` | `node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400` | Docker image the code generation jobs of AWS Amplify UI Builder run in |
 | `FLOCI_SERVICES_AMPLIFYUIBUILDER_DOCKER_NETWORK` | _(none)_ | Docker network for the containers of AWS Amplify UI Builder's code generation jobs |
+| `FLOCI_SERVICES_BATCH_HOST_VOLUME_ROOTS` | _(none)_ | Comma-separated parent directories that the host volumes and devices of Batch jobs in Docker mode must resolve under. By default every host path is rejected. See [Batch](../services/batch.md#container-properties) |
+| `FLOCI_SERVICES_BATCH_ALLOW_UNSAFE_HOST_VOLUMES` | `false` | Allow Batch jobs any host path, bypassing `HOST_VOLUME_ROOTS`; traversal, the bare root, and the Docker socket (or an ancestor directory of it) are still always rejected |
+| `FLOCI_SERVICES_BATCH_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow Batch jobs with `privileged: true` to run their container with Docker privilege on the host |
 | `FLOCI_SERVICES_CODEBUILD_ENABLED` | `true` | Enable the CodeBuild service |
 | `FLOCI_SERVICES_CODEBUILD_DOCKER_NETWORK` | _(none)_ | Docker network for CodeBuild build containers |
 | `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow builds with `privilegedMode` to run their container with Docker privilege on the host. See [privileged builds](../services/codebuild.md) |

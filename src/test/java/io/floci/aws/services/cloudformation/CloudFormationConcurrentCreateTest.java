@@ -84,7 +84,8 @@ class CloudFormationConcurrentCreateTest {
         WaitConditionCfnProvisioner waits = new WaitConditionCfnProvisioner(signals, endpoint, mapper);
         List<CfnResourceProvisioner> provisioners = List.of(
                 new TestProvisioner(TYPE, "AWS::EC2::VPC", "AWS::EC2::Subnet", "AWS::EC2::InternetGateway",
-                        "AWS::EC2::VPCGatewayAttachment", "AWS::EC2::NatGateway"),
+                        "AWS::EC2::VPCGatewayAttachment", "AWS::EC2::NatGateway", "AWS::S3::Bucket",
+                        "AWS::S3::BucketPolicy"),
                 new TestProvisioner("AWS::CloudFormation::CustomResource"),
                 waits, new WaitConditionHandleCfnProvisioner(waits));
         service = CloudFormationServiceFixture.create(new CfnResourceDispatcher(mapper,
@@ -166,6 +167,41 @@ class CloudFormationConcurrentCreateTest {
 
         assertTrue(events.contains("Nat CREATE_COMPLETE"), events::toString);
         assertTrue(events.indexOf("Attachment CREATE_IN_PROGRESS") > events.indexOf("Nat CREATE_COMPLETE"), events::toString);
+    }
+
+    // Catches: bucket policies for one bucket that are created together, so that none sees what the others wrote, and
+    // policies that wait although the template shows two buckets.
+    @Test
+    void bucketPoliciesThatMayBeForOneBucketAreCreatedOneAfterAnother() throws Exception {
+        start(8);
+        CountDownLatch together = new CountDownLatch(2);
+        for (String id : List.of("First", "Elsewhere")) {
+            creates.put(id, value -> {
+                together.countDown();
+                await(together);
+                pause();
+                return value;
+            });
+        }
+
+        List<String> events = events(create(String.join(",", "\"One\":{\"Type\":\"AWS::S3::Bucket\"}",
+                "\"Two\":{\"Type\":\"AWS::S3::Bucket\"}", bucketPolicy("First", "{\"Ref\":\"One\"}"),
+                bucketPolicy("Elsewhere", "{\"Ref\":\"Two\"}"), bucketPolicy("Second", "{\"Ref\":\"One\"}"),
+                bucketPolicy("ByName", "\"one-or-another\""))));
+
+        assertStartsAfter(events, "Second", "First");
+        assertStartsAfter(events, "ByName", "Second");
+        assertStartsAfter(events, "ByName", "Elsewhere");
+    }
+
+    private static void assertStartsAfter(List<String> events, String later, String earlier) {
+        assertTrue(events.contains(earlier + " CREATE_COMPLETE"), events::toString);
+        assertTrue(events.indexOf(later + " CREATE_IN_PROGRESS") > events.indexOf(earlier + " CREATE_COMPLETE"),
+                events::toString);
+    }
+
+    private static String bucketPolicy(String id, String bucket) {
+        return "\"%s\":{\"Type\":\"AWS::S3::BucketPolicy\",\"Properties\":{\"Bucket\":%s}}".formatted(id, bucket);
     }
 
     private static String chain() {

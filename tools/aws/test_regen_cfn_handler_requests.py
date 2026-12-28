@@ -212,6 +212,19 @@ def test_a_stacks_load_balancer_is_checked_with_its_subnets_and_security_groups(
         **network, "SubnetMappings": "SubnetMappings"}
 
 
+def test_a_key_of_a_members_presence_is_given_by_that_member():
+    keys = {"members": {"test:Create": {"test:Config": ["*()"], "test:Part": ["Held.*()"], "test:Size": ["Size"]}},
+            "memberValues": {"test:Create": {"test:Config": {"Config": "true"}, "test:Part": {"One": "true"}}}}
+    assert r.condition_reads(keys) == {
+        "test:Create": {"test:Config": ["Config"], "test:Part": ["Held.*()"], "test:Size": ["Size"]}}
+    needs = json.loads(r.OUTPUT.read_text())["types"]["AWS::EKS::Cluster"]["needs"]
+    configurations = {"kubeApiServerConfig": "KubeApiServerConfig", "kubeSchedulerConfig": "KubeSchedulerConfig",
+                      "kubeControllerManagerConfig": "KubeControllerManagerConfig"}
+    assert configurations.items() <= needs["create"][0]["conditions"].items()
+    update = next(need for need in needs["update"] if need["action"] == "eks:UpdateClusterConfig")
+    assert configurations.items() <= update["changed"].items()
+
+
 def test_a_create_gives_the_member_naming_the_source_whose_value_a_key_takes_where_its_own_member_is_left_out():
     keys = {"members": {"test:Restore": {"test:Engine": ["Engine"], "test:Size": ["Size"]}, "test:Create": {}},
             "sourceMembers": {"test:Restore": {"test:Engine": {"member": "Engine", "sources": ["Copy", "SourceId"]}}}}
@@ -1317,6 +1330,17 @@ def test_an_update_that_gives_what_says_who_may_use_the_resource_writes_it_too(m
 
 def test_what_a_request_of_its_own_gives_is_not_written_by_another_that_needs_its_action():
     assert beside(("UpdateThing", "PutThingPolicy"), listed=("PutThingPolicy",)) == ({}, {})
+
+
+def test_a_change_of_the_backups_or_of_the_regions_of_a_database_needs_the_action_of_its_request():
+    types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
+    written = types["AWS::RDS::DBInstance"]["writes"]
+
+    for each in ("BackupRetentionPeriod", "PreferredBackupWindow"):
+        assert [action for action, properties in written.items() if each in properties] == ["rds:ModifyDBInstance"]
+    regions = [{"action": "dsql:PutMultiRegionProperties"}]
+    assert types["AWS::DSQL::Cluster"]["granting"]["MultiRegionProperties"] == {
+        "create": regions, "give": regions, "take": regions}
 
 
 def test_only_what_an_update_gives_by_its_own_request_needs_both_actions():

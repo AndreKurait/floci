@@ -128,6 +128,27 @@ class ServiceSpecificCredentialIntegrationTest {
         }
     }
 
+    /** A CloudWatch Logs API key is {@code ACWL} and a token, one that replaces another as well. */
+    @Test
+    void aCloudWatchLogsKeyStartsAsItsGuideShowsIt() {
+        String userName = user();
+        String service = "logs.amazonaws.com";
+        String id = create(userName, service);
+        String reset = "ResetServiceSpecificCredentialResponse"
+                + ".ResetServiceSpecificCredentialResult.ServiceSpecificCredential.";
+
+        iam("ResetServiceSpecificCredential").formParam("UserName", userName)
+            .formParam("ServiceSpecificCredentialId", id)
+        .when().post("/").then().statusCode(200)
+            .body(reset + "ServiceCredentialSecret", startsWith("ACWL"));
+        iam("CreateServiceSpecificCredential").formParam("UserName", userName).formParam("ServiceName", service)
+        .when().post("/").then().statusCode(200)
+            .body(CREATE_RESULT + "ServiceCredentialSecret", startsWith("ACWL"));
+        iam("CreateServiceSpecificCredential").formParam("UserName", userName).formParam("ServiceName", BEDROCK)
+        .when().post("/").then().statusCode(200)
+            .body(CREATE_RESULT + "ServiceCredentialSecret", not(startsWith("ACWL")));
+    }
+
     /** The other two give a user name and a password, and never an alias or a secret. */
     @Test
     void thePasswordServicesGetAUserNameAndAPassword() {

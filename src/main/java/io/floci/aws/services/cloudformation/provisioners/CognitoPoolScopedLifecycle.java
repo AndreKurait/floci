@@ -80,7 +80,7 @@ final class CognitoPoolScopedLifecycle {
         // Rolling this update back undoes it alone; only ContinueUpdateRollback retries the
         // delete the last rollback could not make.
         ReplacementCleanup.endRollbackRetry(resource);
-        if (retainsFailedUpdateState(resource)) {
+        if (retainsFailedUpdateState(resource) && ctx.owesUndo()) {
             // One that is refused has undone nothing, so only one that fails is the failure of a rollback.
             ctx.finishUndo(resource, () -> {
                 try {
@@ -273,6 +273,10 @@ final class CognitoPoolScopedLifecycle {
     }
 
     boolean rollbackUpdate(StackResource resource) {
+        return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
+    }
+
+    private boolean restoreUpdate(StackResource resource) {
         return withProjection(resource, projected -> {
             if (ReplacementCleanup.rollback(projected, this::deleteAddress)) {
                 return true;

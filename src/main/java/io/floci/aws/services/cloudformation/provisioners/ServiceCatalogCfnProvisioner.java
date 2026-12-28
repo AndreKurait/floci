@@ -93,7 +93,7 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
                 r.getAttributes().put("ProvisioningArtifactNames",
                         String.join(",", texts(product, "ProvisioningArtifactNames")));
             }
-            case SHARE -> share(r, values, creates, ctx);
+            case SHARE -> share(r, props, values, creates, ctx);
             case ACTION -> {
                 ObjectNode request = take(values, "AcceptLanguage", "Name", "DefinitionType", "Description");
                 request.set("Definition", definition(values));
@@ -253,7 +253,7 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
         return versions;
     }
 
-    private void share(StackResource r, JsonNode values, boolean creates, ProvisionContext ctx) {
+    private void share(StackResource r, JsonNode props, JsonNode values, boolean creates, ProvisionContext ctx) {
         String portfolio = text(values, "PortfolioId");
         String account = text(values, "AccountId");
         ObjectNode request = take(values, "AcceptLanguage", "PortfolioId", "AccountId", "ShareTagOptions");
@@ -265,6 +265,10 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
             catalog.updatePortfolioShare(request);
             r.setPhysicalId(id);
         } else if (request.has("ShareTagOptions")) {
+            if (sharedWith(portfolio, account) == null) {
+                // It was taken back outside the stack, and is given again.
+                ctx.requireCreate(r, props);
+            }
             change(r, null, Map.of(), ctx, () -> catalog.updatePortfolioShare(request));
         }
     }

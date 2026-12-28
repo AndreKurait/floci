@@ -39,7 +39,7 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
 
     @Override
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
-        if (resource.getAttributes().containsKey(UPDATE_ATTR)) {
+        if (resource.getAttributes().containsKey(UPDATE_ATTR) && ctx.owesUndo()) {
             ctx.finishUndo(resource, () -> rollbackUpdate(resource));
             ctx = ctx.withPriorPhysicalId(resource.getPhysicalId());
         }
@@ -222,6 +222,10 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
+    }
+
+    private boolean restoreUpdate(StackResource resource) {
         ObjectNode snapshot = read(resource, UPDATE_ATTR);
         if (snapshot == null) {
             return true;

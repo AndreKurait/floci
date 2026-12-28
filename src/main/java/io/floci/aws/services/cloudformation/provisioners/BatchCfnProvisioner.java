@@ -5,6 +5,9 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.batch.BatchService;
+import io.floci.aws.services.cloudformation.CfnCreateOnlyProperties;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -15,6 +18,9 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -35,6 +41,26 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     private static final int PRIORITY_MIN = 0;
     private static final int PRIORITY_MAX = 1000;
 
+    private static final String COMPUTE_ENVIRONMENT = "AWS::Batch::ComputeEnvironment";
+    private static final String JOB_DEFINITION = "AWS::Batch::JobDefinition";
+    private static final String COMPUTE_RESOURCES = "ComputeResources";
+    private static final String REPLACES = "ReplaceComputeEnvironment";
+    private static final String CAPACITY_TAGS = "CapacityTags";
+    private static final String LATEST_IMAGE = "UpdateToLatestImageVersion";
+    private static final String SET_CAPACITY_TAGS = "batch:SetCapacityTags";
+    private static final String CREATE_COMPUTE_ENVIRONMENT = "batch:CreateComputeEnvironment";
+    private static final String UPDATE_COMPUTE_ENVIRONMENT = "batch:UpdateComputeEnvironment";
+
+    /**
+     * The members of {@code ComputeResources} that "can't be changed without replacing the compute environment" unless
+     * {@code ReplaceComputeEnvironment} is false. AWS's list, on the page of the resource type, has {@code MaxvCpus}
+     * and {@code MinvCpus} too, but a change of those replaces no instance, and the page of {@code ComputeResources}
+     * says "No interruption" of both, so they are changed in place.
+     */
+    private static final List<String> INSTANCE_SETTINGS = List.of("AllocationStrategy", "BidPercentage",
+            "Ec2Configuration", "Ec2KeyPair", "ImageId", "InstanceRole", "InstanceTypes", "LaunchTemplate",
+            "PlacementGroup", "SecurityGroupIds", "Subnets", "Tags", "Type", LATEST_IMAGE);
+
     // What an in-place update of a compute environment can change, and so what its rollback restores.
     private static final String[] COMPUTE_ENVIRONMENT_UPDATABLE = {
         "state", "serviceRole", "computeResources", "context", "unmanagedvCpus", "updatePolicy",
@@ -45,15 +71,17 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final BatchService batchService;
+    private final CfnResourceAccess access;
 
     @Inject
-    public BatchCfnProvisioner(BatchService batchService) {
+    public BatchCfnProvisioner(BatchService batchService, CfnResourceAccess access) {
         this.batchService = batchService;
+        this.access = access;
     }
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::Batch::ComputeEnvironment",
+        return Set.of(COMPUTE_ENVIRONMENT,
                 "AWS::Batch::JobQueue",
                 "AWS::Batch::JobDefinition");
     }
@@ -72,6 +100,74 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             default -> throw new IllegalStateException(
                     "BatchCfnProvisioner cannot handle " + r.getResourceType());
         }
+    }
+
+    /**
+     * "Specifies whether the compute environment is replaced if an update is made that requires replacing the
+     * instances in the compute environment. The default value is true." Fargate ones "are always updated without
+     * interruption", but "if you switch between EC2 and FARGATE, CloudFormation will create a new compute environment".
+     */
+    @Override
+    public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode priorProperties,
+                                                               JsonNode properties) {
+        Map<String, CfnReplacement> replacements = new HashMap<>();
+        JsonNode before = priorProperties.path(COMPUTE_RESOURCES);
+        JsonNode after = properties.path(COMPUTE_RESOURCES);
+        if (!COMPUTE_ENVIRONMENT.equals(resourceType) || !before.isObject() || !after.isObject()) {
+            return replacements;
+        }
+        boolean fargate = isFargate(after);
+        if (fargate != isFargate(before)) {
+            replacements.put(COMPUTE_RESOURCES + "/Type", CfnReplacement.ALWAYS);
+        } else if (!fargate) {
+            JsonNode replaces = properties.path(REPLACES);
+            CfnReplacement instances = replaces.isObject() ? CfnReplacement.CONDITIONAL
+                    : JsonNodes.asBoolean(replaces, true) ? CfnReplacement.ALWAYS : CfnReplacement.NEVER;
+            INSTANCE_SETTINGS.stream()
+                    .filter(name -> !LATEST_IMAGE.equals(name) || takesLatestImage(before) != takesLatestImage(after))
+                    .forEach(name -> replacements.put(COMPUTE_RESOURCES + "/" + name, instances));
+        }
+        return replacements;
+    }
+
+    private static boolean isFargate(JsonNode computeResources) {
+        return JsonNodes.asText(computeResources.path("Type"), "").toUpperCase(Locale.ROOT).startsWith("FARGATE");
+    }
+
+    /** "The default value is false", so a template that starts or stops saying so changes nothing. */
+    private static boolean takesLatestImage(JsonNode computeResources) {
+        return JsonNodes.asBoolean(computeResources.path(LATEST_IMAGE), false);
+    }
+
+    /** Whether the update gives the environment another value of what only a new one can have. */
+    private boolean replacesComputeEnvironment(JsonNode props, ProvisionContext ctx) {
+        if (!ctx.isUpdate()) {
+            return false;
+        }
+        if (ctx.changes(COMPUTE_ENVIRONMENT, props).requiresReplacement()) {
+            return true;
+        }
+        if (ctx.priorProperties() == null
+                || !ctx.valueChanges(COMPUTE_ENVIRONMENT, props).contains(COMPUTE_RESOURCES)) {
+            return false;
+        }
+        ObjectNode before = instanceSettings(ctx.priorProperties(), ctx.replacementEngine());
+        ObjectNode after = instanceSettings(props, ctx.engine());
+        return conditionalReplacements(COMPUTE_ENVIRONMENT, before, after).entrySet().stream()
+                .anyMatch(member -> member.getValue() != CfnReplacement.NEVER
+                        && CfnCreateOnlyProperties.createOnlyPointerChanged(member.getKey(), before, after));
+    }
+
+    /** What decides whether the instances are replaced, resolved and in the types of the resource schema. */
+    private static ObjectNode instanceSettings(JsonNode props, CloudFormationTemplateEngine engine) {
+        ObjectNode settings = JsonNodeFactory.instance.objectNode();
+        for (String name : List.of(COMPUTE_RESOURCES, REPLACES)) {
+            JsonNode value = props.hasNonNull(name) ? engine.resolveNodeOmittingNoValue(props.get(name)) : null;
+            if (value != null && !value.isNull() && !value.isMissingNode()) {
+                settings.set(name, value);
+            }
+        }
+        return (ObjectNode) CfnPropertyCoercion.coerce(COMPUTE_ENVIRONMENT, settings);
     }
 
     /**
@@ -166,8 +262,8 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
                 MovedTags.restore(resource, this::tagCalls);
             }
             case "AWS::Batch::JobDefinition" -> {
-                // A revision bump leaves the prior revision ACTIVE, as on AWS, so rolling back is
-                // deregistering the revision this update registered and naming the prior one again.
+                // The update kept the prior revision ACTIVE, so rolling back is deregistering the
+                // revision it registered and naming the prior one again.
                 String registered = resource.getPhysicalId();
                 if (registered != null && !registered.equals(priorId)) {
                     batchService.teardownJobDefinition(registered);
@@ -265,7 +361,8 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     private void provisionComputeEnvironment(StackResource r, JsonNode props, ProvisionContext ctx,
                                              Map<String, String> attributesBefore) {
         String name = stableName(r, ctx, props, "ComputeEnvironmentName");
-        if (ctx.isUpdate() && ctx.changes("AWS::Batch::ComputeEnvironment", props).requiresReplacement()) {
+        boolean replaces = replacesComputeEnvironment(props, ctx);
+        if (replaces) {
             name = replacementName(r, ctx, props, "ComputeEnvironmentName");
         }
         require("AWS::Batch::ComputeEnvironment", "Type", ctx.resolveOptional(props, "Type"));
@@ -283,9 +380,10 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             update.put("computeEnvironment", ctx.priorPhysicalId());
             putResolvedText(update, "state", props, "State", ctx);
             putResolvedText(update, "serviceRole", props, "ServiceRole", ctx);
-            putResolvedObject(update, "computeResources", props, "ComputeResources", ctx);
+            putComputeResources(update, props, ctx);
             putComputeEnvironmentSettings(update, props, ctx);
             putResolvedStructure(update, "updatePolicy", props, "UpdatePolicy", ctx);
+            requireNewCapacityTags(r, props, ctx);
             batchService.updateComputeEnvironment(update);
             arn = ctx.priorPhysicalId();
         } else {
@@ -294,10 +392,13 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             putResolvedText(req, "type", props, "Type", ctx);
             putResolvedText(req, "state", props, "State", ctx);
             putResolvedText(req, "serviceRole", props, "ServiceRole", ctx);
-            putResolvedObject(req, "computeResources", props, "ComputeResources", ctx);
+            putComputeResources(req, props, ctx);
             putComputeEnvironmentSettings(req, props, ctx);
             putTags(req, props, ctx);
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, replaces);
+            if (req.path("computeResources").has("capacityTags")) {
+                access.requireAction(SET_CAPACITY_TAGS, CREATE_COMPUTE_ENVIRONMENT, req, ctx.region());
+            }
             arn = JsonNodes.asText(batchService.createComputeEnvironment(req, ctx.region())
                     .path("computeEnvironmentArn"));
             setUpdatePolicyAfterCreate(r, arn, props, ctx);
@@ -309,6 +410,41 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         // An in-place update kept the prior ARN, so this records nothing; a rename minted a new
         // one, and the environment it displaced is owed a delete once the update commits.
         ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    private void putComputeResources(ObjectNode req, JsonNode props, ProvisionContext ctx) {
+        JsonNode resources = instanceSettings(props, ctx.engine()).path(COMPUTE_RESOURCES);
+        if (resources.isObject()) {
+            req.set("computeResources", BatchCfnKeys.camelCased(resources));
+        }
+    }
+
+    /**
+     * Requires what giving the instances other tags needs: AWS checks {@code batch:SetCapacityTags} "whenever a
+     * CreateComputeEnvironment or UpdateComputeEnvironment request includes capacityTags". The rollback gives the
+     * former ones back, and asks for that.
+     */
+    private static void requireNewCapacityTags(StackResource r, JsonNode props, ProvisionContext ctx) {
+        if (ctx.leaves(COMPUTE_ENVIRONMENT, props, COMPUTE_RESOURCES)) {
+            return;
+        }
+        JsonNode after = capacityTags(props, ctx.engine());
+        JsonNode before = ctx.priorProperties() == null ? null : capacityTags(ctx.priorProperties(), ctx.priorEngine());
+        if (after.isObject() && !after.equals(before)) {
+            ctx.requireUpdateCall(r, UPDATE_COMPUTE_ENVIRONMENT, taggingInstances(ctx.priorPhysicalId(), after));
+            ctx.undoneBy(r, UPDATE_COMPUTE_ENVIRONMENT, taggingInstances(ctx.priorPhysicalId(),
+                    before != null && before.isObject() ? before : JsonNodeFactory.instance.objectNode()));
+        }
+    }
+
+    private static JsonNode capacityTags(JsonNode props, CloudFormationTemplateEngine engine) {
+        return instanceSettings(props, engine).path(COMPUTE_RESOURCES).path(CAPACITY_TAGS);
+    }
+
+    private static ObjectNode taggingInstances(String environment, JsonNode tags) {
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("computeEnvironment", environment);
+        request.putObject("computeResources").set("capacityTags", tags);
+        return request;
     }
 
     /** The settings CreateComputeEnvironment and UpdateComputeEnvironment both take, under the API's names. */
@@ -398,36 +534,19 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         // Decided before the register call overwrites the recorded name below.
         boolean sameDefinition = reusesPriorEntity(r, ctx, name, "JobDefinitionName");
         String type = ctx.resolveOptional(props, "Type");
-        require("AWS::Batch::JobDefinition", "Type", type);
+        require(JOB_DEFINITION, "Type", type);
 
         ObjectNode req = JsonNodeFactory.instance.objectNode();
         req.put("jobDefinitionName", name);
         req.put("type", type);
         putResolvedArray(req, "platformCapabilities", props, "PlatformCapabilities", ctx);
-        if (props != null && props.has("ContainerProperties")) {
-            req.set("containerProperties",
-                    containerProperties(ctx.engine().resolveNode(props.get("ContainerProperties"))));
+        for (String structure : List.of("ContainerProperties", "NodeProperties", "EcsProperties", "EksProperties",
+                "ConsumableResourceProperties", "RetryStrategy", "Timeout")) {
+            putJobDefinitionStructure(req, props, structure, ctx);
         }
-        if (props != null && props.hasNonNull("NodeProperties")) {
-            req.set("nodeProperties", nodeProperties(ctx.engine().resolveNode(props.get("NodeProperties"))));
-        }
-        putResolvedStructure(req, "ecsProperties", props, "EcsProperties", ctx);
-        putResolvedStructure(req, "eksProperties", props, "EksProperties", ctx);
-        putResolvedStructure(req, "consumableResourceProperties", props, "ConsumableResourceProperties", ctx);
         putResolvedScalar(req, "schedulingPriority", props, "SchedulingPriority", ctx);
         putResolvedScalar(req, "propagateTags", props, "PropagateTags", ctx);
         putStringMapFromObject(req, "parameters", props, "Parameters", ctx);
-        if (props != null && props.has("RetryStrategy")) {
-            req.set("retryStrategy", retryStrategy(ctx.engine().resolveNode(props.get("RetryStrategy"))));
-        }
-        if (props != null && props.has("Timeout")) {
-            ObjectNode timeout = JsonNodeFactory.instance.objectNode();
-            JsonNode resolved = ctx.engine().resolveNode(props.get("Timeout"));
-            if (resolved.has("AttemptDurationSeconds")) {
-                timeout.set("attemptDurationSeconds", resolved.get("AttemptDurationSeconds"));
-            }
-            req.set("timeout", timeout);
-        }
         putTags(req, props, ctx);
 
         String priorArn = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
@@ -439,19 +558,12 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("JobDefinitionArn", arn);
         r.getAttributes().put("JobDefinitionName", name);
 
-        if (sameDefinition && !deregistersPriorRevision(props, ctx)) {
-            // A revision bump is not a replacement. The registry schema's primaryIdentifier for
-            // this type is JobDefinitionName, not the ARN, and the prior revision stays ACTIVE on
-            // AWS: registering revision 2 does not retire revision 1, which a job may still name.
-            // Recording it as displaced would have the cleanup deregister a live revision. Only a
-            // changed name replaces the entity, which is the branch below, and so does a template
-            // that sets ResourceRetentionPolicy.SkipDeregisterOnUpdate to false: it asks for the
-            // prior revision to be deregistered once the update commits.
-            //
-            // Rolling one back is still possible, and is the snapshot's job: deregister the
-            // revision this update registered and name the prior one again.
+        if (sameDefinition && keepsPriorRevision(props, ctx)) {
+            // Recording the prior revision as displaced would have the cleanup deregister it.
+            // Rolling the update back is the snapshot's job: deregister the revision this update
+            // registered and name the prior one again.
             ObjectNode snapshot = JsonNodeFactory.instance.objectNode();
-            snapshot.put("type", "AWS::Batch::JobDefinition");
+            snapshot.put("type", JOB_DEFINITION);
             snapshot.put("physicalId", priorArn);
             r.getAttributes().put(CfnRollback.BATCH_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
             return;
@@ -460,16 +572,17 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Whether the template asks, with {@code ResourceRetentionPolicy.SkipDeregisterOnUpdate: false},
-     * for the prior revision to be deregistered after a new one is created. A template that says
-     * nothing, or says true, keeps the prior revision.
+     * Whether the template keeps the prior revision active after a new one is created. {@code SkipDeregisterOnUpdate}
+     * is false by default, so that a template that says nothing has it deregistered once the update commits.
+     *
+     * @see <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-batch-jobdefinition-resourceretentionpolicy.html">ResourceRetentionPolicy</a>
      */
-    private boolean deregistersPriorRevision(JsonNode props, ProvisionContext ctx) {
+    private boolean keepsPriorRevision(JsonNode props, ProvisionContext ctx) {
         if (props == null || !props.hasNonNull("ResourceRetentionPolicy")) {
             return false;
         }
         JsonNode skip = ctx.engine().resolveNode(props.get("ResourceRetentionPolicy")).path("SkipDeregisterOnUpdate");
-        return !skip.isMissingNode() && !skip.isNull() && !JsonNodes.asBoolean(skip, true);
+        return JsonNodes.asBoolean(skip, false);
     }
 
     /** The schema's required properties fail the resource with the repo's ValidationError wording. */
@@ -630,74 +743,18 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** A multinode job definition's node ranges, each with the container its nodes run. */
-    private ObjectNode nodeProperties(JsonNode resolved) {
-        ObjectNode nodes = JsonNodeFactory.instance.objectNode();
-        if (resolved == null || !resolved.isObject()) {
-            return nodes;
+    /** A structure of a job definition under the API's member names, its numbers and flags in the schema's types. */
+    private static void putJobDefinitionStructure(ObjectNode req, JsonNode props, String property,
+                                                  ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull(property)) {
+            return;
         }
-        copyIfPresent(nodes, "numNodes", resolved, "NumNodes");
-        copyIfPresent(nodes, "mainNode", resolved, "MainNode");
-        if (resolved.get("NodeRangeProperties") instanceof ArrayNode ranges) {
-            ArrayNode out = nodes.putArray("nodeRangeProperties");
-            for (JsonNode item : ranges) {
-                ObjectNode range = out.addObject();
-                copyIfPresent(range, "targetNodes", item, "TargetNodes");
-                if (item.hasNonNull("Container")) {
-                    range.set("container", containerProperties(item.get("Container")));
-                }
-                if (item.hasNonNull("ConsumableResourceProperties")) {
-                    range.set("consumableResourceProperties",
-                            BatchCfnKeys.camelCased(item.get("ConsumableResourceProperties")));
-                }
-            }
+        ObjectNode structure = JsonNodeFactory.instance.objectNode();
+        structure.set(property, ctx.engine().resolveNodeOmittingNoValue(props.get(property)));
+        JsonNode typed = CfnPropertyCoercion.coerce(JOB_DEFINITION, structure).path(property);
+        if (typed.isObject()) {
+            req.set(BatchCfnKeys.camelCase(property), BatchCfnKeys.camelCased(typed));
         }
-        return nodes;
-    }
-
-    private ObjectNode containerProperties(JsonNode resolved) {
-        ObjectNode container = JsonNodeFactory.instance.objectNode();
-        if (resolved == null || !resolved.isObject()) {
-            return container;
-        }
-        copyIfPresent(container, "image", resolved, "Image");
-        copyIfPresent(container, "command", resolved, "Command");
-        copyIfPresent(container, "jobRoleArn", resolved, "JobRoleArn");
-        copyIfPresent(container, "executionRoleArn", resolved, "ExecutionRoleArn");
-        copyIfPresent(container, "logConfiguration", resolved, "LogConfiguration");
-        copyIfPresent(container, "networkConfiguration", resolved, "NetworkConfiguration");
-        copyIfPresent(container, "ephemeralStorage", resolved, "EphemeralStorage");
-        if (resolved.has("ResourceRequirements") && resolved.get("ResourceRequirements").isArray()) {
-            ArrayNode resources = container.putArray("resourceRequirements");
-            for (JsonNode item : resolved.get("ResourceRequirements")) {
-                ObjectNode requirement = resources.addObject();
-                requirement.put("type", JsonNodes.asText(item.path("Type"), null));
-                requirement.put("value", JsonNodes.asText(item.path("Value"), null));
-            }
-        }
-        if (resolved.has("Environment") && resolved.get("Environment").isArray()) {
-            ArrayNode env = container.putArray("environment");
-            for (JsonNode item : resolved.get("Environment")) {
-                ObjectNode entry = env.addObject();
-                entry.put("name", JsonNodes.asText(item.path("Name"), null));
-                entry.put("value", JsonNodes.asText(item.path("Value"), null));
-            }
-        }
-        return container;
-    }
-
-    private ObjectNode retryStrategy(JsonNode resolved) {
-        ObjectNode retry = JsonNodeFactory.instance.objectNode();
-        if (resolved == null || !resolved.isObject()) {
-            return retry;
-        }
-        if (resolved.has("Attempts")) {
-            retry.set("attempts", resolved.get("Attempts"));
-        }
-        if (resolved.has("EvaluateOnExit")) {
-            retry.set("evaluateOnExit", resolved.get("EvaluateOnExit"));
-        }
-        return retry;
     }
 
     private MovedTags.Calls tagCalls(String arn, String region) {
@@ -718,17 +775,6 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         String value = ctx.resolveOptional(props, source);
         if (value != null) {
             req.put(target, value);
-        }
-    }
-
-    private void putResolvedObject(ObjectNode req, String target, JsonNode props, String source,
-                                   ProvisionContext ctx) {
-        if (props == null || !props.has(source) || props.get(source).isNull()) {
-            return;
-        }
-        JsonNode resolved = ctx.engine().resolveNode(props.get(source));
-        if (resolved != null && resolved.isObject()) {
-            req.set(target, resolved);
         }
     }
 
@@ -779,11 +825,5 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode out = JsonNodeFactory.instance.objectNode();
         resolved.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         req.set(target, out);
-    }
-
-    private void copyIfPresent(ObjectNode target, String targetName, JsonNode source, String sourceName) {
-        if (source.has(sourceName) && !source.get(sourceName).isNull()) {
-            target.set(targetName, source.get(sourceName));
-        }
     }
 }

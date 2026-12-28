@@ -3842,7 +3842,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             valued = service["values"].get(key)
             if key in service["names"]:
                 model = _model(data, service["models"][key])
-                members.setdefault(action, {})[key] = [names_member(action, model, service["names"][key]) + ".*()"]
+                held = names_member(action, model, service["names"][key])
+                members.setdefault(action, {})[key] = [f"{held}.*()" if held else "*()"]
                 if valued is not None:
                     # A name the request has takes the page's value in its place.
                     taken.setdefault(action, {})[key] = {valued["given"]: valued["value"]}
@@ -4223,8 +4224,11 @@ def _reached(model: dict, shape: str, seen: frozenset = frozenset()) -> list[dic
 
 def names_member(action: str, model: dict, names: list[str]) -> str:
     """The member of the request of `action` holding every member `names` gives, as its request carries it: one
-    structure of its request's own members."""
+    structure of its request's own members, or none (`""`) where the request holds them itself, as EKS's CreateCluster
+    holds the `kubeApiServerConfig` that `eks:kubeApiServerConfig` is whether it has."""
     shape = model["operations"][action.split(":", 1)[1]]["input"]["shape"]
+    if set(names) <= set(model["shapes"][shape]["members"]):
+        return ""
     found = [member for member, spec in model["shapes"][shape]["members"].items()
              if set(names) <= set(model["shapes"][spec["shape"]].get("members", {}))]
     if len(found) != 1:

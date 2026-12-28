@@ -106,6 +106,24 @@ class CloudFormationElastiCacheParameterGroupIntegrationTest {
         CfnStackWaits.deleteStack(cfn, stackName);
     }
 
+    @Test
+    void anUpdateOfTheTagsLeavesTheParameters() {
+        String name = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template("redis7", BEFORE, ""),
+                "CREATE_COMPLETE"), "Ref");
+        elastiCache.modifyCacheParameterGroup(request -> request.cacheParameterGroupName(name).parameterNameValues(
+                ParameterNameValue.builder().parameterName("timeout").parameterValue("30").build()));
+        Map<String, String> parameters = Map.of("timeout", "30", "maxmemory-policy", "allkeys-lru");
+        String tagged = BEFORE.replace("old", "new");
+
+        CfnStackWaits.updateStack(cfn, stackName,
+                template("redis7", tagged, CfnStackWaits.failingResourceAfter("It")), "UPDATE_ROLLBACK_COMPLETE");
+        assertGroup(name, "before", parameters, Map.of("stage", "old", "dropped", "x"));
+
+        CfnStackWaits.updateStack(cfn, stackName, template("redis7", tagged, ""), "UPDATE_COMPLETE");
+        assertGroup(name, "before", parameters, Map.of("stage", "new", "dropped", "x"));
+        CfnStackWaits.deleteStack(cfn, stackName);
+    }
+
     private void assertGroup(String name, String description, Map<String, String> parameters,
                              Map<String, String> tags) {
         CacheParameterGroup group = group(name);

@@ -26,6 +26,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -97,9 +98,10 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private static final String BUCKET_POLICY = "AWS::S3::BucketPolicy";
     private static final String PUT_BUCKET_ACL = "s3:PutBucketAcl";
     /**
-     * What a create, or an update that moved the resource to another bucket, overwrote: the bucket, the policy another
-     * resource of the stack had written to it and the digest of the policy this write put over it. The rollback puts
-     * the first back.
+     * What an update overwrote on a bucket, or a create on one that another resource of the stack has a policy for,
+     * too: the bucket, the policy it had, null for none, whether that was of this resource ({@code own}), and the
+     * digest of the policy this write put over it, with the claims this resource had before. The rollback puts that
+     * back.
      */
     private static final String POLICY_TAKEOVER_ATTR = "__FlociBucketPolicyTakeover";
     /** Kept with a bucket whose put-back of another resource's policy failed, which a later cleanup makes again. */
@@ -972,8 +974,12 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     /**
      * Takes the policy off the bucket a failed update moved it to, and points the resource back at its old bucket. A
      * bucket whose policy the update wrote over that of another resource of the stack gets the policy of that resource
-     * back instead, while it still holds what the update wrote. Always false, so the stack then writes the previous
-     * policy: another resource can have overwritten it since.
+     * back instead, while it still holds what the update wrote. So does the bucket of a resource that stayed where it
+     * was. False when the stack is to write the previous policy then, as another resource can have overwritten it
+     * since. True when the bucket had the policy of another resource before the update and has it now.
+     *
+     * <p>The bucket can have the policy of a resource whose own rollback failed. What that one wrote over is what this
+     * update wrote, so it goes back to before that, too ({@link #isStillToUndo}).
      *
      * <p>A put-back that fails leaves the bucket owed to the next cleanup, which makes it again instead of taking the
      * policy off a bucket whose own resource never got it back, so a rollback that was skipped does not lose it.
@@ -981,23 +987,39 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private boolean takeMovedPolicyBack(StackResource resource, Collection<StackResource> peers) {
         try {
             ReplacementCleanup.rollback(resource, (type, bucketName, region) -> {
-                if (!putBackPolicyOfAnotherResource(resource, bucketName)) {
+                if (!putBackPolicyOfAnotherResource(resource, bucketName, peers)) {
                     clearBucketPolicy(bucketName, peers);
                 }
             });
         } catch (RuntimeException failure) {
-            keepPutBackOwed(resource);
+            keepPutBackOwed(resource, peers);
             throw failure;
         }
-        return false;
+        resource.getAttributes().remove(CfnWrittenPolicy.LEFT_CLAIMS_ATTR);
+        String bucketName = resource.getPhysicalId();
+        JsonNode taken = CfnRollback.updateSnapshot(resource, POLICY_TAKEOVER_ATTR);
+        if (taken != null && isTakeoverOf(taken, bucketName)) {
+            putBackPolicyOfAnotherResource(resource, bucketName, peers);
+            String claims = CfnRollback.snapshotText(taken, "claims");
+            if (claims == null) {
+                resource.getAttributes().remove(CfnWrittenPolicy.CLAIMS_ATTR);
+            } else {
+                resource.getAttributes().put(CfnWrittenPolicy.CLAIMS_ATTR, claims);
+            }
+        }
+        return policyWrittenSince(resource.getAttributes(), bucketName, CfnWrittenPolicy.attributesOf(peers)) != null;
     }
 
-    /** Names the failed put-back on the bucket the rollback could not leave, for the cleanup that comes after it. */
-    private static void keepPutBackOwed(StackResource resource) {
+    /**
+     * Names the failed put-back on the bucket the rollback could not leave, for the cleanup that comes after it. A
+     * bucket that no other resource has a policy for only has one too many, which that cleanup takes off anyway.
+     */
+    private static void keepPutBackOwed(StackResource resource, Collection<StackResource> peers) {
         String bucketName = ReplacementCleanup.rollbackDeletes(resource);
-        String taken = resource.getAttributes().get(POLICY_TAKEOVER_ATTR);
-        if (bucketName != null && taken != null) {
-            ReplacementCleanup.note(resource, bucketName, OWED_PUT_BACK_NOTE, taken);
+        JsonNode taken = CfnRollback.updateSnapshot(resource, POLICY_TAKEOVER_ATTR);
+        if (bucketName != null && taken != null && (CfnRollback.snapshotText(taken, "previous") != null
+                || CfnWrittenPolicy.isClaimed(CfnWrittenPolicy.attributesOf(peers), bucketKey(bucketName)))) {
+            ReplacementCleanup.note(resource, bucketName, OWED_PUT_BACK_NOTE, taken.toString());
             ReplacementCleanup.failRollback(resource);
         }
     }
@@ -1017,17 +1039,25 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         return ReplacementCleanup.rollback(resource, this::delete);
     }
 
-    /** The bucket a policy resource left keeps the policy of a peer that took it over in the same update. */
+    /**
+     * The bucket a policy resource left keeps the policy of a peer that took it over in the same update, and the one
+     * it has while a peer has another for it.
+     */
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
+        if (!BUCKET_POLICY.equals(resource.getResourceType())) {
+            return completeUpdate(resource);
+        }
         resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
-        return BUCKET_POLICY.equals(resource.getResourceType())
-                ? ReplacementCleanup.complete(resource, (type, bucketName, region) -> {
-                    if (!putBackOwedPolicy(resource, bucketName)) {
-                        clearBucketPolicy(bucketName, peers);
-                    }
-                })
-                : completeUpdate(resource);
+        UpdateCleanupResult result = ReplacementCleanup.complete(resource, (type, bucketName, region) -> {
+            if (!putBackOwedPolicy(resource, bucketName, peers)) {
+                clearBucketPolicy(bucketName, peers);
+            }
+        });
+        if (!result.applicable() || result.complete()) {
+            resource.getAttributes().remove(CfnWrittenPolicy.LEFT_CLAIMS_ATTR);
+        }
+        return result;
     }
 
     @Override
@@ -1045,6 +1075,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
+        resource.getAttributes().remove(CfnWrittenPolicy.LEFT_CLAIMS_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -1347,9 +1378,15 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * has no {@code readOnlyProperties}, so it has no {@code Fn::GetAtt} and none is invented here.
      *
      * <p>It is set once the policy is written: a resource that failed does not name a policy it did not write.
+     *
+     * <p>Several resources of a stack can have a policy for one bucket. The one written last is the bucket's.
      */
     private void provisionBucketPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(POLICY_TAKEOVER_ATTR);
+        r.getAttributes().remove(CfnWrittenPolicy.LEFT_CLAIMS_ATTR);
+        String claimsBefore = r.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR);
+        Map<String, String> before = claimsBefore == null ? Map.of()
+                : Map.of(CfnWrittenPolicy.CLAIMS_ATTR, claimsBefore);
         String bucketName = ctx.resolveOptional(props, "Bucket");
         JsonNode document = declared(props, "PolicyDocument");
         if (bucketName == null || bucketName.isBlank()) {
@@ -1358,27 +1395,53 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         s3Service.requireBucketOwnedByRequestAccount(bucketName, "PutBucketPolicy");
-        // An update that keeps the bucket rewrites what this resource wrote itself, which its rollback writes again.
         boolean keepsBucket = ctx.isUpdate() && bucketName.equals(ctx.priorPhysicalId());
-        String peerPolicy = keepsBucket ? null : policyTakenOver(r, bucketName, CfnWrittenPolicy.peersOf(ctx, r));
+        Collection<Map<String, String>> peers = CfnWrittenPolicy.peersOf(ctx, r);
+        String peerPolicy = keepsBucket ? policyWrittenSince(before, bucketName, peers)
+                : policyTakenOver(r, bucketName, peers);
         if (document == null) {
             r.setPhysicalId(bucketName);
             CfnWrittenPolicy.claim(r.getAttributes(), List.of(), null);
             return;
         }
         String policy = ctx.engine().resolveJsonAttribute(document);
+        boolean unchanged = keepsBucket && CfnWrittenPolicy.holdsClaimed(
+                CfnWrittenPolicy.claimed(List.of(before), bucketKey(bucketName)), policy);
+        if (unchanged && peerPolicy != null) {
+            // this policy is as it was, so the one written over it since stays
+            r.setPhysicalId(bucketName);
+            return;
+        }
+        boolean own = keepsBucket && peerPolicy == null;
+        String previous = own ? currentBucketPolicy(bucketName) : peerPolicy;
         s3Service.putBucketPolicy(bucketName, policy);
         r.setPhysicalId(bucketName);
-        if (peerPolicy != null) {
+        if (ctx.isUpdate() ? !unchanged : CfnWrittenPolicy.isClaimed(peers, bucketKey(bucketName))) {
             r.getAttributes().put(POLICY_TAKEOVER_ATTR, MAPPER.createObjectNode().put("bucket", bucketName)
-                    .put("previous", peerPolicy).put("wrote", CfnWrittenPolicy.digest(policy)).toString());
+                    .put("previous", previous).put("own", own).put("wrote", CfnWrittenPolicy.digest(policy))
+                    .put("claims", claimsBefore).toString());
+        }
+        if (ctx.isUpdate() && !keepsBucket && claimsBefore != null) {
+            r.getAttributes().put(CfnWrittenPolicy.LEFT_CLAIMS_ATTR, claimsBefore);
         }
         CfnWrittenPolicy.claim(r.getAttributes(), List.of(bucketKey(bucketName)), policy);
     }
 
     /**
-     * The policy of another resource of the stack that a create overwrites, null for a bucket without one. The stack
-     * refuses such a create before it comes here, unless a changed secret names the bucket.
+     * The policy that another resource of the stack wrote to the bucket of a resource with the attributes {@code own}
+     * after that resource did, null when the bucket holds no such policy.
+     */
+    private String policyWrittenSince(Map<String, String> own, String bucketName,
+                                      Collection<Map<String, String>> peers) {
+        String key = bucketKey(bucketName);
+        Set<String> claimed = CfnWrittenPolicy.claimed(peers, key);
+        String held = claimed.isEmpty() ? null : currentBucketPolicy(bucketName);
+        return held != null && CfnWrittenPolicy.holdsClaimed(claimed, held)
+                && !CfnWrittenPolicy.holdsClaimed(CfnWrittenPolicy.claimed(List.of(own), key), held) ? held : null;
+    }
+
+    /**
+     * The policy of another resource of the stack that a create overwrites, null for a bucket without one.
      *
      * <p>Any other policy on the bucket fails the create: "A create handler MUST return FAILED with an AlreadyExists
      * error code if the resource already existed before the create request."
@@ -1423,7 +1486,26 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean undoTakeover(StackResource resource, String region) {
-        return putBackPolicyOfAnotherResource(resource, resource.getPhysicalId());
+        return undoTakeover(resource, region, List.of());
+    }
+
+    /**
+     * As above. A create on a bucket of no other resource has no record. Its policy is taken off here only where one
+     * that a peer wrote over it is on the bucket, as the delete that follows leaves the policy of a peer.
+     */
+    @Override
+    public boolean undoTakeover(StackResource resource, String region, Collection<StackResource> peers) {
+        String bucketName = resource.getPhysicalId();
+        if (resource.getAttributes().containsKey(POLICY_TAKEOVER_ATTR)) {
+            return putBackPolicyOfAnotherResource(resource, bucketName, peers);
+        }
+        boolean writtenOver = CfnWrittenPolicy.claimed(List.of(resource.getAttributes()), bucketKey(bucketName))
+                .stream().anyMatch(wrote -> isWrittenOver(bucketName, wrote, peers));
+        if (writtenOver) {
+            s3Service.requireBucketOwnedByRequestAccount(bucketName, "DeleteBucketPolicy");
+            s3Service.deleteBucketPolicy(bucketName);
+        }
+        return writtenOver;
     }
 
     @Override
@@ -1434,14 +1516,21 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     /**
      * As {@link #undoTakeover}, for the bucket {@code bucketName} that the write took over. That is not the bucket the
      * resource names once an update that moved the resource to it is rolled back. A record of another bucket is not
-     * this one's, and is left alone.
+     * this one's, and is left alone. One that could not be put back says so, for {@link #failedUndoOf}.
      */
-    private boolean putBackPolicyOfAnotherResource(StackResource resource, String bucketName) {
+    private boolean putBackPolicyOfAnotherResource(StackResource resource, String bucketName,
+                                                   Collection<StackResource> peers) {
         JsonNode taken = CfnRollback.updateSnapshot(resource, POLICY_TAKEOVER_ATTR);
         if (taken == null || !isTakeoverOf(taken, bucketName)) {
             return false;
         }
-        boolean restore = putBackTakenPolicy(taken, bucketName);
+        boolean restore;
+        try {
+            restore = putBackTakenPolicy(taken, bucketName, peers);
+        } catch (RuntimeException failure) {
+            resource.getAttributes().put(POLICY_TAKEOVER_ATTR, ((ObjectNode) taken).put("failed", true).toString());
+            throw failure;
+        }
         resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
         return restore;
     }
@@ -1450,13 +1539,13 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * As {@link #putBackPolicyOfAnotherResource}, for the put-back an earlier rollback of {@code resource} could not
      * make and left with {@code bucketName}. A failure propagates, so the bucket stays owed and is not cleared.
      */
-    private boolean putBackOwedPolicy(StackResource resource, String bucketName) {
+    private boolean putBackOwedPolicy(StackResource resource, String bucketName, Collection<StackResource> peers) {
         String owed = ReplacementCleanup.noted(resource, bucketName, OWED_PUT_BACK_NOTE);
         if (owed == null) {
             return false;
         }
         JsonNode taken = MAPPER.readTree(owed);
-        return isTakeoverOf(taken, bucketName) && putBackTakenPolicy(taken, bucketName);
+        return isTakeoverOf(taken, bucketName) && putBackTakenPolicy(taken, bucketName, peers);
     }
 
     /** A record of another bucket is not this one's. */
@@ -1465,13 +1554,70 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         return recorded == null || recorded.equals(bucketName);
     }
 
-    private boolean putBackTakenPolicy(JsonNode taken, String bucketName) {
-        s3Service.requireBucketOwnedByRequestAccount(bucketName, "PutBucketPolicy");
-        boolean restore = holdsPolicyOfTheCreate(bucketName, CfnRollback.snapshotText(taken, "wrote"));
-        if (restore) {
-            s3Service.putBucketPolicy(bucketName, CfnRollback.snapshotText(taken, "previous"));
+    /** Puts back what {@code taken} names, true when it did: not where that is undone or no peer has the policy. */
+    private boolean putBackTakenPolicy(JsonNode taken, String bucketName, Collection<StackResource> peers) {
+        String previous = CfnRollback.snapshotText(taken, "previous");
+        s3Service.requireBucketOwnedByRequestAccount(bucketName,
+                previous == null ? "DeleteBucketPolicy" : "PutBucketPolicy");
+        boolean restore = isStillToUndo(bucketName, CfnRollback.snapshotText(taken, "wrote"), peers)
+                && (previous == null || JsonNodes.asBoolean(taken.path("own"), false)
+                || isPolicyOfPeer(bucketName, previous, peers));
+        if (restore && previous == null) {
+            s3Service.deleteBucketPolicy(bucketName);
+        } else if (restore) {
+            s3Service.putBucketPolicy(bucketName, previous);
         }
         return restore;
+    }
+
+    /**
+     * Whether the bucket has the policy with the digest {@code wrote}, or one that a peer wrote over it whose own
+     * rollback failed ({@link #failedUndoOf}).
+     */
+    private boolean isStillToUndo(String bucketName, String wrote, Collection<StackResource> peers) {
+        return holdsPolicyOfTheCreate(bucketName, wrote) || isWrittenOver(bucketName, wrote, peers);
+    }
+
+    private boolean isWrittenOver(String bucketName, String wrote, Collection<StackResource> peers) {
+        for (StackResource peer : peers) {
+            JsonNode taken = failedUndoOf(peer);
+            String previous = taken == null || !bucketName.equals(CfnRollback.snapshotText(taken, "bucket")) ? null
+                    : CfnRollback.snapshotText(taken, "previous");
+            if (previous != null && CfnWrittenPolicy.digest(previous).equals(wrote)
+                    && isStillToUndo(bucketName, CfnRollback.snapshotText(taken, "wrote"),
+                    peers.stream().filter(other -> other != peer).toList())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * What the write of a peer that could not be rolled back replaced, otherwise null. Any other peer has the record of
+     * a write that stands, which nothing is to be put back over. The stack does not put every peer in a failed state
+     * at once: a new resource that RollbackStack could not delete is tried again first.
+     */
+    private static JsonNode failedUndoOf(StackResource peer) {
+        JsonNode taken = CfnRollback.updateSnapshot(peer, POLICY_TAKEOVER_ATTR);
+        boolean failed = taken != null && (peer.getStatus() != null && peer.getStatus().endsWith("_FAILED")
+                || JsonNodes.asBoolean(taken.path("failed"), false));
+        return failed ? taken : null;
+    }
+
+    /**
+     * Whether a peer has {@code policy} for the bucket, or has it again once its own rollback is through. A policy that
+     * was put back to an earlier one while this resource's rollback failed is not to come back with the retry.
+     */
+    private static boolean isPolicyOfPeer(String bucketName, String policy, Collection<StackResource> peers) {
+        List<Map<String, String>> claims = new ArrayList<>(CfnWrittenPolicy.attributesOf(peers));
+        for (StackResource peer : peers) {
+            JsonNode taken = failedUndoOf(peer);
+            String before = taken == null ? null : CfnRollback.snapshotText(taken, "claims");
+            if (before != null) {
+                claims.add(Map.of(CfnWrittenPolicy.CLAIMS_ATTR, before));
+            }
+        }
+        return CfnWrittenPolicy.holdsClaimed(CfnWrittenPolicy.claimed(claims, bucketKey(bucketName)), policy);
     }
 
     /** Whether the bucket still holds the policy with the digest {@code wrote}. A bucket that is gone holds none. */
@@ -1493,9 +1639,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * A bucket policy clears the bucket unless another policy resource of the stack wrote the policy the bucket
-     * holds. A stack update that moves a bucket to a new policy resource writes the new one first, and the delete of
-     * the old must not take it off ({@link CfnWrittenPolicy}).
+     * A bucket policy clears the bucket unless another policy resource of the stack has one for it, too. A stack
+     * update that moves a bucket to a new policy resource writes the new one first, and the delete of the old must not
+     * take it off ({@link CfnWrittenPolicy#clearUnlessShared}).
      */
     @Override
     public void delete(StackResource resource, String region) {
@@ -1505,7 +1651,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(StackResource resource, String region, Collection<StackResource> peers) {
         if (BUCKET_POLICY.equals(resource.getResourceType())) {
-            clearBucketPolicy(resource.getPhysicalId(), peers);
+            clearBucketPolicy(resource.getPhysicalId(), resource.getAttributes(), peers);
             return;
         }
         delete(resource.getResourceType(), resource.getPhysicalId(), region);
@@ -1557,11 +1703,16 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * deleted first, and there is then nothing left to clear.
      */
     private void clearBucketPolicy(String bucketName, Collection<StackResource> peers) {
+        clearBucketPolicy(bucketName, Map.of(), peers);
+    }
+
+    /** As above, but refused when a peer claims the bucket and it holds what the resource with {@code own} wrote. */
+    private void clearBucketPolicy(String bucketName, Map<String, String> own, Collection<StackResource> peers) {
         if (!isSet(bucketName)) {
             return;
         }
         s3Service.requireBucketOwnedByRequestAccount(bucketName, "DeleteBucketPolicy");
-        CfnWrittenPolicy.clearUnlessClaimed("S3 bucket policy", bucketName, bucketKey(bucketName),
+        CfnWrittenPolicy.clearUnlessShared("S3 bucket policy", bucketName, bucketKey(bucketName), own,
                 CfnWrittenPolicy.attributesOf(peers), () -> currentBucketPolicy(bucketName),
                 () -> s3Service.deleteBucketPolicy(bucketName), "NoSuchBucket");
     }

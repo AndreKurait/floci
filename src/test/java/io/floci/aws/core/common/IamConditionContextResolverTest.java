@@ -532,6 +532,32 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * The Service Authorization Reference gives {@code eks:kubeApiServerConfig}, {@code eks:kubeControllerManagerConfig}
+     * and {@code eks:kubeSchedulerConfig} as "whether the kube-api-server configuration is present in the create /
+     * update cluster request" and the like: each is true where the request has the configuration of the key's name,
+     * and absent where it has none, or a null one.
+     */
+    @Test
+    void eksClusterRequestIsCheckedWithTheControlPlaneConfigurationsItCarries() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"name":"prod","kubeApiServerConfig":{"eventTtl":"10m"},"kubeControllerManagerConfig":null}"""));
+        for (String action : List.of("eks:CreateCluster", "eks:UpdateClusterConfig")) {
+            Map<String, List<String>> context = resolver.resolve("eks", action, request);
+            assertEquals(List.of("true"), context.get("eks:kubeApiServerConfig"), action);
+            assertFalse(context.containsKey("eks:kubeControllerManagerConfig"), String.valueOf(context));
+            assertFalse(context.containsKey("eks:kubeSchedulerConfig"), String.valueOf(context));
+        }
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"name":"prod",\
+                "kubeSchedulerConfig":{"nodeResourcesFit":{"scoringStrategy":{"type":"LeastAllocated"}}}}"""));
+        for (String action : List.of("eks:CreateCluster", "eks:UpdateClusterConfig")) {
+            assertEquals(Map.of("eks:kubeSchedulerConfig", List.of("true")), resolver.resolve("eks", action, request),
+                    action);
+        }
+    }
+
+    /**
      * The keys of an attestation document hold what the service's own reader gives of it, asked once for all of them;
      * one it refuses gives none.
      */
@@ -3565,7 +3591,7 @@ class IamConditionContextResolverTest {
         Map<String, List<String>> firstTags = reading.resourceTags("ssm:SendCommand", first);
         assertEquals(List.of("first"), firstTags.get("ssm:resourceTag/Team"));
         assertEquals(List.of("first"), firstTags.get("aws:ResourceTag/Team"));
-        assertEquals(List.of("first"), firstTags.get("ec2:ResourceTag/Team"));
+        assertFalse(firstTags.containsKey("ec2:ResourceTag/Team"));
         String policy = """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"ssm:SendCommand","Resource":"*",
@@ -3694,6 +3720,28 @@ class IamConditionContextResolverTest {
         }
         assertEquals(List.of(prefix + "-west"), stored.resourceTags(
                 "arn:aws:ec2:eu-west-1:" + targetAccount + ":vpc-endpoint/vpce-0123456789").get("aws:ResourceTag/Team"));
+    }
+
+    @Test
+    void anInstancesTagsAreReadUnderTheKeysOfTheActionsService() {
+        AccountAwareStorageBackend<List<Tag>> tags = AccountAwareStorageBackend.inMemory("123456789012");
+        tags.putForAccount("123456789012", "us-east-1::i-0123456789abcdef0", List.of(new Tag("Finance", "WebServer")));
+        AccountAwareStorageBackend<io.floci.aws.services.ec2.model.Instance> instances =
+                AccountAwareStorageBackend.inMemory("123456789012");
+        io.floci.aws.services.ec2.model.Instance running = new io.floci.aws.services.ec2.model.Instance();
+        running.setInstanceId("i-0123456789abcdef0");
+        instances.putForAccount("123456789012", "us-east-1::i-0123456789abcdef0", running);
+        IamConditionContextResolver stored = resolverWithStoredEc2Tags(tags, instances);
+        String instance = "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0";
+        for (String action : List.of("ssm:SendCommand", "ssm:StartSession")) {
+            assertEquals(Map.of("aws:ResourceTag/Finance", List.of("WebServer"),
+                    "ssm:resourceTag/Finance", List.of("WebServer")), stored.resourceTags(action, instance), action);
+            assertEquals(List.of("aws:ResourceTag/", "ssm:resourceTag/"), stored.resourceTagPrefixes(action, instance));
+        }
+        for (String action : List.of("ec2:StopInstances", "ec2-instance-connect:SendSSHPublicKey")) {
+            assertEquals(Map.of("aws:ResourceTag/Finance", List.of("WebServer"),
+                    "ec2:ResourceTag/Finance", List.of("WebServer")), stored.resourceTags(action, instance), action);
+        }
     }
 
     @Test

@@ -9,6 +9,7 @@ import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.ZoneOffset;
@@ -35,6 +36,7 @@ import java.util.function.Predicate;
 public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final String TYPE = "AWS::DSQL::Cluster";
+    private static final String UPDATE_CLUSTER = "dsql:UpdateCluster";
     private static final Duration READY_TIMEOUT = Duration.ofMinutes(5);
     private static final Duration READY_POLL = Duration.ofMillis(200);
     /** Measured: {@code 2026-10-16T15:49:38.488Z}, milliseconds always written. */
@@ -100,6 +102,12 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
             boolean keepsRegions = left.test("MultiRegionProperties");
             // A recovery period the template no longer declares is 0 (documented); the metric groups stay as they are.
             Integer recovery = recoveryPeriodInDays == null ? Integer.valueOf(0) : recoveryPeriodInDays;
+            if (!keepsRegions) {
+                DsqlCluster former = dsqlService.getCluster(region, identifier);
+                ctx.requireUpdateCall(resource, UPDATE_CLUSTER, regionsOf(identifier, witnessRegion, linkedClusters));
+                ctx.undoneBy(resource, UPDATE_CLUSTER,
+                        regionsOf(identifier, former.getWitnessRegion(), former.getLinkedClusterArns()));
+            }
             change(resource, ctx, () -> {
                 if (!ctx.leavesAllBut(TYPE, props, "Tags", "PolicyDocument")) {
                     dsqlService.updateCluster(region, identifier,
@@ -137,6 +145,18 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
         } else {
             resource.getAttributes().remove("PolicyVersion");
         }
+    }
+
+    private static JsonNode regionsOf(String identifier, String witnessRegion, List<String> clusters) {
+        ObjectNode request = MAPPER.createObjectNode().put("identifier", identifier);
+        ObjectNode regions = request.putObject("multiRegionProperties");
+        if (witnessRegion != null) {
+            regions.put("witnessRegion", witnessRegion);
+        }
+        if (clusters != null) {
+            clusters.forEach(regions.putArray("clusters")::add);
+        }
+        return request;
     }
 
     @Override

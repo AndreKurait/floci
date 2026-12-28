@@ -13,6 +13,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 
@@ -165,7 +167,8 @@ class StepFunctionsSdkLambdaInvokeTest {
 
     private void invokeForTaskAnswers(InvocationType type, boolean logTail, int status, String logResult) {
         when(lambdaExecutor.invokeForTask(eq(function), any(byte[].class), eq(type), isNull(), any(), any(),
-                eq(logTail))).thenReturn(new InvokeResult(status, null, new byte[0], logResult, "request-id"));
+                eq(logTail), isNull())).thenReturn(
+                        new InvokeResult(status, null, new byte[0], logResult, "request-id"));
     }
 
     @Test
@@ -223,14 +226,27 @@ class StepFunctionsSdkLambdaInvokeTest {
         run(FUNCTION_ARN, ", \"Payload\": {}, \"ClientContext\": \"eyJjdXN0b20iOnt9fQ==\"");
 
         verify(lambdaExecutor).invokeForTask(eq(function), any(byte[].class), eq(InvocationType.RequestResponse),
-                isNull(), context.capture(), any(), eq(false));
+                isNull(), context.capture(), any(), eq(false), isNull());
         assertEquals("eyJjdXN0b20iOnt9fQ==", context.getValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"aws-sdk:lambda:invoke", "lambda:invoke"})
+    void aTenantIdIsPassedOnAsTheTenantOfTheInvocation(String integration) {
+        when(lambdaExecutor.invokeForTask(eq(function), any(byte[].class), eq(InvocationType.RequestResponse),
+                isNull(), isNull(), any(), eq(false), eq("acme"))).thenReturn(new InvokeResult(200, null,
+                "{\"ok\":true}".getBytes(StandardCharsets.UTF_8), null, "request-id"));
+
+        JsonNode described = runTask(integration, FUNCTION_ARN, ", \"Payload\": {}, \"TenantId\": \"acme\"");
+
+        assertEquals("SUCCEEDED", described.path("status").asString());
     }
 
     @Test
     void aClientContextTheApiRefusesFailsTheTaskWithItsError() {
         when(lambdaExecutor.invokeForTask(eq(function), any(byte[].class), eq(InvocationType.RequestResponse),
-                isNull(), any(), any(), eq(false))).thenThrow(new AwsException("InvalidRequestContentException",
+                isNull(), any(), any(), eq(false), isNull())).thenThrow(new AwsException(
+                "InvalidRequestContentException",
                 "Could not parse the client context: it must be base64-encoded JSON.", 400));
 
         JsonNode described = run(FUNCTION_ARN, ", \"Payload\": {}, \"ClientContext\": \"not base64 json\"");

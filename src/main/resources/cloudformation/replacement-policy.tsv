@@ -86,7 +86,7 @@ AWS::Backup::RestoreTestingPlan	engine
 AWS::Backup::RestoreTestingSelection	engine
 AWS::Batch::ComputeEnvironment	provisioner
 AWS::Batch::ConsumableResource	engine
-AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.
+AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and replaces nothing. The template says whether the prior revision is deregistered.
 AWS::Batch::JobQueue	provisioner
 AWS::Batch::SchedulingPolicy	engine
 AWS::Bedrock::ApplicationInferenceProfile	engine

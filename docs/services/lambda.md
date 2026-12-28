@@ -695,6 +695,31 @@ Not emulated yet:
 - The `Deleting` state AWS shows for about a minute after `DeleteFunction` of a durable function.
   Floci removes it at once.
 
+### Tenant isolation
+
+`TenancyConfig={TenantIsolationMode=PER_TENANT}` of `CreateFunction` (and of `AWS::Lambda::Function`
+and `AWS::Serverless::Function`) makes a function
+[isolate its tenants](https://docs.aws.amazon.com/lambda/latest/dg/tenant-isolation.html). It is set
+when the function is created and stays; a stack replaces the function when the property is added or
+dropped.
+
+- Every invocation names its tenant: `TenantId` (header `X-Amz-Tenant-Id`) of `Invoke` and
+  `InvokeWithResponseStream`, with 1 to 256 letters, digits, spaces and `._:/=+-@`. An invocation
+  without one is refused with `InvalidParameterValueException`, and so is one with a tenant for any
+  other function.
+- An environment serves the tenant it was started for and no other. The runtime reads the tenant from
+  the header `Lambda-Runtime-Aws-Tenant-Id`, which the AWS runtimes report as `tenantId` of the
+  function's context.
+- A REST API names the tenant with the integration's request parameter
+  `integration.request.header.X-Amz-Tenant-Id`. A client's own `X-Amz-Tenant-Id` header names none
+  unless the integration maps it. Step Functions names it with `TenantId` of `lambda:invoke`, and a
+  chained invoke of a durable function with its `TenantId`.
+- HTTP APIs, event source mappings and the other services that call functions name no tenant, so they
+  cannot invoke such a function.
+- Function URLs, provisioned concurrency and SnapStart are refused for it, as on AWS.
+
+AWS's limit of 2,500 tenant environments for every 1,000 concurrent executions is not applied.
+
 ## Response streaming
 
 `InvokeWithResponseStream` answers with an `application/vnd.amazon.eventstream` body. It has one

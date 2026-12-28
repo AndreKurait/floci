@@ -324,6 +324,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 "AWS::RDS::DBCluster");
     }
 
+    /** Which requests an update sends for the parameters of a group hangs on those the group has. */
+    @Override
+    public Set<String> requiredParts(String resourceType) {
+        return resourceType.endsWith("ParameterGroup") ? Set.of("Parameters") : Set.of();
+    }
+
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
@@ -666,7 +672,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DB_CLUSTER_DELETE_BACKUPS.clearPrior(resource);
         DB_TAGS.clearPrior(resource);
         resource.getAttributes().remove(DB_TAGS_UNDO_ATTR);
-        resource.getAttributes().remove(RdsCfnParameters.UNDO_ATTR);
+        RdsCfnParameters.dropUndo(resource);
         dropInPlaceRecord(resource);
     }
 
@@ -1047,9 +1053,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String family = resolveOptional(props, "Family", engine);
         String description = firstNonBlank(resolveOptional(props, "Description", engine),
                 "Managed by CloudFormation");
+        RdsCfnParameters.dropUndo(r);
+        Map<String, String> parameters = RdsCfnParameters.ofTemplate(props, engine);
 
         // DBParameterGroupName, Family and Description are all immutable on real AWS (any change
-        // replaces the resource), so a same-named group already on file is a no-op, not a re-create.
+        // replaces the resource), so a same-named group already on file gets its tags and parameters, not a re-create.
         DbParameterGroup existing = sameNameExistingResource(priorPhysicalId, name,
                 n -> rdsService.getDbParameterGroup(n, region));
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
@@ -1058,13 +1066,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean renamed = existing == null && priorPhysicalId != null && !priorPhysicalId.equals(name);
         if (existing != null) {
             group = existing;
-            updateGroup(r, props, ctx, name, region, group.getDbParameterGroupArn(), attributesBefore);
+            updateGroup(r, props, parameters, ctx, name, region, group.getDbParameterGroupArn(), attributesBefore);
         } else {
             ctx.requireCreate(r, props);
             requireDisplacedDelete(r, ctx, name, attributesBefore);
             // The template's Tags are stored with the group's first write, as CreateDBParameterGroup stores them.
             group = rdsService.createDbParameterGroup(name, family, description, declaredTags(props, engine), region);
-            setParameters(r, props, ctx, name, region);
+            setParameters(r, parameters, ctx, name, region);
             recordTags(r, ctx, attributesBefore, declaredTags(props, engine), null);
         }
         r.setPhysicalId(group.getDbParameterGroupName());
@@ -1091,6 +1099,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String family = resolveOptional(props, "Family", engine);
         String description = firstNonBlank(resolveOptional(props, "Description", engine),
                 "Managed by CloudFormation");
+        RdsCfnParameters.dropUndo(r);
+        Map<String, String> parameters = RdsCfnParameters.ofTemplate(props, engine);
 
         // Same immutability rationale as provisionDbParameterGroup above.
         DbClusterParameterGroup existing = sameNameExistingResource(priorPhysicalId, name,
@@ -1102,13 +1112,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (existing != null) {
             group = existing;
             r.getAttributes().put(CLUSTER_PARAMETER_GROUP_ARN_ATTR, group.getDbClusterParameterGroupArn());
-            updateGroup(r, props, ctx, name, region, group.getDbClusterParameterGroupArn(), attributesBefore);
+            updateGroup(r, props, parameters, ctx, name, region, group.getDbClusterParameterGroupArn(),
+                    attributesBefore);
         } else {
             ctx.requireCreate(r, props);
             requireDisplacedDelete(r, ctx, name, attributesBefore);
             group = rdsService.createDbClusterParameterGroup(name, family, description, declaredTags(props, engine),
                     region);
-            setParameters(r, props, ctx, name, region);
+            setParameters(r, parameters, ctx, name, region);
             recordTags(r, ctx, attributesBefore, declaredTags(props, engine), null);
         }
         r.setPhysicalId(group.getDbClusterParameterGroupName());
@@ -1117,12 +1128,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Moves a kept parameter group to the template's tags and parameters; a failure puts back what it changed. */
-    private void updateGroup(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region,
-                             String arn, Map<String, String> attributesBefore) {
+    private void updateGroup(StackResource r, JsonNode props, Map<String, String> parameters, ProvisionContext ctx,
+                             String name, String region, String arn, Map<String, String> attributesBefore) {
         Map<String, String> declared = declaredTags(props, ctx.engine());
+        Map<String, String> before = ctx.priorProperties() == null ? Map.of()
+                : RdsCfnParameters.declared(ctx.priorProperties().get("Parameters"), ctx.priorEngine());
+        RdsCfnParameters.Group group = RdsCfnParameters.group(rdsService, r.getResourceType(), name, region);
+        RdsCfnParameters.Change change =
+                RdsCfnParameters.change(r.getResourceType(), group.parameters(), before, parameters);
+        RdsCfnParameters.require(r, ctx, group, name, change);
         TagUndo undo = retag(r, ctx, attributesBefore, arn, declared);
         try {
-            updateParameters(r, props, ctx, name, region);
+            RdsCfnParameters.update(r, group, name, region, change);
         } catch (RuntimeException failure) {
             // The engine does not roll back the resource that failed, unless some of its undo is left to it here.
             recordTagUndo(r, undo);
@@ -1140,24 +1157,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         recordTags(r, ctx, attributesBefore, declared, undo);
     }
 
-    private void updateParameters(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region) {
-        Map<String, String> before = ctx.priorProperties() == null ? Map.of()
-                : RdsCfnParameters.declared(ctx.priorProperties().get("Parameters"), ctx.priorEngine());
-        Map<String, String> declared = RdsCfnParameters.declared(
-                props == null ? null : props.get("Parameters"), ctx.engine());
-        RdsCfnParameters.update(r, RdsCfnParameters.group(rdsService, r.getResourceType(), name, region),
-                name, region, before, declared);
-    }
-
     /** Sets a new group's parameters; the group goes again when RDS refuses them, as no later step names it. */
-    private void setParameters(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region) {
-        Map<String, String> declared = RdsCfnParameters.declared(
-                props == null ? null : props.get("Parameters"), ctx.engine());
-        if (declared.isEmpty()) {
+    private void setParameters(StackResource r, Map<String, String> parameters, ProvisionContext ctx, String name,
+                               String region) {
+        if (parameters == null || parameters.isEmpty()) {
             return;
         }
         try {
-            RdsCfnParameters.group(rdsService, r.getResourceType(), name, region).modify(declared, null);
+            RdsCfnParameters.group(rdsService, r.getResourceType(), name, region).modify(parameters, null);
         } catch (RuntimeException failure) {
             CfnRollback.removeCreated(r, ctx, name, failure, () -> delete(r.getResourceType(), name, region));
             throw failure;
@@ -1186,7 +1193,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         DbInstanceInPlaceState before = DbInstanceInPlaceState.of(kept);
         ProvisionContext update = withHeldSettings(ctx, kept);
-        dropInPlaceRecord(r);
+        String earlier = r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
         recordTagUndo(r, null);
         try {
             createOrUpdateDbInstance(r, props, engine, update, region, before);
@@ -1195,8 +1202,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             if (live != null) {
                 recordInPlaceUpdate(r, props, before, live, live.getVpcSecurityGroupIds(), true, update);
             }
+            if (r.getAttributes().containsKey(DB_INSTANCE_PRIOR_IN_PLACE_ATTR)) {
+                forgetHeldPassword(earlier);
+            }
             throw failure;
         }
+        forgetHeldPassword(earlier);
     }
 
     /**

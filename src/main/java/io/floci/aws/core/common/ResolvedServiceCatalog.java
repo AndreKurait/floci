@@ -47,6 +47,7 @@ import io.floci.aws.services.cloudfront.CloudFrontFunctionTestController;
 import io.floci.aws.services.cloudfront.CloudFrontKeyValueStoreController;
 import io.floci.aws.services.cloudfront.CloudFrontServingController;
 import io.floci.aws.services.cloudfront.CloudFrontVpcOriginController;
+import io.floci.aws.services.cloudwatch.logs.LogsHttpController;
 import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
 import io.floci.aws.services.cloudwatch.metrics.PromQlController;
 import io.floci.aws.services.codeartifact.CodeArtifactController;
@@ -365,7 +366,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "cloudwatchlogs", storageMode(config.storage().services().cloudwatchlogs().mode(), config.storage().mode()),
                         config.storage().services().cloudwatchlogs().flushIntervalMs(), null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
-                        Set.of("Logs_20140328."), Set.of("logs"), Set.of(), Set.of()),
+                        Set.of("Logs_20140328."), Set.of("logs"), Set.of(), Set.of(LogsHttpController.class)),
                 descriptor("monitoring", "cloudwatchmetrics", config.services().cloudwatchmetrics().enabled(), true,
                         "cloudwatchmetrics", storageMode(config.storage().services().cloudwatchmetrics().mode(), config.storage().mode()),
                         config.storage().services().cloudwatchmetrics().flushIntervalMs(), AwsNamespaces.CW, ServiceProtocol.QUERY,

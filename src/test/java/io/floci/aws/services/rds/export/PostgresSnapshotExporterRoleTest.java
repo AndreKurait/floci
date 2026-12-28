@@ -188,6 +188,7 @@ class PostgresSnapshotExporterRoleTest {
             assertEquals("aws:kms", options.getServerSideEncryption());
             assertEquals(KEY, options.getSseKmsKeyId());
             assertEquals(enforced ? ROLE : null, options.getCallerRole());
+            assertTrue(options.isInParts());
         }
     }
 

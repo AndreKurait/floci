@@ -2426,7 +2426,8 @@ request, resolved from the access key in the credential, so those bind to that u
 These are what AWS calls Git credentials when they are used with CodeCommit. A credential for
 `bedrock.amazonaws.com` is a long-term Amazon Bedrock API key: with enforcement on, its secret
 authenticates calls to Bedrock as its user (see [Amazon Bedrock API keys](#amazon-bedrock-api-keys)).
-A service that does not support them is `NoSuchEntity` with status 404 and the message "No such service `<name>` is
+One for `logs.amazonaws.com` is a CloudWatch Logs API key, `ACWL` and a token, for the log groups that take bearer
+tokens (see [CloudWatch Logs API keys](#cloudwatch-logs-api-keys)). A service that does not support them is `NoSuchEntity` with status 404 and the message "No such service `<name>` is
 supported for Service Specific Credentials".
 
 A request wrong in both halves answers for the user. Recordings validated against AWS answer a
@@ -3684,6 +3685,12 @@ request's member holding botocore's ARN shape for its type (`LayerVersionArn`, `
 `lambda:AssociateRuntimeVersion` on a customer-managed runtime version its `RuntimeVersionArn` gives, and not on a
 Lambda-managed one, whose ARN is not of that type. `lambda:AssociateRuntimeAlias` is not checked: the runtime alias is
 named by `RuntimeConfig`'s runtime ARN and alias name, no member holds its ARN, and Floci does not take `RuntimeConfig`.
+EKS's `CreateNodegroup` and `UpdateNodegroupVersion` are not checked as `ec2:RunInstances` and `ec2:CreateTags`. The
+EKS user guide says "The IAM entity calling the CreateNodegroup or UpdateNodegroupVersion APIs must have permissions
+for ec2:RunInstances and ec2:CreateTags, and the tags must be added to the launch template", for a node group whose
+launch template tags its instances, but names no resource either action is checked on. The Service Authorization
+Reference's table of the actions each operation is authorized as lists neither, and neither AWS's emulator nor its
+evaluation suite checks them, so no source gives what the check is made on.
 RDS's
 `CreateDBClusterGroup` is checked on `*`, as the Aurora User Guide's IAM page for database cluster groups authorizes
 it ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), whose table its own script vendors
@@ -4923,6 +4930,7 @@ These identities always bypass enforcement (backward-compatible defaults):
 | Access key that exists nowhere | **Rejected** with `403`, `sts:GetCallerIdentity` included: `InvalidAccessKeyId` for S3, `InvalidClientTokenId` for Query services, `UnrecognizedClientException` for JSON services. A presigned POST, whose credential is in the form body, is left to S3's own presigned-POST check |
 | Inactive access key | **Rejected** the same way, until the key is activated again |
 | Bearer token on a Bedrock or Bedrock Runtime route that is no usable Amazon Bedrock API key | **Rejected** with `403 UnrecognizedClientException` (see [Amazon Bedrock API keys](#amazon-bedrock-api-keys)) |
+| Bearer token on an HTTP ingestion endpoint of CloudWatch Logs that is no usable CloudWatch Logs API key | **Rejected** with `401 UnrecognizedClientException` (see [CloudWatch Logs API keys](#cloudwatch-logs-api-keys)) |
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3, rather than as a key that exists nowhere, for as long as Floci still holds the session |
 | `Authorization` header with no readable credential: no access key (a Bearer token, SigV2, a credential without the SigV4 scheme or without its key), or a scope missing a part such as its `aws4_request` terminator, or an empty header. An empty header next to a presigned URL's `X-Amz-Credential` defers to that credential | **Rejected** with `400`: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. A REST request is rejected when the header claims SigV4, and otherwise where an unsigned one is (see [Unsigned requests](#unsigned-requests)) |
 | Credential the filter cannot map to policies, such as a session carrying no role ARN | Allowed: it is a real credential, so rejecting it would refuse an authenticated caller |
@@ -5118,6 +5126,8 @@ current stored tags under `aws:ResourceTag/` and `ec2:ResourceTag/`. Tags are re
 resolved ARN independently; request tags do not replace ownership tags on an existing VPC.
 The prefixes come from the generated `resourceTagKeys` table in `iam-request-resources.json`,
 derived from the Service Reference; new keys belong in the generator rather than Java branches.
+An action of another service on such a resource reads its tags under the keys that service has for it: an instance's
+under `aws:ResourceTag/` and `ssm:resourceTag/` for `ssm:SendCommand`.
 For an EC2 ARN naming a concrete resource ID, stored tags are read in the account and Region the ARN names, with
 caller values for omitted fields. This includes account-less image ARNs. The tag lookup does
 not grant cross-account access or change the operation's resource-ownership requirements.
@@ -5153,6 +5163,9 @@ the request sends anything of is read, from 1 to the first it sends nothing of, 
 member read included: a launch's third interface's groups are checked past a second interface giving
 none (an existing interface it attaches), as AWS launches on every interface the request numbers,
 though Floci's handler launches on the first alone.
+
+`ssm:SendCommand` is checked on each node its `InstanceIds` name as well as on its document. The prefixes come from
+botocore's patterns of the two ID shapes: `i-` names an EC2 instance, `mi-` a managed node.
 
 Nothing of this is written out in Java. The table gives each IAM operation its action, types and
 members from the Service Reference and botocore, as for any other service, and what neither says
@@ -5649,10 +5662,15 @@ floci populates:
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
   a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
   an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service
-  Reference types as an ARN that no member names is the member named as the key followed by `Arn`, which holds that
-  ARN: an ECS service deployment's or service revision's `ecs:cluster` and `ecs:service`, its `clusterArn` and
-  `serviceArn` (the Service Authorization Reference's "the ARN of an Amazon ECS cluster" and "the ARN of an Amazon ECS
-  service"), and an EC2 Capacity Reservation's `ec2:PlacementGroup`, its `PlacementGroupArn`. Each is read from the
+  Reference types as an ARN that no member names, naming a resource type of its service, is the one member botocore
+  documents as the ARN of that type, which holds that ARN: an ECS service deployment's or service revision's
+  `ecs:cluster` and `ecs:service`, its `clusterArn` ("The ARN of the cluster that hosts the service") and `serviceArn`
+  ("The ARN of the service for this service deployment"), the Service Authorization Reference's "the ARN of an Amazon
+  ECS cluster" and "the ARN of an Amazon ECS service", and an EC2 Capacity Reservation's `ec2:PlacementGroup`, its
+  `PlacementGroupArn` ("The Amazon Resource Name (ARN) of the cluster placement group in which the Capacity
+  Reservation was created"). An ECS daemon deployment's `ecs:daemon` is not read: botocore's `DaemonDeployment` holds
+  its daemon revisions' ARNs, not the daemon's. Nor is an ECS gateway route's `ecs:gateway`: botocore's `GatewayRoute`
+  holds no gateway's ARN, and no source says the key is the ARN of the gateway holding the route. Each is read from the
   record the service answers the caller with (`StoredResourceArns.heldRecord`), without changing it: a share the
   caller may see, an invitation sent to it, an application of its account, a deployment or revision of its account
   and the request's Region. A key whose member the record does not hold stays
@@ -6568,6 +6586,14 @@ floci populates:
   `eks:bootstrapSelfManagedAddons`, `eks:controlPlaneEgressMode`, `eks:deletionProtection` and `eks:supportType`. The
   actions, members and protocol come from the same `request-condition-keys.json`. A boolean member given anything but a boolean or its text is refused
   before it is read (see [EKS](eks.md)), so the key never misses a value the cluster takes.
+- `eks:kubeApiServerConfig`, `eks:kubeControllerManagerConfig` and `eks:kubeSchedulerConfig` on `CreateCluster` and
+  `UpdateClusterConfig`: `true` where the request carries the `kubeApiServerConfig`, `kubeControllerManagerConfig` or
+  `kubeSchedulerConfig` of the key's own name, and absent where it carries none or a JSON null. The
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html)
+  gives each as "whether the kube-api-server configuration is present in the create / update cluster request" and
+  the like; `tools/aws/fetch_eks_conditions.py` vendors those rows into `tools/aws/sources/eks-condition-keys.json`
+  with the operations the Service Reference lists each key on, and the generator reads the request's own members
+  (`*()`) for the one of the key's name.
 - `eks:principalArn`, `eks:accessEntryType`, `eks:kubernetesGroups` and `eks:username`: the `principalArn`,
   `type`, each of the `kubernetesGroups` and the `username` a `CreateAccessEntry` request names; `eks:policyArn`
   and `eks:namespaces`: the `policyArn` and each namespace of the `accessScope` an `AssociateAccessPolicy` request
@@ -7184,8 +7210,27 @@ A bearer token on those routes that is no usable key (an altered, expired or fut
 key, the secret of an inactive, expired or deleted credential, or anything else) is refused with
 `403 UnrecognizedClientException`, as AWS refuses one. A long-term key's
 `ServiceSpecificCredentialId` is listed by IAM, so it stands for nothing on its own: a SigV4 signature
-naming it is refused the same way, as a key IAM does not hold. A long-term key for another service, such
-as CloudWatch Logs, is not read as a bearer token, and its id stands for no caller.
+naming it is refused the same way, as a key IAM does not hold. A long-term key for another service opens
+nothing of Bedrock.
+
+## CloudWatch Logs API keys
+
+The [HTTP ingestion endpoints](cloudwatch.md#http-ingestion) of CloudWatch Logs take, beside a signature, a CloudWatch
+Logs API key sent as `Authorization: Bearer ACWL<token>`: the secret of a service-specific credential for
+`logs.amazonaws.com`. It acts as the IAM user the credential belongs to while the credential is `Active` and has not
+expired, in the Region its endpoint's host names (`logs.us-west-2.amazonaws.com`) or the default one, as a long-term
+Amazon Bedrock key does. It opens those endpoints alone, only for a log group whose bearer token authentication is on,
+and no key of another service opens them.
+
+A call made with a key needs `logs:CallWithBearerToken` on `*` besides `logs:PutLogEvents` on the log stream. There is
+one kind of key, so the action has no condition key. The setup page's sentences are vendored with the Bedrock guide's
+in `tools/aws/sources/iam-bearer-token-permissions.json`. The endpoints are in no API model: their page is vendored in
+`tools/aws/sources/logs-http-endpoints.json` (`tools/aws/fetch_logs_http_endpoints.py`) and generated into
+`src/main/resources/aws/rest-routes.json` as the `logs-http` model, which locates the log group and log stream in
+the headers and query parameters that name them.
+
+A request with no credential, a bearer token that is no usable key, or a signature that does not verify answers `401`,
+the status the endpoints' pages list. AWS logs the use of a key to CloudTrail as a data event, which Floci does not.
 
 ## Amazon Bedrock reranking and trusted access programs
 

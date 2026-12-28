@@ -59,6 +59,7 @@ import io.floci.aws.services.s3.JsonPutObject;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.scheduler.EcsTargetShape;
 import io.floci.aws.services.scheduler.SchedulerController;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.scheduler.model.Schedule;
@@ -1887,6 +1888,7 @@ public class AslExecutor {
         boolean sdkLambdaInvoke = false;
         InvocationType invocationType = InvocationType.RequestResponse;
         String clientContext = null;
+        String tenantId = null;
         boolean logTail = false;
         StatesIntegration integration = StatesIntegration.parse(resource).orElse(null);
         requireNoReservedTagKeys(integration, input);
@@ -1914,6 +1916,7 @@ public class AslExecutor {
             // asks for the log. The optimized integration takes no LogType.
             invocationType = InvocationType.parse(JsonNodes.asText(input.path("InvocationType"), null));
             clientContext = JsonNodes.asText(input.path("ClientContext"), null);
+            tenantId = JsonNodes.asText(input.path("TenantId"), null);
             logTail = sdkLambdaInvoke && "Tail".equals(JsonNodes.asText(input.path("LogType"), null));
         }
 
@@ -1983,11 +1986,11 @@ public class AslExecutor {
             InvokeResult result;
             String traceHeader = traceHeader(executionArn);
             boolean plainInvoke = invocationType == InvocationType.RequestResponse && !logTail
-                    && (clientContext == null || clientContext.isEmpty());
+                    && (clientContext == null || clientContext.isEmpty()) && tenantId == null;
             try {
                 if (!plainInvoke) {
                     result = lambdaExecutor.invokeForTask(fn, payloadBytes, invocationType, invokedQualifier,
-                            clientContext, traceHeader, logTail);
+                            clientContext, traceHeader, logTail, tenantId);
                 } else if (traceHeader != null) {
                     result = lambdaExecutor.invokeInTrace(fn, payloadBytes, invokedQualifier, traceHeader);
                 } else {
@@ -2562,6 +2565,9 @@ public class AslExecutor {
             normalizeAwsSdkSchedulerTimestamp(object, "StartDate");
             normalizeAwsSdkSchedulerTimestamp(object, "EndDate");
             normalizeAwsSdkSchedulerTargetInput(object);
+            if (object.get("Target") instanceof ObjectNode target) {
+                object.set("Target", EcsTargetShape.toApi(target, Set.of()));
+            }
         }
         return normalized;
     }

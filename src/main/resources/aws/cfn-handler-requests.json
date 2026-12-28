@@ -11229,11 +11229,7 @@
           "DeletionProtectionEnabled",
           "KmsEncryptionKey",
           "MetricGroups",
-          "MultiRegionProperties",
           "RecoveryPeriodInDays"
-        ],
-        "dsql:PutMultiRegionProperties": [
-          "MultiRegionProperties"
         ]
       },
       "removed": [
@@ -11251,6 +11247,16 @@
         },
         "MultiRegionProperties": {
           "create": [
+            {
+              "action": "dsql:PutMultiRegionProperties"
+            }
+          ],
+          "give": [
+            {
+              "action": "dsql:PutMultiRegionProperties"
+            }
+          ],
+          "take": [
             {
               "action": "dsql:PutMultiRegionProperties"
             }
@@ -18234,6 +18240,9 @@
               "accessConfig.bootstrapClusterCreatorAdminPermissions": "AccessConfig/BootstrapClusterCreatorAdminPermissions",
               "bootstrapSelfManagedAddons": "BootstrapSelfManagedAddons",
               "deletionProtection": "DeletionProtection",
+              "kubeApiServerConfig": "KubeApiServerConfig",
+              "kubeControllerManagerConfig": "KubeControllerManagerConfig",
+              "kubeSchedulerConfig": "KubeSchedulerConfig",
               "resourcesVpcConfig.controlPlaneEgressMode": "ResourcesVpcConfig/ControlPlaneEgressMode",
               "resourcesVpcConfig.endpointPrivateAccess": "ResourcesVpcConfig/EndpointPrivateAccess",
               "resourcesVpcConfig.endpointPublicAccess": "ResourcesVpcConfig/EndpointPublicAccess",
@@ -18252,6 +18261,9 @@
             "changed": {
               "accessConfig.authenticationMode": "AccessConfig/AuthenticationMode",
               "deletionProtection": "DeletionProtection",
+              "kubeApiServerConfig": "KubeApiServerConfig",
+              "kubeControllerManagerConfig": "KubeControllerManagerConfig",
+              "kubeSchedulerConfig": "KubeSchedulerConfig",
               "resourcesVpcConfig.controlPlaneEgressMode": "ResourcesVpcConfig/ControlPlaneEgressMode",
               "resourcesVpcConfig.endpointPrivateAccess": "ResourcesVpcConfig/EndpointPrivateAccess",
               "resourcesVpcConfig.endpointPublicAccess": "ResourcesVpcConfig/EndpointPublicAccess",
@@ -30876,10 +30888,6 @@
           "UseDefaultProcessorFeatures",
           "VPCSecurityGroups"
         ],
-        "rds:PromoteReadReplica": [
-          "BackupRetentionPeriod",
-          "PreferredBackupWindow"
-        ],
         "rds:StartDBInstanceAutomatedBackupsReplication": [
           "AutomaticBackupReplicationKmsKeyId",
           "AutomaticBackupReplicationRegion",
@@ -31006,9 +31014,6 @@
           "Parameters"
         ]
       },
-      "removed": [
-        "Parameters"
-      ],
       "granting": {
         "Parameters": {
           "create": [

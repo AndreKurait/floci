@@ -216,7 +216,9 @@ condition key ("Use bedrock:bearerTokenType with bedrock:CallWithBearerToken") a
 of key ("SHORT_TERM - Specifies short-term Amazon Bedrock API keys in the condition"), copied unchanged into
 tools/aws/sources/iam-bearer-token-permissions.json by tools/aws/fetch_iam_bearer_token_permissions.py
 (`bearerTokens`). The action and the key are kept as the reference spells them, where it lists the key among the
-action's condition keys.
+action's condition keys. A CloudWatch Logs API key is of one kind, and its guide names the action alone ("The
+logs:CallWithBearerToken action controls the use of a CloudWatch Logs API key"), kept without a key where the reference
+lists none for it.
 
 A user guide may say an operation needs an action of another namespace beside its own, which neither botocore nor the
 reference says: the AWS CodeArtifact guide's "Both the sts:GetServiceBearerToken and the
@@ -352,8 +354,8 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   the one action a query of a GraphQL API is checked for; `credentialOperations` gives an operation, for each choice
   of request members, another operation; and `clientActions` the one action of a type of resource that no operation
   needs; and `authTokens` gives each namespace one action of its own, another of its own for each database role that
-  names one, and global condition keys by resource type; and `bearerTokens` gives each namespace one action and one
-  condition key of its own, with a different value of the key for each kind of key; and `packageEndpoints` gives each
+  names one, and global condition keys by resource type; and `bearerTokens` gives each namespace one action and, where
+  its keys are of two kinds, one condition key of its own, with a different value of the key for each kind of key; and `packageEndpoints` gives each
   namespace the actions of its own a package manager's reads and publishes are checked for, and by format those a
   format's publish needs beside them and those changing a format's tags needs, each on one resource type.
 - `--verify` is the real gate and needs the network. Every vendored entry must still be what AWS
@@ -366,7 +368,7 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   `credentialOperations` what botocore's Redshift Data API model documents,
   `exporterGrants` and `clusterPolicyRefusals` what the AMP user guide, the reference and botocore's AMP and MSK models
   give, `authTokens` what the ElastiCache, MemoryDB, RDS and
-  Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock guide and the reference give, and
+  Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock and CloudWatch Logs guides and the reference give, and
   `packageEndpoints` what the AWS CodeArtifact guide's pages, the reference and botocore's package formats give. An
   entry AWS has added is reported without failing: being behind leaves that operation authorized as its own name,
   or that route unchecked, which is where it was before this existed.
@@ -632,7 +634,8 @@ MANAGED_POLICY_DOCUMENTS = REPO_ROOT / "src/main/resources/iam/managed-policy-do
 # example policies' statements, as tools/aws/fetch_iam_auth_token_permissions.py copies them.
 AUTH_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-auth-token-permissions.json"
 # The Amazon Bedrock guide's actions controlling the use of an API key, each with its condition key and the values that
-# key takes for short-term and long-term keys, as tools/aws/fetch_iam_bearer_token_permissions.py copies them.
+# key takes for short-term and long-term keys, and the CloudWatch Logs guide's, as
+# tools/aws/fetch_iam_bearer_token_permissions.py copies them.
 BEARER_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-bearer-token-permissions.json"
 # The user guides' sentences saying an operation needs an action beside its own, and their example policies' statements
 # granting such an action, as tools/aws/fetch_required_together_permissions.py copies them.
@@ -3726,17 +3729,18 @@ def load_auth_token_permissions(source: Path = AUTH_TOKEN_PERMISSIONS) -> dict |
 
 
 def load_bearer_token_permissions(source: Path = BEARER_TOKEN_PERMISSIONS) -> dict | None:
-    """The vendored Amazon Bedrock guide's API key permissions, none when the file is missing."""
+    """The vendored guides' API key permissions, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
 def bearer_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]:
-    """What a call made with a bearer token of each namespace is checked for, from the Amazon Bedrock guide
-    (`source`, `load_bearer_token_permissions`): the action controlling the use of a key and its condition key, as the
+    """What a call made with a bearer token of each namespace is checked for, from the Amazon Bedrock and CloudWatch Logs
+    guides (`source`, `load_bearer_token_permissions`): the action controlling the use of a key and its condition key, as the
     page pairs them ("Use bedrock:bearerTokenType with bedrock:CallWithBearerToken"), both as the Service Reference
     spells them, and the value that key takes for a short-term key and for a long-term one ("SHORT_TERM - Specifies
-    short-term Amazon Bedrock API keys in the condition"). The reference has to list the action for its namespace and
-    the key among that action's condition keys; anything else fails the generation, as the page no longer says one
+    short-term Amazon Bedrock API keys in the condition"); or the action alone, where its page names no condition key. The
+    reference has to list the action for its namespace and the key among that action's condition keys, or no condition
+    key of the namespace for an action without one; anything else fails the generation, as the page no longer says one
     thing."""
     if not source:
         return {}
@@ -3744,7 +3748,8 @@ def bearer_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]
     tokens: dict[str, dict] = {}
     for entry in source["bearerTokens"]:
         terms = {value["term"]: value["value"] for value in entry["values"]}
-        if sorted(terms) != ["long-term", "short-term"]:
+        keyed = any("conditionKey" in pair for pair in entry["pairs"])
+        if keyed and sorted(terms) != ["long-term", "short-term"]:
             raise ValueError(f"{entry['page']} gives the values of its condition keys for {sorted(terms)}, not for "
                              f"short-term and long-term keys")
         for pair in entry["pairs"]:
@@ -3754,13 +3759,20 @@ def bearer_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]
                 raise ValueError(f"{entry['page']} names {pair['action']}, but the reference gives no document for "
                                  f"{namespace}")
             listed = _listed_action(document, namespace, pair["action"], entry["page"])
+            if namespace in tokens:
+                raise ValueError(f"the bearer token pages name an action for {namespace} twice")
+            if not keyed:
+                own = [key for key in listed.get("ActionConditionKeys") or [] if key.startswith(f"{namespace}:")]
+                if own:
+                    raise ValueError(f"{entry['page']} names {pair['action']} without a condition key, and the "
+                                     f"reference lists {own} for it")
+                tokens[namespace] = {"action": f"{namespace}:{listed['Name']}"}
+                continue
             keys = [key for key in listed.get("ActionConditionKeys") or []
                     if key.lower() == pair["conditionKey"].lower()]
             if len(keys) != 1:
                 raise ValueError(f"{entry['page']} pairs {pair['action']} with {pair['conditionKey']}, which the "
                                  f"reference does not list among its condition keys")
-            if namespace in tokens:
-                raise ValueError(f"the bearer token pages name an action for {namespace} twice")
             tokens[namespace] = {"action": f"{namespace}:{listed['Name']}", "conditionKey": keys[0],
                                  "longTerm": terms["long-term"], "shortTerm": terms["short-term"]}
     return dict(sorted(tokens.items()))
@@ -11490,7 +11502,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         "one, and the global condition keys it carries by type")
     if not _bearer_tokens_hold(document.get("bearerTokens")):
         problems.append("bearerTokens is not a sorted map from each namespace to the one action of its own controlling "
-                        "the use of a bearer token, its condition key of that namespace, and the key's values for a "
+                        "the use of a bearer token, alone or with its condition key of that namespace and its values for a "
                         "short-term and a long-term key")
     if not _package_endpoints_hold(document.get("packageEndpoints")):
         problems.append("packageEndpoints is not a sorted map from each namespace to the actions of its own, sorted, a "
@@ -11524,16 +11536,17 @@ def _package_checks_hold(namespace: str, checks: object) -> bool:
 
 
 def _bearer_tokens_hold(tokens: object) -> bool:
-    """Whether the bearer token section maps each namespace, sorted, to one action and one condition key of that
-    namespace and two different values of the key, one for each kind of key."""
+    """Whether the bearer token section maps each namespace, sorted, to one action of that namespace, alone or with one
+    condition key of it and two different values of the key, one for each kind of key."""
     return isinstance(tokens, dict) and bool(tokens) and list(tokens) == sorted(tokens) and all(
         isinstance(namespace, str) and NAMESPACE_RE.match(namespace) and isinstance(entry, dict)
-        and set(entry) == {"action", "conditionKey", "longTerm", "shortTerm"}
+        and set(entry) in ({"action"}, {"action", "conditionKey", "longTerm", "shortTerm"})
         and re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", str(entry["action"]))
-        and re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", str(entry["conditionKey"]))
-        and all(isinstance(entry[kind], str) and re.match(r"^[A-Z][A-Z_]*$", entry[kind])
-                for kind in ("longTerm", "shortTerm"))
-        and entry["longTerm"] != entry["shortTerm"]
+        and (set(entry) == {"action"}
+             or re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", str(entry["conditionKey"]))
+             and all(isinstance(entry[kind], str) and re.match(r"^[A-Z][A-Z_]*$", entry[kind])
+                     for kind in ("longTerm", "shortTerm"))
+             and entry["longTerm"] != entry["shortTerm"])
         for namespace, entry in tokens.items())
 
 

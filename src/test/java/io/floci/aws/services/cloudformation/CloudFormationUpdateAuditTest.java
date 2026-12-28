@@ -99,6 +99,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class CloudFormationUpdateAuditTest {
 
     private static final Path RESOURCES = Path.of("src/test/resources/cloudformation/update-audit");
+    /** Follows the file in a row that is for one more record of it, before the value that the record has, if any. */
+    static final String ADDED = " >>";
     private static final String KNOWN_DIFFERENCES = "known-differences.tsv";
     /** The same for a resource that a failed update left changed. */
     private static final String KNOWN_ROLLBACK_DIFFERENCES = "known-rollback-differences.tsv";
@@ -173,6 +175,10 @@ class CloudFormationUpdateAuditTest {
             return fields.entrySet().stream()
                     .mapToInt(field -> Math.min(field.getValue(), other.fields.getOrDefault(field.getKey(), 0))).sum();
         }
+
+        int size() {
+            return fields.values().stream().mapToInt(Integer::intValue).sum();
+        }
     }
 
     private record StoredFile(String text, Map<String, String> records) { }
@@ -187,14 +193,16 @@ class CloudFormationUpdateAuditTest {
         }
 
         /**
-         * A field with its value is for this value alone, also where it is all that a record has more, and one without
-         * for each that starts with it.
+         * A field with its value is for this value alone, also where it is all that a record has more, one with
+         * {@link #ADDED} for one more record, and one without either for each that starts with it.
          */
         boolean covers(String difference) {
             String[] parts = difference.split("\n")[0].split("\t");
             String text = difference.strip();
             return name.equals(parts[0]) && ("both".equals(direction) || direction.equals(parts[1]))
-                    && (field.contains(" =") ? text.endsWith(field) || text.endsWith("[" + field + "]")
+                    && (field.contains(ADDED) ? parts[2].equals(field.substring(0, field.indexOf(ADDED)))
+                            && adds(text, field)
+                            : field.contains(" =") ? text.endsWith(field) || text.endsWith("[" + field + "]")
                             : parts[2].startsWith(field));
         }
     }
@@ -736,7 +744,23 @@ class CloudFormationUpdateAuditTest {
         }
     }
 
-    /** Each difference as "path TAB text". The two most similar records of a file are taken for the same one. */
+    /** Whether {@code difference} is one more record of the file that {@code row} names, with its value if any. */
+    static boolean adds(String difference, String row) {
+        String record = ADDED + " one more record: [";
+        int start = difference.indexOf(record);
+        if (start < 0) {
+            return false;
+        }
+        int added = row.indexOf(ADDED);
+        String value = row.substring(added + ADDED.length()).strip();
+        String values = ", " + difference.substring(start + record.length()).strip().replaceAll("]$", ", ");
+        return value.isEmpty() || values.contains(", " + row.substring(0, added) + "." + value + ", ");
+    }
+
+    /**
+     * Each difference as "path TAB text". The two most similar records of a file are taken for the same one: those with
+     * the most in common, and of these the ones with the fewest fields besides.
+     */
     static List<String> differences(Map<String, List<Held>> wanted, Map<String, List<Held>> got) {
         List<String> differences = new ArrayList<>();
         Set<String> names = new TreeSet<>(wanted.keySet());
@@ -749,7 +773,8 @@ class CloudFormationUpdateAuditTest {
                 Held other = right.getFirst();
                 for (Held a : left) {
                     for (Held b : right) {
-                        if (a.inCommonWith(b) > one.inCommonWith(other)) {
+                        int more = a.inCommonWith(b) - one.inCommonWith(other);
+                        if (more > 0 || more == 0 && a.size() + b.size() < one.size() + other.size()) {
                             one = a;
                             other = b;
                         }

@@ -741,6 +741,15 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         }
     }
 
+    /** Has the HTTP ingestion endpoints take a bearer token for the group, or no longer. */
+    public void putBearerTokenAuthentication(String groupName, boolean enabled, String region) {
+        synchronized (metricFilterStore) {
+            LogGroup group = requireLogGroup(region, groupName);
+            group.setBearerTokenAuthenticationEnabled(enabled);
+            groupStore.put(groupKey(region, groupName), group);
+        }
+    }
+
     private static void validateRetentionInDays(int days) {
         if (!RETENTION_DAYS.contains(days)) {
             throw new AwsException("InvalidParameterException",
@@ -1104,6 +1113,16 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
     /** The KMS key the log group encrypts what it stores with; null for CloudWatch Logs' own encryption. */
     public String logGroupKey(String name, String region) {
         return requireNamedLogGroup(region, name).getKmsKeyId();
+    }
+
+    /** Whether the HTTP ingestion endpoints take a bearer token for the log group. */
+    boolean takesBearerTokens(String name, String region) {
+        return requireNamedLogGroup(region, name).isBearerTokenAuthenticationEnabled();
+    }
+
+    /** Checks that the log group has the log stream {@code streamName}. */
+    void requireLogStream(String groupName, String streamName, String region) {
+        streamStore.get(streamKey(region, groupName, streamName)).orElseThrow(CloudWatchLogsService::logStreamNotFound);
     }
 
     /** The log group's own key, whatever it holds, and each key one of {@code events} is encrypted with. */

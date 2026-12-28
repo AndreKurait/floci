@@ -1995,8 +1995,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The RunTask request a caller other than the ECS API builds from its members (an EventBridge or Scheduler
-     * target), container overrides set only when there are any; a caller adds what else it sends, such as its tags.
+     * The RunTask request a caller other than the ECS API builds from its members (an EventBridge target),
+     * container overrides set only when there are any; a caller adds what else it sends, such as its tags.
      */
     public static RunTaskRequest runTaskRequest(String clusterRef, String taskDefinitionRef, int count,
                                                 LaunchType launchType, String group, String startedBy,

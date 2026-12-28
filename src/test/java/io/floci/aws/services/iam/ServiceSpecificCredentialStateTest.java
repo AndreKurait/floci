@@ -84,8 +84,9 @@ class ServiceSpecificCredentialStateTest {
     }
 
     /**
-     * A long-term key stands for its user only where AWS reads it as a bearer token, Amazon Bedrock's: a CloudWatch
-     * Logs key's id is no caller, so it reaches no identity policy wherever an access key id is looked up.
+     * A long-term key stands for its user only where it is read as a bearer token, Amazon Bedrock's and CloudWatch
+     * Logs': a CloudWatch key's id is no caller, so it reaches no identity policy wherever an access key id is
+     * looked up.
      */
     @Test
     void onlyAKeyAwsReadsAsABearerTokenStandsForItsUser() {
@@ -93,11 +94,15 @@ class ServiceSpecificCredentialStateTest {
         service.createUser("key-user", "/");
         ServiceSpecificCredential bedrock = service.createServiceSpecificCredential("key-user", BEDROCK, null);
         ServiceSpecificCredential logs = service.createServiceSpecificCredential("key-user", LOGS, null);
+        ServiceSpecificCredential metrics = service.createServiceSpecificCredential("key-user",
+                "cloudwatch.amazonaws.com", null);
 
-        assertTrue(service.isApiKeyId(bedrock.getServiceSpecificCredentialId()));
-        assertNotNull(service.resolveCallerContext(bedrock.getServiceSpecificCredentialId()));
-        assertFalse(service.isApiKeyId(logs.getServiceSpecificCredentialId()));
-        assertNull(service.resolveCallerContext(logs.getServiceSpecificCredentialId()));
+        for (ServiceSpecificCredential read : List.of(bedrock, logs)) {
+            assertTrue(service.isApiKeyId(read.getServiceSpecificCredentialId()));
+            assertNotNull(service.resolveCallerContext(read.getServiceSpecificCredentialId()));
+        }
+        assertFalse(service.isApiKeyId(metrics.getServiceSpecificCredentialId()));
+        assertNull(service.resolveCallerContext(metrics.getServiceSpecificCredentialId()));
     }
 
     /**

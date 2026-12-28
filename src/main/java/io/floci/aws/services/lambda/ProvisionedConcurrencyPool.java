@@ -748,6 +748,7 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
     }
 
     private static void validateSupportedTarget(LambdaFunction fn) {
+        LambdaTenancy.requireNoTenants(fn, "Provisioned concurrency");
         if ("PublishedVersions".equals(fn.getSnapStartApplyOn())) {
             throw new AwsException("ResourceConflictException", "The operation cannot be performed at this time. "
                     + "Provisioned Concurrency is not supported for SnapStart enabled functions", 409);

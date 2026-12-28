@@ -182,6 +182,7 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
             r.getAttributes().put(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR, snapshot);
             MovedTags.move(r, tags, ctx, domainName, this::tagCalls);
         } else {
+            ctx.requireCreate(r, props);
             provisioned = apiGatewayService.createV2DomainName(ctx.region(), request);
         }
         r.setPhysicalId(domainName);

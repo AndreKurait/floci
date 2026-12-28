@@ -66,11 +66,14 @@ class CfnUpdatedValuesTest {
     private static void refusesTheChange(JsonNode keys, String type, Need need, String member, String property) {
         String path = member.replace("[]", "");
         JsonNode inputs = keys.path("inputMembers").path(need.call());
+        // A key read from the names of the request's own members is given by the one whose presence is its value.
+        JsonNode present = keys.path("memberValues").path(need.call());
         List<String> reading = keys.path("members").path(need.call()).properties().stream()
                 .filter(key -> key.getValue().valueStream().map(JsonNode::stringValue)
                         .map(wire -> inputs.path(wire).asString(wire).replace(".*", ""))
                         .anyMatch(wire -> wire.equals(path) || wire.startsWith(path + ".")
-                                || path.endsWith("#") && wire.startsWith(path)))
+                                || path.endsWith("#") && wire.startsWith(path)
+                                || wire.equals("*()") && present.path(key.getKey()).has(path)))
                 .map(Map.Entry::getKey).toList();
         assertFalse(reading.isEmpty());
         String whole = CfnPropertyValues.property(property);
