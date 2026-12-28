@@ -615,25 +615,6 @@ public class S3VectorsService implements StoredResourceArns {
         }
     }
 
-    public void replaceBucketTags(String bucketName, Map<String, String> tags, String region) {
-        validateTags(tags);
-        synchronized (lockFor(bucketName, region)) {
-            VectorBucket bucket = getVectorBucket(bucketName, region);
-            bucket.setTags(new ConcurrentHashMap<>(tags));
-            store.put(buildStorageKey(region, bucketName), bucket);
-        }
-    }
-
-    public void replaceIndexTags(String bucketName, String indexName, Map<String, String> tags, String region) {
-        validateTags(tags);
-        synchronized (lockFor(bucketName, region)) {
-            VectorBucket bucket = getVectorBucket(bucketName, region);
-            VectorIndex index = getIndex(bucket, indexName);
-            index.setTags(new ConcurrentHashMap<>(tags));
-            store.put(buildStorageKey(region, bucketName), bucket);
-        }
-    }
-
     @Override
     public String namespace() {
         return "s3vectors";

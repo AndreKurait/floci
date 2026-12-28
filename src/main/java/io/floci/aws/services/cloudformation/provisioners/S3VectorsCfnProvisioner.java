@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsResourceType;
@@ -36,7 +35,6 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PROPERTIES = "__FlociS3VectorsProperties";
     private static final String PROPERTIES_PRIOR = "__FlociS3VectorsPropertiesBeforeUpdate";
-    private static final String TAG_SNAPSHOT = "__FlociS3VectorsTagsBeforeUpdate";
     private static final String LOGGING = "LoggingConfiguration";
     private static final String LOGGING_SNAPSHOT = "__FlociS3VectorsLoggingBeforeUpdate";
     private static final String METADATA = "MetadataConfiguration";
@@ -94,15 +92,16 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             bucket = service.getVectorBucket(name, ctx.region());
             boolean changesLogging = changesLogging(desiredLogging, bucket.getLogging(), ctx);
             if (changesLogging) {
-                // Before the tags are changed, so that a refused target leaves them as they were.
+                // Before anything is changed, so that a refused target leaves all as it was.
                 accessLogs.requireTarget(desiredLogging, ctx.region());
             }
-            snapshotTags(resource, bucket.getTags());
             resource.getAttributes().put(LOGGING_SNAPSHOT, MAPPER.valueToTree(bucket.getLogging()).toString());
-            service.replaceBucketTags(name, tags, ctx.region());
-            if (changesLogging) {
-                logging.put(operationCaller.caller(ctx.region()), name, desiredLogging, ctx.region());
-            }
+            CfnRollback.guarded(resource, ctx, false, () -> { }, () -> undoInPlace(resource), () -> {
+                if (changesLogging) {
+                    logging.put(operationCaller.caller(ctx.region()), name, desiredLogging, ctx.region());
+                }
+                MovedTags.move(resource, tags, ctx, ctx.priorPhysicalId(), this::tagCalls);
+            });
         } else {
             // Before the bucket is created, so that a refused target leaves none.
             accessLogs.requireTarget(desiredLogging, ctx.region());
@@ -173,15 +172,17 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         if (reuse) {
             String name = arnParts(ctx.priorPhysicalId(), true)[3];
             index = service.getIndex(bucketName, name, ctx.region());
-            // Before the tags are changed, so that refused keys leave them as they were.
+            // Before anything is changed, so that refused keys leave all as it was.
             service.requireTextSearch(index, textSearch);
-            snapshotTags(resource, index.getTags());
             resource.getAttributes().put(TEXT_SEARCH_SNAPSHOT,
                     MAPPER.valueToTree(index.getTextSearchConfigurations()).toString());
-            service.replaceIndexTags(bucketName, name, tags, ctx.region());
-            if (!textSearch.equals(index.getTextSearchConfigurations())) {
-                service.replaceTextSearch(bucketName, name, textSearch, ctx.region());
-            }
+            boolean changesTextSearch = !textSearch.equals(index.getTextSearchConfigurations());
+            CfnRollback.guarded(resource, ctx, false, () -> { }, () -> undoInPlace(resource), () -> {
+                if (changesTextSearch) {
+                    service.replaceTextSearch(bucketName, name, textSearch, ctx.region());
+                }
+                MovedTags.move(resource, tags, ctx, ctx.priorPhysicalId(), this::tagCalls);
+            });
         } else {
             String name = physicalName(props, "IndexName", resource, ctx);
             rejectSameNameReplacement(ctx, updatesEntity, S3VectorsResourceType.BUCKET.prefix() + bucketName
@@ -328,8 +329,9 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private static void snapshotTags(StackResource resource, Map<String, String> tags) {
-        resource.getAttributes().put(TAG_SNAPSHOT, MAPPER.valueToTree(tags).toString());
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> service.listTagsForResource(arn, region),
+                keys -> service.untagResource(arn, keys, region), tags -> service.tagResource(arn, tags, region));
     }
 
     private static AwsException validation(String message) {
@@ -370,31 +372,32 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         if (replaced) {
             return true;
         }
-        String snapshot = resource.getAttributes().get(TAG_SNAPSHOT);
-        if (snapshot == null) {
+        if (!resource.getAttributes().containsKey(LOGGING_SNAPSHOT)
+                && !resource.getAttributes().containsKey(TEXT_SEARCH_SNAPSHOT)) {
             return false;
         }
-        Map<String, String> tags = new LinkedHashMap<>();
-        readJson(snapshot).properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        undoInPlace(resource);
+        return true;
+    }
+
+    /** Puts back what an update in place found: an index's text search or a bucket's logging, and the tags. */
+    private void undoInPlace(StackResource resource) {
         String region = AwsArnUtils.parse(resource.getPhysicalId()).region();
         boolean index = "AWS::S3Vectors::Index".equals(resource.getResourceType());
         String[] parts = arnParts(resource.getPhysicalId(), index);
         if (index) {
-            service.replaceIndexTags(parts[1], parts[3], tags, region);
             String textSearch = resource.getAttributes().remove(TEXT_SEARCH_SNAPSHOT);
             if (textSearch != null) {
                 service.replaceTextSearch(parts[1], parts[3], List.of(MAPPER.treeToValue(readJson(textSearch),
                         TextSearchConfiguration[].class)), region);
             }
         } else {
-            service.replaceBucketTags(parts[1], tags, region);
             String logged = resource.getAttributes().remove(LOGGING_SNAPSHOT);
             if (logged != null) {
                 service.putLogging(parts[1], MAPPER.treeToValue(readJson(logged), VectorBucketLogging.class), region);
             }
         }
-        resource.getAttributes().remove(TAG_SNAPSHOT);
-        return true;
+        MovedTags.restore(resource, this::tagCalls);
     }
 
     @Override
@@ -416,7 +419,6 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(PROPERTIES_PRIOR);
-        resource.getAttributes().remove(TAG_SNAPSHOT);
         resource.getAttributes().remove(LOGGING_SNAPSHOT);
         resource.getAttributes().remove(TEXT_SEARCH_SNAPSHOT);
         ReplacementCleanup.clear(resource);

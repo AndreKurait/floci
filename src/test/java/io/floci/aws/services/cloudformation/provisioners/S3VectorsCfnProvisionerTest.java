@@ -23,6 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -30,7 +31,11 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.doAnswer;
 
 class S3VectorsCfnProvisionerTest {
 
@@ -372,7 +377,7 @@ class S3VectorsCfnProvisionerTest {
         assertThrows(AwsException.class, () -> provisioner.provision(resource("VectorBucket"), loggingProps("logs/"),
                 context(null)));
 
-        verify(service, never()).replaceBucketTags(anyString(), anyMap(), anyString());
+        verify(service, never()).tagResource(anyString(), anyMap(), anyString());
         verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), anyString());
     }
 
@@ -459,15 +464,16 @@ class S3VectorsCfnProvisionerTest {
         String created = resource.getAttributes().get("CreationTime");
         VectorBucket bucket = new VectorBucket(name, arn, null);
         bucket.setCreationTime(Instant.parse(created));
-        bucket.setTags(Map.of("old", "value"));
+        Map<String, String> tags = liveTags(arn, Map.of("old", "value", "by-hand", "value"));
+        TagFixtures.gave(resource, "old");
         when(service.getVectorBucket(name, REGION)).thenReturn(bucket);
 
         provisioner.provision(resource, props("{\"Tags\":[{\"Key\":\"new\",\"Value\":\"value\"}]}"), context(arn));
         assertEquals(arn, resource.getPhysicalId());
         assertEquals(created, resource.getAttributes().get("CreationTime"));
-        verify(service).replaceBucketTags(name, Map.of("new", "value"), REGION);
+        assertEquals(Map.of("new", "value", "by-hand", "value"), tags);
         assertTrue(provisioner.rollbackUpdate(resource));
-        verify(service).replaceBucketTags(name, Map.of("old", "value"), REGION);
+        assertEquals(Map.of("old", "value", "by-hand", "value"), tags);
         verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), eq(REGION));
     }
 
@@ -511,7 +517,7 @@ class S3VectorsCfnProvisionerTest {
 
         provisioner.provision(resource, props, context(BUCKET_ARN, props(LOGGED)));
 
-        verify(service).replaceBucketTags("my-bucket", Map.of("new", "value"), REGION);
+        verify(service).tagResource(BUCKET_ARN, Map.of("new", "value"), REGION);
         verifyNoInteractions(logging);
     }
 
@@ -556,6 +562,14 @@ class S3VectorsCfnProvisionerTest {
         return resource;
     }
 
+    private Map<String, String> liveTags(String arn, Map<String, String> tags) {
+        Map<String, String> live = new HashMap<>(tags);
+        when(service.listTagsForResource(arn, REGION)).thenAnswer(invocation -> new HashMap<>(live));
+        doAnswer(TagFixtures.takenFrom(live)).when(service).untagResource(eq(arn), anyList(), eq(REGION));
+        doAnswer(TagFixtures.addedTo(live)).when(service).tagResource(eq(arn), anyMap(), eq(REGION));
+        return live;
+    }
+
     @Test
     void indexTagUpdatesAndRollbackPreserveIdentity() throws Exception {
         stubCreates();
@@ -563,7 +577,8 @@ class S3VectorsCfnProvisionerTest {
         provisioner.provision(resource, indexProps(), context(null));
         VectorIndex index = new VectorIndex("my-index", INDEX_ARN, "my-bucket", 3, "float32", "cosine");
         index.setCreationTime(CREATION_TIME);
-        index.setTags(Map.of("old", "value"));
+        Map<String, String> tags = liveTags(INDEX_ARN, Map.of("old", "value", "by-hand", "value"));
+        TagFixtures.gave(resource, "old");
         when(service.getIndex("my-bucket", "my-index", REGION)).thenReturn(index);
         ObjectNode props = indexProps();
         props.set("Tags", MAPPER.readTree("[{\"Key\":\"new\",\"Value\":\"value\"}]"));
@@ -572,9 +587,9 @@ class S3VectorsCfnProvisionerTest {
 
         assertEquals(INDEX_ARN, resource.getPhysicalId());
         assertEquals(CREATION_TIME.toString(), resource.getAttributes().get("CreationTime"));
-        verify(service).replaceIndexTags("my-bucket", "my-index", Map.of("new", "value"), REGION);
+        assertEquals(Map.of("new", "value", "by-hand", "value"), tags);
         assertTrue(provisioner.rollbackUpdate(resource));
-        verify(service).replaceIndexTags("my-bucket", "my-index", Map.of("old", "value"), REGION);
+        assertEquals(Map.of("old", "value", "by-hand", "value"), tags);
         verify(service, times(1)).createIndex(anyString(), anyString(), anyInt(), anyString(), anyString(),
                 anyList(), anyList(), any(), anyMap(), eq(REGION));
     }
@@ -644,7 +659,7 @@ class S3VectorsCfnProvisionerTest {
         StackResource updated = ProvisionContexts.provisionUpdate(provisioner, resource, changed, context(INDEX_ARN));
 
         assertEquals("refused", updated.getStatusReason());
-        verify(service, never()).replaceIndexTags(anyString(), anyString(), anyMap(), anyString());
+        verify(service, never()).tagResource(anyString(), anyMap(), anyString());
         verify(service, never()).replaceTextSearch(anyString(), anyString(), any(), anyString());
     }
 
@@ -679,12 +694,11 @@ class S3VectorsCfnProvisionerTest {
         assertEquals(originalArn, resource.getPhysicalId());
         assertEquals(CREATION_TIME.toString(), resource.getAttributes().get("CreationTime"));
         assertFalse(provisioner.hasReplacementUpdate(resource));
+        verify(service).tagResource(originalArn, Map.of("version", "second"), REGION);
         if (index) {
-            verify(service).replaceIndexTags("my-bucket", "my-index", Map.of("version", "second"), REGION);
             verify(service, times(2)).createIndex(anyString(), anyString(), anyInt(), anyString(), anyString(),
                     anyList(), anyList(), any(), anyMap(), eq(REGION));
         } else {
-            verify(service).replaceBucketTags("my-bucket", Map.of("version", "second"), REGION);
             verify(service, times(2)).createVectorBucket(anyString(), any(), anyMap(), eq(REGION));
         }
     }

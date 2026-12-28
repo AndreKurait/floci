@@ -114,14 +114,10 @@ class S3VectorsServiceTest {
             assertEquals("ValidationException", createError.getErrorCode());
             assertEquals(1, service.listVectorBuckets(REGION).size());
             assertEquals(1, service.listIndexes("bucket", REGION).size());
-            AwsException replaceError = assertThrows(AwsException.class, () -> {
-                if (index) {
-                    service.replaceIndexTags("bucket", "index", tags, REGION);
-                } else {
-                    service.replaceBucketTags("bucket", tags, REGION);
-                }
+            AwsException tagError = assertThrows(AwsException.class, () -> {
+                service.tagResource(arn, tags, REGION);
             });
-            assertEquals("ValidationException", replaceError.getErrorCode());
+            assertEquals("ValidationException", tagError.getErrorCode());
             assertEquals(Map.of("original", "value"), service.listTagsForResource(arn, REGION));
         }
     }
@@ -160,14 +156,14 @@ class S3VectorsServiceTest {
 
     /**
      * IAM's lookup reads the tags of the vector bucket or the index the ARN names, an index's own and not its bucket's,
-     * as a replace leaves them, and nothing for another account's, another Region's or an unknown one.
+     * as a change leaves them, and nothing for another account's, another Region's or an unknown one.
      */
     @Test
     void storedTagsAreTheTagsOfTheBucketOrTheIndexTheArnNames() {
         VectorBucket bucket = service.createVectorBucket("bucket", null, Map.of("team", "data"), REGION);
         VectorIndex index = service.createIndex("bucket", "index", 3, "float32", "cosine", List.of(), List.of(), null,
                 Map.of("team", "web"), REGION);
-        service.replaceIndexTags("bucket", "index", Map.of("team", "ops"), REGION);
+        service.tagResource(index.getIndexArn(), Map.of("team", "ops"), REGION);
         String bucketArn = bucket.getVectorBucketArn();
         String indexArn = index.getIndexArn();
 
@@ -280,8 +276,9 @@ class S3VectorsServiceTest {
         VectorBucket bucket = service.createVectorBucket("bucket", encryption, Map.of("old", "value"), REGION);
         VectorIndex index = service.createIndex("bucket", "index", 3, "float32", "cosine", List.of("text"), List.of(),
                 null, Map.of("old", "value"), REGION);
-        service.replaceBucketTags("bucket", Map.of("new", "value"), REGION);
-        service.replaceIndexTags("bucket", "index", Map.of(), REGION);
+        service.untagResource(bucket.getVectorBucketArn(), List.of("old"), REGION);
+        service.tagResource(bucket.getVectorBucketArn(), Map.of("new", "value"), REGION);
+        service.untagResource(index.getIndexArn(), List.of("old"), REGION);
 
         ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
                 .findAndAddModules()
