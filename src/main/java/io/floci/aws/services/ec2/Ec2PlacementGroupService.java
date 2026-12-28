@@ -8,7 +8,9 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Ec2PlacementGroup;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Tag;
+import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -24,10 +26,11 @@ import java.util.UUID;
 
 /**
  * Native placement groups, with the rules for the instances a launch or ModifyInstancePlacement puts into one. Which
- * instances those are is recorded on the instances; mutable tags are not modeled here.
+ * instances those are is recorded on the instances. A group's record holds its tags, which IAM and Describe read, and
+ * EC2's tag store has them too, as CreateTags, DeleteTags and DescribeTags know every resource's.
  */
 @ApplicationScoped
-public class Ec2PlacementGroupService {
+public class Ec2PlacementGroupService implements Ec2TaggableResourceProvider {
 
     private static final Set<String> FILTERS = Set.of(
             "group-name", "group-id", "group-arn", "strategy", "state", "spread-level", "tag-key");
@@ -54,6 +57,18 @@ public class Ec2PlacementGroupService {
         this.groups = groups;
         this.regionResolver = regionResolver;
         this.request = request;
+    }
+
+    /** A group stored before EC2's tag store had its tags holds them alone. */
+    void onStart(@Observes StartupEvent ignored) {
+        groups.scanAllAccounts().stream().filter(group -> group.groupId() != null).forEach(this::storeTags);
+    }
+
+    private void storeTags(Ec2PlacementGroup group) {
+        if (!group.tags().isEmpty() && ec2 != null && ec2.isResolvable()) {
+            ec2.get().adoptTags(group.accountId(), group.region(), group.groupId(), group.tags().entrySet().stream()
+                    .map(tag -> new Tag(tag.getKey(), tag.getValue())).toList());
+        }
     }
 
     public record Scope(String accountId, String region, String partition) {
@@ -92,6 +107,7 @@ public class Ec2PlacementGroupService {
             Ec2PlacementGroup group = new Ec2PlacementGroup(scope.accountId(), scope.region(), scope.partition(),
                     name, id, UUID.randomUUID().toString(), strategy, partitionCount, spreadLevel, copiedTags);
             groups.putAllAtomicallyForAccount(scope.accountId(), Map.of(key(scope, name), group));
+            storeTags(group);
             return group;
         }
     }
@@ -253,6 +269,41 @@ public class Ec2PlacementGroupService {
         }
     }
 
+    @Override
+    public String resourceIdPrefix() {
+        return "pg";
+    }
+
+    @Override
+    public void requireResource(String region, String resourceId) {
+        if (heldById(region, resourceId).isEmpty()) {
+            throw missing(resourceId);
+        }
+    }
+
+    @Override
+    public void tagged(String region, String resourceId, List<Tag> tags) {
+        Scope scope = scope(region);
+        Map<String, String> held = new HashMap<>();
+        tags.forEach(tag -> held.put(tag.getKey(), tag.getValue() == null ? "" : tag.getValue()));
+        synchronized (registry) {
+            Optional<Ec2PlacementGroup> group = heldById(region, resourceId);
+            if (group.isEmpty()) {
+                // Deleted while the request tagged it, so the tags just stored go with it.
+                dropTags(scope, resourceId);
+                return;
+            }
+            groups.putAllAtomicallyForAccount(scope.accountId(),
+                    Map.of(key(scope, group.get().groupName()), group.get().withTags(held)));
+        }
+    }
+
+    private void dropTags(Scope scope, String groupId) {
+        if (ec2 != null && ec2.isResolvable()) {
+            ec2.get().removeTags(scope.accountId(), scope.region(), groupId);
+        }
+    }
+
     /** Reads without migration or writes, and preserves absence against a later creation of the same name. */
     public Ec2PlacementGroup authorizationTarget(String region, String name) {
         Scope scope = scope(region);
@@ -279,6 +330,10 @@ public class Ec2PlacementGroupService {
             if (current == null) {
                 throw missing(name);
             }
+            if (target != null && !current.tags().equals(target.group().tags())) {
+                throw new AwsException("ConcurrentTagAccess",
+                        "The tags of placement group '" + name + "' changed during the request. Please retry.", 400);
+            }
             if (holds.containsKey(current.generation())
                     || ec2 != null && ec2.isResolvable() && ec2.get().hasInstanceIn(region, current)) {
                 throw new AwsException("InvalidPlacementGroup.InUse",
@@ -286,6 +341,7 @@ public class Ec2PlacementGroupService {
             }
             checkDryRun(dryRun);
             groups.deleteAllAtomicallyForAccounts(Map.of(scope.accountId(), Set.of(key(scope, name))));
+            dropTags(scope, current.groupId());
         }
     }
 

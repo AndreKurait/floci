@@ -22139,16 +22139,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Whether a provider models the type, and so found the resource; it throws when it did not. */
     private boolean requireProvidedResource(String region, String resourceId, String prefix) {
-        if (taggableResourceProviders == null) {
-            return false;
-        }
-        for (Ec2TaggableResourceProvider provider : taggableResourceProviders) {
-            if (provider.resourceIdPrefix().equals(prefix)) {
-                provider.requireResource(region, resourceId);
-                return true;
-            }
-        }
-        return false;
+        Optional<Ec2TaggableResourceProvider> provider = resourceProvider(prefix);
+        provider.ifPresent(models -> models.requireResource(region, resourceId));
+        return provider.isPresent();
+    }
+
+    /** The other EC2 service that models the type of the ids {@code prefix} starts. */
+    private Optional<Ec2TaggableResourceProvider> resourceProvider(String prefix) {
+        return taggableResourceProviders == null ? Optional.empty() : taggableResourceProviders.stream()
+                .filter(provider -> provider.resourceIdPrefix().equals(prefix)).findFirst();
     }
 
     private static void requireFound(boolean found, String code, String message) {
@@ -22463,7 +22462,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (attachment != null && !"deleted".equals(attachment.getState())) {
                 attachment.setTags(new ArrayList<>(tagList));
                 transitGatewayVpcAttachments.put(storeKey, attachment);
+                return;
             }
+        }
+        Matcher prefix = Ec2IdTypes.PREFIX.matcher(resourceId);
+        if (prefix.lookingAt()) {
+            resourceProvider(prefix.group(1))
+                    .ifPresent(provider -> provider.tagged(region, resourceId, List.copyOf(tagList)));
         }
     }
 

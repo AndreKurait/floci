@@ -3,7 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.services.ec2.model.Ec2PlacementGroup;
 import jakarta.enterprise.context.RequestScoped;
 
-/** Carries the exact generation whose immutable tags authorized this request's deletion. */
+/** Carries the group, with the tags it had, that authorized this request's deletion. */
 @RequestScoped
 public class Ec2PlacementGroupRequest {
 

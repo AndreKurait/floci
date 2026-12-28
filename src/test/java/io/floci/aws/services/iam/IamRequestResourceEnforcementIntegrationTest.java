@@ -1934,7 +1934,8 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     /**
      * A launch names its placement group by its {@code Placement.GroupName}, which the group's ARN ends in, or by its
-     * {@code Placement.GroupId}, and is checked on that group either way, with the group's strategy and tags.
+     * {@code Placement.GroupId}, and is checked on that group either way, with the group's strategy and tags. So are
+     * the tags CreateTags gives the group, which the request names by its id.
      */
     @Test
     void aLaunchIsCheckedOnThePlacementGroupItsNameOrItsIdNames() {
@@ -1961,6 +1962,10 @@ class IamRequestResourceEnforcementIntegrationTest {
             refused(placedLaunch(user, Map.of("Placement.GroupId", keptId)), action);
             placedLaunch(user, Map.of("Placement.GroupId", openId)).statusCode(412);
         }
+
+        user.policy(allowOn("ec2:CreateTags", arns + open));
+        refused(tagResource(user, keptId), "ec2:CreateTags");
+        tagResource(user, openId).statusCode(200);
     }
 
     /** A launch is checked on the group it takes from its launch template too, which also names it either way. */
@@ -2034,6 +2039,11 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     private static ValidatableResponse placedLaunch(User user, Map<String, String> placement) {
         return runInstancesDryRun(user, "c5.large").formParams(placement).post("/").then();
+    }
+
+    private static ValidatableResponse tagResource(User user, String id) {
+        return user.query("ec2", "CreateTags").formParam("Version", "2016-11-15").formParam("ResourceId.1", id)
+                .formParam("Tag.1.Key", "stage").formParam("Tag.1.Value", "test").post("/").then();
     }
 
     /** A placement group tagged {@code team}, which an administrator makes, deleted after the test; its id. */

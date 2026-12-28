@@ -84,10 +84,7 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         Optional<Ec2PlacementGroup> group = Ec2ResourceType.PLACEMENT_GROUP.stem().equals(parts[0])
                 ? placementGroups().flatMap(groups -> groups.held(region, parts[1])) : Optional.empty();
         if (group.isPresent()) {
-            // Its own, given when it was made, and those CreateTags gave its id.
-            Map<String, String> held = new LinkedHashMap<>(group.get().tags());
-            held.putAll(tags(ec2.resourceTags(account, region, group.get().groupId())));
-            return held;
+            return group.get().tags();
         }
         if (Ec2ResourceType.INSTANCE.stem().equals(parts[0]) || parts[1].startsWith("i-")) {
             AwsArnUtils.Arn resolved = AwsArnUtils.Arn.of("ec2", region, account, arn.resource());

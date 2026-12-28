@@ -29,6 +29,9 @@ class Ec2IdTypesTest {
             "ipam-pool-alloc-0123456789abcdef0123456789abcdef0, ipam-pool-allocation",
             "fleet-12a34b55-67cd-8ef9-ba9b-9208dEXAMPLE, ",
             "fleet-73fbd2ce-aa30-494c-8788-1cee4a1b2c3d, fleet",
+            "pg-0123456789abcdef0, placement-group",
+            "traf-mir-fil-0123456789abcdef0, traffic-mirror-filter",
+            "traf-mir-tar-0123456789abcdef0, traffic-mirror-target",
             "fl-0123456789abcdef0, vpc-flow-log"})
     void anIdsPrefixTellsItsType(String id, String type) {
         assertEquals(Optional.ofNullable(type), Ec2IdTypes.of(id));

@@ -110,7 +110,8 @@ Create accepts `cluster`, `spread` across racks (`SpreadLevel` is `rack` or left
 explicit `PartitionCount` from 1 to 7. `precision-time` and a spread across hosts are refused with
 `UnsupportedOperation`, any other strategy or spread level with `InvalidParameterValue`. Each group has a stable name, generated ID, `available` state, and a
 name-based ARN (`placement-group/<GroupName>`). Create-time placement-group tags preserve empty values.
-Deleting and recreating a name creates a new ID and discards the old tags.
+`CreateTags`, `DeleteTags` and `DescribeTags` take the group's ID, and `DescribePlacementGroups` shows the tags
+they leave. Deleting and recreating a name creates a new ID and discards the old tags.
 
 Describe supports names or IDs separately, and the filters `group-name`, `group-id`, `group-arn`,
 `strategy`, `state`, `spread-level`, `tag-key`, and `tag:<key>`. Filters combine with AND, values within
@@ -121,10 +122,12 @@ selectors return `InvalidPlacementGroup.Unknown`; filters with no matches return
 With IAM enforcement enabled, Create and Delete authorize the exact name-based ARN; Describe requires
 `Resource: "*"`. Create supports placement-group name, strategy, Region, request-tag and tag-key conditions.
 Tagged creation also requires `ec2:CreateTags` on that same ARN with the `ec2:CreateAction` context.
+`CreateTags` and `DeleteTags` are checked on the ARN of the group whose ID they name.
 Delete resolves both resource-tag condition aliases from the stored group without writing storage.
 It captures the group's generation, or its absence, for the request and checks it again under the
 registry lock before deletion. A concurrent delete/recreate or creation after an absent authorization
-lookup cannot delete the replacement. `DryRun` performs authorization and validation without changing groups.
+lookup cannot delete the replacement, and a group whose tags changed since then stays, with
+`ConcurrentTagAccess`. `DryRun` performs authorization and validation without changing groups.
 
 The registry stores immutable records through the configured EC2 storage backend. Persistent and WAL
 modes commit create/delete before publishing the new state; a failed commit keeps the previous state.
