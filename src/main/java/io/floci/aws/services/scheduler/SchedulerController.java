@@ -407,11 +407,15 @@ public class SchedulerController {
     }
 
     /**
-     * Reads the PascalCase CreateSchedule / UpdateSchedule body. The Step Functions
-     * {@code aws-sdk:scheduler:*} Task integrations pass the same shape as {@code Arguments},
-     * so they parse it here instead of restating the mapping.
+     * Reads the {@code Arguments} of a Step Functions {@code aws-sdk:scheduler:*} task, which have the shape of the
+     * request body but may give a number for a string or the reverse ({@link SchedulerRequestShapes#withMemberTypes}).
      */
-    public ScheduleRequest parseScheduleRequest(JsonNode node) {
+    public ScheduleRequest parseTaskArguments(JsonNode arguments) {
+        return parseScheduleRequest(SchedulerRequestShapes.withMemberTypes(arguments));
+    }
+
+    /** Reads the PascalCase CreateSchedule / UpdateSchedule body. */
+    private ScheduleRequest parseScheduleRequest(JsonNode node) {
         SchedulerRequestShapes.checkTypes(node);
         ScheduleRequest req = new ScheduleRequest();
         req.setGroupName(textField(node, "GroupName"));
