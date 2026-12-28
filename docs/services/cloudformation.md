@@ -976,10 +976,12 @@ are all it may need, more than one request takes, so Floci asks for less:
   the entries it adds or takes away. What an update leaves as it is refuses nothing, but for the `VpcConfig` and `Layers`
   of a function that gets another of either. The rollback of an update is checked with the values it puts back, but for
   a secret such as the `Token` of a source credential, which the stack doesn't keep.
-- The tags of the template are `aws:RequestTag` keys of a create, and a tag that neither the template nor the stack has
-  is missing, so a `Deny` of creates without it holds in a stack too. The stack's own tags decide nothing and ask for no
-  tagging action, since [which resources get them](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)
-  "varies by resource type". Nor do `aws:TagKeys` and the `aws:cloudformation:` tags.
+- The tags of the template and [those of the stack](#tags-of-the-stack) are `aws:RequestTag` keys of a create, and a tag
+  that neither has is missing, so a `Deny` of creates without it holds in a stack too. Both take the tagging action, so
+  who may create a resource and not tag it creates it only in a stack without tags. `aws:TagKeys` and the
+  `aws:cloudformation:` tags decide nothing and ask for no action, since
+  [which resources get them](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)
+  "varies by resource type".
 - What a create makes has those tags as its own `aws:ResourceTag/<key>` too, as for
   [the request made directly](iam.md): a `Deny` on `aws:ResourceTag/team` refuses a queue whose template gives it that
   tag, and an `Allow` that requires the tag allows no queue without it. What a create is checked on beside that and
@@ -1203,8 +1205,7 @@ As on AWS, the `PutParameter` also carries the tags `aws:cloudformation:stack-na
 and a policy condition on `aws:ResourceTag/aws:cloudformation:stack-name` (or `ssm:resourceTag/...`) is
 decided on the parameter. An update keeps them and drops only the keys the template dropped; it also writes the
 three again, so a parameter that lacks one gets it back. AWS's handler writes them at the update only when they
-changed. A parameter made outside a stack has none. The tags given to the stack itself with `CreateStack`
-are not put on the parameter.
+changed. A parameter made outside a stack has none.
 
 An update that keeps `Name` overwrites the parameter. When a later resource fails the update, the
 rollback writes the prior value and settings back, as a new SSM version when they changed (the
@@ -1716,7 +1717,7 @@ have, so `DescribeAutoScalingGroups` reports them with `PropagateAtLaunch` `true
 association or a filter can therefore select a stack's instances by
 `tag:aws:cloudformation:stack-name`. An update of the group writes the three again, so one that was
 removed comes back. An `AWS::SSM::Parameter` gets them as well (see [SSM parameters](#ssm-parameters)).
-Resources of other types do not get these tags, and only nested stacks get the tags of the stack itself.
+Resources of other types do not get these three tags. The [tags of the stack itself](#tags-of-the-stack) are on all.
 
 ## Notification configurations of Auto Scaling groups
 
@@ -1806,6 +1807,30 @@ As with AWS resource import, adoption does not establish that every template pro
 matches the live permission. Verify the intended group, direction, protocol, ports and
 source before adopting a rule, and compare the live permission with the template before
 later updates. AWS does not support automatic drift detection for these two rule types.
+
+## Tags of the stack
+
+The tags of `CreateStack`, `UpdateStack` or a change set are on every resource of the stack whose type can have tags, as
+its [resource schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) says:
+"adding, updating, or removing stack-level tags will initiate a stack update. All resources that support stack-level
+tag propagation [will be updated accordingly](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stack.html)".
+
+- Where the template gives a resource a tag with the same key, that one is on the resource. AWS documents no order of
+  the two. Floci follows AWS's [handlers of the RDS types](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds).
+- An update that only changes the tags of the stack changes them in place. It takes a tag away that the stack no longer
+  has, and its rollback puts back what was there. It never replaces a resource: one that can only be given tags when it
+  is made, such as `AWS::EC2::KeyPair`, keeps those it has until it is replaced for another reason. AWS documents nothing
+  of that case.
+- An Auto Scaling group gives them to its instances too, "regardless of the
+  [`PropagateAtLaunch`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)
+  setting".
+- A nested stack has the tags of its parent and gives them to its own resources.
+- A resource of a stack that was made before Floci did this gets the tags with the next update that changes the resource
+  or the tags of the stack.
+- With IAM enforcement on they need the [right to tag](#permissions-for-a-stacks-resources), as the template's do.
+- `AWS::AppConfig::Deployment`, `AWS::SSM::Association` and `AWS::SSM::Document` do not get them, and a tag whose key or
+  value holds a [dynamic reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/dynamic-references.html),
+  or whose key is the name of an intrinsic function or asks for a [fixed ID](api-gateway.md#custom-api-ids), stays on the stack alone.
 
 ## Tags changed by an update
 

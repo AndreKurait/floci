@@ -1,0 +1,260 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ReservedTagKeys;
+import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.services.cloudformation.CfnHandlerPermissions.TagForm;
+import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Tags;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
+import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+
+/**
+ * Gives the tags of a stack to its resources: "adding, updating, or removing stack-level tags will initiate a stack
+ * update. All resources that support stack-level tag propagation will be updated accordingly"
+ * (<a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stack.html">Configure
+ * stack options</a>).
+ *
+ * <p>They are put beside the template's own tags, in the property its schema names for them, before anything reads the
+ * properties. So whatever acts on the tags of a template acts on these too: the provisioner, what tells which
+ * properties an update changes, and the check that the stack's role or its caller may tag the resource. A tag of the
+ * template takes the place of the stack's with its key. No page of AWS says which of the two a resource gets. It is
+ * what the tag helper does that AWS's CloudFormation CLI generates for a resource type, and the handlers of RDS.
+ *
+ * <p>A resource keeps which tags of its stack it was given ({@link #GIVEN_ATTR}), as the stack may have other ones by
+ * the time an update or a rollback writes it again. One made before stacks gave their tags has none, and gets them
+ * with the next update that changes it or the tags of the stack.
+ */
+final class CfnStackTags {
+
+    /** The tags of its stack that a resource was given when it was last written, a JSON object. */
+    static final String GIVEN_ATTR = "__FlociStackTags";
+    /** Those that an update tried to give it which failed on it, so it may have them instead. */
+    private static final String TRIED_ATTR = "__FlociTriedStackTags";
+
+    /**
+     * The types that can have tags and are not given the stack's, each with the reason. A nested stack has the tags of
+     * its parent for its own, which CloudFormationService gives it.
+     */
+    static final Map<String, String> LEFT_OUT = Map.of(
+            "AWS::CloudFormation::Stack", "it is given them as the tags of its own request",
+            "AWS::AppConfig::Deployment", "Floci creates none with tags",
+            "AWS::SSM::Association", "Floci creates none with tags",
+            "AWS::SSM::Document", "Floci creates none with tags");
+
+    private static final Logger LOG = Logger.getLogger(CfnStackTags.class);
+
+    private CfnStackTags() {
+    }
+
+    /** Whether a resource of {@code type} is given the tags of its stack. */
+    static boolean reaches(String type) {
+        return property(type).isPresent();
+    }
+
+    /** Whether an update of the stack's tags to {@code stackTags} has {@code resource} updated. */
+    static boolean changes(StackResource resource, Map<String, String> stackTags) {
+        return property(resource.getResourceType()).filter(Tags::update).isPresent()
+                && !passedOn(stackTags).equals(given(resource));
+    }
+
+    /**
+     * Which of {@code stackTags} a resource of {@code type} is given.
+     *
+     * @param updated the resource that is updated and stays the same one, or null for a new one. Where only a new one
+     *                can be given tags, it keeps those it has.
+     */
+    static Map<String, String> of(String type, Map<String, String> stackTags, StackResource updated) {
+        return property(type).map(property -> updated != null && !property.update() ? given(updated)
+                : passedOn(stackTags)).orElse(Map.of());
+    }
+
+    /** Which tags of its stack {@code resource} was given when it was last written. */
+    static Map<String, String> given(StackResource resource) {
+        return kept(resource, GIVEN_ATTR);
+    }
+
+    /** The tags of its stack that the last update gave the resource, or tried to give it. */
+    static Map<String, String> attempted(StackResource resource) {
+        return kept(resource, resource.getAttributes().containsKey(TRIED_ATTR) ? TRIED_ATTR : GIVEN_ATTR);
+    }
+
+    private static Map<String, String> kept(StackResource resource, String attribute) {
+        String kept = resource == null ? null : resource.getAttributes().get(attribute);
+        Map<String, String> tags = new TreeMap<>();
+        if (kept != null) {
+            JacksonConfig.jsonMapper().readTree(kept).properties()
+                    .forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+        }
+        return tags;
+    }
+
+    /** Keeps with {@code resource} which tags of its stack it was given. */
+    static void remember(StackResource resource, Map<String, String> given) {
+        keep(resource, given.isEmpty() ? null : given, null);
+    }
+
+    /** Keeps with {@code resource} the tags of its stack that it was to get when its update failed. */
+    static void tried(StackResource resource, Map<String, String> tags) {
+        Map<String, String> given = given(resource);
+        keep(resource, given.isEmpty() ? null : given, tags.equals(given) ? null : tags);
+    }
+
+    private static void keep(StackResource resource, Map<String, String> given, Map<String, String> tried) {
+        Map<String, String> attributes = new HashMap<>(resource.getAttributes());
+        attributes.remove(GIVEN_ATTR);
+        attributes.remove(TRIED_ATTR);
+        if (given != null) {
+            attributes.put(GIVEN_ATTR, JacksonConfig.jsonMapper().writeValueAsString(new TreeMap<>(given)));
+        }
+        if (tried != null) {
+            attributes.put(TRIED_ATTR, JacksonConfig.jsonMapper().writeValueAsString(new TreeMap<>(tried)));
+        }
+        if (!attributes.equals(resource.getAttributes())) {
+            resource.setAttributes(attributes);
+        }
+    }
+
+    /**
+     * {@code changes} with the property of the tags read as changed where the tags of the stack {@code before} are not
+     * those {@code now}, as what it is compared by is the template alone.
+     */
+    static PropertyChanges withMoved(PropertyChanges changes, String type, Map<String, String> before,
+                                     Map<String, String> now) {
+        String holder = property(type).map(property -> property.property().split("/")[2]).orElse(null);
+        return holder == null || before.equals(now) ? changes
+                : changes.withMoved(change -> holder.equals(change.name()));
+    }
+
+    /**
+     * {@code properties} with the tags {@code given} beside those they have, which are left as the template writes
+     * them. The node itself is not changed.
+     *
+     * @param properties the properties of a resource of {@code type}, or null for none
+     * @param engine     tells what the template's tags are, or null where nothing can
+     */
+    static JsonNode merged(String type, JsonNode properties, Map<String, String> given,
+                           CloudFormationTemplateEngine engine) {
+        Tags property = given.isEmpty() ? null : property(type).orElse(null);
+        if (property == null || properties != null && !properties.isObject()) {
+            return properties;
+        }
+        ObjectNode merged = copy(properties);
+        String[] steps = property.property().split("/");
+        String holder = steps[2];
+        JsonNode value = shape(merged.get(holder), engine);
+        merged.set(holder, steps.length == 3 ? tagged(value, given, property.form(), engine)
+                : specified(value, given, type, steps[steps.length - 1], property.form(), engine));
+        return merged;
+    }
+
+    /** The entry for the resource itself in {@code specifications}, a list with tags for several, with the tags. */
+    private static JsonNode specified(JsonNode specifications, Map<String, String> given, String type, String member,
+                                      TagForm form, CloudFormationTemplateEngine engine) {
+        String own = CfnHandlerRequests.specified(type);
+        ArrayNode merged = JsonNodeFactory.instance.arrayNode();
+        boolean found = false;
+        for (JsonNode specification : specifications == null ? merged.arrayNode() : specifications) {
+            if (!found && specification.isObject()
+                    && own.equals(text(specification.path("ResourceType"), engine))) {
+                found = true;
+                merged.add(copy(specification).set(member,
+                        tagged(shape(specification.get(member), engine), given, form, engine)));
+            } else {
+                merged.add(specification);
+            }
+        }
+        if (!found) {
+            merged.addObject().put("ResourceType", own).set(member, tagged(null, given, form, engine));
+        }
+        return merged;
+    }
+
+    /** The tags {@code given} and then those of the template, in the form the template or else the schema has them. */
+    private static JsonNode tagged(JsonNode template, Map<String, String> given, TagForm form,
+                                   CloudFormationTemplateEngine engine) {
+        Map<String, String> added = new LinkedHashMap<>(given);
+        if (template == null ? form == TagForm.MAP : template.isObject()) {
+            ObjectNode tags = JsonNodeFactory.instance.objectNode();
+            if (template != null) {
+                template.propertyNames().forEach(added::remove);
+            }
+            added.forEach(tags::put);
+            return template == null ? tags : tags.setAll((ObjectNode) template);
+        }
+        ArrayNode tags = JsonNodeFactory.instance.arrayNode();
+        if (template != null) {
+            template.forEach(tag -> added.remove(text(shape(tag, engine).path("Key"), engine)));
+        }
+        added.forEach((key, value) -> {
+            ObjectNode tag = tags.addObject().put("Key", key).put("Value", value);
+            if (form == TagForm.LAUNCH_LIST) {
+                // They "are automatically applied to EC2 instances regardless of the PropagateAtLaunch setting", says
+                // the page aws-properties-resource-tags.html of CloudFormation's template reference.
+                tag.put("PropagateAtLaunch", true);
+            }
+        });
+        return template == null ? tags : tags.addAll(template.valueStream().toList());
+    }
+
+    /** How a resource of {@code type} is given the tags of its stack, or empty when it is given none. */
+    private static Optional<Tags> property(String type) {
+        return LEFT_OUT.containsKey(type) ? Optional.empty()
+                : CfnHandlerPermissions.tags(type).filter(tags -> tags.form() != TagForm.OTHER);
+    }
+
+    /**
+     * {@code stackTags} without those that would not be the text they are among a template's: a dynamic reference is
+     * replaced by the secret it names, and a tag called as an intrinsic function is calls it. Neither is a tag AWS
+     * documents a stack to take ("any alphanumeric characters or spaces",
+     * https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stack.html). Nor is one passed on
+     * whose key only AWS may give, which would pass for CloudFormation's own, or that asks Floci for an ID, which no two
+     * resources can have.
+     */
+    private static Map<String, String> passedOn(Map<String, String> stackTags) {
+        Map<String, String> passedOn = new TreeMap<>();
+        stackTags.forEach((key, value) -> {
+            if (ReservedTagKeys.isReserved(key) || key.startsWith(ReservedTags.RESERVED_PREFIX)
+                    || ReservedTags.DEPRECATED_API_GATEWAY_CUSTOM_ID_KEY.equals(key)
+                    || "Ref".equals(key) || key.startsWith("Fn::")
+                    || CfnDynamicReferences.holdsDynamicReference(key)
+                    || CfnDynamicReferences.holdsDynamicReference(value)) {
+                LOG.debugv("The tag {0} of a stack is not given to its resources", key);
+            } else {
+                passedOn.put(key, value);
+            }
+        });
+        return passedOn;
+    }
+
+    private static ObjectNode copy(JsonNode properties) {
+        ObjectNode copy = JsonNodeFactory.instance.objectNode();
+        return properties == null ? copy : copy.setAll((ObjectNode) properties);
+    }
+
+    private static JsonNode shape(JsonNode node, CloudFormationTemplateEngine engine) {
+        return engine == null || node == null ? node : engine.resolvePropertyShape(node);
+    }
+
+    /** The text {@code node} resolves to, or null where it does not, which the provisioner reports. */
+    private static String text(JsonNode node, CloudFormationTemplateEngine engine) {
+        try {
+            return JsonNodes.asText(engine == null ? node : engine.resolveNode(node), null);
+        } catch (RuntimeException e) {
+            LOG.debugv("The key of a tag cannot be resolved: {0}", e.getMessage());
+            return null;
+        }
+    }
+}

@@ -4992,7 +4992,9 @@ public class CloudFormationService implements ResourceProvider {
             JsonNode resources = template.path("Resources");
             if (!isCreate && stackTagsChanged && resources.isObject()) {
                 resources.properties().iterator().forEachRemaining(entry -> {
-                    if (STACK_TYPE.equals(JsonNodes.asText(entry.getValue().path("Type")))) {
+                    StackResource existing = stack.getResources().get(entry.getKey());
+                    if (STACK_TYPE.equals(JsonNodes.asText(entry.getValue().path("Type")))
+                            || existing != null && CfnStackTags.changes(existing, operationTags)) {
                         changedResourceIds.add(entry.getKey());
                     }
                 });
@@ -5126,8 +5128,8 @@ public class CloudFormationService implements ResourceProvider {
                                 engine, operationTags, region, accountId, isCreate, previousResource, identity);
                     } else {
                         JsonNode previousDefinition = previousResources.path(logicalId);
-                        JsonNode deployedProps = type.equals(JsonNodes.asText(previousDefinition.path("Type")))
-                                && previousDefinition.path("Properties").isObject()
+                        boolean declaredBefore = type.equals(JsonNodes.asText(previousDefinition.path("Type")));
+                        JsonNode deployedProps = declaredBefore && previousDefinition.path("Properties").isObject()
                                 ? previousDefinition.path("Properties") : null;
                         JsonNode left = previous.left().path(logicalId);
                         String notUndone = null;
@@ -5148,6 +5150,13 @@ public class CloudFormationService implements ResourceProvider {
                         boolean replaces = replacedResourceIds.contains(logicalId)
                                 || (updating && resolvedCreateOnlyChanged(type, logicalId, deployedProps,
                                         provisionProps, engine, previousEngine));
+                        // After that decision: the tags of the stack are no reason to replace a resource.
+                        Map<String, String> priorStackTags = CfnStackTags.given(resource);
+                        Map<String, String> stackTags = CfnStackTags.of(type, operationTags,
+                                updating && !replaces ? resource : null);
+                        priorProps = !declaredBefore && priorProps == null ? null
+                                : CfnStackTags.merged(type, priorProps, priorStackTags, previousEngine);
+                        provisionProps = CfnStackTags.merged(type, provisionProps, stackTags, engine);
                         PropertyChanges changes = PropertyChanges.between(type,
                                 updating, priorProps,
                                 provisionProps,
@@ -5155,8 +5164,8 @@ public class CloudFormationService implements ResourceProvider {
                                 comparedForms != null ? comparedForms[1] : null,
                                 updating ? replaces : null);
                         if (updating) {
-                            changes = CfnResolvedChanges.withResolvedMoves(changes, logicalId, type,
-                                    previousEngine, engine, resource);
+                            changes = CfnStackTags.withMoved(CfnResolvedChanges.withResolvedMoves(changes, logicalId,
+                                    type, previousEngine, engine, resource), type, priorStackTags, stackTags);
                         }
                         Map<String, String> attributes = resource.getAttributes();
                         if (!left.isMissingNode()) {
@@ -5187,6 +5196,9 @@ public class CloudFormationService implements ResourceProvider {
                                 JsonNodes.asText(resDef.path("UpdateReplacePolicy"), null));
                         if (resource.getStatus() != null && resource.getStatus().endsWith("_COMPLETE")) {
                             CfnResolvedChanges.remember(resource, lookupValues);
+                            CfnStackTags.remember(resource, stackTags);
+                        } else if (refused == null) {
+                            CfnStackTags.tried(resource, stackTags);
                         }
                     }
                     resource.setUpdateReplacePolicy(
@@ -6632,8 +6644,11 @@ public class CloudFormationService implements ResourceProvider {
             JsonNode left = DeployedTemplate.left(previous).path(logicalId);
             if (notUndone.containsKey(logicalId)) {
                 JsonNode properties = updated.path(logicalId).path("Properties");
-                left = DeployedTemplate.withLeft(left,
-                        properties.isMissingNode() ? objectMapper.createObjectNode() : properties);
+                left = DeployedTemplate.withLeft(left, CfnStackTags.merged(resource.getResourceType(),
+                        properties.isMissingNode() ? objectMapper.createObjectNode() : properties,
+                        CfnStackTags.attempted(resource), null));
+                CfnStackTags.remember(stack.getResources().get(logicalId),
+                        CfnStackTags.given(previousState.resources().get(logicalId)));
             }
             if (!left.isMissingNode() && !reached.contains(logicalId)) {
                 DeployedTemplate.leave(template, logicalId, left);
@@ -6790,14 +6805,19 @@ public class CloudFormationService implements ResourceProvider {
         JsonNode props = prior.engine().omitNoValue(prior.resources().path(id).path("Properties"));
         JsonNode attempted = deployment.attemptedResources() == null ? null
                 : deployment.attemptedEngine().omitNoValue(deployment.attemptedResources().path(id).path("Properties"));
+        Map<String, String> stackTags = CfnStackTags.given(previous);
+        Map<String, String> attemptedStackTags = CfnStackTags.attempted(resource);
+        props = CfnStackTags.merged(type, props.isMissingNode() ? null : props, stackTags, prior.engine());
+        attempted = attempted == null ? null : CfnStackTags.merged(type, attempted.isMissingNode() ? null : attempted,
+                attemptedStackTags, deployment.attemptedEngine());
         JsonNode[] compared = deployment.comparedProperties().get(id);
         PropertyChanges declared = PropertyChanges.between(type, true, attempted, props,
                 compared == null ? null : compared[1], compared == null ? null : compared[0], false);
         // The rollback that failed may have put back some of the properties, so for a retry none is known to be right.
         PropertyChanges changes = deployment.retry() ? declared.withMoved(change -> true)
-                : CfnResolvedChanges.withResolvedMoves(declared, id, type, deployment.attemptedEngine(), prior.engine(),
-                        resource);
-        StackResource result = dispatcher.provisionPreviousProperties(previous, props.isMissingNode() ? null : props,
+                : CfnStackTags.withMoved(CfnResolvedChanges.withResolvedMoves(declared, id, type,
+                        deployment.attemptedEngine(), prior.engine(), resource), type, attemptedStackTags, stackTags);
+        StackResource result = dispatcher.provisionPreviousProperties(previous, props,
                 prior.engine(), region, ownerAccount(stack), stack.getStackName(),
                 event -> addEvent(stack, id, event.getPhysicalResourceId(), type,
                         event.getResourceStatus(), event.getResourceStatusReason()),
@@ -6955,6 +6975,7 @@ public class CloudFormationService implements ResourceProvider {
         resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
         restoreTemplateUses(resource, previous);
         CfnResolvedChanges.restore(resource, previous);
+        CfnStackTags.remember(resource, CfnStackTags.given(previous));
         return true;
     }
 

@@ -8,8 +8,10 @@ import software.amazon.awssdk.core.SdkClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.cloudformation.model.Tag;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -44,6 +46,28 @@ public final class CfnTestStack implements AfterEachCallback {
     public Stack create(String template) {
         created = true;
         return CfnStackWaits.createStack(client(CloudFormationClient.builder()), name, template, "CREATE_COMPLETE");
+    }
+
+    /** The same for a stack with {@code tags}. */
+    public Stack create(String template, Map<String, String> tags) {
+        created = true;
+        CloudFormationClient client = client(CloudFormationClient.builder());
+        client.createStack(request -> request.stackName(name).templateBody(template)
+                .tags(sdkTags(tags)));
+        return CfnStackWaits.awaitStatus(client, name, "CREATE_COMPLETE");
+    }
+
+    /** Updates the stack to {@code template} and to have {@code tags} alone, and waits for {@code expectedStatus}. */
+    public Stack update(String template, Map<String, String> tags, String expectedStatus) {
+        CloudFormationClient client = client(CloudFormationClient.builder());
+        client.updateStack(request -> request.stackName(name).templateBody(template)
+                .tags(sdkTags(tags)));
+        return CfnStackWaits.awaitStatus(client, name, expectedStatus);
+    }
+
+    private static List<Tag> sdkTags(Map<String, String> tags) {
+        return tags.entrySet().stream().map(tag -> Tag.builder().key(tag.getKey()).value(tag.getValue()).build())
+                .toList();
     }
 
     /** Updates the stack to {@code template} and waits for {@code expectedStatus}. */

@@ -47,12 +47,13 @@ import java.util.stream.Stream;
  * that knows its own request asks for that one beside it ({@link CfnResourceAccess#require},
  * {@link #requireCreateRequest}).
  *
- * <p>A create with tags needs an action that tags too, as its handler has to apply every property. The stack's own tags
- * do not ask for it: "The propagation of stack-level tags to resources, including tags with the aws: prefix, varies by
- * resource type"
+ * <p>A create with tags needs an action that tags too, as its handler has to apply every property. The tags of the
+ * stack that Floci gives the resource are among its properties here ({@link CfnStackTags}). Whether the request has
+ * another tag of the stack, or one of CloudFormation's own, is not known: "The propagation of stack-level tags to
+ * resources, including tags with the aws: prefix, varies by resource type"
  * (<a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html">
- * CloudFormation resource tagging</a>). So a tag of the stack alone may be in the request or not, and one neither the
- * template nor the stack has is not in it.
+ * CloudFormation resource tagging</a>). So such a tag asks for nothing and may be in the request or not, and one that
+ * neither the template nor the stack has is not in it.
  *
  * <p>An update needs an action that writes each property it changes, and one that it does not change needs none. A
  * property that says who may use the resource, as a key's policy does, takes an action of its own beside what the rest

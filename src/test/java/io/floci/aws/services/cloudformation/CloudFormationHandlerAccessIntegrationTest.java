@@ -23,7 +23,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
-import software.amazon.awssdk.services.cloudformation.model.Tag;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.elasticloadbalancing.ElasticLoadBalancingClient;
 import software.amazon.awssdk.services.elasticloadbalancing.model.LoadBalancerDescription;
@@ -178,7 +177,7 @@ class CloudFormationHandlerAccessIntegrationTest {
         assertTrue(setNames().contains(name));
     }
 
-    /** Whether the handler hands the stack's own tags on is not known, so a tag of the stack is not missing. */
+    /** A tag of the stack is one of the resource's, so it counts in a policy and takes the right to tag as well. */
     @Test
     void aTagPolicyHoldsForWhatAStackCreates() {
         String name = uniqueName("set-");
@@ -199,12 +198,48 @@ class CloudFormationHandlerAccessIntegrationTest {
         CfnStackWaits.deleteStack(root, stack);
         assertFalse(setNames().contains(name));
 
-        deployer.createStack(request -> request.stackName(stack).templateBody(ipSets(name, ""))
-                .tags(Tag.builder().key("cost").value("1").build()));
-        CfnStackWaits.awaitStatus(deployer, stack, "CREATE_COMPLETE");
+        createWithStackTag(ipSets(name, ""), "cost", "1", "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "wafv2:TagResource");
         CfnStackWaits.deleteStack(root, stack);
+        assertFalse(setNames().contains(name));
+
         grantStatements(create + untagged + "," + statement("Allow", "wafv2:TagResource", "*"));
+        createWithStackTag(ipSets(name, ""), "zone", "1", "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "wafv2:CreateIPSet");
+        CfnStackWaits.deleteStack(root, stack);
+        createWithStackTag(ipSets(name, ""), "cost", "1", "CREATE_COMPLETE");
+        CfnStackWaits.deleteStack(root, stack);
         CfnStackWaits.createStack(deployer, stack, tagged, "CREATE_COMPLETE");
+    }
+
+    /** Changing the tags of a stack writes those of its resources, which takes the rights to give and to take tags. */
+    @Test
+    void otherTagsOfTheStackAreGivenAndTakenOnlyAsTheCallerMay() {
+        String sets = ipSets(uniqueName("set-"), "");
+        grant("wafv2:CreateIPSet", "wafv2:TagResource");
+        createWithStackTag(sets, "cost", "1", "CREATE_COMPLETE");
+
+        grant();
+        updateStackTag(sets, "cost", "2", "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "wafv2:TagResource");
+        grant("wafv2:TagResource");
+        updateStackTag(sets, "zone", "2", "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "wafv2:UntagResource");
+        updateStackTag(sets, "cost", "2", "UPDATE_COMPLETE");
+        grant("wafv2:TagResource", "wafv2:UntagResource");
+        updateStackTag(sets, "zone", "2", "UPDATE_COMPLETE");
+    }
+
+    private void createWithStackTag(String template, String key, String value, String expectedStatus) {
+        deployer.createStack(request -> request.stackName(stack).templateBody(template)
+                .tags(tag -> tag.key(key).value(value)));
+        CfnStackWaits.awaitStatus(deployer, stack, expectedStatus);
+    }
+
+    private void updateStackTag(String template, String key, String value, String expectedStatus) {
+        deployer.updateStack(request -> request.stackName(stack).templateBody(template)
+                .tags(tag -> tag.key(key).value(value)));
+        CfnStackWaits.awaitStatus(deployer, stack, expectedStatus);
     }
 
     /** However the template lists its subnets, a load balancer is made only on those its caller may use. */
