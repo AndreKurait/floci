@@ -202,7 +202,7 @@ public class WaitConditionCfnProvisioner implements CfnResourceProvisioner {
         if (prior == null || !prior.has("Handle")) {
             return null;
         }
-        return blankToNull(ctx.priorEngine().resolve(prior.get("Handle")));
+        return blankToNull(ctx.replacementEngine().resolve(prior.get("Handle")));
     }
 
     // "If not specified, the default value is 1."

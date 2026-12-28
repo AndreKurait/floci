@@ -1906,18 +1906,24 @@ is and succeeds, and the change set that found it so is not kept.
 ### Kept parameter values
 
 The value of a `{{resolve:ssm:...}}` reference is kept as it is too, so that an update still knows what the
-previous template resolved to once the parameter or its version is deleted. The rollback of an update, one that
-`ContinueUpdateRollback` goes on with, and `RollbackStack` put back the kept value also when the parameter has
-another one by now, and replace or delete no resource only because a parameter moved. The next update reads the
-parameter again. `RollbackStack` does not do so for the references in the template of a nested stack, which has the
-values of its own last update that completed. AWS doesn't document what CloudFormation keeps here, so this is
-Floci's choice.
+previous template resolved to once the parameter has another value, or once it or its version is deleted.
+CloudFormation [uses the latest version](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/dynamic-references-ssm.html)
+of a parameter whenever you update the stack. So an update sends a property whose parameter moved, though the
+template is as it was, and takes away what only the kept value named, such as a rule or a tag. With IAM
+enforcement on it needs the actions for that. The change set says where a create-only property whose parameter moved
+replaces the resource. A DB instance keeps its `AvailabilityZone` and the source it was made from.
 
-An update reads a parameter that still exists again, and one that its own template reads has to exist. A plain
-value stays readable in Floci's stored stack, also after the parameter is deleted, until the next update of the
-stack completes. No value of an `ssm-secure` or `secretsmanager` reference is kept. A stack that was last deployed
-by a version of Floci without these values has none until its next update completes, and there is never one for a
-reference whose text contains an attribute or the ID of a resource.
+The rollback of an update, one that `ContinueUpdateRollback` goes on with, and `RollbackStack` put back the kept
+value also when the parameter has another one by now, and replace or delete no resource only because a parameter
+moved. The next update reads the parameter again. `RollbackStack` does not do so for the references in the template
+of a nested stack, which has the values of its own last update that completed. AWS doesn't document what
+CloudFormation keeps here, so this is Floci's choice.
+
+A parameter that the update's own template reads has to exist. A plain value stays readable in Floci's stored
+stack, also after the parameter is deleted, until the next update of the stack completes. No value of an
+`ssm-secure` or `secretsmanager` reference is kept. A stack that was last deployed by a version of Floci without
+these values has none until its next update completes, and there is never one for a reference whose text contains
+an attribute or the ID of a resource.
 
 For a resource type in the create-only table, the `Replacement` of a modified resource comes from
 the resolved values, not the template text. A dynamic reference on either side is compared through

@@ -24,7 +24,8 @@ import java.util.TreeMap;
  * <p>The answer is made once, where the engine states the change, so no provisioner has to ask it
  * again. A {@code Ref} or {@code Fn::GetAtt} is resolved over the state the update started from and
  * over the state as the update has changed it, and a difference reads as changed. An export, a stack
- * output and a dynamic reference are read now on both sides, so the earlier value is the one stored: a
+ * output and a dynamic reference are read now on both sides, but for one to a plain parameter that the stack kept the
+ * value of ({@link CloudFormationTemplateEngine#deployed}), so the earlier value is the one stored: a
  * resource keeps a digest of what each such property resolved to when it was last given its values
  * ({@link #lookupValues}), and the property reads as changed when the digest of what it resolves to now
  * differs. A property that has no digest yet (the resource was last written by a build that kept none, or

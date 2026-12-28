@@ -2860,15 +2860,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.priorProperties() == null) {
             return;
         }
-        boolean priorManage = Boolean.TRUE.equals(
-                parseOptionalStrictBoolProp(ctx.priorProperties(), "ManageMasterUserPassword", ctx.priorEngine()));
+        boolean priorManage = Boolean.TRUE.equals(parseOptionalStrictBoolProp(ctx.priorProperties(),
+                "ManageMasterUserPassword", ctx.replacementEngine()));
         if (manage != priorManage) {
             throw new AwsException("ValidationError", "ManageMasterUserPassword cannot change on DB instance "
                     + instance.getDbInstanceIdentifier() + ": Floci does not change it on an existing instance.", 400);
         }
         JsonNode priorSecret = ctx.priorProperties().has("MasterUserSecret")
                 ? ctx.priorProperties().get("MasterUserSecret") : null;
-        String priorKmsKeyId = resolveOptional(priorSecret, "KmsKeyId", ctx.priorEngine());
+        String priorKmsKeyId = resolveOptional(priorSecret, "KmsKeyId", ctx.replacementEngine());
         if (!kmsKeyIdRecord(priorKmsKeyId).equals(kmsKeyIdRecord(secretKmsKeyId))) {
             throw new AwsException("ValidationError", "MasterUserSecret.KmsKeyId cannot change on DB instance "
                     + instance.getDbInstanceIdentifier() + ": Floci does not change it on an existing instance.", 400);

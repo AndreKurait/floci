@@ -59,7 +59,7 @@ public class RdsGlobalClusterCfnProvisioner extends RdsCfnLifecycle implements C
         String id = change.name();
         if (ctx.isUpdate() && !change.replaces()) {
             JsonNode prior = ctx.priorProperties();
-            if (!Objects.equals(lifecycleSupport, text(prior, "EngineLifecycleSupport", ctx.priorEngine()))) {
+            if (!Objects.equals(lifecycleSupport, text(prior, "EngineLifecycleSupport", ctx.replacementEngine()))) {
                 throw new AwsException("InvalidRequest", "EngineLifecycleSupport cannot be modified.", 400);
             }
             String upgrade = Objects.equals(engineVersion, text(prior, "EngineVersion", ctx.priorEngine()))

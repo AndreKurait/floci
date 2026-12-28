@@ -5090,7 +5090,9 @@ public class CloudFormationService implements ResourceProvider {
                             .withStackTagKeys(operationTags.keySet());
             // What the previous template resolved to under the deployment it ran in, over the state
             // the update started from; null when that deployment is not known.
-            CloudFormationTemplateEngine previousEngine = previous.engine();
+            // Going back to the last stable state, the previous values are those the failed update read.
+            CloudFormationTemplateEngine previousEngine = isRollingBack(stack) ? previous.engine()
+                    : previous.deployedEngine();
             rollbackDeployment = previousEngine == null ? null : new RollbackDeployment(previous, resources,
                     comparedProperties, engineFor.apply(physicalIds, resourceAttrs), false);
             RollbackDeployment ownRollback = rollbackDeployment;
@@ -6982,7 +6984,7 @@ public class CloudFormationService implements ResourceProvider {
             return false;
         }
         try {
-            CloudFormationTemplateEngine engine = deployment.previous().rollbackEngine();
+            CloudFormationTemplateEngine engine = deployment.previous().deployedEngine();
             return CfnDynamicReferences.holdsOnlyKept(
                     engine.resolveNodeWithoutDynamicReferences(previousProperties).toString(),
                     engine.deployedReferences());
@@ -7029,7 +7031,7 @@ public class CloudFormationService implements ResourceProvider {
         String id = resource.getLogicalId();
         String type = resource.getResourceType();
         PreviousDeployment prior = deployment.previous();
-        CloudFormationTemplateEngine engine = prior.rollbackEngine();
+        CloudFormationTemplateEngine engine = prior.deployedEngine();
         JsonNode props = engine.omitNoValue(prior.resources().path(id).path("Properties"));
         JsonNode attempted = deployment.attemptedResources() == null ? null
                 : deployment.attemptedEngine().omitNoValue(deployment.attemptedResources().path(id).path("Properties"));
@@ -7298,7 +7300,7 @@ public class CloudFormationService implements ResourceProvider {
                 resource.getResourceType(), event.getResourceStatus(), event.getResourceStatusReason());
         if (deployment != null && dispatcher.undoTakesPreviousProperties(resource)) {
             PreviousDeployment prior = deployment.previous();
-            CloudFormationTemplateEngine engine = prior.rollbackEngine();
+            CloudFormationTemplateEngine engine = prior.deployedEngine();
             return dispatcher.rollbackUpdate(resource, progress,
                     engine.omitNoValue(prior.resources().path(resource.getLogicalId()).path("Properties")),
                     new ProvisionContext(engine, region, ownerAccount(stack), stack.getStackName(),
@@ -7411,14 +7413,14 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * @param engine what an update compares with: it reads a parameter as it is now
+     * @param engine reads a parameter as it is now
      * @param left   what {@link DeployedTemplate#left} has of the resources
      */
     private record PreviousDeployment(JsonNode resources, CloudFormationTemplateEngine engine, JsonNode mappings,
                                       JsonNode left) {
 
-        /** The engine for what a rollback puts back: {@link CloudFormationTemplateEngine#deployed}. */
-        CloudFormationTemplateEngine rollbackEngine() {
+        /** What an update changes from, and a rollback puts back: {@link CloudFormationTemplateEngine#deployed}. */
+        CloudFormationTemplateEngine deployedEngine() {
             return engine == null || engine.deployed() == null ? engine : engine.deployed();
         }
     }

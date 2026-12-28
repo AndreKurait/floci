@@ -129,6 +129,8 @@ public class CloudFormationTemplateEngine {
     private int dynamicReferencesSuspended;
     /** This engine with the values of the deployment, or null where they are not known; see {@link #deployed}. */
     private CloudFormationTemplateEngine deployed;
+    /** The engine whose {@link #deployed} this is, which reads the parameters; null for any other. */
+    private CloudFormationTemplateEngine reading;
     /** What the Parameter Store references had in a deployment, where this engine resolves them to that. */
     private Map<String, String> deployedReferences = Map.of();
     /** During {@link #readingOnce}, each value read from outside the stack by what names it; else null. */
@@ -328,27 +330,33 @@ public class CloudFormationTemplateEngine {
     }
 
     /**
-     * The engine of the {@code previous} deployment, to tell by whether {@code current} makes another resource. Where
-     * {@code current} goes back to an earlier deployment ({@link #deployedReferences}), the same reference has the same
-     * value on both sides: AWS replaces a resource for that, so one that is still there was made with it, and a
-     * parameter that moved since is no reason to replace it.
+     * The engine of the {@code previous} deployment for a property that {@code current} cannot change on the resource
+     * that is there: it makes another one, or fails. The same reference to Parameter Store has the same value on both
+     * sides, so that a parameter that moved is no reason for either: what the parameter has now, or where
+     * {@code current} goes back to an earlier deployment ({@link #deployedReferences}), what it had then.
      */
     public static CloudFormationTemplateEngine forReplacement(CloudFormationTemplateEngine previous,
                                                               CloudFormationTemplateEngine current) {
-        return previous == null || current == null || current.deployedReferences().isEmpty() ? previous
-                : previous.resolving(current.deployedReferences(), current.dynamicReferenceResolver);
+        if (previous == null || current == null) {
+            return previous;
+        }
+        if (!current.deployedReferences().isEmpty()) {
+            return previous.resolving(current.deployedReferences(), current.dynamicReferenceResolver);
+        }
+        return previous.reading == null ? previous : previous.reading;
     }
 
     /** Gives the engine of a previous deployment the one that {@link #deployed} returns. */
     CloudFormationTemplateEngine withDeployed(CloudFormationTemplateEngine asDeployed) {
         deployed = asDeployed;
+        asDeployed.reading = this;
         return this;
     }
 
     /**
      * For the engine of a previous deployment, the one that resolves what its {@code {{resolve:ssm:...}}} references
-     * had in that deployment, also where the parameter holds another value by now: what a rollback puts back. This
-     * engine reads the parameter, which is what an update compares with. Null where nothing was kept of them.
+     * had in that deployment, also where the parameter holds another value by now: what an update changes from, and
+     * what a rollback puts back. This engine reads the parameter. Null where nothing was kept of them.
      */
     public CloudFormationTemplateEngine deployed() {
         return deployed;

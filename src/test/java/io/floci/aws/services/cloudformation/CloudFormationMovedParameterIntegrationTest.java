@@ -39,10 +39,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
 /**
- * The rollback of an update whose previous template reads a parameter that is there still, with another value. It puts
+ * An update, and the rollback of one, whose previous template reads a parameter that is there still, with another
+ * value. The update sends the value it has now, as "CloudFormation uses the latest version of the parameter whenever
+ * you create or update the stack"
+ * (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/dynamic-references-ssm.html). The rollback puts
  * back what the stack kept of its last deployment, which AWS documents nothing of beside that a rollback goes back to
  * the "last known stable state" (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html).
- * No resource is replaced, or deleted, for the parameter alone.
+ * It replaces or deletes no resource for the parameter alone.
  */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
@@ -61,6 +64,74 @@ class CloudFormationMovedParameterIntegrationTest {
     CfnResourceDispatcher dispatcher;
 
     private final Map<String, String> parameters = new HashMap<>();
+
+    /** The template is as it was. The zone, which an instance keeps, is no reason to replace it. */
+    @Test
+    void anUpdateSendsWhatMovedToTheDatabaseThatIsThere() {
+        put("zone", "us-east-1a");
+        put("retention", "7");
+        String template = """
+                {"Resources": {
+                  "Db": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
+                    "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20, "MasterUsername": "dbadmin",
+                    "MasterUserPassword": "password123", "AvailabilityZone": "%s", "BackupRetentionPeriod": "%s"}}%%s
+                }, "Outputs": {"Db": {"Value": {"Ref": "Db"}}}}"""
+                .formatted(reference("zone"), reference("retention"));
+        Stack created = stack.create(template.formatted(""));
+        String database = instance(output(created, "Db")).dbiResourceId();
+        put("zone", "us-east-1b");
+        put("retention", "9");
+
+        stack.update(template.formatted(""), "UPDATE_COMPLETE");
+
+        assertInstance(created, database, "us-east-1a", 9);
+
+        put("retention", "12");
+        stack.update(template.formatted(failingResourceAfter("Db")), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+        assertInstance(created, database, "us-east-1a", 9);
+        assertEquals("9", keptValues().get(reference("retention")));
+    }
+
+    private void assertInstance(Stack created, String resourceId, String zone, int retention) {
+        DBInstance held = instance(output(created, "Db"));
+        assertEquals(List.of(resourceId, zone, retention),
+                List.of(held.dbiResourceId(), held.availabilityZone(), held.backupRetentionPeriod()));
+    }
+
+    @Test
+    void anUpdateSendsWhatMovedToTheTableThatIsThere() {
+        put("table", stack.name() + "-then");
+        put("key", "id");
+        put("warm", "13000");
+        String table = table(", \"WarmThroughput\": {\"ReadUnitsPerSecond\": \"" + reference("warm")
+                + "\", \"WriteUnitsPerSecond\": 4000}");
+        stack.create("{\"Resources\": {" + table + "}}");
+        dynamoDb().putItem(request -> request.tableName(stack.name() + "-then").item(ITEM));
+        put("warm", "14000");
+
+        stack.update("{\"Resources\": {" + table + "}}", "UPDATE_COMPLETE");
+
+        assertTableKept(stack.name() + "-then");
+        assertEquals(14000, dynamoDb().describeTable(request -> request.tableName(stack.name() + "-then")).table()
+                .warmThroughput().readUnitsPerSecond());
+    }
+
+    /** A name is a property that only another table can have, and an update decides on that as it did. */
+    @Test
+    void anUpdateReplacesATableWhoseNameMoved() {
+        put("table", stack.name() + "-then");
+        put("key", "id");
+        String template = "{\"Resources\": {" + table("") + "}}";
+        stack.create(template);
+        put("table", stack.name() + "-now");
+
+        stack.update(template, "UPDATE_COMPLETE");
+
+        assertEquals(stack.name() + "-now", physicalId("Table"));
+        assertEquals(List.of(stack.name() + "-now"), tables());
+    }
 
     /** Of types whose previous properties are written again. The next update has the new values, as ever. */
     @Test
@@ -275,10 +346,13 @@ class CloudFormationMovedParameterIntegrationTest {
     }
 
     private void assertTableKept(String name) {
-        assertEquals(List.of(name), dynamoDb().listTables().tableNames().stream()
-                .filter(table -> table.startsWith(stack.name())).toList());
+        assertEquals(List.of(name), tables());
         assertEquals(ITEM, dynamoDb().getItem(request -> request.tableName(name).key(ITEM)).item());
         assertEquals(name, physicalId("Table"));
+    }
+
+    private List<String> tables() {
+        return dynamoDb().listTables().tableNames().stream().filter(table -> table.startsWith(stack.name())).toList();
     }
 
     private String physicalId(String logicalId) {

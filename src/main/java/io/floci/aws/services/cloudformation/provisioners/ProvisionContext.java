@@ -39,7 +39,8 @@ import java.util.function.UnaryOperator;
  * <p>{@code priorEngine} resolves {@code priorProperties} with the previous deployment's parameters,
  * conditions and mappings, and the physical ids and attributes the update started from. A value the
  * previous template took from a parameter, or from a resource this update replaces, reads as it was
- * then. A dynamic reference, an export or another stack's output still reads its current value. A
+ * then, and so does a {@code {{resolve:ssm:...}}} reference that the stack kept the value of. Any other
+ * dynamic reference, an export or another stack's output still reads its current value. A
  * context built without one uses {@code engine} there, which reads such a value as this update
  * resolves it.
  *
@@ -242,13 +243,14 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /**
      * The names of what the update adds, changes or drops. Where it {@link #writesAll writes every property}, a change
-     * is only one that gives the property another value than the previous template did.
+     * is only one that gives the property another value than the previous template did, as {@link #replacementEngine}
+     * has it.
      */
     List<String> valueChanges(String resourceType, JsonNode props) {
         return changes(resourceType, props).byName().values().stream()
                 .filter(change -> change.kind() != PropertyChanges.Kind.UNCHANGED)
                 .filter(change -> !writesAll() || change.prior() == null || change.current() == null
-                        || !value(change.prior(), priorEngine).equals(value(change.current(), engine)))
+                        || !value(change.prior(), replacementEngine()).equals(value(change.current(), engine)))
                 .map(PropertyChanges.PropertyChange::name).toList();
     }
 
@@ -476,7 +478,8 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     }
 
     /**
-     * The engine for a previous property by which a provisioner decides itself whether the update replaces the resource
+     * The engine for a previous property that the update cannot change on the resource that is there, where the
+     * provisioner decides itself whether it replaces the resource, or refuses the change
      * ({@link CloudFormationTemplateEngine#forReplacement}).
      */
     CloudFormationTemplateEngine replacementEngine() {
@@ -484,9 +487,9 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     }
 
     /**
-     * The engine for a previous property that the rollback of this update puts back: the {@link #priorEngine}, but with
-     * what its references to Parameter Store had in the previous deployment, where the stack kept that. The prior
-     * engine reads the parameters, for what this update compares.
+     * The engine for a previous property that the rollback of this update puts back, with what its references to
+     * Parameter Store had in the previous deployment, where the stack kept that. An update has it as its
+     * {@link #priorEngine} already, except the one RollbackStack makes, whose prior engine reads the parameters.
      */
     CloudFormationTemplateEngine deployedEngine() {
         CloudFormationTemplateEngine deployed = priorEngine.deployed();

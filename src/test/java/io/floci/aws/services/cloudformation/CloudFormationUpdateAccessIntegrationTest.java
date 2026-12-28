@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.ssm.SsmClient;
 
 import java.net.URI;
 
@@ -95,6 +96,34 @@ class CloudFormationUpdateAccessIntegrationTest {
         CfnStackWaits.updateStack(cloudFormation, stack, template.formatted(""), "UPDATE_COMPLETE");
         assertPublish(publisher, "First", 403);
         assertPublish(publisher, "Second", 403);
+    }
+
+    /** As above, of a template that stays, with a parameter that no longer names the topic. */
+    @Test
+    void anotherAccountLosesATopicThatAParameterNoLongerNames() {
+        String publisher = userOfTheOtherAccount("sns:Publish");
+        String parameter = "/" + stack + "/topic";
+        String template = """
+                {"Resources":{"First":{"Type":"AWS::SNS::Topic"},"Second":{"Type":"AWS::SNS::Topic"}%s}}""";
+        String policy = """
+                ,"Policy":{"Type":"AWS::SNS::TopicPolicy","Properties":{"Topics":["{{resolve:ssm:%s}}"],
+                  "PolicyDocument":{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                    "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"sns:Publish","Resource":"*"}]}}}"""
+                .formatted(parameter, OTHER_ACCOUNT);
+        CfnStackWaits.createStack(cloudFormation, stack, template.formatted(""), "CREATE_COMPLETE");
+        try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), "test", Region.US_EAST_1)) {
+            ssm.putParameter(request -> request.name(parameter).type("String").value(id("First")));
+            CfnStackWaits.updateStack(cloudFormation, stack, template.formatted(policy), "UPDATE_COMPLETE");
+            assertPublish(publisher, "First", 200);
+            assertPublish(publisher, "Second", 403);
+
+            ssm.putParameter(request -> request.name(parameter).type("String").value(id("Second")).overwrite(true));
+            CfnStackWaits.updateStack(cloudFormation, stack, template.formatted(policy), "UPDATE_COMPLETE");
+            ssm.deleteParameter(request -> request.name(parameter));
+        }
+
+        assertPublish(publisher, "First", 403);
+        assertPublish(publisher, "Second", 200);
     }
 
     private String userOfTheOtherAccount(String action) {
