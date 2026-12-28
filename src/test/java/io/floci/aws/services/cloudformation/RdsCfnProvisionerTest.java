@@ -1426,6 +1426,39 @@ class RdsCfnProvisionerTest {
         assertNull(provisioner.updateCleanupPhysicalId(r));
     }
 
+    /** The caller loses its rights, but for the delete where it {@code may}, once RDS has refused the parameters. */
+    @ParameterizedTest
+    @CsvSource({
+            "DBParameterGroup, false, false", "DBParameterGroup, false, true",
+            "DBParameterGroup, true, false", "DBParameterGroup, true, true",
+            "DBClusterParameterGroup, false, false", "DBClusterParameterGroup, false, true",
+            "DBClusterParameterGroup, true, false", "DBClusterParameterGroup, true, true"})
+    void aNewGroupWhoseParametersAreRefusedIsDeletedOnlyByWhoMay(String kind, boolean update, boolean may) {
+        String type = "AWS::RDS::" + kind;
+        Set<String> allowed = new HashSet<>(Set.of("rds:*"));
+        Answer<Object> refuse = call -> {
+            allowed.clear();
+            allowed.add(may ? "rds:Delete" + kind : "rds:Describe" + kind + "s");
+            throw new AwsException("InvalidDBParameterGroupState", "busy", 400);
+        };
+        when(rdsService.modifyDbParameterGroup(any(), anyMap(), any(), any())).thenAnswer(refuse);
+        when(rdsService.modifyDbClusterParameterGroup(any(), anyMap(), any(), any())).thenAnswer(refuse);
+        CfnResourceDispatcher dispatcher = dispatcherAllowing(allowed);
+        String json = """
+                {"%sName": "new-group", "Family": "postgres16", "Parameters": {"work_mem": "1"}}""".formatted(kind);
+
+        StackResource r = update
+                ? provisionReplacing(dispatcher, "Group", type, json, "us-east-1", "old-group", Map.of(), null)
+                : dispatcher.provision("Group", type, props(json), engine(), "us-east-1", "000000000000", "my-stack");
+
+        assertEquals("busy", r.getStatusReason());
+        verifyGroupDeleted(type, "new-group", "us-east-1", times(may ? 1 : 0));
+        verifyGroupDeleted(type, "old-group", "us-east-1", never());
+        assertEquals(update && !may ? "new-group" : null, provisioner.updateCleanupPhysicalId(r));
+        assertEquals(update ? "old-group" : may ? null : "new-group", r.getPhysicalId());
+        assertEquals(!update && !may, r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
     /**
      * Repro for issue #2937: a CDK cross-stack VPC exposes its subnet ids as one comma-joined
      * export, so the consuming stack passes {@code SubnetIds} as a list-valued intrinsic

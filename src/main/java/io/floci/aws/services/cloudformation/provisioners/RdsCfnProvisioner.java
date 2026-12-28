@@ -967,8 +967,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             requireDisplacedDelete(r, ctx, name, attributesBefore);
             // The template's Tags are stored with the group's first write, as CreateDBParameterGroup stores them.
             group = rdsService.createDbParameterGroup(name, family, description, declaredTags(props, engine), region);
-            setParameters(r, props, engine, name, region,
-                    () -> rdsService.deleteDbParameterGroup(name, region));
+            setParameters(r, props, ctx, name, region);
             recordTags(r, ctx, attributesBefore, declaredTags(props, engine), null);
         }
         r.setPhysicalId(group.getDbParameterGroupName());
@@ -1012,8 +1011,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             requireDisplacedDelete(r, ctx, name, attributesBefore);
             group = rdsService.createDbClusterParameterGroup(name, family, description, declaredTags(props, engine),
                     region);
-            setParameters(r, props, engine, name, region,
-                    () -> rdsService.deleteDbClusterParameterGroup(name, region));
+            setParameters(r, props, ctx, name, region);
             recordTags(r, ctx, attributesBefore, declaredTags(props, engine), null);
         }
         r.setPhysicalId(group.getDbClusterParameterGroupName());
@@ -1059,20 +1057,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Sets a new group's parameters; the group goes again when RDS refuses them, as no later step names it. */
-    private void setParameters(StackResource r, JsonNode props, CloudFormationTemplateEngine engine, String name,
-                               String region, Runnable delete) {
-        Map<String, String> declared = RdsCfnParameters.declared(props == null ? null : props.get("Parameters"), engine);
+    private void setParameters(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region) {
+        Map<String, String> declared = RdsCfnParameters.declared(
+                props == null ? null : props.get("Parameters"), ctx.engine());
         if (declared.isEmpty()) {
             return;
         }
         try {
             RdsCfnParameters.group(rdsService, r.getResourceType(), name, region).modify(declared, null);
         } catch (RuntimeException failure) {
-            try {
-                delete.run();
-            } catch (RuntimeException undoFailure) {
-                failure.addSuppressed(undoFailure);
-            }
+            CfnRollback.removeCreated(r, ctx, name, failure, () -> delete(r.getResourceType(), name, region));
             throw failure;
         }
     }
