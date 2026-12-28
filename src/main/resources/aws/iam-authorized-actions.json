@@ -5878,6 +5878,16 @@
           ],
           "keys": {},
           "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:DisassociateTableReplica",
+          "member": "ReplicaUpdates.*.Disassociate.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
         }
       ],
       "UpdateTimeToLive": [

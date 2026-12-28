@@ -8931,6 +8931,67 @@ def test_a_replica_in_another_region_needs_there_its_invoked_action_and_those_th
         [DYNAMODB_TABLES], source, replica_models())["dynamodb"]["UpdateTable"])
 
 
+DISASSOCIATION_TEXT = ("To disassociate an MREC replica and keep its regional table, you need both "
+                       "dynamodb:UpdateTable and dynamodb:DisassociateTableReplica on the replica's table ARN.")
+
+
+def disassociation_source(text: str = DISASSOCIATION_TEXT, *more: str) -> dict:
+    """The pages' requirement of a disassociated replica, its actions in the sentence and not in a list after it."""
+    source = global_tables_source([], [])
+    source["pages"][0]["requirements"] = [
+        {"section": "Disassociating a replica", "text": text, "actions": [],
+         "code": ["dynamodb:UpdateTable", "dynamodb:DisassociateTableReplica", *more]},
+        {"section": "Disassociating a replica", "text": "Changing disassociation protection requires "
+         "dynamodb:UpdateTable.", "code": ["dynamodb:UpdateTable"], "actions": []}]
+    # The multi-account page says the same.
+    source["pages"].append(copy.deepcopy(source["pages"][0]))
+    return source
+
+
+def disassociation_models(region: str = "RegionName") -> dict:
+    """`replica_models`, whose replica updates also disassociate one, which botocore says invokes no action."""
+    models = replica_models()
+    shapes = models["dynamodb"]["shapes"]
+    shapes["ReplicationGroupUpdate"]["members"]["Disassociate"] = {
+        "shape": "DisassociateReplicationGroupMemberAction"}
+    shapes["DisassociateReplicationGroupMemberAction"] = {"type": "structure", "members": {
+        region: {"shape": "RegionName"}, "DisassociationMode": {"shape": "TableArn"}}}
+    return models
+
+
+def with_disassociation_action() -> dict:
+    """The reference with the action, which it lists for no operation."""
+    table = copy.deepcopy(DYNAMODB_TABLES)
+    table["Actions"].append({"Name": "DisassociateTableReplica", "Resources": [{"Name": "table"}]})
+    return table
+
+
+def test_a_disassociated_replica_needs_the_action_the_pages_name_beside_the_operations_own():
+    companions = r.destination_region_companions([with_disassociation_action()], disassociation_source(),
+                                                 disassociation_models())["dynamodb"]["UpdateTable"]
+    assert companions == [replica_companion("CreateTableReplica", "Create"), replica_companion("UpdateTable", "Update"),
+                          replica_companion("DisassociateTableReplica", "Disassociate")]
+    assert all(r._companion_source_holds("dynamodb", companion) for companion in companions)
+    # A sentence that does not place the actions says nothing of the replica.
+    assert r.destination_region_companions(
+        [with_disassociation_action()], disassociation_source("You need both."), disassociation_models()
+    )["dynamodb"]["UpdateTable"] == companions[:2]
+
+
+@pytest.mark.parametrize("document, source, models, message", [
+    (DYNAMODB_TABLES, disassociation_source(), disassociation_models(), "gives none of its types"),
+    (with_disassociation_action(), disassociation_source(), replica_models(), "0 members of its request"),
+    (with_disassociation_action(), disassociation_source(), disassociation_models("Location"),
+     "0 members of its request"),
+    (with_disassociation_action(), disassociation_source(DISASSOCIATION_TEXT, "dynamodb:DescribeTable"),
+     disassociation_models(), "0 members of its request"),
+])
+def test_a_disassociation_the_pages_the_reference_or_botocore_no_longer_agree_on_fails_the_generation(
+        document, source, models, message):
+    with pytest.raises(ValueError, match=message):
+        r.destination_region_companions([document], source, models)
+
+
 def test_a_witness_needs_its_action_where_the_request_is_sent_and_in_the_regions_of_the_replicas_added_with_it():
     member = "GlobalTableWitnessUpdates.*.Create.RegionName"
     companions = r.destination_region_companions([with_witness_actions()], witness_source(), witness_models())
@@ -8988,7 +9049,8 @@ def test_the_vendored_pages_and_botocore_give_a_replica_update_its_actions_in_th
                "BatchWriteItem"}
     removed = {"DeleteTable", "DeleteTableReplica"}
     assert placed == {(f"dynamodb:{action}", "ReplicaUpdates.*.Create.RegionName") for action in created} | {
-        ("dynamodb:UpdateTable", "ReplicaUpdates.*.Update.RegionName")} | {
+        ("dynamodb:UpdateTable", "ReplicaUpdates.*.Update.RegionName"),
+        ("dynamodb:DisassociateTableReplica", "ReplicaUpdates.*.Disassociate.RegionName")} | {
         (f"dynamodb:{action}", "ReplicaUpdates.*.Delete.RegionName") for action in removed}
     assert all(r._companion_source_holds("dynamodb", companion) for companion in companions)
     lists = [requirement["actions"] for page in r.load_dynamodb_global_tables_permissions()["pages"]

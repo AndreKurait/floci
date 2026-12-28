@@ -67,6 +67,8 @@ table of that name, the one DynamoDB acts on.
   that Region, `CreateTable`, `Query`, `Scan`, `UpdateItem`, `PutItem`, `GetItem`, `DeleteItem` and
   `BatchWriteItem`. One updating a replica is checked as `dynamodb:UpdateTable` on the table in the replica's Region, and
   one removing a replica as `dynamodb:DeleteTableReplica`, which its request invokes there, and `dynamodb:DeleteTable`.
+  One disassociating a replica also needs `dynamodb:DisassociateTableReplica` on the replica's table; changing
+  `DisassociationProtectionEnabled` needs `dynamodb:UpdateTable` alone.
   One that adds or removes a witness is also checked as `dynamodb:CreateGlobalTableWitness` or
   `dynamodb:DeleteGlobalTableWitness`, on the table where it is sent and in the Region of each replica it adds or removes
   with the witness. The page's text names the witness's Region too, but its policies do not, so it is not checked there.

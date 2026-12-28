@@ -9497,6 +9497,9 @@ REGION_MEMBER_RE = re.compile(r"(?:^|[a-z])Region(?:Name)?$")
 # What the vendored global tables pages say of an action needed in every Region of the global table a request makes or
 # deletes, and of where the witness of a policy they give is (`_participating_companions`).
 PARTICIPATING_RE = re.compile(r"\bin all participating Regions\b")
+# How the same pages place what a request needs beside its own action for the one replica it names
+# (`_replica_table_companions`).
+REPLICA_TABLE_RE = re.compile(r"\bon the replica's table ARN\b")
 WITNESS_PLACED_RE = re.compile(r"\ba witness in (?P<region>[a-z]{2}(?:-[a-z]+)+-[0-9]+)\b")
 # And of an action needed in every Region that holds something of the resource a request names, by the resource's member
 # listing them (`held_region_companions`: "in all Regions containing replicas", a table's `Replicas`).
@@ -9541,7 +9544,7 @@ def destination_region_companions(documents: list[dict], source: dict | None,
     on the table resource in each Region where you're removing a replica"). A sentence naming no member of its
     structure, or more than one, or a member with no one member naming a Region, fails the generation: botocore's
     documentation or its model changed. And the actions a page says a request needs "in all participating Regions"
-    (`_participating_companions`)."""
+    (`_participating_companions`), and those it needs "on the replica's table ARN" (`_replica_table_companions`)."""
     requirements = [requirement for page in (source or {}).get("pages", []) for requirement in page["requirements"]]
     found: dict[str, dict[str, list[dict]]] = {}
     placed: dict[tuple[str, str], dict[str, str]] = {}
@@ -9565,6 +9568,8 @@ def destination_region_companions(documents: list[dict], source: dict | None,
         if (namespace, name) in placed:
             found[namespace][name].extend(_participating_companions(
                 namespace, name, actions, listed, requests, placed[namespace, name], source))
+            found[namespace][name].extend(_replica_table_companions(
+                namespace, name, actions, requests, placed[namespace, name], source))
     return {namespace: {name: needed for name, needed in operations.items() if needed}
             for namespace, operations in found.items() if any(operations.values())}
 
@@ -9589,13 +9594,51 @@ def _destination_members(documents: list[dict], models: dict[str, dict] | None):
                     asking = [member for member in members if invoked.startswith(member)]
                     if len(asking) != 1:
                         raise ValueError(f"{said}, by {len(asking)} members of its structure, not one")
-                    naming = [field for field, member
-                              in (shapes[members[asking[0]]["shape"]].get("members") or {}).items()
-                              if REGION_MEMBER_RE.search(field) and shapes[member["shape"]]["type"] == "string"]
+                    naming = _region_members(shapes, members[asking[0]])
                     if len(naming) != 1:
                         raise ValueError(f"{said}, by its {asking[0]}, which has {len(naming)} members naming a "
                                          f"Region, not one")
                     yield namespace, actions, name, listed, invoked, f"{path}.{asking[0]}.{naming[0]}"
+
+
+def _region_members(shapes: dict, member: dict) -> list[str]:
+    """The members naming a Region of the structure a member holds."""
+    return [field for field, each in (shapes[member["shape"]].get("members") or {}).items()
+            if REGION_MEMBER_RE.search(field) and shapes[each["shape"]]["type"] == "string"]
+
+
+def _replica_table_companions(namespace: str, name: str, actions: dict[str, dict],
+                              requests: list[tuple[dict, dict]], placed: dict[str, str], source: dict | None
+                              ) -> list[dict]:
+    """The actions the vendored pages say a request of the operation needs beside its own for the replica it names,
+    each set as code in the sentence (`source`: "To disassociate an MREC replica and keep its regional table, you need
+    both dynamodb:UpdateTable and dynamodb:DisassociateTableReplica on the replica's table ARN."). botocore says of no
+    member that its request invokes the action, so the member is the one whose name begins the action's
+    (`Disassociate`), of the structures holding the members botocore does say it of (`placed`), and the action is
+    checked on the table in the Region that member names. An action the reference gives none of the operation's own
+    types, or that no one such member naming one Region begins, fails the generation: the pages, the reference or
+    botocore's model changed."""
+    needed: list[dict] = []
+    own = f"{namespace}:{name}"
+    holding = {member.rsplit(".", 2)[0] for member in placed.values()}
+    for action in dict.fromkeys(action for page in (source or {}).get("pages", [])
+                                for requirement in page["requirements"]
+                                if REPLICA_TABLE_RE.search(requirement["text"]) and own in requirement["code"]
+                                for action in requirement["code"]
+                                if action != own and action.split(":", 1)[0] == namespace):
+        invoked = action.split(":", 1)[1]
+        members = {f"{path}.{asking}.{region}" for shapes, spec in requests
+                   for path, structure in _request_structures(shapes, spec) if path in holding
+                   for asking, member in structure["members"].items() if invoked.startswith(asking)
+                   for region in _region_members(shapes, member)}
+        types = _own_types(actions, invoked, name)[1]
+        if len(members) != 1 or not types:
+            raise ValueError(f"the global tables pages say {own} needs {action} on the replica's table, which the "
+                             f"reference gives none of its types, or {len(members)} members of its request name the "
+                             f"Region of, not one")
+        needed.append({"action": action, "member": members.pop(), "namesRegion": True, "types": types, "keys": {},
+                       "callerPolicyWhenChained": False})
+    return needed
 
 
 def _participating_companions(namespace: str, name: str, actions: dict[str, dict], listed: list[str],
