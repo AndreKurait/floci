@@ -318,11 +318,14 @@ class RdsContainerManagerTest {
                 lifecycleManager, logStreamer, detector, config,
                 new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
 
-        manager.start("db1", "vol1", DatabaseEngine.SQLSERVER,
-                "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", "sa", "Password123!", null);
+        manager.tryStart("arn:aws:rds:us-east-1:000000000000:db:db1", "db1", "vol1", "floci-rds-db1",
+                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", "sa",
+                "Password123!", null, Map.of(), List.of("MSSQL_COLLATION=Latin1_General_BIN2", "TZ=Europe/Berlin"));
 
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(spec.capture());
+        assertTrue(spec.getValue().env().containsAll(List.of("MSSQL_COLLATION=Latin1_General_BIN2",
+                "TZ=Europe/Berlin")));
         assertEquals("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", spec.getValue().image());
         assertTrue(spec.getValue().env().contains("ACCEPT_EULA=Y"));
         assertTrue(spec.getValue().env().contains("MSSQL_SA_PASSWORD=Password123!"));

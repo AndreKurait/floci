@@ -49,6 +49,8 @@ import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
+import io.floci.aws.services.rds.model.DbInstanceEngineOptions;
+import io.floci.aws.services.rds.model.DbInstanceEngineState;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStatus;
@@ -1109,6 +1111,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 settings.monitoringInterval(), settings.monitoringRoleArn());
         resolvedSettings = resolvedSettings.withCaCertificateIdentifier(
                 resolveCaCertificate(settings.caCertificateIdentifier(), effectiveRegion));
+        String engineAsked = !isBlank(engineParam) ? engineParam
+                : memberCluster != null ? memberCluster.getEngineIdentifier() : "postgres";
+        DbInstanceEngineState engineState = RdsEngineOptions.ofNew(settings.engineOptions(),
+                new RdsEngineOptions.Host(engineAsked, engineVersion, dbInstanceClass, resolvedSettings.storageType(),
+                        memberCluster != null || isAuroraEngine(engineAsked)));
         boolean mock = config.services().rds().mock();
         if (masterUsername == null || masterUsername.isBlank()) {
             masterUsername = "root";
@@ -1256,6 +1263,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instance.setAutoMinorVersionUpgrade(autoMinorVersionUpgrade);
             instance.setEngineIdentifier(engineIdentifier);
             resolvedSettings.applyTo(instance);
+            instance.setEngineState(engineState);
             instance.setPubliclyAccessible(publiclyAccessible != null
                     ? publiclyAccessible
                     : defaultPubliclyAccessible(engineParam, dbSubnetGroupName));
@@ -1555,9 +1563,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     private void startStandaloneInstanceContainer(DbInstance instance, String image, Map<String, String> parameters) {
         String arn = instance.getDbInstanceArn();
-        RdsContainerHandle handle = containerManager.tryStart(arn, instance.getDbInstanceIdentifier(),
-                instance.getContainerStorageResourceId(), instance.getDockerVolumeName(), instance.getEngine(), image,
-                instance.getMasterUsername(), instance.getMasterPassword(), instance.getDbName(), parameters);
+        RdsContainerHandle handle = tryStartContainer(instance, instance.getContainerStorageResourceId(),
+                instance.getDockerVolumeName(), image, parameters);
         if (handle != null) {
             instance.setContainerId(handle.getContainerId());
             instance.setContainerHost(handle.getHost());
@@ -1568,6 +1575,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instance.setBackendNeverStarted(containerManager.getActiveHandle(arn) == null);
             LOG.warnv("DB instance {0} has no reachable Docker daemon. Metadata is available.", arn);
         }
+    }
+
+    private RdsContainerHandle tryStartContainer(DbInstance instance, String storageResourceId, String dockerVolumeName,
+                                                 String image, Map<String, String> parameters) {
+        List<String> serverEnvironment = RdsEngineOptions.serverEnvironment(instance);
+        String arn = instance.getDbInstanceArn();
+        String id = instance.getDbInstanceIdentifier();
+        return serverEnvironment.isEmpty()
+                ? containerManager.tryStart(arn, id, storageResourceId, dockerVolumeName, instance.getEngine(), image,
+                        instance.getMasterUsername(), instance.getMasterPassword(), instance.getDbName(), parameters)
+                : containerManager.tryStart(arn, id, storageResourceId, dockerVolumeName, instance.getEngine(), image,
+                        instance.getMasterUsername(), instance.getMasterPassword(), instance.getDbName(), parameters,
+                        serverEnvironment);
     }
 
     private void startCreatedInstanceProxy(DbInstance instance, String account, String region) {
@@ -1793,6 +1813,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setStorageType(instance.getStorageType());
         snapshot.setIops(instance.getIops());
         snapshot.setStorageThroughput(instance.getStorageThroughput());
+        snapshot.setDedicatedLogVolume(instance.getEngineState().dedicatedLogVolume());
         snapshot.setDbName(instance.getDbName());
         snapshot.setSnapshotType("manual");
         snapshot.setOptionGroupName(instance.getOptionGroupName());
@@ -1948,6 +1969,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         copy.setStorageType(source.getStorageType());
         copy.setIops(source.getIops());
         copy.setStorageThroughput(source.getStorageThroughput());
+        copy.setDedicatedLogVolume(source.isDedicatedLogVolume());
         copy.setStatus(source.getStatus());
         copy.setMasterUsername(source.getMasterUsername());
         copy.setMasterPassword(source.getMasterPassword());
@@ -2211,7 +2233,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // Use the parameters from the snapshot
         DbInstanceSettings restoreSettings = new DbInstanceSettings(
                 snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(), null, null, null, null)
-                .withCopiedStorage(storage, snapshot.getStorageType(), snapshot.getIops(), snapshot.getStorageThroughput())
+                .withCopiedStorage(storage, snapshot.getStorageType(), snapshot.getIops(),
+                        snapshot.getStorageThroughput(), snapshot.isDedicatedLogVolume())
                 .withCaCertificateIdentifier(caCertificateIdentifier);
         DbInstance instance = createDbInstance(instanceId, snapshot.getEngine().name().toLowerCase(), snapshot.getEngineVersion(),
                 snapshot.getMasterUsername(), snapshot.getMasterPassword(),
@@ -2323,7 +2346,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 request.backupRetentionPeriod(), request.preferredBackupWindow(), null,
                 request.copyTagsToSnapshot())
                 .withCopiedStorage(request.storage(), source.getStorageType(), source.getIops(),
-                        source.getStorageThroughput())
+                        source.getStorageThroughput(), source.getEngineState().dedicatedLogVolume())
                 .withCaCertificateIdentifier(request.caCertificateIdentifier());
         DbInstance instance = createDbInstance(targetId, engineParam, source.getEngineVersion(),
                 source.getMasterUsername(), source.getMasterPassword(), dbName,
@@ -3008,7 +3031,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 0, source.getPreferredBackupWindow(), source.getPreferredMaintenanceWindow(),
                 copyTagsToSnapshot)
                 .withCopiedStorage(request.storage(), source.getStorageType(), source.getIops(),
-                        source.getStorageThroughput())
+                        source.getStorageThroughput(), source.getEngineState().dedicatedLogVolume())
                 .withCaCertificateIdentifier(request.caCertificateIdentifier());
         Map<String, String> tags = request.tags() != null ? request.tags() : Map.of();
 
@@ -5318,6 +5341,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         } else {
             effective = effective.withStorageType(null);
         }
+        DbInstanceEngineState engineState = RdsEngineOptions.ofModified(settings.engineOptions(), instance,
+                new RdsEngineOptions.Host(engineName(instance),
+                        firstNonBlank(resolvedScaling.engineVersion(), instance.getEngineVersion()),
+                        firstNonBlank(resolvedScaling.dbInstanceClass(), instance.getDbInstanceClass()),
+                        firstNonBlank(effective.storageType(), instance.getStorageType()),
+                        isClusterMember(instance) || isAuroraEngine(engineName(instance))));
         validateAutoscalingMinimum(instance, effective.maxAllocatedStorage());
         if (!isBlank(settings.caCertificateIdentifier())) {
             effective = effective.withCaCertificateIdentifier(
@@ -5404,6 +5433,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instance.setAutoMinorVersionUpgrade(autoMinorVersionUpgrade);
         }
         effective.applyTo(instance);
+        instance.setEngineState(engineState);
         if (restartForUpgrade) {
             instance.setStatus(DbInstanceStatus.MODIFYING);
         }
@@ -6787,12 +6817,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instance.setBackendRefusedFirstStart(false);
             putInstanceForScope(accountId, region, id, instance);
         }
-        RdsContainerHandle started = containerManager.tryStart(
-                instance.getDbInstanceArn(), id, resolvedInstanceStorageResourceId(instance),
-                resolvedInstanceDockerVolumeName(instance), instance.getEngine(),
-                imageForEngine(instance.getEngine(), instance.getEngineVersion()),
-                instance.getMasterUsername(), instance.getMasterPassword(), instance.getDbName(),
-                instanceEngineParameters(instance));
+        RdsContainerHandle started = tryStartContainer(instance, resolvedInstanceStorageResourceId(instance),
+                resolvedInstanceDockerVolumeName(instance),
+                imageForEngine(instance.getEngine(), instance.getEngineVersion()), instanceEngineParameters(instance));
         if ((neverStarted || refusedFirstStart) && started == null) {
             boolean refused = containerManager.refusedParameterGroup(instance.getDbInstanceArn());
             if (refused || containerManager.getActiveHandle(instance.getDbInstanceArn()) == null) {
@@ -16397,13 +16424,16 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "TargetAllocatedStorage must be a positive number of GiB.", 400);
         }
         String greenId = greenInstanceIdentifier(blueId);
+        String greenStorageType = firstNonBlank(request.targetStorageType(), blue.getStorageType());
         DbInstanceSettings settings = new DbInstanceSettings(
                 blue.isStorageEncrypted() ? Boolean.TRUE : null,
                 blue.isStorageEncrypted() ? blue.getKmsKeyId() : null,
                 blue.getBackupRetentionPeriod(), blue.getPreferredBackupWindow(),
                 blue.getPreferredMaintenanceWindow(), blue.isCopyTagsToSnapshot())
-                .withStorageType(firstNonBlank(request.targetStorageType(), blue.getStorageType()))
-                .withCaCertificateIdentifier(blue.getCaCertificateIdentifier());
+                .withStorageType(greenStorageType)
+                .withCaCertificateIdentifier(blue.getCaCertificateIdentifier())
+                .withEngineOptions(DbInstanceEngineOptions.ofLogVolume(blue.getEngineState().dedicatedLogVolume()
+                        && RdsEngineOptions.hasProvisionedIops(greenStorageType)));
         DbInstance green = createDbInstance(greenId, engineParam, targetVersion,
                 blue.getMasterUsername(), blue.getMasterPassword(), blue.getDbName(),
                 firstNonBlank(request.targetDbInstanceClass(), blue.getDbInstanceClass()),

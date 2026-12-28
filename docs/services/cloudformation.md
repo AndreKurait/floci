@@ -2398,6 +2398,8 @@ account's root, as for [dynamic references](#stack-output-references-fngetstacko
   `DatabaseInsightsMode`, `EnableCloudwatchLogsExports`
 - `MultiAZ`, `AvailabilityZone`, `PromotionTier`, `Port`, `NetworkType`
 - `OptionGroupName`, `LicenseModel`, `EngineLifecycleSupport`, `AutoMinorVersionUpgrade`
+- `DedicatedLogVolume`, and for SQL Server `CharacterSetName`, `Timezone`, `ProcessorFeatures` and
+  `AdditionalStorageVolumes`, with [what the engine takes of them](rds.md#settings-of-some-engines)
 
 An update sends the ones the template changed, as AWS's handler does, and applies them at once. One the template drops
 keeps its value, with two exceptions: dropping `MaxAllocatedStorage` sets the limit to the storage the instance has,
@@ -2407,6 +2409,10 @@ failed template to the previous one, as [below](#rds-db-instance-security-groups
 - A changed `AvailabilityZone` replaces the instance. An update that drops it and declares `MultiAZ: true` keeps it,
   and so does one from a zone taken from a parameter to the zone the instance is in. `RollbackStack` keeps the
   instance too when the failed update dropped its zone or the source it was made from.
+- A changed or dropped `CharacterSetName` or `Timezone` replaces the instance, which was installed with them.
+- A volume that leaves the `AdditionalStorageVolumes` list is deleted. A rollback brings one back empty and makes none
+  smaller. A template that drops the whole property leaves the volumes.
+- `ProcessorFeatures` and `UseDefaultProcessorFeatures` are sent together when one of them changes.
 - With [IAM enforcement](iam.md) on, `MonitoringRoleArn` needs
   [`iam:PassRole`](#permissions-for-a-stacks-resources) on the role.
 - `DeleteAutomatedBackups: false` keeps the automated backups when the stack deletes the instance, and when an update

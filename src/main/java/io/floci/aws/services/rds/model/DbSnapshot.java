@@ -23,6 +23,7 @@ public class DbSnapshot {
     private String storageType;
     private Integer iops;
     private Integer storageThroughput;
+    private boolean dedicatedLogVolume;
     private String status;
     private String masterUsername;
     private String masterPassword;
@@ -100,6 +101,9 @@ public class DbSnapshot {
 
     public Integer getStorageThroughput() { return storageThroughput; }
     public void setStorageThroughput(Integer storageThroughput) { this.storageThroughput = storageThroughput; }
+
+    public boolean isDedicatedLogVolume() { return dedicatedLogVolume; }
+    public void setDedicatedLogVolume(boolean dedicatedLogVolume) { this.dedicatedLogVolume = dedicatedLogVolume; }
 
     public int getAllocatedStorage() { return allocatedStorage; }
     public void setAllocatedStorage(int allocatedStorage) { this.allocatedStorage = allocatedStorage; }

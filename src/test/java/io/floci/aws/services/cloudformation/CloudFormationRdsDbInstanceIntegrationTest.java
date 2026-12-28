@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.AdditionalStorageVolumeOutput;
 import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.DBInstanceAutomatedBackup;
 import software.amazon.awssdk.services.rds.model.DBSnapshot;
@@ -228,6 +229,43 @@ class CloudFormationRdsDbInstanceIntegrationTest {
                 request.dbiResourceId(created.dbiResourceId())).dbInstanceAutomatedBackups();
         assertEquals(List.of("retained"), kept.stream().map(DBInstanceAutomatedBackup::status).toList());
         rds().deleteDBInstanceAutomatedBackup(request -> request.dbiResourceId(created.dbiResourceId()));
+    }
+
+    /** The two of SQL Server's settings that it is installed with replace the instance, the others change on it. */
+    @Test
+    void theSettingsOfASqlServerInstanceFollowTheTemplate() {
+        String settings = """
+                , "CharacterSetName": "Latin1_General_BIN2", "Timezone": "%s",
+                "ProcessorFeatures": [{"Name": "coreCount", "Value": "%s"}, {"Name": "threadsPerCore", "Value": "1"}],
+                "AdditionalStorageVolumes": [{"VolumeName": "%s", "StorageType": "gp3", "AllocatedStorage": "50"}]""";
+        String id = output(stack.create(sqlServer(settings.formatted("UTC", 4, "RDSDBDATA2"), false)), "DbId");
+        assertSqlServer(id, "UTC", "4", "rdsdbdata2");
+
+        stack.update(sqlServer(settings.formatted("UTC", 6, "RDSDBDATA3"), true), "UPDATE_ROLLBACK_COMPLETE");
+        assertSqlServer(id, "UTC", "4", "rdsdbdata2");
+
+        Stack changed = stack.update(sqlServer(settings.formatted("UTC", 6, "RDSDBDATA3"), false), "UPDATE_COMPLETE");
+        assertEquals(id, output(changed, "DbId"));
+        assertSqlServer(id, "UTC", "6", "rdsdbdata3");
+
+        String moved = output(stack.update(sqlServer(settings.formatted("GMT Standard Time", 6, "RDSDBDATA3"), false),
+                "UPDATE_COMPLETE"), "DbId");
+        assertNotEquals(id, moved);
+        assertSqlServer(moved, "GMT Standard Time", "6", "rdsdbdata3");
+        assertEquals(List.of(moved), stackInstanceIds());
+    }
+
+    private String sqlServer(String settings, boolean fails) {
+        return withSettings(settings, fails).replace("\"postgres\"", "\"sqlserver-se\"")
+                .replace("db.t3.micro", "db.m7i.4xlarge");
+    }
+
+    private void assertSqlServer(String id, String timezone, String cores, String volume) {
+        DBInstance instance = instance(id);
+        assertEquals(List.of("Latin1_General_BIN2", timezone, cores, List.of(volume)),
+                List.of(instance.characterSetName(), instance.timezone(),
+                        instance.processorFeatures().getFirst().value(), instance.additionalStorageVolumes().stream()
+                                .map(AdditionalStorageVolumeOutput::volumeName).toList()));
     }
 
     @Test

@@ -932,6 +932,23 @@ than applying the [AWS restore default](https://docs.aws.amazon.com/AmazonRDS/la
 Floci does not enforce every engine-specific storage allocation, IOPS range or ratio, or regional
 storage-type availability. Magnetic `standard` storage is refused.
 
+### Settings of some engines
+
+| Setting | What Floci does with it |
+|---|---|
+| `DedicatedLogVolume` | Stored and described. It needs `io1` or `io2` storage and a [version that has it](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIOPS.dlv.html) of MariaDB, MySQL or PostgreSQL. Snapshots, read replicas and restores have the value of their source unless the request gives one, and a copy with other storage has none. The transaction log stays on the container's one volume |
+| `CharacterSetName` | The server collation of a SQL Server instance, applied when its container is first started. Without one it is `SQL_Latin1_General_CP1_CI_AS`. Other engines ignore it |
+| `Timezone` | The time zone of a SQL Server instance by its Windows name, applied to its container. Other engines refuse it |
+| `ProcessorFeatures`, `UseDefaultProcessorFeatures` | Checked for the class, stored and described for SQL Server Standard, Enterprise and Web. The container's processors stay as they are. An instance with features of its own changes its class only with one of the two |
+| `AdditionalStorageVolumes` | Up to three volumes of SQL Server Standard or Enterprise, `rdsdbdata2` to `rdsdbdata4`, of 20 to 65536 GiB of gp3 or io2. A modify adds, changes or (`SetForDelete`) deletes one. They are described and not mounted in the container |
+
+The collations, time zones and processor features are those of the
+[RDS user guide](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_SQLServer.html), and
+`DescribeDBEngineVersions` lists the first two with `ListSupportedCharacterSets` and `ListSupportedTimezones`. What an
+engine, version or class does not take is refused with `InvalidParameterCombination`, a value nobody has with
+`InvalidParameterValue`, before the instance is created or changed. A volume given no size gets 20 GiB, and one given no
+type gp3. AWS documents neither of the two, nor the wording of these refusals.
+
 ### Storage autoscaling threshold changes
 
 For standalone instances with instance-owned storage, `ModifyDBInstance` checks an explicit

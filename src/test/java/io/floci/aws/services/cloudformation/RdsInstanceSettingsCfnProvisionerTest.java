@@ -5,15 +5,20 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.model.AdditionalStorageVolume;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
+import io.floci.aws.services.rds.model.DbInstanceEngineOptions;
+import io.floci.aws.services.rds.model.DbInstanceEngineState;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStoredSettings;
 import io.floci.aws.services.rds.model.LogExportChanges;
 import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
+import io.floci.aws.services.rds.model.ProcessorFeatures;
 import io.floci.aws.services.rds.model.ReadReplicaRequest;
 import io.floci.aws.services.rds.model.RequestedStorage;
+import io.floci.aws.services.rds.model.StorageVolumeChange;
 import io.floci.aws.services.ssm.SsmService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,6 +34,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.function.Consumer;
@@ -72,6 +78,8 @@ class RdsInstanceSettingsCfnProvisionerTest {
     private static final String ALL_SETTINGS = SETTINGS.replace("\"Port\":6000", """
             "Port":6000,"DeletionProtection":true,"PubliclyAccessible":true,"PromotionTier":3,"NetworkType":"DUAL",
             "DBParameterGroupName":"params","CACertificateIdentifier":"rds-ca-rsa4096-g1",
+            "ProcessorFeatures":[{"Name":"coreCount","Value":"4"},{"Name":"threadsPerCore","Value":"1"}],
+            "AdditionalStorageVolumes":[{"VolumeName":"RDSDBDATA2","StorageType":"GP3","AllocatedStorage":"50"}],
             "PerformanceInsightsKMSKeyId":"alias/one\"""");
     /** Another value for each of {@link #ALL_SETTINGS}. */
     private static final String OTHER_SETTINGS = """
@@ -85,6 +93,8 @@ class RdsInstanceSettingsCfnProvisionerTest {
              "AvailabilityZone":"us-east-1b","MultiAZ":false,"OptionGroupName":"others",
              "AutoMinorVersionUpgrade":true,"Port":6001,"DeletionProtection":false,"PubliclyAccessible":false,
              "PromotionTier":5,"NetworkType":"IPV4","DBParameterGroupName":"others",
+             "ProcessorFeatures":[{"Name":"coreCount","Value":"6"},{"Name":"threadsPerCore","Value":"1"}],
+             "AdditionalStorageVolumes":[{"VolumeName":"rdsdbdata3","StorageType":"io2","AllocatedStorage":100}],
              "CACertificateIdentifier":"rds-ca-ecc384-g1","PerformanceInsightsKMSKeyId":"alias/two"}""".formatted(ROLE);
 
     private static final String ARN = "arn:aws:rds:us-east-1:000000000000:db:db";
@@ -149,7 +159,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
         assertEquals(false, sent.get(20));
         assertEquals(new DbInstanceSettings(null, null, 7, "01:00-02:00", "sun:03:00-sun:04:00", true, 60, ROLE, true,
                 31, "open-source-rds-extended-support-disabled", List.of("postgresql", "upgrade"), null, 200, "gp3",
-                null, "postgresql-license", 12000, 500, null, "standard"), sent.get(21));
+                null, "postgresql-license", 12000, 500, null, "standard", DbInstanceEngineOptions.NONE), sent.get(21));
         assertEquals(6000, sent.get(23));
     }
 
@@ -355,6 +365,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
         when(rds.modifyDbInstance(any(), any(), any(), any(), any(), any(), any(), any(), any(DbInstanceSettings.class),
                 any(), any(), any(), any())).thenAnswer(call -> {
                     call.<DbInstanceSettings>getArgument(8).applyTo(onFile);
+                    applyTo(onFile, call.<DbInstanceSettings>getArgument(8).engineOptions());
                     call.<DbInstanceScalingChanges>getArgument(10).applyTo(onFile);
                     ifSent(call.getArgument(5), onFile::setOptionGroupName);
                     ifSent(call.getArgument(7), onFile::setAutoMinorVersionUpgrade);
@@ -378,10 +389,118 @@ class RdsInstanceSettingsCfnProvisionerTest {
         return create(PLAIN);
     }
 
+    private static void applyTo(DbInstance instance, DbInstanceEngineOptions sent) {
+        DbInstanceEngineState held = instance.getEngineState();
+        Map<String, String> features = sent.processorFeatures();
+        Map<String, AdditionalStorageVolume> volumes = new TreeMap<>();
+        held.additionalStorageVolumes().forEach(volume -> volumes.put(volume.volumeName(), volume));
+        for (StorageVolumeChange change : Objects.requireNonNullElse(sent.additionalStorageVolumes(),
+                List.<StorageVolumeChange>of())) {
+            volumes.put(change.volume().volumeName(), change.volume());
+            if (change.deletes()) {
+                volumes.remove(change.volume().volumeName());
+            }
+        }
+        instance.setEngineState(new DbInstanceEngineState(held.characterSetName(), held.timezone(),
+                sent.dedicatedLogVolume() != null ? sent.dedicatedLogVolume() : held.dedicatedLogVolume(),
+                Boolean.TRUE.equals(sent.useDefaultProcessorFeatures()) ? null
+                        : features == null ? held.processorFeatures()
+                        : new ProcessorFeatures(Integer.parseInt(features.get("coreCount")),
+                                Integer.parseInt(features.get("threadsPerCore"))),
+                List.copyOf(volumes.values())));
+    }
+
     private static <T> void ifSent(T value, Consumer<T> setter) {
         if (value != null) {
             setter.accept(value);
         }
+    }
+
+    private static final String ENGINE_OPTIONS = """
+            {"Engine":"sqlserver-se","StorageType":"io2","DedicatedLogVolume":%s,"UseDefaultProcessorFeatures":%s,
+             "AdditionalStorageVolumes":[%s]}""";
+    private static final String DATA2 = "{\"VolumeName\":\"rdsdbdata2\",\"AllocatedStorage\":\"50\",\"Iops\":3000}";
+    private static final String DATA3 = "{\"VolumeName\":\"rdsdbdata3\"}";
+
+    @Test
+    void aCreateSendsTheSettingsOfItsEngine() {
+        create("""
+                {"Engine":"sqlserver-se","CharacterSetName":"Latin1_General_BIN2","Timezone":"UTC",
+                 "DedicatedLogVolume":"false",
+                 "ProcessorFeatures":[{"Name":"coreCount","Value":4},{"Name":"threadsPerCore","Value":"1"}],
+                 "AdditionalStorageVolumes":[{"VolumeName":"RDSDBDATA2","StorageType":"GP3","AllocatedStorage":"50",
+                    "Iops":4000,"StorageThroughput":250,"MaxAllocatedStorage":100}]}""");
+
+        assertEquals(new DbInstanceEngineOptions("Latin1_General_BIN2", "UTC", false,
+                Map.of("coreCount", "4", "threadsPerCore", "1"), null, List.of(new StorageVolumeChange(
+                        new AdditionalStorageVolume("rdsdbdata2", "gp3", 50, 4000, 250, 100), false))),
+                ((DbInstanceSettings) arguments("createDbInstance").getFirst().get(21)).engineOptions());
+    }
+
+    /** A volume that leaves the list is deleted, and a property that leaves the template changes nothing. */
+    @Test
+    void anUpdateSendsTheVolumesAndSwitchesOfTheEngineThatChanged() {
+        String before = ENGINE_OPTIONS.formatted(true, false, DATA2 + "," + DATA3);
+        StackResource created = create(before);
+
+        update(created, before, ENGINE_OPTIONS.formatted(false, true, DATA3));
+        update(created, before, "{\"Engine\":\"sqlserver-se\",\"StorageType\":\"io2\",\"Iops\":2000}");
+        update(created, before, ENGINE_OPTIONS.formatted(true, false, DATA2.replace("50", "60") + "," + DATA3));
+
+        assertEquals(List.of(new DbInstanceEngineOptions(null, null, false, null, true,
+                                List.of(StorageVolumeChange.deletionOf("rdsdbdata2"))),
+                        DbInstanceEngineOptions.NONE,
+                        new DbInstanceEngineOptions(null, null, null, null, null, List.of(new StorageVolumeChange(
+                                new AdditionalStorageVolume("rdsdbdata2", null, 60, 3000, null, null), false)))),
+                arguments("modifyDbInstance").stream()
+                        .map(sent -> ((DbInstanceSettings) sent.get(8)).engineOptions()).toList());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"Timezone\":\"UTC\"                   | \"Timezone\":\"GMT Standard Time\"       | true",
+            "\"Timezone\":\"UTC\"                   | \"Port\":1434                              | true",
+            "\"Port\":1433                            | \"CharacterSetName\":\"Thai_CI_AS\"     | true",
+            "\"CharacterSetName\":\"Thai_CI_AS\"    | \"CharacterSetName\":\"Thai_CI_AS\",\"Port\":1434 | false"})
+    void anotherCollationOrTimeZoneTakesAnotherInstance(String before, String after, boolean replaces) {
+        String first = "{\"Engine\":\"sqlserver-se\"," + before + "}";
+        StackResource created = create(first);
+
+        StackResource updated = update(created, first, "{\"Engine\":\"sqlserver-se\"," + after + "}");
+
+        assertEquals(replaces, !created.getPhysicalId().equals(updated.getPhysicalId()));
+    }
+
+    @Test
+    void aRollbackPutsTheVolumesBackButNoneSmaller() {
+        String before = ENGINE_OPTIONS.formatted(true, false, DATA2);
+        onFile.setStorageType("io2");
+        onFile.setEngineState(new DbInstanceEngineState(null, null, true, null,
+                List.of(new AdditionalStorageVolume("rdsdbdata2", "gp3", 50, 3000, null, null))));
+        StackResource created = createThatFollowsItsUpdates();
+
+        StackResource updated = update(created, before, ENGINE_OPTIONS.formatted(false, true, """
+                {"VolumeName":"rdsdbdata2","AllocatedStorage":80,"Iops":4000},{"VolumeName":"rdsdbdata4"}"""));
+        assertEquals(List.of("rdsdbdata2", "rdsdbdata4"), onFile.getEngineState().additionalStorageVolumes().stream()
+                .map(AdditionalStorageVolume::volumeName).toList());
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        assertEquals(new DbInstanceEngineState(null, null, true, null,
+                List.of(new AdditionalStorageVolume("rdsdbdata2", "gp3", 80, 3000, null, null))),
+                onFile.getEngineState());
+    }
+
+    /** The copy is asked for its log volume, and what no copy can have goes to RDS with the change after it. */
+    @Test
+    void aCopyIsMadeWithTheLogVolumeItsTemplateGives() {
+        create("""
+                {"DBSnapshotIdentifier":"snap","StorageType":"io2","DedicatedLogVolume":true,"Timezone":"UTC",
+                 "UseDefaultProcessorFeatures":true}""");
+
+        assertEquals(new RequestedStorage(null, "io2", null, null, true),
+                arguments("restoreDbInstanceFromDbSnapshot").getFirst().get(11));
+        assertEquals(new DbInstanceEngineOptions(null, null, null, null, true, null),
+                ((DbInstanceSettings) arguments("modifyDbInstance").getFirst().get(8)).engineOptions());
     }
 
     /** In the order AWS's handler looks at them: a point in time, the source of a replica, a snapshot. */
@@ -429,7 +548,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
         assertEquals(Arrays.asList(created.getPhysicalId(), "password2", null, null, null, "options", "us-east-1", false,
                 new DbInstanceSettings(null, null, 7, "01:00-02:00", "sun:03:00-sun:04:00", true, 60, ROLE, true, 31,
                         "open-source-rds-extended-support-disabled", List.of("postgresql", "upgrade"), null, 200, "gp3",
-                        null, "postgresql-license", 12000, 500, null, "standard"),
+                        null, "postgresql-license", 12000, 500, null, "standard", DbInstanceEngineOptions.NONE),
                 false, new DbInstanceScalingChanges(null, 50, "16.4", null), true, "params"),
                 arguments("modifyDbInstance").getFirst());
     }

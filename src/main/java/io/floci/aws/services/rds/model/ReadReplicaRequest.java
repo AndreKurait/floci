@@ -31,11 +31,12 @@ public record ReadReplicaRequest(String dbInstanceIdentifier,
                                  String caCertificateIdentifier,
                                  Integer port,
                                  Integer iops,
-                                 Integer storageThroughput) {
+                                 Integer storageThroughput,
+                                 Boolean dedicatedLogVolume) {
 
     /** The storage the request asks for. */
     public RequestedStorage storage() {
-        return new RequestedStorage(allocatedStorage, storageType, iops, storageThroughput);
+        return new RequestedStorage(allocatedStorage, storageType, iops, storageThroughput, dedicatedLogVolume);
     }
 
     public ReadReplicaRequest(String dbInstanceIdentifier,
@@ -60,7 +61,7 @@ public record ReadReplicaRequest(String dbInstanceIdentifier,
         this(dbInstanceIdentifier, sourceDbInstanceIdentifier, dbInstanceClass, availabilityZone, multiAz,
                 autoMinorVersionUpgrade, optionGroupName, dbParameterGroupName, publiclyAccessible,
                 dbSubnetGroupName, vpcSecurityGroupIds, copyTagsToSnapshot, iamDatabaseAuthenticationEnabled,
-                allocatedStorage, replicaMode, tags, storageType, caCertificateIdentifier, port, null, null);
+                allocatedStorage, replicaMode, tags, storageType, caCertificateIdentifier, port, null, null, null);
     }
 
     public ReadReplicaRequest(String dbInstanceIdentifier,

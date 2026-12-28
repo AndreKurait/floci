@@ -226,13 +226,23 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String dockerVolumeName, DatabaseEngine engine, String image,
             String masterUsername, String masterPassword, String dbName,
             Map<String, String> engineParameters) {
+        return tryStart(runtimeId, instanceId, containerStorageResourceId, dockerVolumeName, engine, image,
+                masterUsername, masterPassword, dbName, engineParameters, List.of());
+    }
+
+    /** As the other {@code tryStart}, with {@code serverEnvironment} beside the variables every server gets. */
+    public RdsContainerHandle tryStart(
+            String runtimeId, String instanceId, String containerStorageResourceId,
+            String dockerVolumeName, DatabaseEngine engine, String image,
+            String masterUsername, String masterPassword, String dbName,
+            Map<String, String> engineParameters, List<String> serverEnvironment) {
         String effectiveRuntimeId = runtimeId == null || runtimeId.isBlank() ? instanceId : runtimeId;
         parameterGroupRefusals.remove(effectiveRuntimeId);
         try {
             retryRetainedCleanup(effectiveRuntimeId);
             RdsContainerHandle handle = start(runtimeId, instanceId, containerStorageResourceId,
                     dockerVolumeName, engine, image, masterUsername, masterPassword, dbName,
-                    engineParameters);
+                    engineParameters, serverEnvironment, false);
             dockerUnavailableLogged = false;
             return handle;
         } catch (ParameterGroupRefusedException e) {
@@ -306,7 +316,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String dockerVolumeName, DatabaseEngine engine, String image,
             String masterUsername, String masterPassword, String dbName) {
         return start(runtimeId, instanceId, containerStorageResourceId, dockerVolumeName,
-                engine, image, masterUsername, masterPassword, dbName, Map.of(), false);
+                engine, image, masterUsername, masterPassword, dbName, Map.of(), List.of(), false);
     }
 
     public RdsContainerHandle start(
@@ -315,7 +325,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String masterUsername, String masterPassword, String dbName,
             Map<String, String> engineParameters) {
         return start(runtimeId, instanceId, containerStorageResourceId, dockerVolumeName,
-                engine, image, masterUsername, masterPassword, dbName, engineParameters, false);
+                engine, image, masterUsername, masterPassword, dbName, engineParameters, List.of(), false);
     }
 
     /**
@@ -328,7 +338,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     public RdsContainerHandle startForExport(String runtimeArn, String exportTaskIdentifier, String volumeId,
                                              String image, String masterUsername, String masterPassword) {
         return start(runtimeArn, exportTaskIdentifier, volumeId, exportVolumeName(volumeId),
-                DatabaseEngine.POSTGRES, image, masterUsername, masterPassword, null, Map.of(), true);
+                DatabaseEngine.POSTGRES, image, masterUsername, masterPassword, null, Map.of(), List.of(), true);
     }
 
     /**
@@ -352,7 +362,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String runtimeId, String instanceId, String containerStorageResourceId,
             String dockerVolumeName, DatabaseEngine engine, String image,
             String masterUsername, String masterPassword, String dbName,
-            Map<String, String> engineParameters, boolean ephemeral) {
+            Map<String, String> engineParameters, List<String> serverEnvironment, boolean ephemeral) {
         LOG.infov("Starting RDS backend container for instance: {0} engine={1}", instanceId, engine);
 
         String effectiveRuntimeId = runtimeId == null || runtimeId.isBlank()
@@ -404,6 +414,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
 
             // Build environment variables
             List<String> envVars = buildEnvVars(engine, masterUsername, masterPassword, dbName);
+            envVars.addAll(serverEnvironment);
 
             RuntimeIdentity runtimeIdentity = resolveRuntimeIdentity(effectiveRuntimeId);
 

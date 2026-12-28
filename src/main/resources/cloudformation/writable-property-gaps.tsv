@@ -178,28 +178,22 @@ AWS::RDS::DBCluster	MasterUserAuthenticationType	accepted and ignored
 AWS::RDS::DBCluster	ReplicationSourceIdentifier	accepted and ignored
 AWS::RDS::DBCluster	ScalingConfiguration	accepted and ignored
 AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
-AWS::RDS::DBInstance	AdditionalStorageVolumes	accepted and ignored
-AWS::RDS::DBInstance	ApplyImmediately	accepted and ignored
-AWS::RDS::DBInstance	BackupTarget	accepted and ignored
-AWS::RDS::DBInstance	CertificateRotationRestart	accepted and ignored
-AWS::RDS::DBInstance	CharacterSetName	accepted and ignored
-AWS::RDS::DBInstance	CustomIAMInstanceProfile	accepted and ignored
-AWS::RDS::DBInstance	DBSecurityGroups	accepted and ignored
-AWS::RDS::DBInstance	DBSystemId	accepted and ignored
-AWS::RDS::DBInstance	DedicatedLogVolume	accepted and ignored
-AWS::RDS::DBInstance	Domain	accepted and ignored
-AWS::RDS::DBInstance	DomainAuthSecretArn	accepted and ignored
-AWS::RDS::DBInstance	DomainDnsIps	accepted and ignored
-AWS::RDS::DBInstance	DomainFqdn	accepted and ignored
-AWS::RDS::DBInstance	DomainIAMRoleName	accepted and ignored
-AWS::RDS::DBInstance	DomainOu	accepted and ignored
+AWS::RDS::DBInstance	ApplyImmediately	accepted and ignored: Floci has no maintenance window to wait for and makes every change at once
+AWS::RDS::DBInstance	BackupTarget	accepted and ignored: Floci has no Outposts or Dedicated Local Zones to keep backups in, only the Region
+AWS::RDS::DBInstance	CertificateRotationRestart	accepted and ignored: Floci restarts no instance for another certificate, which it applies at once
+AWS::RDS::DBInstance	CustomIAMInstanceProfile	accepted and ignored: the profile is for RDS Custom instances, which Floci does not have
+AWS::RDS::DBInstance	DBSecurityGroups	accepted and ignored: DB security groups are for EC2-Classic, which AWS has retired
+AWS::RDS::DBInstance	DBSystemId	accepted and ignored: the system identifier is for Oracle and RDS Custom instances, which Floci does not have
+AWS::RDS::DBInstance	Domain	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
+AWS::RDS::DBInstance	DomainAuthSecretArn	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
+AWS::RDS::DBInstance	DomainDnsIps	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
+AWS::RDS::DBInstance	DomainFqdn	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
+AWS::RDS::DBInstance	DomainIAMRoleName	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
+AWS::RDS::DBInstance	DomainOu	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
 AWS::RDS::DBInstance	MasterUserAuthenticationType	accepted and ignored
-AWS::RDS::DBInstance	NcharCharacterSetName	accepted and ignored
-AWS::RDS::DBInstance	ProcessorFeatures	accepted and ignored
+AWS::RDS::DBInstance	NcharCharacterSetName	accepted and ignored: the national character set is for Oracle instances, which Floci does not have
 AWS::RDS::DBInstance	SourceDBClusterIdentifier	accepted and ignored
-AWS::RDS::DBInstance	SourceRegion	accepted and ignored
-AWS::RDS::DBInstance	Timezone	accepted and ignored
-AWS::RDS::DBInstance	UseDefaultProcessorFeatures	accepted and ignored
+AWS::RDS::DBInstance	SourceRegion	accepted and ignored: the ARN in SourceDBInstanceIdentifier names the Region of a source in another one
 AWS::RDS::Integration	DataRules	accepted and ignored: CreateIntegration in Floci takes no data rules
 AWS::RUM::AppMonitor	ResourcePolicy	accepted and ignored: Floci has no PutResourcePolicy of RUM
 AWS::Redshift::Cluster	AquaConfigurationStatus	accepted and ignored

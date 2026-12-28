@@ -18,6 +18,7 @@ import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbInstance;
+import io.floci.aws.services.rds.model.DbInstanceEngineOptions;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStatus;
@@ -1161,7 +1162,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode prior = ctx.priorProperties();
         try {
             if (held.isArray()) {
-                resolveStringList(prior, property, ctx.priorEngine());
+                ctx.priorEngine().resolveNodeOmittingNoValue(prior.get(property));
             } else if (held.isObject()) {
                 held.propertyNames().forEach(name -> resolveOptional(prior.get(property), name, ctx.priorEngine()));
             } else {
@@ -1213,6 +1214,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         held.set("EnableCloudwatchLogsExports",
                 MAPPER.valueToTree(DbInstanceStoredSettings.of(instance).enabledCloudwatchLogsExports()));
         held.set("VPCSecurityGroups", MAPPER.valueToTree(instance.getVpcSecurityGroupIds()));
+        RdsCfnEngineOptions.putHeld(held, instance.getEngineState());
         // Of several replicas, some were started outside the stack, and the instance does not say which.
         List<String> replicas = instance.getAutomatedBackupReplicationArns();
         if (replicas.size() == 1) {
@@ -1228,8 +1230,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * A DB instance on file under the same id is updated in place, unless {@code StorageEncrypted} or
      * {@code KmsKeyId}, createOnlyProperties of the {@code AWS::RDS::DBInstance} schema, its
-     * {@code AvailabilityZone} or what it gets its data from changed (see {@link #DB_INSTANCE_STORAGE_ENCRYPTED},
-     * {@link #availabilityZoneReplaces} and {@link #sourceReplaces}): the replacement is created under a distinct physical
+     * {@code AvailabilityZone}, {@code CharacterSetName}, {@code Timezone} or what it gets its data from changed (see
+     * {@link #DB_INSTANCE_STORAGE_ENCRYPTED}, {@link #availabilityZoneReplaces}, {@link RdsCfnEngineOptions#replaces}
+     * and {@link #sourceReplaces}): the replacement is created under a distinct physical
      * id and the displaced instance is deleted once the update commits, or kept when a later resource
      * fails the update, as {@code provisionDbCluster} does for a cluster. A custom-named instance is
      * refused that update, as CloudFormation refuses it.
@@ -1293,7 +1296,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String availabilityZone = blankToNull(resolveOptional(props, "AvailabilityZone", engine));
         // An update may have dropped either and kept the instance, which RollbackStack then goes back to.
         replacing |= instance != null && !engine.goesBackWith(r)
-                && (availabilityZoneReplaces(instance, availabilityZone, multiAz, ctx) || sourceReplaces(props, ctx));
+                && (availabilityZoneReplaces(instance, availabilityZone, multiAz, ctx) || sourceReplaces(props, ctx)
+                || RdsCfnEngineOptions.replaces(props, ctx));
         if (replacing) {
             if (customNamed) {
                 throw CfnExceptions.customNamedReplacement(id);
@@ -1525,8 +1529,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         Integer allocatedStorage = parseOptionalIntProp(props, "AllocatedStorage", engine);
         Boolean publiclyAccessible = parseOptionalStrictBoolProp(props, "PubliclyAccessible", engine);
         // A copy may be smaller than its source, where a change of it may not.
+        DbInstanceEngineOptions options = settings.engineOptions();
         RequestedStorage storage = new RequestedStorage(allocatedStorage, settings.storageType(), settings.iops(),
-                settings.storageThroughput());
+                settings.storageThroughput(), options.dedicatedLogVolume());
+        settings = settings.withEngineOptions(new DbInstanceEngineOptions(null, null, null,
+                options.processorFeatures(), options.useDefaultProcessorFeatures(),
+                options.additionalStorageVolumes()));
 
         boolean pointInTime = restoreTime != null || Boolean.TRUE.equals(latestTime) || sourceBackups != null
                 || sourceResourceId != null;
@@ -1535,12 +1543,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     sourceBackups, restoreTime, latestTime, instanceClass, port, availabilityZone, multiAz, null,
                     blankToNull(resolveOptional(props, "DBName", engine)), null, null, publiclyAccessible, subnetGroup,
                     groups, null, iamAuthentication, null, null, null, tags, storage.storageType(), null,
-                    allocatedStorage, storage.iops(), storage.storageThroughput()), region);
+                    allocatedStorage, storage.iops(), storage.storageThroughput(), storage.dedicatedLogVolume()),
+                    region);
         } else if (source != null) {
             rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, source, instanceClass, availabilityZone,
                     multiAz, null, null, null, publiclyAccessible, subnetGroup, groups, null, iamAuthentication,
                     allocatedStorage, resolveOptional(props, "ReplicaMode", engine), tags, storage.storageType(), null,
-                    port, storage.iops(), storage.storageThroughput()), region);
+                    port, storage.iops(), storage.storageThroughput(), storage.dedicatedLogVolume()), region);
         } else {
             String snapshot = blankToNull(resolveOptional(props, "DBSnapshotIdentifier", engine));
             String clusterSnapshot = blankToNull(resolveOptional(props, "DBClusterSnapshotIdentifier", engine));
@@ -1853,6 +1862,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             back.setPreferredBackupWindow(before.preferredBackupWindow());
             back.setPreferredMaintenanceWindow(before.preferredMaintenanceWindow());
         }
+        back.setEngineState(RdsCfnEngineOptions.afterRollback(changes.engineOptions(), before.engineState(),
+                live.getEngineState(), back.getStorageType()));
         setIfChanged(changedBoolean(previous, "AutoMinorVersionUpgrade", undo), back::setAutoMinorVersionUpgrade);
         setIfChanged(changedBoolean(previous, "DeletionProtection", undo), back::setDeletionProtection);
         setIfChanged(changedBoolean(previous, "PubliclyAccessible", undo), back::setPubliclyAccessible);
@@ -3143,7 +3154,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** As {@link #parseStrictBoolProp}, with null for a property the template leaves out. */
-    private Boolean parseOptionalStrictBoolProp(JsonNode props, String name, CloudFormationTemplateEngine engine) {
+    static Boolean parseOptionalStrictBoolProp(JsonNode props, String name, CloudFormationTemplateEngine engine) {
         if (props == null || !props.has(name)) {
             return null;
         }
@@ -3271,7 +3282,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 blankToNull(resolveOptional(props, "LicenseModel", engine)),
                 parseOptionalIntProp(props, "Iops", engine),
                 parseOptionalIntProp(props, "StorageThroughput", engine), null,
-                blankToNull(resolveOptional(props, "DatabaseInsightsMode", engine)));
+                blankToNull(resolveOptional(props, "DatabaseInsightsMode", engine)),
+                RdsCfnEngineOptions.declared(props, engine));
     }
 
     /**
@@ -3304,7 +3316,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 storageType != null ? parseOptionalIntProp(props, "Iops", engine) : changedInteger(props, "Iops", ctx),
                 storageType != null ? parseOptionalIntProp(props, "StorageThroughput", engine)
                         : changedInteger(props, "StorageThroughput", ctx),
-                null, insightsMode);
+                null, insightsMode, RdsCfnEngineOptions.changed(props, ctx));
     }
 
     /** The log types the update turns on and off, or null when the template names the same ones as before. */

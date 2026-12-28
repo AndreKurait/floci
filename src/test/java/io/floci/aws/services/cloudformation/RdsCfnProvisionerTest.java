@@ -16,6 +16,7 @@ import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
+import io.floci.aws.services.rds.model.DbInstanceEngineState;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbParameterGroup;
@@ -243,6 +244,7 @@ class RdsCfnProvisionerTest {
     private static DbInstance dbInstance(String id) {
         DbInstance instance = mock(DbInstance.class);
         doReturn(id).when(instance).getDbInstanceIdentifier();
+        doReturn(DbInstanceEngineState.NONE).when(instance).getEngineState();
         return instance;
     }
 

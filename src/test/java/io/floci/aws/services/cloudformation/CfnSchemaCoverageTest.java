@@ -184,6 +184,8 @@ class CfnSchemaCoverageTest {
                     "HealthyThresholdCount", "Matcher", "UnhealthyThresholdCount")),
             Map.entry("OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location")),
             Map.entry("ctx.resolvePolicyDocument(", Set.of("PolicyDocument")),
+            Map.entry("RdsCfnEngineOptions.declared(", Set.of("AdditionalStorageVolumes", "CharacterSetName",
+                    "DedicatedLogVolume", "ProcessorFeatures", "Timezone", "UseDefaultProcessorFeatures")),
             Map.entry("OpenSearchRequests.domainOptions(", Set.of("AIMLOptions", "AdvancedOptions",
                     "AdvancedSecurityOptions", "AutomatedSnapshotPauseOptions", "CognitoOptions",
                     "DeploymentStrategyOptions", "DomainEndpointOptions", "EncryptionAtRestOptions", "EngineMode",
