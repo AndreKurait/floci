@@ -1,10 +1,12 @@
 package io.floci.aws.services.ce;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.ResourceUsageEnumerator;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.UsageLine;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -53,6 +55,7 @@ public class CostExplorerService {
     private final GroupAggregator aggregator;
     private final double monthlyCreditUsd;
     private final CostCategoryService costCategories;
+    private final SignedMarkers markers = new SignedMarkers();
 
     @Inject
     public CostExplorerService(ObjectMapper objectMapper,
@@ -103,6 +106,7 @@ public class CostExplorerService {
         }
         List<GroupAggregator.GroupBy> groupBys = GroupAggregator.parseGroupBy(request.path("GroupBy"));
         JsonNode filter = request.has("Filter") ? request.get("Filter") : null;
+        FilterExpressionEvaluator.check(filter);
 
         CostCategoryValues categories = costCategories.values();
         List<UsageLine> all = collectLines(window, defaultRegion, categories);
@@ -157,6 +161,7 @@ public class CostExplorerService {
         }
         String search = JsonNodes.asText(request.path("SearchString"), null);
         JsonNode filter = request.has("Filter") ? request.get("Filter") : null;
+        FilterExpressionEvaluator.check(filter);
 
         Set<String> values = new TreeSet<>();
         CostCategoryValues categories = costCategories.values();
@@ -186,6 +191,7 @@ public class CostExplorerService {
         String tagKey = JsonNodes.asText(request.path("TagKey"), null);
         String search = JsonNodes.asText(request.path("SearchString"), null);
         JsonNode filter = request.has("Filter") ? request.get("Filter") : null;
+        FilterExpressionEvaluator.check(filter);
 
         Set<String> values = new TreeSet<>();
         Set<String> keys = new TreeSet<>();
@@ -275,8 +281,13 @@ public class CostExplorerService {
 
     /** The names of the cost categories that usage in the window has a value of, or the values of the one named. */
     public ObjectNode getCostCategories(JsonNode request, String defaultRegion) {
-        CostCategoryRequestShapes.check("GetCostCategories", request);
+        CostExplorerRequestShapes.check("GetCostCategories", request);
         TimeWindow window = parseTimeWindow(request);
+        if (!window.end().isAfter(window.start())) {
+            throw CostAnomalyService.invalid("Start date (and hour) should be before end date (and hour)");
+        }
+        JsonNode filter = request.get("Filter");
+        FilterExpressionEvaluator.check(filter);
         String name = JsonNodes.asText(request.path("CostCategoryName"), null);
         String search = JsonNodes.asText(request.path("SearchString"), "");
         String token = JsonNodes.asText(request.path("NextPageToken"), null);
@@ -289,7 +300,7 @@ public class CostExplorerService {
         CostSynthesizer synthesizer = new CostSynthesizer(rateLookup);
         Map<String, Map<String, Double>> found = new TreeMap<>();
         for (UsageLine line : collectLines(window, defaultRegion, categories)) {
-            if (!FilterExpressionEvaluator.matches(request.get("Filter"), line, categories)) {
+            if (!FilterExpressionEvaluator.matches(filter, line, categories)) {
                 continue;
             }
             Map<String, String> values = categories.of(line);
@@ -309,8 +320,10 @@ public class CostExplorerService {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode output = response.putArray(name == null ? "CostCategoryNames" : "CostCategoryValues");
         if (sorts.isEmpty()) {
-            PaginatedResult<String> page = Pagination.paginate(ordered, UnaryOperator.identity(), limit, token,
-                    MAX_COST_CATEGORIES, "InvalidNextTokenException");
+            String listing = request.path("TimePeriod") + "/" + name + "/" + search + "/" + filter;
+            PaginatedResult<String> page = Pagination.slice(ordered, UnaryOperator.identity(), limit, token, markers,
+                    listing, refused -> new AwsException("InvalidNextTokenException",
+                            "The NextPageToken is not valid.", 400));
             page.items().forEach(output::add);
             if (page.nextToken() != null) {
                 response.put("NextPageToken", page.nextToken());
@@ -332,12 +345,11 @@ public class CostExplorerService {
     private static void requireSortable(JsonNode request, List<GroupAggregator.Sort> sorts, int limit) {
         if (sorts.isEmpty() ? request.hasNonNull("MaxResults")
                 : request.hasNonNull("NextPageToken") || request.hasNonNull("SearchString")) {
-            throw SmithyValidationErrors.validationException(sorts.isEmpty() ? "MaxResults is supported with SortBy only."
+            throw CostAnomalyService.invalid(sorts.isEmpty() ? "MaxResults can be specified only with SortBy."
                     : "NextPageToken and SearchString are not supported with SortBy.");
         }
         if (limit > MAX_COST_CATEGORIES) {
-            throw SmithyValidationErrors.validationException(
-                    "MaxResults must not be greater than " + MAX_COST_CATEGORIES + ".");
+            throw CostAnomalyService.invalid("MaxResults must not be greater than " + MAX_COST_CATEGORIES + ".");
         }
     }
 

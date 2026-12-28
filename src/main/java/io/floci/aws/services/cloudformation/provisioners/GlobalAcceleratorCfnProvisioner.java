@@ -210,8 +210,7 @@ public class GlobalAcceleratorCfnProvisioner extends InPlaceCfnLifecycle {
                 accelerators.updateListener(physicalId, listener.getPortRanges(), listener.getProtocol(),
                         listener.getClientAffinity());
             }
-            default -> write(physicalId, MAPPER.convertValue(held, EndpointGroup.class),
-                    held.get("EndpointDescriptions"));
+            default -> accelerators.restoreEndpointGroup(MAPPER.convertValue(held, EndpointGroup.class));
         }
     }
 

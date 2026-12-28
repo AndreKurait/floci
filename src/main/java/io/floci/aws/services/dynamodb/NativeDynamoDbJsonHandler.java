@@ -67,6 +67,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.dynamodb.DynamoDbCapacityQuotas.capacityUnits;
 import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
 
 /**
@@ -359,7 +360,7 @@ public class NativeDynamoDbJsonHandler {
         Throughput throughput = null;
         if (!pt.isMissingNode() && !pt.isNull()) {
             throughput = new Throughput(
-                    JsonNodes.asLong(pt.path("ReadCapacityUnits"), 5), JsonNodes.asLong(pt.path("WriteCapacityUnits"), 5));
+                    capacityUnits(pt.path("ReadCapacityUnits"), 5), capacityUnits(pt.path("WriteCapacityUnits"), 5));
         }
 
         List<GlobalSecondaryIndex> gsis = new ArrayList<>();
@@ -388,8 +389,8 @@ public class NativeDynamoDbJsonHandler {
                 GlobalSecondaryIndex gsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                 JsonNode gsiPt = gsiNode.path("ProvisionedThroughput");
                 if (gsiNode.hasNonNull("ProvisionedThroughput")) {
-                    gsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(gsiPt.path("ReadCapacityUnits"), 0));
-                    gsi.getProvisionedThroughput().setWriteCapacityUnits(JsonNodes.asLong(gsiPt.path("WriteCapacityUnits"), 0));
+                    gsi.getProvisionedThroughput().setReadCapacityUnits(capacityUnits(gsiPt.path("ReadCapacityUnits"), 0));
+                    gsi.getProvisionedThroughput().setWriteCapacityUnits(capacityUnits(gsiPt.path("WriteCapacityUnits"), 0));
                 }
                 JsonNode gsiOnDemand = gsiNode.path("OnDemandThroughput");
                 if (gsiOnDemand.isObject()) {
@@ -2346,13 +2347,13 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbTableNames.resolveWithRegion(tableName, region);
         requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(updateTableViolations(request));
-        requireIndexUpdateMembers(request);
         Throughput throughput = null;
         if (request.hasNonNull("ProvisionedThroughput")) {
             throughput = parseThroughput(request.get("ProvisionedThroughput"));
         }
         DynamoDbUpdateTableChecks.requireAnyChange(request);
         DynamoDbUpdateTableChecks.requireThroughputToFitBilling(request);
+        DynamoDbUpdateTableChecks.requireThroughputInBounds(request);
         requireSupportedSseSpecification(request);
 
         JsonNode replicaUpdates = request.path("ReplicaUpdates");
@@ -2398,19 +2399,16 @@ public class NativeDynamoDbJsonHandler {
         JsonNode gsiUpdates = request.path("GlobalSecondaryIndexUpdates");
         if (!gsiUpdates.isMissingNode() && gsiUpdates.isArray()) {
             DynamoDbUpdateTableChecks.requireOneActionPerIndex(request);
-            int updatePosition = 0;
             for (JsonNode update : gsiUpdates) {
-                updatePosition++;
                 JsonNode createNode = update.path("Create");
                 if (createNode.isObject()) {
-                    String indexName = requireIndexName(createNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.create");
+                    String indexName = JsonNodes.asText(createNode.get("IndexName"));
                     List<KeySchemaElement> gsiKeySchema = new ArrayList<>();
                     createNode.path("KeySchema").forEach(ks ->
                             gsiKeySchema.add(new KeySchemaElement(
                                     JsonNodes.asText(ks.path("AttributeName")),
                                     JsonNodes.asText(ks.path("KeyType")))));
-                    String projectionType = JsonNodes.asText(createNode.path("Projection").path("ProjectionType"), "ALL");
+                    String projectionType = JsonNodes.asText(createNode.path("Projection").path("ProjectionType"), null);
                     JsonNode nonKeyAttrArray = createNode.path("Projection").path("NonKeyAttributes");
                     List<String> nonKeyAttributes = new ArrayList<>();
                     if (!nonKeyAttrArray.isMissingNode() && nonKeyAttrArray.isArray()){
@@ -2421,13 +2419,16 @@ public class NativeDynamoDbJsonHandler {
                     requireValidNewIndexKeys(indexName, gsiKeySchema, request.hasNonNull("AttributeDefinitions"),
                             newAttrDefs);
                     DynamoDbUpdateTableChecks.requireNewIndexToFitBilling(request, createNode);
+                    if (projectionType == null) {
+                        throw invalidParameterValues("Unknown ProjectionType: null");
+                    }
                     validateProjectionSpec(projectionType, nonKeyAttributes);
                     GlobalSecondaryIndex newGsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                     newGsi.setThroughputGiven(createNode.hasNonNull("ProvisionedThroughput"));
                     JsonNode newGsiPt = createNode.path("ProvisionedThroughput");
                     if (createNode.hasNonNull("ProvisionedThroughput")) {
-                        newGsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(newGsiPt.path("ReadCapacityUnits"), 0));
-                        newGsi.getProvisionedThroughput().setWriteCapacityUnits(JsonNodes.asLong(newGsiPt.path("WriteCapacityUnits"), 0));
+                        newGsi.getProvisionedThroughput().setReadCapacityUnits(capacityUnits(newGsiPt.path("ReadCapacityUnits"), 0));
+                        newGsi.getProvisionedThroughput().setWriteCapacityUnits(capacityUnits(newGsiPt.path("WriteCapacityUnits"), 0));
                     }
                     JsonNode newGsiOnDemand = createNode.path("OnDemandThroughput");
                     if (newGsiOnDemand.isObject()) {
@@ -2443,15 +2444,12 @@ public class NativeDynamoDbJsonHandler {
                 }
                 JsonNode deleteNode = update.path("Delete");
                 if (deleteNode.isObject()) {
-                    String indexName = requireIndexName(deleteNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.delete");
-                    gsiDeletes.add(indexName);
+                    gsiDeletes.add(JsonNodes.asText(deleteNode.get("IndexName")));
                 }
                 JsonNode updateNode = update.path("Update");
                 if (updateNode.isObject()) {
                     JsonNode gsiPt = updateNode.path("ProvisionedThroughput");
-                    String indexName = requireIndexName(updateNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.update");
+                    String indexName = JsonNodes.asText(updateNode.get("IndexName"));
                     DynamoDbUpdateTableChecks.requireIndexUpdateToFitBilling(request, updateNode);
                     gsiThroughputUpdates.add(new GsiThroughputUpdate(indexName,
                             gsiPt.isObject() ? parseThroughput(gsiPt) : null,
@@ -2473,45 +2471,14 @@ public class NativeDynamoDbJsonHandler {
                         .filter(table -> !"PAY_PER_REQUEST".equals(table.getBillingMode())).isPresent()) {
             throw invalidParameterValues(DynamoDbUpdateTableChecks.INDEX_CHANGE_DURING_IOPS_UPDATE);
         }
-
-        if (!gsiThroughputUpdates.isEmpty()) {
-            TableDefinition currentTable = dynamoDbService.describeTable(tableName, region);
-            // DynamoDB refuses a change during a throughput change before the quota and index checks below.
-            dynamoDbService.requireNoChangeDuringIopsUpdate(tableName, throughput != null, settings.billingMode(),
-                    settings.streamEnabled() != null, settings.tableClass() != null,
-                    !gsiCreates.isEmpty() || !gsiDeletes.isEmpty(), region);
-            if (throughput != null) {
-                DynamoDbCapacityQuotas.requireWithinTableQuota(
-                        throughput.readCapacityUnits(), throughput.writeCapacityUnits(), region);
-            }
-            for (GsiThroughputUpdate gsiUpdate : gsiThroughputUpdates) {
-                Throughput gsiThroughput = gsiUpdate.provisionedThroughput();
-                if (gsiThroughput != null) {
-                    DynamoDbCapacityQuotas.requireWithinIndexQuota(gsiUpdate.indexName(),
-                            gsiThroughput.readCapacityUnits(), gsiThroughput.writeCapacityUnits(), region);
-                }
-            }
-            for (GsiThroughputUpdate gsiUpdate : gsiThroughputUpdates) {
-                String indexName = gsiUpdate.indexName();
-                if (gsiDeletes.contains(indexName)) {
-                    throw new AwsException("ValidationException",
-                            "Cannot delete and update the same index: " + indexName, 400);
-                }
-                if (currentTable.findGsi(indexName).isEmpty()) {
-                    if (gsiUpdate.warmThroughput() != null && gsiUpdate.provisionedThroughput() == null
-                            && gsiUpdate.onDemandThroughput() == null) {
-                        // AWS answers a warm-only update of a missing index with InternalFailure.
-                        throw new AwsException("InternalFailure", null, 500);
-                    }
-                    throw DynamoDbService.missingGsi(indexName, currentTable.getTableName());
-                }
-                if (currentTable.findGsi(indexName).filter(GlobalSecondaryIndex::inAllocation).isPresent()) {
-                    throw new AwsException("ResourceInUseException",
-                            DynamoDbService.RESOURCE_IN_USE + "Index is being created but is "
-                            + "not backfilling yet.  Table: " + currentTable.getTableName()
-                            + " Index: " + indexName, 400);
-                }
-            }
+        DynamoDbUpdateTableChecks.requireReplicaActionsToCombine(request, region);
+        if (request.hasNonNull("DisassociationProtectionEnabled")) {
+            boolean enabled = request.get("DisassociationProtectionEnabled").asBoolean();
+            return updatedGlobalTable(tableName, region,
+                    () -> dynamoDbService.setDisassociationProtection(tableName, enabled, region));
+        }
+        if (DynamoDbUpdateTableChecks.disassociatesReplica(request)) {
+            return updatedGlobalTable(tableName, region, () -> dynamoDbService.disassociateReplica(tableName, region));
         }
 
         List<DynamoDbService.VectorIndexCreate> vectorCreates = new ArrayList<>();
@@ -2536,16 +2503,17 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        UpdateTableRequest update = new UpdateTableRequest(tableName, throughput, newAttrDefs, gsiCreates, gsiDeletes,
+                gsiThroughputUpdates, vectorCreates, vectorDeletes, addRegions, removeRegions, updateRegions, settings,
+                parseWarmThroughput(request.path("WarmThroughput")), true, consistencyChange(request));
         TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
         boolean startsWindow = before != null && changesTableState(before, throughput, settings);
         ObjectNode tableNode;
         // The windows' timers take this lock too, so none can end a window before the answer is built.
         synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            requireIndexUpdatesToFitTable(update, region);
             try {
-                TableDefinition table = tableService.updateTable(new UpdateTableRequest(tableName,
-                        throughput, newAttrDefs, gsiCreates, gsiDeletes, gsiThroughputUpdates, vectorCreates,
-                        vectorDeletes, addRegions, removeRegions, updateRegions, settings,
-                        parseWarmThroughput(request.path("WarmThroughput")), true, consistencyChange(request)), region);
+                TableDefinition table = tableService.updateTable(update, region);
                 if (startsWindow) {
                     table = dynamoDbService.startUpdatingWindow(table, region);
                 }
@@ -2575,16 +2543,68 @@ public class NativeDynamoDbJsonHandler {
         return new DynamoDbConsistencyChange(textOrNull(request, "MultiRegionConsistency"), added, removed);
     }
 
-    private static void requireIndexUpdateMembers(JsonNode request) {
-        forEachMember(request.path("GlobalSecondaryIndexUpdates"), "globalSecondaryIndexUpdates", (update, member) -> {
-            for (String action : List.of("Create", "Delete", "Update")) {
-                if (update.path(action).isObject()) {
-                    requireIndexName(update.get(action), member + "." + action.toLowerCase(Locale.ROOT));
-                }
+    private void requireIndexUpdatesToFitTable(UpdateTableRequest update, String region) {
+        if (update.gsiUpdates().isEmpty()) {
+            return;
+        }
+        Throughput throughput = update.provisionedThroughput();
+        TableSettings settings = update.settings();
+        TableDefinition currentTable = dynamoDbService.describeTable(update.tableName(), region);
+        DynamoDbService.requireNotCreatingOrDeleting(currentTable);
+        // DynamoDB refuses a table throughput change before the quota and index checks below.
+        dynamoDbService.requireNoChangeDuringIndexAllocation(update.tableName(), throughput != null,
+                settings.billingMode(), false, false, null, region);
+        dynamoDbService.requireNoChangeDuringIopsUpdate(update.tableName(), throughput != null, settings.billingMode(),
+                settings.streamEnabled() != null, settings.tableClass() != null,
+                !update.gsiCreates().isEmpty() || !update.gsiDeletes().isEmpty(), region);
+        String billingMode = NativeDynamoDbTableService.billingModeAfter(settings.billingMode(), currentTable);
+        NativeDynamoDbTableService.requireNoThroughputOnDemand(billingMode, throughput != null);
+        boolean onDemand = "PAY_PER_REQUEST".equals(billingMode);
+        if (throughput != null) {
+            DynamoDbCapacityQuotas.requireWithinTableQuota(
+                    throughput.readCapacityUnits(), throughput.writeCapacityUnits(), region);
+        }
+        for (GsiThroughputUpdate gsiUpdate : update.gsiUpdates()) {
+            Throughput gsiThroughput = gsiUpdate.provisionedThroughput();
+            if (gsiThroughput != null && !onDemand) {
+                DynamoDbCapacityQuotas.requireWithinIndexQuota(gsiUpdate.indexName(),
+                        gsiThroughput.readCapacityUnits(), gsiThroughput.writeCapacityUnits(), region);
             }
-            rejectEmptyNonKeyAttributes(update.path("Create").path("Projection").path("NonKeyAttributes"),
-                    member + ".create");
-        });
+        }
+        for (GsiThroughputUpdate gsiUpdate : update.gsiUpdates()) {
+            String indexName = gsiUpdate.indexName();
+            if (update.gsiDeletes().contains(indexName)) {
+                throw new AwsException("ValidationException",
+                        "Cannot delete and update the same index: " + indexName, 400);
+            }
+            if (currentTable.findGsi(indexName).isEmpty()) {
+                if (gsiUpdate.warmThroughput() != null && gsiUpdate.provisionedThroughput() == null
+                        && gsiUpdate.onDemandThroughput() == null) {
+                    // AWS answers a warm-only update of a missing index with InternalFailure.
+                    throw new AwsException("InternalFailure", null, 500);
+                }
+                throw DynamoDbService.missingGsi(indexName, currentTable.getTableName());
+            }
+            if (currentTable.findGsi(indexName).filter(GlobalSecondaryIndex::inAllocation).isPresent()) {
+                throw new AwsException("ResourceInUseException",
+                        DynamoDbService.RESOURCE_IN_USE + "Index is being created but is "
+                        + "not backfilling yet.  Table: " + currentTable.getTableName()
+                        + " Index: " + indexName, 400);
+            }
+            if (onDemand && !gsiUpdate.fitsOnDemandTable()) {
+                throw invalidParameterValues("The only Updates for index: " + indexName + " when "
+                        + "TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput");
+            }
+        }
+    }
+
+    private Response updatedGlobalTable(String tableName, String region, Supplier<TableDefinition> change) {
+        synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            TableDefinition table = dynamoDbService.startUpdatingWindow(change.get(), region);
+            ObjectNode response = objectMapper.createObjectNode();
+            response.set("TableDescription", tableToNode(table));
+            return Response.ok(response).build();
+        }
     }
 
     private static boolean changesTableState(TableDefinition before, Throughput throughput, TableSettings settings) {
@@ -2597,8 +2617,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private static Throughput parseThroughput(JsonNode pt) {
-        Long readCapacity = pt.hasNonNull("ReadCapacityUnits") ? JsonNodes.asLong(pt.get("ReadCapacityUnits"), 0L) : null;
-        Long writeCapacity = pt.hasNonNull("WriteCapacityUnits") ? JsonNodes.asLong(pt.get("WriteCapacityUnits"), 0L) : null;
+        Long readCapacity = pt.hasNonNull("ReadCapacityUnits") ? capacityUnits(pt.get("ReadCapacityUnits"), 0L) : null;
+        Long writeCapacity = pt.hasNonNull("WriteCapacityUnits") ? capacityUnits(pt.get("WriteCapacityUnits"), 0L) : null;
         return new Throughput(readCapacity, writeCapacity);
     }
 
@@ -3040,31 +3060,68 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB lists the members in this order, whatever order the request gives them, and reports the first 10.
     private static List<String> createTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
-        addIndexViolations(request.path("GlobalSecondaryIndexes"), "globalSecondaryIndexes", true, violations);
+        forEachMember(request.path("GlobalSecondaryIndexes"), "globalSecondaryIndexes",
+                (index, member) -> addIndexViolations(index, member, true, violations));
         addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
         addKeySchemaViolations(request.path("KeySchema"), "keySchema", violations);
         violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
-        forEachMember(request.path("AttributeDefinitions"), "attributeDefinitions", (definition, member) -> {
-            addRequiredEnumError(definition, "AttributeType", member + ".attributeType", ATTRIBUTE_TYPES, violations);
-            addAttributeNameError(definition, member + ".attributeName", violations);
-        });
-        addIndexViolations(request.path("LocalSecondaryIndexes"), "localSecondaryIndexes", false, violations);
+        addAttributeDefinitionViolations(request, violations);
+        forEachMember(request.path("LocalSecondaryIndexes"), "localSecondaryIndexes",
+                (index, member) -> addIndexViolations(index, member, false, violations));
         return violations.subList(0, Math.min(violations.size(), 10));
     }
 
     private static List<String> updateTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
+        JsonNode replicaUpdates = request.path("ReplicaUpdates");
+        if (replicaUpdates.isArray() && replicaUpdates.isEmpty()) {
+            violations.add(SmithyValidationErrors.lengthTooShort("replicaUpdates", "[]", 1));
+        }
+        forEachMember(replicaUpdates, "replicaUpdates", (update, member) -> {
+            if (update.hasNonNull("Disassociate")) {
+                JsonNode disassociate = update.get("Disassociate");
+                if (!disassociate.hasNonNull("RegionName")) {
+                    violations.add(SmithyValidationErrors.notNull(member + ".disassociate.regionName"));
+                }
+                addOlderEnumError(disassociate, "DisassociationMode", member + ".disassociate.disassociationMode",
+                        List.of("WAIT_FOR_REPLICATION"), violations);
+            }
+        });
         if (request.path("BillingMode").isString()) {
             addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         }
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
+        violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
+        forEachMember(request.path("GlobalSecondaryIndexUpdates"), "globalSecondaryIndexUpdates", (update, member) -> {
+            if (update.hasNonNull("Create")) {
+                addIndexViolations(update.get("Create"), member + ".create", true, violations);
+            }
+            if (update.hasNonNull("Update")) {
+                JsonNode index = update.get("Update");
+                violations.addAll(indexNameViolations(index.path("IndexName"), member + ".update.indexName"));
+                violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
+                        member + ".update.provisionedThroughput"));
+            }
+            if (update.hasNonNull("Delete")) {
+                violations.addAll(indexNameViolations(update.get("Delete").path("IndexName"),
+                        member + ".delete.indexName"));
+            }
+        });
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
         addOlderEnumError(request, "MultiRegionConsistency", "multiRegionConsistency", DynamoDbConsistencyChange.MODES,
                 violations);
         addWitnessViolations(request.path("GlobalTableWitnessUpdates"), violations);
-        return violations;
+        addAttributeDefinitionViolations(request, violations);
+        return violations.subList(0, Math.min(violations.size(), 10));
+    }
+
+    private static void addAttributeDefinitionViolations(JsonNode request, List<String> violations) {
+        forEachMember(request.path("AttributeDefinitions"), "attributeDefinitions", (definition, member) -> {
+            addRequiredEnumError(definition, "AttributeType", member + ".attributeType", ATTRIBUTE_TYPES, violations);
+            addAttributeNameError(definition, member + ".attributeName", violations);
+        });
     }
 
     private static void addWitnessViolations(JsonNode updates, List<String> violations) {
@@ -3108,24 +3165,22 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // A local secondary index has no ProvisionedThroughput member, so DynamoDB ignores one there.
-    private static void addIndexViolations(JsonNode indexes, String path, boolean global, List<String> violations) {
-        forEachMember(indexes, path, (index, member) -> {
-            violations.addAll(indexNameViolations(index.path("IndexName"), member + ".indexName"));
-            if (index.hasNonNull("KeySchema")) {
-                addKeySchemaViolations(index.get("KeySchema"), member + ".keySchema", violations);
-            } else {
-                violations.add(SmithyValidationErrors.notNull(member + ".keySchema"));
-            }
-            if (index.hasNonNull("Projection")) {
-                addProjectionViolations(index.get("Projection"), member + ".projection", violations);
-            } else {
-                violations.add(SmithyValidationErrors.notNull(member + ".projection"));
-            }
-            if (global) {
-                violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
-                        member + ".provisionedThroughput"));
-            }
-        });
+    private static void addIndexViolations(JsonNode index, String path, boolean global, List<String> violations) {
+        violations.addAll(indexNameViolations(index.path("IndexName"), path + ".indexName"));
+        if (index.hasNonNull("KeySchema")) {
+            addKeySchemaViolations(index.get("KeySchema"), path + ".keySchema", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".keySchema"));
+        }
+        if (index.hasNonNull("Projection")) {
+            addProjectionViolations(index.get("Projection"), path + ".projection", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".projection"));
+        }
+        if (global) {
+            violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
+                    path + ".provisionedThroughput"));
+        }
     }
 
     // A table key schema over two elements is refused later, with its own message.
@@ -3194,8 +3249,8 @@ public class NativeDynamoDbJsonHandler {
     private static RestoreOverrides parseRestoreOverrides(JsonNode request) {
         JsonNode throughputNode = request.path("ProvisionedThroughputOverride");
         Throughput throughput = throughputNode.isObject()
-                ? new Throughput(JsonNodes.asLong(throughputNode.path("ReadCapacityUnits"), 0L),
-                        JsonNodes.asLong(throughputNode.path("WriteCapacityUnits"), 0L))
+                ? new Throughput(capacityUnits(throughputNode.path("ReadCapacityUnits"), 0L),
+                        capacityUnits(throughputNode.path("WriteCapacityUnits"), 0L))
                 : null;
         List<VectorIndex> vectorIndexes = null;
         JsonNode vectorArray = request.path("VectorIndexOverride");
@@ -3233,8 +3288,8 @@ public class NativeDynamoDbJsonHandler {
             node.path("Projection").path("NonKeyAttributes").forEach(a -> nonKeyAttributes.add(JsonNodes.asText(a)));
             JsonNode throughputNode = node.path("ProvisionedThroughput");
             Throughput throughput = throughputNode.isObject()
-                    ? new Throughput(JsonNodes.asLong(throughputNode.path("ReadCapacityUnits"), 0L),
-                            JsonNodes.asLong(throughputNode.path("WriteCapacityUnits"), 0L))
+                    ? new Throughput(capacityUnits(throughputNode.path("ReadCapacityUnits"), 0L),
+                            capacityUnits(throughputNode.path("WriteCapacityUnits"), 0L))
                     : null;
             overrides.add(new IndexOverride(indexName, keySchema,
                     JsonNodes.asText(node.path("Projection").path("ProjectionType"), "ALL"), nonKeyAttributes, throughput,
@@ -3265,8 +3320,8 @@ public class NativeDynamoDbJsonHandler {
             String constraint = " at '" + path + "' failed to satisfy constraint: ";
             if (value.isMissingNode() || value.isNull()) {
                 violations.add(SmithyValidationErrors.notNull(path));
-            } else if (JsonNodes.asLong(value, 0L) < 1) {
-                violations.add("Value '" + JsonNodes.asText(value) + "'" + constraint
+            } else if (capacityUnits(value, 0) < 1) {
+                violations.add("Value '" + capacityUnits(value, 0) + "'" + constraint
                         + "Member must have value greater than or equal to 1");
             }
         }
@@ -4564,6 +4619,7 @@ public class NativeDynamoDbJsonHandler {
             }
             node.set("Replicas", replicas);
             node.put("GlobalTableVersion", "2019.11.21");
+            node.put("DisassociationProtectionEnabled", table.isDisassociationProtectionEnabled());
             node.put("MultiRegionConsistency", DynamoDbConsistencyChange.strong(table)
                     ? DynamoDbConsistencyChange.STRONG : DynamoDbConsistencyChange.EVENTUAL);
         }

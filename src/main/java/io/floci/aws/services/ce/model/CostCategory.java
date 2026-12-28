@@ -1,5 +1,6 @@
 package io.floci.aws.services.ce.model;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
@@ -15,10 +16,14 @@ import java.util.Optional;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record CostCategory(String arn, String name, Map<String, String> tags, List<Definition> definitions) {
 
-    /** The rules in effect from {@code start} until {@code end}, both the start of a month; no end is the last one. */
+    /**
+     * The rules in effect from {@code start} until {@code end}, both the start of a month; no end is the last one.
+     * They are also read by the names that upstream's images store them by.
+     */
     @RegisterForReflection
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Definition(Instant start, Instant end, JsonNode rules, String defaultValue,
+    public record Definition(@JsonAlias("effectiveStart") Instant start, @JsonAlias("endsBefore") Instant end,
+                             JsonNode rules, String defaultValue,
                              JsonNode splitChargeRules) {
 
         boolean covers(Instant time) {

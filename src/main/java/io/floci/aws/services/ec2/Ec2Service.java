@@ -2088,7 +2088,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.configuredManagedPrefixLists = loadManagedPrefixListCatalog();
     }
 
-    // Firewall restoration can call this service through CDI, so Ec2Startup runs it after construction.
+    // Firewall restoration can call this service through CDI, so Ec2StartupHook runs it after construction.
     void restoreMetadataRegistrations() {
         runInstancesReplay.recoverPending(recovery -> RequestScopes.runAs(recovery.account(), recovery.region(),
                 () -> compensateRunInstances(recovery.region(), recovery.allocations())));
@@ -2348,9 +2348,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private boolean restoreInstance(AccountAwareStorageBackend.AccountEntry<Instance> entry) {
         Instance instance = entry.value();
         try {
-            // A Docker or host restart stops a protected instance's firewall helper with it; without it neither the
-            // policy nor the workload has a namespace to go back to.
-            containerManager.restartStoppedFirewallHelper(instance);
             restoreInstanceFirewall(instance);
         } catch (GuestIdentityChangedException failure) {
             LOG.warnv(failure, "Leaving unverified EC2 guest {0} untouched during recovery", instance.getInstanceId());
@@ -8682,6 +8679,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String region = instance.getRegion();
         List<SecurityGroup> attached = instance.getSecurityGroups().stream()
                 .map(group -> getRequiredSecurityGroup(region, group.getGroupId())).toList();
+        // A Docker or host restart stops a protected instance's firewall helper with it; without it neither the
+        // policy nor the workload has a namespace to go back to.
+        containerManager.restartStoppedFirewallHelper(instance);
         containerManager.restoreSecurityGroups(instance, region, attached, policyPrefixLists(region, attached));
         // Hot-attached interfaces of a protected namespace get their devices and policies back, or lose them.
         for (InstanceNetworkInterface eni : List.copyOf(instance.getNetworkInterfaces())) {
@@ -10846,12 +10846,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // Only a stopped instance is started. One that is running, or still launching, is left
             // as it is: starting its container again would end with a live instance marked stopped.
             boolean startable = "stopped".equals(prev.getName()) || "stopping".equals(prev.getName());
+            // Takes back what this start changed; null when the instance is not started.
+            Runnable undoStart = null;
             synchronized (capacityReservationLock) {
                 if (startable) {
                     String prevReasonCode = inst.getStateReasonCode();
                     String prevReasonMessage = inst.getStateReasonMessage();
                     List<String> prevStartDevices = inst.getStartBlockDevices();
-                    inst.setState(InstanceState.pending());
+                    InstanceState pending = InstanceState.pending();
+                    undoStart = () -> {
+                        // Whatever moved the instance on meanwhile, such as a termination, keeps its state.
+                        if (inst.compareAndSetState(pending, prev)) {
+                            inst.setStartBlockDevices(prevStartDevices);
+                            inst.setStateReasonCode(prevReasonCode);
+                            inst.setStateReasonMessage(prevReasonMessage);
+                            instances.put(key(region, id), inst);
+                        }
+                    };
+                    inst.setState(pending);
                     inst.setStateReasonCode(null);
                     inst.setStateReasonMessage(null);
                     inst.setStartBlockDevices(nonRootDevices(inst, instanceVolumeAttachments(List.of(inst))
@@ -10860,11 +10872,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         instances.put(key(region, id), inst);
                         acquireCapacity(region, List.of(inst));
                     } catch (RuntimeException failure) {
-                        inst.setStartBlockDevices(prevStartDevices);
-                        inst.setState(prev);
-                        inst.setStateReasonCode(prevReasonCode);
-                        inst.setStateReasonMessage(prevReasonMessage);
-                        instances.put(key(region, id), inst);
+                        undoStart.run();
                         throw failure;
                     }
                 }
@@ -10881,7 +10889,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         writePublicAddress(inst, () -> releaseAutomaticAddress(region, inst));
                     }
                 }
-                restoreInstanceFirewall(inst);
+                try {
+                    restoreInstanceFirewall(inst);
+                } catch (RuntimeException failure) {
+                    if (undoStart != null) {
+                        undoFailedStart(region, inst, prev, undoStart);
+                    }
+                    throw failure;
+                }
                 if (startable) {
                     String accountId = callerAccountId();
                     containerManager.start(inst, () ->
@@ -10900,6 +10915,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             result.add(entry);
         }
         return result;
+    }
+
+    /** Leaves an instance whose firewall could not be restored stopped, its workload never started. */
+    private void undoFailedStart(String region, Instance instance, InstanceState previous, Runnable undoStart) {
+        synchronized (capacityReservationLock) {
+            undoStart.run();
+            reconcileCapacityMembership(region);
+        }
+        if ("stopping".equals(previous.getName())) {
+            // The stop this start overtook may have ended meanwhile without settling the instance.
+            containerManager.settleStop(instance, previous);
+        }
     }
 
     private int appliedStandardOnDemandLimit() {

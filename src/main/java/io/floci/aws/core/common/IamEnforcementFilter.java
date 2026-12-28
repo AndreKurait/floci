@@ -3757,6 +3757,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * The refusal of {@code action} on {@code resource}, which the current request's operation needs of its caller
+     * beside its own action for what a member of the request says: SQL that runs a prepared statement needs
+     * {@code athena:GetPreparedStatement}. The operation does it itself, so it is decided with none of the keys a
+     * request a service makes for the caller holds. Empty when allowed, and with IAM enforcement off.
+     */
+    public Optional<String> operationRefusal(String action, String resource) {
+        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
+                requestConnection(), Map.of(), null, AskedAs.CALLER);
+    }
+
+    /**
      * Whether the caller of the current request may have the service of its operation create {@code created}, the
      * service-linked role the operation creates when the account has none yet, as {@code roleArn}: the request the
      * service makes to IAM as the caller ({@code iam:CreateServiceLinkedRole}), decided as
@@ -4055,7 +4066,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return forwarded;
         }, "makes as");
 
-        /** By the caller, asked again ({@link #operationRecheck}), with none of the keys a forwarded call holds. */
+        /**
+         * By the caller, for more than the operation's action ({@link #operationRefusal}) or asked again
+         * ({@link #operationRecheck}), with none of the keys a forwarded call holds.
+         */
         private static final AskedAs CALLER = new AskedAs(UnaryOperator.identity(), "checks again for");
 
         /** By {@code service}, a principal, null where nothing says what {@code aws:CalledVia} names. */

@@ -1,13 +1,11 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.athena.model.PreparedStatement;
+import io.floci.aws.core.common.Pagination;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.JsonNode;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -28,18 +26,18 @@ final class AthenaPreparedStatementHandler {
             case "CreatePreparedStatement" -> {
                 service.create(region, workGroup, text(request, "StatementName", true),
                         text(request, "QueryStatement", true), text(request, "Description", false));
-                yield Response.ok().build();
+                yield Response.ok(Map.of()).build();
             }
             case "GetPreparedStatement" -> Response.ok(Map.of("PreparedStatement",
-                    wire(service.get(region, workGroup, text(request, "StatementName", true))))).build();
+                    service.get(region, workGroup, text(request, "StatementName", true)))).build();
             case "UpdatePreparedStatement" -> {
                 service.update(region, workGroup, text(request, "StatementName", true),
                         text(request, "QueryStatement", true), text(request, "Description", false));
-                yield Response.ok().build();
+                yield Response.ok(Map.of()).build();
             }
             case "DeletePreparedStatement" -> {
                 service.delete(region, workGroup, text(request, "StatementName", true));
-                yield Response.ok().build();
+                yield Response.ok(Map.of()).build();
             }
             case "BatchGetPreparedStatement" -> {
                 JsonNode values = request.get("PreparedStatementNames");
@@ -54,27 +52,16 @@ final class AthenaPreparedStatementHandler {
                     names.add(value.stringValue());
                 }
                 AthenaPreparedStatementService.BatchResult result = service.batchGet(region, workGroup, names);
-                yield Response.ok(Map.of("PreparedStatements", result.statements().stream()
-                                .map(AthenaPreparedStatementHandler::wire).toList(),
+                yield Response.ok(Map.of("PreparedStatements", result.statements(),
                         "UnprocessedPreparedStatementNames", result.missing().stream().map(name -> Map.of(
                                 "StatementName", name, "ErrorCode", "STATEMENTNAME_NOT_FOUND",
                                 "ErrorMessage", "PreparedStatement " + name + " was not found")).toList())).build();
             }
+            case "ListPreparedStatements" -> Response.ok(service.list(region, workGroup,
+                    Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
+                    text(request, "NextToken", false))).build();
             default -> throw invalid("Unsupported prepared-statement operation.");
         };
-    }
-
-    private static Map<String, Object> wire(PreparedStatement statement) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("StatementName", statement.statementName());
-        result.put("WorkGroupName", statement.workGroupName());
-        result.put("QueryStatement", statement.queryStatement());
-        if (statement.description() != null) {
-            result.put("Description", statement.description());
-        }
-        result.put("LastModifiedTime", BigDecimal.valueOf(statement.lastModifiedTime().getEpochSecond())
-                .add(BigDecimal.valueOf(statement.lastModifiedTime().getNano(), 9)));
-        return result;
     }
 
     private static String text(JsonNode request, String name, boolean required) {
@@ -92,6 +79,6 @@ final class AthenaPreparedStatementHandler {
     }
 
     private static AwsException invalid(String message) {
-        return new AwsException("InvalidRequestException", message, 400);
+        return AthenaErrors.invalidInput(message);
     }
 }

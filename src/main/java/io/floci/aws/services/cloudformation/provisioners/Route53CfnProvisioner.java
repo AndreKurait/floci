@@ -271,7 +271,8 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         List<Map<String, Object>> removal = writtenRecord == null || sameZone ? List.of()
                 : List.of(change("DELETE", writtenRecord));
         requireChanges(writtenZoneId, removal);
-        changeRecords(priorZoneId, changes, comment);
+        requireChanges(priorZoneId, changes);
+        route53Service.restoreResourceRecordSets(priorZoneId, changes, comment);
         if (!removal.isEmpty()) {
             changeRecords(writtenZoneId, removal, comment);
         }
@@ -318,11 +319,11 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         rrs.setMultiValueAnswer(multiValueAnswer == null ? null : Boolean.valueOf(multiValueAnswer));
         rrs.setRecords(parseResourceRecords(props, ctx));
         rrs.setAliasTarget(parseAliasTarget(props, ctx));
+        rrs.setCidrRoutingConfig(parseCidrRouting(owner, props, ctx));
         rrs.setRegion(ctx.resolveOrDefault(props, "Region", null));
         rrs.setFailover(ctx.resolveOrDefault(props, "Failover", null));
         rrs.setHealthCheckId(ctx.resolveOrDefault(props, "HealthCheckId", null));
         rrs.setGeoLocation(parseGeoLocation(props, ctx));
-        rrs.setCidrRoutingConfig(parseCidrRoutingConfig(props, ctx));
         String weight = ctx.resolveOrDefault(props, "Weight", null);
         if (weight != null) {
             try {
@@ -638,7 +639,9 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         } else {
             List<Map<String, Object>> changes = deletionsOf(zoneId, written);
             groupRecords(prior.attributes()).forEach(record -> changes.add(change("CREATE", record)));
-            changeRecords(zoneId, changes, "CloudFormation rollback " + resource.getLogicalId());
+            requireChanges(zoneId, changes);
+            route53Service.restoreResourceRecordSets(zoneId, changes,
+                    "CloudFormation rollback " + resource.getLogicalId());
             restore(resource, prior);
         }
         return true;
@@ -855,6 +858,20 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         return records;
     }
 
+    private static CidrRoutingConfig parseCidrRouting(String owner, JsonNode props, ProvisionContext ctx) {
+        JsonNode node = ctx.engine().resolveNodeOmittingNoValue(props.get("CidrRoutingConfig"));
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+        String collectionId = JsonNodes.asText(node.path("CollectionId"), null);
+        String locationName = JsonNodes.asText(node.path("LocationName"), null);
+        if (collectionId == null || locationName == null) {
+            throw new AwsException("ValidationError",
+                    owner + " CidrRoutingConfig requires CollectionId and LocationName.", 400);
+        }
+        return new CidrRoutingConfig(collectionId, locationName);
+    }
+
     private AliasTarget parseAliasTarget(JsonNode props, ProvisionContext ctx) {
         JsonNode node = ctx.engine().resolveNode(props != null ? props.get("AliasTarget") : null);
         if (node == null || node.isNull() || !node.isObject()) {
@@ -877,17 +894,6 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         location.setCountryCode(JsonNodes.asText(node.path("CountryCode"), null));
         location.setSubdivisionCode(JsonNodes.asText(node.path("SubdivisionCode"), null));
         return location;
-    }
-
-    private CidrRoutingConfig parseCidrRoutingConfig(JsonNode props, ProvisionContext ctx) {
-        JsonNode node = ctx.engine().resolveNode(props != null ? props.get("CidrRoutingConfig") : null);
-        if (node == null || node.isNull() || !node.isObject()) {
-            return null;
-        }
-        CidrRoutingConfig config = new CidrRoutingConfig();
-        config.setCollectionId(JsonNodes.asText(node.path("CollectionId"), null));
-        config.setLocationName(JsonNodes.asText(node.path("LocationName"), null));
-        return config;
     }
 
     /**

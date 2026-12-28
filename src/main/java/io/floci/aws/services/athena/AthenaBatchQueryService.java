@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Reads existing execution metadata without submitting, stopping or deleting queries. */
@@ -33,18 +34,25 @@ public class AthenaBatchQueryService {
         this.mapper = mapper;
     }
 
+    /** Athena refuses a batch that names an execution twice or finds none. */
     public Map<String, Object> batchGet(String region, JsonNode request) {
         List<String> ids = identifiers(request);
+        if (Set.copyOf(ids).size() != ids.size()) {
+            throw invalid("Duplicate keys in queryExecutionIds");
+        }
         List<ObjectNode> found = new ArrayList<>();
         List<Map<String, String>> missing = new ArrayList<>();
         for (String id : ids) {
             QueryExecution execution = athenaService.findBatchQueryExecution(region, id);
             if (execution == null) {
                 missing.add(Map.of("QueryExecutionId", id, "ErrorCode", "QUERY_EXECUTION_NOT_FOUND",
-                        "ErrorMessage", "Query execution not found: " + id));
+                        "ErrorMessage", "QueryExecution " + id + " was not found"));
             } else {
                 found.add(wireExecution(execution));
             }
+        }
+        if (found.isEmpty()) {
+            throw invalid("At least one valid query execution Id is required.");
         }
         return Map.of("QueryExecutions", found, "UnprocessedQueryExecutionIds", missing);
     }
@@ -142,7 +150,7 @@ public class AthenaBatchQueryService {
     }
 
     private static AwsException invalid(String message) {
-        return new AwsException("InvalidRequestException", message, 400);
+        return AthenaErrors.invalidInput(message);
     }
 
     public record AuthorizationTarget(String resource, Map<String, List<String>> context) {

@@ -2502,12 +2502,15 @@ public class IamConditionContextResolver {
                 .filter(member -> !member.startsWith("?") && !member.startsWith("/") && !member.startsWith("^"))
                 .toList();
         Function<String, List<String>> body;
+        // What the body holds at a member as it stands, a value its service refuses included (`carried`).
+        Function<String, List<String>> raw;
         Function<String, Map<String, List<String>>> filled = NOTHING_FILLED;
         JsonNode jsonBody = null;
         boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
         if ("query".equals(protocol) || "ec2".equals(protocol) || (cbor && IamActionRegistry.isQueryRequest(ctx))) {
             Map<String, String> form = formParameters(ctx);
             body = member -> separated(entry, member, formValues(form, member), true);
+            raw = member -> formValues(form, member);
         } else if ("rest-xml".equals(protocol)) {
             // A request sending no body sets none of its body's members and still sets its headers and query
             // string: a CreateBucket in us-east-1 sends no CreateBucketConfiguration, and its x-amz-acl is its
@@ -2520,6 +2523,7 @@ public class IamConditionContextResolver {
                 return null;
             }
             body = member -> read.getOrDefault(member, List.of());
+            raw = body;
         } else if ("json".equals(protocol) || "rest-json".equals(protocol) || cbor) {
             JsonNode sent = bodyMembers.isEmpty() ? null : PassedRoles.jsonBody(ctx);
             JsonNode json = sent == null || spelling == null ? sent : spelling.requestBody(sent);
@@ -2539,6 +2543,7 @@ public class IamConditionContextResolver {
                 return separated(entry, member, memberValues(json, member,
                         "boolean".equals(RequestConditionKeys.type(entry, member)), documents), held.isString());
             };
+            raw = member -> json == null ? List.of() : memberValues(json, member, false, documents);
             filled = member -> json == null ? Map.of()
                     : filledValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
         } else {
@@ -2573,6 +2578,11 @@ public class IamConditionContextResolver {
                             .map(List::of).orElse(List.of())
                     : body.apply(member);
         };
+        // A member is carried where the request holds a value of it, one its service refuses as no boolean included, so
+        // a key's default is not taken in its place ("if parameter is not present").
+        Predicate<String> carried = member -> !formattedValues(entry, member, values).isEmpty()
+                || routed == null && !unselected.contains(member) && !otherApis.contains(member)
+                && !raw.apply(member).isEmpty();
         String region = requestRegion();
         Function<RequestResourceMembers.Resource, List<String>> named = resource -> RequestResources.resourceArns(
                 entry, resource, ctx, regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
@@ -2590,7 +2600,8 @@ public class IamConditionContextResolver {
         JsonNode entries = list == null || jsonBody == null ? null : jsonBody.path(list);
         if (entries == null || !entries.isArray() || entries.size() < 2) {
             return withSourceConditions(entry, values, region, requestContext.getAccountId(), requestConditions(entry,
-                    member -> formattedValues(entry, member, values), filled, has, named, found, spelling));
+                    member -> formattedValues(entry, member, values), filled, has, named, found, spelling,
+                    carried));
         }
         // Each entry is authorized on its own, so each is read alone: the first's keys are the request's, the others'
         // are kept for entryContexts.
@@ -2602,9 +2613,12 @@ public class IamConditionContextResolver {
                     : unselected.contains(member) ? List.of()
                     : memberValues(element, member.substring(field.length()),
                             "boolean".equals(RequestConditionKeys.type(entry, member)), JSON_DOCUMENTS);
+            Predicate<String> ownCarried = member -> !member.startsWith(field) ? carried.test(member)
+                    : !formattedValues(entry, member, own).isEmpty() || !unselected.contains(member)
+                    && !memberValues(element, member.substring(field.length()), false, JSON_DOCUMENTS).isEmpty();
             // An entry giving none of the keys (no Source and no DetailType) is read as giving none of them.
             each.add(Objects.requireNonNullElse(requestConditions(entry, member -> formattedValues(entry, member, own),
-                    filled, has, named, found, spelling), Map.of()));
+                    filled, has, named, found, spelling, ownCarried), Map.of()));
         }
         List<Set<String>> resources = RequestResources.ofEntries(operation == null ? action : operation, ctx,
                 regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
@@ -3079,7 +3093,8 @@ public class IamConditionContextResolver {
      * ({@code kms:MultiRegionKeyType}, {@code PRIMARY} on a CreateKey whose MultiRegion is true). A key holding whether
      * the request has a member ({@link RequestConditionKeys#presentMembers}) takes what {@code has} says of it, a JSON
      * null being none ({@code secretsmanager:ModifyRotationRules}). A key the request
-     * gives no value for holds the value the table gives it there ({@link RequestConditionKeys#defaults}).
+     * carries none of the members of holds the value the table gives it there ({@link RequestConditionKeys#defaults}),
+     * a member being carried where {@code values} reads a value of it.
      */
     private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
                                                                Function<String, Map<String, List<String>>> filled,
@@ -3088,6 +3103,25 @@ public class IamConditionContextResolver {
                                                                        List<String>> resourceArns,
                                                                ValueArns valueArns,
                                                                RequestConditionSpelling spelling) {
+        return requestConditions(action, values, filled, has, resourceArns, valueArns, spelling,
+                member -> !values.apply(member).isEmpty());
+    }
+
+    /**
+     * As {@link #requestConditions(String, Function, Function, Predicate, Function, ValueArns,
+     * RequestConditionSpelling)}, a member being carried where {@code carried} says the request holds a value of it, one
+     * its service refuses included: the Service Authorization Reference gives {@code memorydb:TLSEnabled} true "if
+     * parameter is not present", so a CreateCluster whose {@code TLSEnabled} is a number, which MemoryDB refuses, holds
+     * none.
+     */
+    private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
+                                                               Function<String, Map<String, List<String>>> filled,
+                                                               Predicate<String> has,
+                                                               Function<RequestResourceMembers.Resource,
+                                                                       List<String>> resourceArns,
+                                                               ValueArns valueArns,
+                                                               RequestConditionSpelling spelling,
+                                                               Predicate<String> carried) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         for (String key : RequestConditionKeys.requestKeys(action)) {
             // A key holding an ARN takes no name a member also accepts (ECS's cluster) as it is: AWS gives it the ARN.
@@ -3175,7 +3209,11 @@ public class IamConditionContextResolver {
         }
         RequestConditionKeys.presentMembers(action).forEach((key, member) ->
                 conditions.put(key, List.of(Boolean.toString(has.test(member)))));
-        RequestConditionKeys.defaults(action).forEach((key, value) -> conditions.putIfAbsent(key, List.of(value)));
+        RequestConditionKeys.defaults(action).forEach((key, value) -> {
+            if (!conditions.containsKey(key) && RequestConditionKeys.members(action, key).stream().noneMatch(carried)) {
+                conditions.put(key, List.of(value));
+            }
+        });
         return conditions.isEmpty() ? null : conditions;
     }
 

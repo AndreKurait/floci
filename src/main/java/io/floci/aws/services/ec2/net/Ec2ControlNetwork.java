@@ -16,10 +16,8 @@ import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.NetworkListeners;
 import io.floci.aws.core.common.docker.RetryTimer;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
-import io.floci.aws.services.ec2.Ec2Startup;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.ShutdownEvent;
-import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -70,8 +68,6 @@ public class Ec2ControlNetwork {
     static final String ICC_OPTION = "com.docker.network.bridge.enable_icc";
     static final String MASQUERADE_OPTION = "com.docker.network.bridge.enable_ip_masquerade";
     private static final long LISTENER_WAIT_SECONDS = 10;
-    /** After the emulator's own startup steps, which start IMDS, and just before the instances are restored. */
-    private static final int BEFORE_THE_INSTANCES = Ec2Startup.RESTORE_PRIORITY - 1;
     /** After the emulator's own shutdown steps, which stop the instances. */
     private static final int AFTER_THE_INSTANCES = Interceptor.Priority.APPLICATION + 600;
 
@@ -207,7 +203,7 @@ public class Ec2ControlNetwork {
         return materialize().placement();
     }
 
-    void onStart(@Observes @Priority(BEFORE_THE_INSTANCES) StartupEvent event) {
+    void onStartup() {
         if (!applies() || !config.services().ec2().enabled() || lifecycleManager.isDockerDesktop()) {
             return;
         }

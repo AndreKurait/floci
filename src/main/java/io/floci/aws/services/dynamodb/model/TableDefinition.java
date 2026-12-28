@@ -77,6 +77,7 @@ public class TableDefinition {
     // the Region that is its witness when it has two replicas instead of three.
     private String multiRegionConsistency;
     private String witnessRegion;
+    private boolean disassociationProtectionEnabled = true;
     // Resource-based policy attached via PutResourcePolicy (JSON policy document text), and the
     // revision id AWS hands back so callers can pass ExpectedRevisionId for optimistic
     // concurrency on subsequent Put/DeleteResourcePolicy calls. The policy is null when none is
@@ -404,6 +405,11 @@ public class TableDefinition {
 
     public String getWitnessRegion() { return witnessRegion; }
     public void setWitnessRegion(String witnessRegion) { this.witnessRegion = witnessRegion; }
+
+    public boolean isDisassociationProtectionEnabled() { return disassociationProtectionEnabled; }
+    public void setDisassociationProtectionEnabled(boolean disassociationProtectionEnabled) {
+        this.disassociationProtectionEnabled = disassociationProtectionEnabled;
+    }
 
     public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
     public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = onDemandMaximum(v); }
