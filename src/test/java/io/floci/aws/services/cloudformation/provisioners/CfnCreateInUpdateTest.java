@@ -137,6 +137,8 @@ class CfnCreateInUpdateTest {
                                 + "'EvaluationPeriods':1,'ComparisonOperator':'GreaterThanThreshold'}"),
                 update(CloudWatchCompositeAlarmCfnProvisioner.class, "AWS::CloudWatch::CompositeAlarm", "alarm", null,
                         "{'AlarmName':'alarm','AlarmRule':'FALSE'}"),
+                update(CloudWatchDashboardCfnProvisioner.class, "AWS::CloudWatch::Dashboard", "dashboard",
+                        "ResourceNotFound", "{'DashboardName':'dashboard','DashboardBody':'{}'}"),
                 update(CloudWatchInsightRuleCfnProvisioner.class, "AWS::CloudWatch::InsightRule",
                         "arn:aws:service:us-east-1:000000000000:thing", null,
                         "{'RuleName':'rule','RuleState':'ENABLED','RuleBody':'{}'}"),

@@ -8,6 +8,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -103,6 +104,33 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
         deploy("UpdateStack", caller(STACKS_ONLY, allow(gone.tagAction, gone.action)), retagged, "UPDATE_COMPLETE");
         assertThat(send(gone.read, names), containsString(names.name));
+    }
+
+    /** An update puts a dashboard's body without its tags, but gives them to one that it has to make again. */
+    @Test
+    void aDashboardThatIsGoneIsMadeAgainOnlyWithTheRightToGiveItsTags() {
+        Names names = new Names("gone-" + suffix.toLowerCase(), account, "", "");
+        String template = resource("AWS::CloudWatch::Dashboard", names.in(
+                "'DashboardName':'{name}','DashboardBody':'{\\'widgets\\':[]}'" + LIST));
+        String changed = template.replace("\\\"widgets", "\\\"start\\\":\\\"-PT9H\\\",\\\"widgets");
+        assertTrue(!changed.equals(template));
+        String watch = "GraniteServiceVersion20100801.";
+        Call list = json("monitoring", watch + "ListDashboards", "{'DashboardNamePrefix':'{name}'}");
+        String untagged = """
+                {"Effect":"Allow","Action":"cloudwatch:PutDashboard","Resource":"*",
+                "Condition":{"Null":{"aws:RequestTag/team":"true"}}}""";
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, untagged), changed, "UPDATE_COMPLETE");
+        send(json("monitoring", watch + "DeleteDashboards", "{'DashboardNames':['{name}']}"), names);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, untagged), template, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: cloudwatch:PutDashboard"));
+        assertThat(send(list, names), not(containsString(names.name)));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("cloudwatch:PutDashboard", "cloudwatch:TagResource")),
+                template, "UPDATE_COMPLETE");
+        assertThat(send(list, names), containsString(names.name));
     }
 
     static Stream<Kept> gone() {
