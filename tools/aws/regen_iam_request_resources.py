@@ -7691,6 +7691,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     resources = with_every_log_anomaly_detector(resources, operation, types)
     resources = with_sso_provisioned_accounts(resources, operation, types, formats, models)
     resources = with_restored_db_instance(resources, operation, types, members)
+    resources = with_new_identified(resources, operation, types, formats, models)
     resources = with_appconfig_resource_reads(resources, operation, types, formats, members, models)
     resources = with_remediated_rules(resources, operation, types, models)
     uses = MEASURED.get(operation, (None, ""))[0]
@@ -8382,6 +8383,34 @@ def with_restored_db_instance(resources: list[dict], operation: str, types: list
         raise ValueError(f"{operation}: review the changed members of a restore")
     made = {"type": "db", "fill": {"DbInstanceName": target}, "when": {source: [None]}}
     return resources if made in resources else [*resources, made]
+
+
+# A member naming what its operation creates beside the thing it acts on, whatever the operation is called.
+NEW_IDENTIFIED_RE = re.compile(r"^The [\w ]+ identifier of the new (?P<kind>[\w -]+?) created\b")
+
+
+def with_new_identified(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                        models: dict[str, dict]) -> list[dict]:
+    """The resources, and the type the action acts on that none of them names, named by the member whose botocore
+    documentation says it is the identifier of a new one the operation creates: RDS's `DeleteDBCluster` acts on a
+    `cluster-snapshot` too, and `FinalDBSnapshotIdentifier` is "The DB cluster snapshot identifier of the new DB
+    cluster snapshot created when SkipFinalSnapshot is disabled". The kind named is the type's words, or ends with
+    them, and the type's format has one variable, which the member fills."""
+    found = list(resources)
+    for model in models.values():
+        spec = model["operations"].get(operation.split(":", 1)[1], {})
+        members = model["shapes"][spec["input"]["shape"]].get("members", {}) if "input" in spec else {}
+        for member, documented in members.items():
+            match = NEW_IDENTIFIED_RE.match(_described(documented)[1])
+            if match is None:
+                continue
+            named = re.sub(r"[^a-z0-9]", "", match.group("kind").lower())
+            for kind in types:
+                variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
+                if (len(variables) == 1 and named.endswith(re.sub(r"[^a-z0-9]", "", kind.lower()))
+                        and not any(kind in _kinds(resource) for resource in found)):
+                    found.append({"type": kind, "fill": {variables[0]: member}})
+    return found
 
 
 def with_appconfig_resource_reads(resources: list[dict], operation: str, types: list[str],

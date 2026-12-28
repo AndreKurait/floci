@@ -9062,6 +9062,22 @@ def test_a_restore_naming_no_db_instance_to_restore_is_checked_on_the_one_it_mak
             r.with_restored_db_instance(changed[0], operation, types, changed[1])
 
 
+def test_a_delete_is_checked_on_the_snapshot_it_makes():
+    data, _ = r.resolve_botocore_data(None)
+    models = r.load_models(data, {"rds"})
+    operation = "rds:DeleteDBCluster"
+    formats = {"cluster": "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}",
+               "cluster-snapshot": "arn:${Partition}:rds:${Region}:${Account}:cluster-snapshot:${ClusterSnapshotName}"}
+    types = ["cluster", "cluster-snapshot"]
+    entry = r.entry_for(operation, {"action": operation, "types": types}, formats, models)
+    made = {"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "FinalDBSnapshotIdentifier"}}
+    assert [each for each in entry["resources"] if each["type"] == "cluster-snapshot"] == [made]
+    # A type that another member names already, one the action does not act on, and other operations stay as they are.
+    assert r.with_new_identified([made], operation, types, formats, models) == [made]
+    assert r.with_new_identified([], operation, ["cluster"], formats, models) == []
+    assert r.with_new_identified([], "rds:DeleteDBClusterSnapshot", types, formats, models) == []
+
+
 def test_a_reference_prefix_joins_botocores_without_making_a_typed_list(monkeypatch, tmp_path):
     source = tmp_path / "examples.json"
     source.write_text(json.dumps(reference_endpoint_source()))

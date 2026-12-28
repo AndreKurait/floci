@@ -203,6 +203,26 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
         }
     }
 
+    /** A cluster's delete takes the right on the final snapshot it is to make too. */
+    @Test
+    void aClusterDeleteAsksForItsFinalSnapshot() {
+        String snapshot = "arn:aws:rds:us-east-1:" + account + ":cluster-snapshot:last";
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri)) {
+            rds.createDBCluster(request -> request.dbClusterIdentifier("ending").engine("aurora-postgresql")
+                    .masterUsername("shopadmin").masterUserPassword("password123"));
+            String user = caller(allow("rds:DeleteDBCluster"), statement("Deny", "rds:DeleteDBCluster", snapshot))
+                    .get("Authorization").replace("/cloudformation/", "/rds/");
+
+            EnforcementFixtures.query(port(), user, "DeleteDBCluster", "DBClusterIdentifier", "ending",
+                            "FinalDBSnapshotIdentifier", "Last")
+                    .statusCode(403)
+                    .body(containsString("rds:DeleteDBCluster on resource: " + snapshot));
+
+            EnforcementFixtures.query(port(), user, "DeleteDBCluster", "DBClusterIdentifier", "ending",
+                    "SkipFinalSnapshot", "true").statusCode(200);
+        }
+    }
+
     @Test
     void aClusterKeepsWhatAnUpdateLeaves() {
         String role = "arn:aws:iam::" + account + ":role/";
