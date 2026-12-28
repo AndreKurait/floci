@@ -1019,8 +1019,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private void setTopicAttributeOfOwner(String topicArn, String attributeName, String attributeValue,
                                           String region) {
-        String key = topicKey(region, topicArn);
-        Topic topic = topicStore.get(key)
+        Topic topic = findTopic(topicArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
         if (MAXIMUM_MESSAGE_SIZE.equals(attributeName)
                 && validateMaximumMessageSize(attributeValue, false) > DEFAULT_MAX_MESSAGE_SIZE) {
@@ -1030,7 +1029,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if ("Policy".equals(attributeName)) {
             requireSnsPolicyActions(attributeValue);
         }
-        commitAttributes(key, topic, changed -> changed.put(attributeName, attributeValue));
+        commitAttributes(topicKey(region, topicArn), topic, changed -> changed.put(attributeName, attributeValue));
     }
 
     /**
@@ -1051,7 +1050,16 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         Map<String, String> next = new HashMap<>(previous);
         change.accept(next);
         topic.setAttributes(next);
-        TagCommits.put(topicStore, key, topic, previous, topic::setAttributes);
+        TagCommits.commit(() -> saveTopic(key, topic), previous, topic::setAttributes);
+    }
+
+    /** Stores the topic in the account its ARN names, which is not necessarily the caller's. */
+    private void saveTopic(String key, Topic topic) {
+        if (topicStore instanceof AccountAwareStorageBackend<Topic> aware) {
+            aware.putForAccount(topicOwner(topic.getTopicArn()), key, topic);
+        } else {
+            topicStore.put(key, topic);
+        }
     }
 
     /**
@@ -1123,8 +1131,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private void addPermissionOfOwner(String topicArn, String label, List<String> accountIds,
                                       List<String> actionNames, String region) {
-        String key = topicKey(region, topicArn);
-        Topic topic = topicStore.get(key).orElseThrow(SnsService::permissionTopicNotFound);
+        Topic topic = findTopic(topicArn, region).orElseThrow(SnsService::permissionTopicNotFound);
         for (String action : actionNames) {
             if (!RequestResources.policyActionNames(SNS).contains(action)) {
                 throw actionOutOfServiceScope();
@@ -1146,7 +1153,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 .toList());
         putOneOrMany(statement, "Action", actionNames.stream().map(action -> "SNS:" + action).toList());
         statement.put("Resource", topicArn);
-        commitAttributes(key, topic, changed -> changed.put("Policy", policy.toString()));
+        commitAttributes(topicKey(region, topicArn), topic,
+                changed -> changed.put("Policy", policy.toString()));
     }
 
     /**
@@ -1161,8 +1169,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private void removePermissionOfOwner(String topicArn, String label, String region) {
-        String key = topicKey(region, topicArn);
-        Topic topic = topicStore.get(key).orElseThrow(SnsService::permissionTopicNotFound);
+        Topic topic = findTopic(topicArn, region).orElseThrow(SnsService::permissionTopicNotFound);
         ObjectNode policy = topicPolicy(topic, topicArn);
         ArrayNode statements = (ArrayNode) policy.get("Statement");
         boolean removed = false;
@@ -1173,7 +1180,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
         }
         if (removed) {
-            commitAttributes(key, topic, changed -> changed.put("Policy", policy.toString()));
+            commitAttributes(topicKey(region, topicArn), topic,
+                    changed -> changed.put("Policy", policy.toString()));
         }
     }
 
