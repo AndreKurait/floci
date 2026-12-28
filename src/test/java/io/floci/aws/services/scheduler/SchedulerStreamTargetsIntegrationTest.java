@@ -88,8 +88,11 @@ class SchedulerStreamTargetsIntegrationTest extends SchedulerExecutionRoleTestSu
         s3.createBucket(r -> r.bucket(bucket));
         cleanup.register(() -> s3.deleteBucket(r -> r.bucket(bucket)));
         String stream = uniqueName("sched-firehose");
+        String deliveryRoleArn = createRole(iam, cleanup, uniqueName("sched-firehose-role"),
+                trust("firehose.amazonaws.com", null),
+                statement("Allow", "s3:PutObject", "arn:aws:s3:::" + bucket + "/*"));
         firehose.createDeliveryStream(r -> r.deliveryStreamName(stream).extendedS3DestinationConfiguration(d -> d
-                .roleARN("arn:aws:iam::" + ACCOUNT + ":role/firehose-delivery-role").bucketARN("arn:aws:s3:::" + bucket)));
+                .roleARN(deliveryRoleArn).bucketARN("arn:aws:s3:::" + bucket)));
         cleanup.register(() -> firehose.deleteDeliveryStream(r -> r.deliveryStreamName(stream)));
         String streamArn = "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/" + stream;
         String roleArn = role(uniqueName("sched-stream-role"), statement("Allow", "firehose:PutRecord", streamArn));
