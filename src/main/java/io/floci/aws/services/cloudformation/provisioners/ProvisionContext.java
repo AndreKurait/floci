@@ -530,7 +530,12 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
-    private static JsonNode values(JsonNode properties, CloudFormationTemplateEngine engine) {
+    /** What the previous template gave the resource, or null when that is not known. */
+    ObjectNode priorValues() {
+        return values(priorProperties, priorEngine);
+    }
+
+    private static ObjectNode values(JsonNode properties, CloudFormationTemplateEngine engine) {
         if (properties == null || !properties.isObject()) {
             return null;
         }

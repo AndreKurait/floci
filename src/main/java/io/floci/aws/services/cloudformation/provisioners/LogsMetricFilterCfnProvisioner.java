@@ -97,6 +97,9 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
                     definition, ctx.region());
         } catch (RuntimeException e) {
             if (replacement) {
+                if (ownership(state) == Ownership.UNOWNED) {
+                    CfnHandlerWork.replacementNotMade(r);
+                }
                 report(ctx.progress(), target.name(), "CREATE_FAILED", e.getMessage());
             }
             throw e;

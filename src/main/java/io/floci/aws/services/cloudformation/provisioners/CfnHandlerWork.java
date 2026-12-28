@@ -60,6 +60,8 @@ public final class CfnHandlerWork {
     static final String CALLS_ATTR = "__FlociHandlerCalls";
     /** The digest of the definition the resource was last imported from, with how it was. */
     private static final String DEFINITION_ATTR = "__FlociHandlerDefinition";
+    /** Has the properties of a resource that the rollback makes again, in the place of a request. */
+    private static final String MADE_AGAIN = "create";
     private static final List<String> NEEDED_ATTRS = List.of(WORK_ATTR, WRITTEN_ATTR, GRANTS_ATTR, VALUES_ATTR,
             CALLS_ATTR, MovedTags.SNAPSHOT_ATTR);
     /** The update left the resource as it was. */
@@ -134,6 +136,7 @@ public final class CfnHandlerWork {
             requireCreate(resource, properties, ctx);
             if (ctx.isUpdate() && !stub && changes.requiresReplacement() && CfnReplacementPolicy.deletesInline(type)) {
                 requireDelete(resource, ctx);
+                undoneByRemaking(resource, ctx);
             }
             if (ctx.isUpdate() && !stub && !changes.requiresReplacement()) {
                 resource.getAttributes().put(WORK_ATTR, Work.CREATE.name());
@@ -434,6 +437,25 @@ public final class CfnHandlerWork {
         }
     }
 
+    /**
+     * Has the rollback of the update ask for what taking back a replacement takes whose former resource is deleted by
+     * then: the delete of what the update made, and the create of what it replaced, before it does either.
+     */
+    private static void undoneByRemaking(StackResource resource, ProvisionContext ctx) {
+        resource.getAttributes().put(WORK_ATTR, Work.DELETE.name());
+        ObjectNode former = ctx.priorValues();
+        if (former != null) {
+            ArrayNode calls = calls(resource);
+            calls.addObject().set(MADE_AGAIN, SystemTags.without(former));
+            resource.getAttributes().put(CALLS_ATTR, calls.toString());
+        }
+    }
+
+    /** Has the rollback ask for no delete of the replacement, which the update could not make. */
+    static void replacementNotMade(StackResource resource) {
+        resource.getAttributes().remove(WORK_ATTR);
+    }
+
     /** The same for a request made in {@code region}, or in the stack's when it is null. */
     void undoneByIn(String region, StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
         if (!restores && access.enforces() && ctx.isUpdate() && !SystemTags.only(operation, body)) {
@@ -612,6 +634,11 @@ public final class CfnHandlerWork {
                     UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(), undone, region);
         }
         for (JsonNode call : calls(resource)) {
+            if (call.has(MADE_AGAIN)) {
+                handlers.requireCreate(resource.getResourceType(), call.path(MADE_AGAIN), UnaryOperator.identity(),
+                        null, region);
+                continue;
+            }
             String operation = JsonNodes.asText(call.path("operation"));
             if (call.has("action")) {
                 Needed request = CfnHandlerAccess.request(JsonNodes.asText(call.path("action")), operation,

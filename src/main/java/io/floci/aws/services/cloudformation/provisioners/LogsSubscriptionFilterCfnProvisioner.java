@@ -121,6 +121,9 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
             mutate(targetState, replacement ? Operation.CREATE : Operation.UPDATE, definition, ctx.region(), persist);
         } catch (RuntimeException failure) {
             if (replacement) {
+                if (ownership(targetState) == Ownership.UNOWNED) {
+                    CfnHandlerWork.replacementNotMade(resource);
+                }
                 report(ctx.progress(), target.name(), "CREATE_FAILED", failure.getMessage());
             }
             throw failure;
