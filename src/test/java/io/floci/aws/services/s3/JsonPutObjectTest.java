@@ -484,10 +484,11 @@ class JsonPutObjectTest {
         assertEquals(BODY.length, s3Service.getObject(BUCKET, KEY).getSize());
     }
 
-    @Test
-    void anExpectedBucketOwnerThatDoesNotOwnTheBucketIsRefusedAndNothingIsStored() {
+    @ParameterizedTest
+    @ValueSource(strings = {"111122223333", ""})
+    void anExpectedBucketOwnerThatDoesNotOwnTheBucketIsRefusedAndNothingIsStored(String owner) {
         AwsException refused = assertThrows(AwsException.class,
-                () -> put(members("ExpectedBucketOwner", "111122223333")));
+                () -> put(members("ExpectedBucketOwner", owner)));
 
         assertEquals("AccessDenied", refused.getErrorCode());
         assertEquals(403, refused.getHttpStatus());

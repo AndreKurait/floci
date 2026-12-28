@@ -107,10 +107,10 @@ class S3ExpectedBucketOwnerIntegrationTest {
     /**
      * AWS answers 400 InvalidBucketOwnerAWSAccountID for a value that is no 12-digit account ID, with this message
      * (aws-emulator-evaluation-suite, wire/s3/oc-expected-bucket-owner-guard.json and
-     * request-header-refusals-across-operations.json).
+     * request-header-refusals-across-operations.json). They send no empty value, which is no account ID either.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"not-an-account", "12345678901"})
+    @ValueSource(strings = {"not-an-account", "12345678901", ""})
     void ownerThatIsNoAccountId_400InvalidBucketOwnerAWSAccountID(String owner) {
         String bucket = createBucket("owner-malformed");
         putObject(bucket, "k.txt", "body");
@@ -127,12 +127,13 @@ class S3ExpectedBucketOwnerIntegrationTest {
         assertObjectBody(bucket, "k.txt", "body");
     }
 
-    @Test
-    void copyObject_sourceOwnerThatIsNoAccountId_400AndNothingCopied() {
+    @ParameterizedTest
+    @ValueSource(strings = {"not-an-account", ""})
+    void copyObject_sourceOwnerThatIsNoAccountId_400AndNothingCopied(String owner) {
         String bucket = createBucket("owner-copy-malformed");
         putObject(bucket, "src.txt", "source");
 
-        copy(bucket, "src.txt").header(SOURCE_EXPECTED, "not-an-account")
+        copy(bucket, "src.txt").header(SOURCE_EXPECTED, owner)
         .when().put("/" + bucket + "/dst.txt")
         .then().statusCode(400).body("Error.Code", equalTo("InvalidBucketOwnerAWSAccountID"));
         given().when().head("/" + bucket + "/dst.txt").then().statusCode(404);
