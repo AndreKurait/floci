@@ -396,8 +396,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return;
         }
 
-        // An Amazon Bedrock API key the account filter read is the credential it stands for, signed for Bedrock, on a
-        // route that takes one; anywhere else it is a bearer token like any other.
+        // An API key the account filter read is the credential it stands for, signed for the key's service, on a route
+        // that takes one; anywhere else it is a bearer token like any other.
         BedrockApiKeys.ApiKey apiKey = ctx.getProperty(BedrockApiKeys.PROPERTY) instanceof BedrockApiKeys.ApiKey key
                 && apiKeyRoute(ctx) != null ? key : null;
         String akid = apiKey != null ? apiKey.accessKeyId() : accountResolver.extractAccessKeyId(auth);
@@ -405,7 +405,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return; // root bypass
         }
 
-        String rawScope = apiKey != null ? BedrockApiKeys.SIGNING_NAME
+        String rawScope = apiKey != null ? apiKey.signingName()
                 : akid == null ? null : extractCredentialScope(auth);
         if (rawScope == null) {
             refuseUnreadableCredential(ctx, auth);
@@ -1156,7 +1156,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * alternative Authorization headers: such a header cannot turn a management API into a public
      * endpoint. Modeled operations AWS serves unsigned, or to the supplied Bearer token, keep those
      * authentication contracts. Other modeled management routes are also checked, while endpoint-owned
-     * Bearer and Basic tokens remain with their controllers. A usable Amazon Bedrock API key is
+     * Bearer and Basic tokens remain with their controllers. A usable API key is
      * resolved by {@link AccountContextFilter} through {@link BedrockApiKeys}; an unusable key is
      * refused with {@code 403 UnrecognizedClientException}. A SigV4a scope has no
      * region segment; every service takes its region from the signed set, and the
@@ -1206,7 +1206,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * The route of a request that takes an Amazon Bedrock API key as its bearer token: one mapping the request to an
+     * The route of a request that takes an API key as its bearer token: one mapping the request to an
      * operation that takes a bearer token ({@link NoAuthOperations#bearer}) in a namespace the generated table gives
      * the action controlling a key's use for ({@link IamAuthorizedActions#bearerToken}). Null for any other.
      */
@@ -1973,11 +1973,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * Checks the action controlling the use of an Amazon Bedrock API key, which a call made with one needs besides its
-     * own ({@link IamAuthorizedActions#bearerToken}): "bedrock:CallWithBearerToken - Controls the use of an API key
+     * Checks the action controlling the use of an API key, which a call made with one needs besides its own
+     * ({@link IamAuthorizedActions#bearerToken}): "bedrock:CallWithBearerToken - Controls the use of an API key
      * through the Amazon Bedrock endpoint", with its condition key giving the kind of key ("SHORT_TERM - Specifies
-     * short-term Amazon Bedrock API keys in the condition"). The action takes no resource type, so it is checked on
-     * {@code *}. Returns true when the request was aborted.
+     * short-term Amazon Bedrock API keys in the condition"), where its keys are of two kinds. The action takes no
+     * resource type, so it is checked on {@code *}. Returns true when the request was aborted.
      */
     private boolean abortIfApiKeyDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                         CallerArns callerArns, BedrockApiKeys.ApiKey apiKey, String operationAction,
@@ -1987,8 +1987,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return false;
         }
         Map<String, List<String>> context = anyResourceContext(credentialScope, bearer.get().action(), callerArns, ctx);
-        context.put(bearer.get().conditionKey(),
-                List.of(apiKey.shortTerm() ? bearer.get().shortTerm() : bearer.get().longTerm()));
+        if (bearer.get().conditionKey() != null) {
+            context.put(bearer.get().conditionKey(),
+                    List.of(apiKey.shortTerm() ? bearer.get().shortTerm() : bearer.get().longTerm()));
+        }
         return abortIfDenied(ctx, caller, principal, bearer.get().action(), operationAction, credentialScope,
                 List.of("*"), List.of(context), region, accountId, akid);
     }

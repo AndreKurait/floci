@@ -6,13 +6,9 @@ import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.OneofDescriptor;
 import com.google.protobuf.DynamicMessage;
-import io.apicurio.registry.utils.protobuf.schema.FileDescriptorUtils;
+import io.floci.aws.core.common.OtlpProtos;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
-import java.util.Map;
-import java.util.Optional;
 
 /** Descriptors for the OTLP metrics proto types, loaded at startup from vendored proto files. */
 final class OtlpDescriptors {
@@ -106,26 +102,13 @@ final class OtlpDescriptors {
 
     static {
         try {
-            String common = "opentelemetry/proto/common/v1/common.proto";
-            String resource = "opentelemetry/proto/resource/v1/resource.proto";
-            String metrics = "opentelemetry/proto/metrics/v1/metrics.proto";
-            String service = "opentelemetry/proto/collector/metrics/v1/metrics_service.proto";
-            String commonText = schema(common);
-            String resourceText = schema(resource);
-            String metricsText = schema(metrics);
-            String serviceText = schema(service);
-            Map<String, String> commonSchema = Map.of("opentelemetry.proto.common.v1/common.proto", commonText);
-            Map<String, String> metricSchemas = Map.of(
-                    "opentelemetry.proto.common.v1/common.proto", commonText,
-                    "opentelemetry.proto.resource.v1/resource.proto", resourceText);
-            Map<String, String> serviceSchemas = Map.of(
-                    "opentelemetry.proto.common.v1/common.proto", commonText,
-                    "opentelemetry.proto.resource.v1/resource.proto", resourceText,
-                    "opentelemetry.proto.metrics.v1/metrics.proto", metricsText);
-            FileDescriptor commonFile = descriptor(common, commonText, Map.of());
-            FileDescriptor resourceFile = descriptor(resource, resourceText, commonSchema, commonFile);
-            FileDescriptor metricsFile = descriptor(metrics, metricsText, metricSchemas, commonFile, resourceFile);
-            FileDescriptor serviceFile = descriptor(service, serviceText, serviceSchemas, commonFile, resourceFile,
+            FileDescriptor commonFile = OtlpProtos.file("opentelemetry/proto/common/v1/common.proto");
+            FileDescriptor resourceFile = OtlpProtos.file("opentelemetry/proto/resource/v1/resource.proto",
+                    commonFile);
+            FileDescriptor metricsFile = OtlpProtos.file("opentelemetry/proto/metrics/v1/metrics.proto", commonFile,
+                    resourceFile);
+            FileDescriptor serviceFile = OtlpProtos.file(
+                    "opentelemetry/proto/collector/metrics/v1/metrics_service.proto", commonFile, resourceFile,
                     metricsFile);
 
             EXPORT_REQUEST = serviceFile.findMessageTypeByName("ExportMetricsServiceRequest");
@@ -235,23 +218,6 @@ final class OtlpDescriptors {
 
         } catch (DescriptorValidationException | IOException e) {
             throw new IllegalStateException("Failed to load OTLP proto descriptors", e);
-        }
-    }
-
-    private static FileDescriptor descriptor(String name, String text, Map<String, String> dependencies,
-                                             FileDescriptor... files) throws DescriptorValidationException {
-        String packageName = name.substring(0, name.lastIndexOf('/')).replace('/', '.');
-        String fileName = name.substring(name.lastIndexOf('/') + 1);
-        return FileDescriptor.buildFrom(FileDescriptorUtils.toFileDescriptorProto(text, fileName,
-                Optional.of(packageName), dependencies).toBuilder().setName(name).build(), files);
-    }
-
-    private static String schema(String name) throws IOException {
-        try (InputStream input = OtlpDescriptors.class.getClassLoader().getResourceAsStream("proto/" + name)) {
-            if (input == null) {
-                throw new IOException("OTLP proto file not found: " + name);
-            }
-            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
     }
 

@@ -2426,7 +2426,8 @@ request, resolved from the access key in the credential, so those bind to that u
 These are what AWS calls Git credentials when they are used with CodeCommit. A credential for
 `bedrock.amazonaws.com` is a long-term Amazon Bedrock API key: with enforcement on, its secret
 authenticates calls to Bedrock as its user (see [Amazon Bedrock API keys](#amazon-bedrock-api-keys)).
-A service that does not support them is `NoSuchEntity` with status 404 and the message "No such service `<name>` is
+One for `logs.amazonaws.com` is a CloudWatch Logs API key, `ACWL` and a token, for the log groups that take bearer
+tokens (see [CloudWatch Logs API keys](#cloudwatch-logs-api-keys)). A service that does not support them is `NoSuchEntity` with status 404 and the message "No such service `<name>` is
 supported for Service Specific Credentials".
 
 A request wrong in both halves answers for the user. Recordings validated against AWS answer a
@@ -4923,6 +4924,7 @@ These identities always bypass enforcement (backward-compatible defaults):
 | Access key that exists nowhere | **Rejected** with `403`, `sts:GetCallerIdentity` included: `InvalidAccessKeyId` for S3, `InvalidClientTokenId` for Query services, `UnrecognizedClientException` for JSON services. A presigned POST, whose credential is in the form body, is left to S3's own presigned-POST check |
 | Inactive access key | **Rejected** the same way, until the key is activated again |
 | Bearer token on a Bedrock or Bedrock Runtime route that is no usable Amazon Bedrock API key | **Rejected** with `403 UnrecognizedClientException` (see [Amazon Bedrock API keys](#amazon-bedrock-api-keys)) |
+| Bearer token on an HTTP ingestion endpoint of CloudWatch Logs that is no usable CloudWatch Logs API key | **Rejected** with `401 UnrecognizedClientException` (see [CloudWatch Logs API keys](#cloudwatch-logs-api-keys)) |
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3, rather than as a key that exists nowhere, for as long as Floci still holds the session |
 | `Authorization` header with no readable credential: no access key (a Bearer token, SigV2, a credential without the SigV4 scheme or without its key), or a scope missing a part such as its `aws4_request` terminator, or an empty header. An empty header next to a presigned URL's `X-Amz-Credential` defers to that credential | **Rejected** with `400`: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. A REST request is rejected when the header claims SigV4, and otherwise where an unsigned one is (see [Unsigned requests](#unsigned-requests)) |
 | Credential the filter cannot map to policies, such as a session carrying no role ARN | Allowed: it is a real credential, so rejecting it would refuse an authenticated caller |
@@ -7189,8 +7191,27 @@ A bearer token on those routes that is no usable key (an altered, expired or fut
 key, the secret of an inactive, expired or deleted credential, or anything else) is refused with
 `403 UnrecognizedClientException`, as AWS refuses one. A long-term key's
 `ServiceSpecificCredentialId` is listed by IAM, so it stands for nothing on its own: a SigV4 signature
-naming it is refused the same way, as a key IAM does not hold. A long-term key for another service, such
-as CloudWatch Logs, is not read as a bearer token, and its id stands for no caller.
+naming it is refused the same way, as a key IAM does not hold. A long-term key for another service opens
+nothing of Bedrock.
+
+## CloudWatch Logs API keys
+
+The [HTTP ingestion endpoints](cloudwatch.md#http-ingestion) of CloudWatch Logs take, beside a signature, a CloudWatch
+Logs API key sent as `Authorization: Bearer ACWL<token>`: the secret of a service-specific credential for
+`logs.amazonaws.com`. It acts as the IAM user the credential belongs to while the credential is `Active` and has not
+expired, in the Region its endpoint's host names (`logs.us-west-2.amazonaws.com`) or the default one, as a long-term
+Amazon Bedrock key does. It opens those endpoints alone, only for a log group whose bearer token authentication is on,
+and no key of another service opens them.
+
+A call made with a key needs `logs:CallWithBearerToken` on `*` besides `logs:PutLogEvents` on the log stream. There is
+one kind of key, so the action has no condition key. The setup page's sentences are vendored with the Bedrock guide's
+in `tools/aws/sources/iam-bearer-token-permissions.json`. The endpoints are in no API model: their page is vendored in
+`tools/aws/sources/logs-http-endpoints.json` (`tools/aws/fetch_logs_http_endpoints.py`) and generated into
+`src/main/resources/aws/rest-routes.json` as the `logs-http` model, which locates the log group and log stream in
+the headers and query parameters that name them.
+
+A request with no credential, a bearer token that is no usable key, or a signature that does not verify answers `401`,
+the status the endpoints' pages list. AWS logs the use of a key to CloudTrail as a data event, which Floci does not.
 
 ## Amazon Bedrock reranking and trusted access programs
 

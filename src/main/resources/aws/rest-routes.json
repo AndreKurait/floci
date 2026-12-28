@@ -8338,6 +8338,13 @@
         "VerifyDevicePosition": {"method": "POST", "requestUri": "/tracking/v0/trackers/{TrackerName}/positions/verify"}
       }
     },
+    "logs-http": {
+      "credentialScope": "logs",
+      "documented": {"page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_HTTP_Endpoints.html", "routes": "tools/aws/sources/logs-http-endpoints.json"},
+      "operations": {
+        "PutLogEvents": {"method": "POST", "requestUri": "/v1/logs", "located": {"x_aws_log_group": "^x-aws-log-group", "x_aws_log_stream": "^x-aws-log-stream"}, "alternatives": [{"requestUri": "/services/collector/event", "located": {"logGroup": "?logGroup", "logStream": "?logStream", "x_aws_log_group": "^x-aws-log-group", "x_aws_log_stream": "^x-aws-log-stream"}}, {"requestUri": "/ingest/bulk", "located": {"logGroup": "?logGroup", "logStream": "?logStream", "x_aws_log_group": "^x-aws-log-group", "x_aws_log_stream": "^x-aws-log-stream"}}, {"requestUri": "/ingest/json", "located": {"logGroup": "?logGroup", "logStream": "?logStream", "x_aws_log_group": "^x-aws-log-group", "x_aws_log_stream": "^x-aws-log-stream"}}]}
+      }
+    },
     "m2": {
       "credentialScope": "m2",
       "apiVersion": "2021-04-28",

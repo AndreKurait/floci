@@ -1055,6 +1055,40 @@ def test_a_routed_api_the_reference_does_not_bear_out_or_whose_route_names_no_re
         r.routed_operations({"aps": formats}, acted, {"aps"}, {"aps-prometheus": source})
 
 
+LOG_STREAM = "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${LogStreamName}"
+# The file the CloudWatch Logs HTTP ingestion endpoints' fetcher vendors, as far as the reader reads it.
+LOGS_HTTP = {"endpoint": {"endpointPrefix": "logs", "path": ""},
+             "members": [{"names": "log group", "header": "x-aws-log-group", "query": "logGroup"},
+                         {"names": "log stream", "header": "x-aws-log-stream", "query": "logStream"}],
+             "authorized": {"apis": [{"action": "logs:PutLogEvents", "routes": [
+                 {"method": "POST", "path": "/v1/logs", "query": False},
+                 {"method": "POST", "path": "/ingest/bulk", "query": True}]}]}}
+
+
+def test_a_routed_request_naming_its_resource_in_headers_or_query_parameters_is_checked_on_each_it_names():
+    found = r.routed_operations({"logs": {"log-stream": LOG_STREAM}}, {"logs:PutLogEvents": ["log-stream"]}, {"logs"},
+                                {"logs-http": LOGS_HTTP})
+
+    # A row for each way of naming the two, read where the request gives both of its members.
+    assert found == {"logs:PutLogEvents": {"action": "logs:PutLogEvents", "types": ["log-stream"], "resources": [
+        {"type": "log-stream", "fill": {"LogGroupName": group, "LogStreamName": stream},
+         "unless": {group: [None], stream: [None]}}
+        for group in ("x_aws_log_group", "logGroup") for stream in ("x_aws_log_stream", "logStream")]}}
+
+
+@pytest.mark.parametrize(("types", "members", "message"), [
+    (None, LOGS_HTTP["members"], "which the Service Reference gives the types None"),
+    (["log-stream", "log-group"], LOGS_HTTP["members"], "which the Service Reference gives the types"),
+    (["log-stream"], LOGS_HTTP["members"][:1], "0 members of its requests are called by the LogStreamName"),
+    (["log-stream"], [*LOGS_HTTP["members"], {"names": "entity", "header": "x-entity", "query": "entityName"}],
+     "'entity'"),
+])
+def test_a_routed_request_not_naming_each_part_of_its_one_resource_is_refused(types, members, message):
+    with pytest.raises(ValueError, match=message):
+        r.routed_operations({"logs": {"log-stream": LOG_STREAM}}, {"logs:PutLogEvents": types}, {"logs"},
+                            {"logs-http": {**LOGS_HTTP, "members": members}})
+
+
 def test_a_routed_actions_resources_follow_botocore_s_own_where_botocore_has_the_operation():
     own = {"action": "bedrock:TagResource", "types": ["agent", "anthropic-agent"],
            "resources": [{"types": ["agent"], "arn": "resourceArn", "endpoint": "bedrock-agent",

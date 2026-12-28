@@ -551,6 +551,7 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
+import itertools
 import json
 import re
 import sys
@@ -13545,9 +13546,10 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
     authorizes its stored-response routes "each on the project", the account's default one, the only one it takes
     ("The OpenAI-Project header is accepted only as default"). An endpoint whose page names the header a request
     names its project in is read as `project_routed` reads each route of an action (`routed_routes`), each where it
-    locates its members (`routed_located`); one naming neither a project header nor a type its routes are authorized
-    on, as `labelled_routed` reads the routes of each action. Only an action of a namespace the file reads (`read`)
-    is. An action the Service Reference gives other types than that one (`acted`), a type whose format has no or
+    locates its members (`routed_located`); one whose page gives the header and the query parameter naming each part of
+    the resource (`members`), as `member_routed` reads them; one naming neither a project header nor a type its routes
+    are authorized on, as `labelled_routed` reads the routes of each action. Only an action of a namespace the file
+    reads (`read`) is. An action the Service Reference gives other types than that one (`acted`), a type whose format has no or
     several variables of its own, or an action of several routes on an endpoint naming a type and no project fails
     the generation."""
     found = {}
@@ -13562,6 +13564,10 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
                     resource for route, located in zip(routes, routed_located(source, routes))
                     for resource in project_routed(name, source, action, route, located, len(routes) > 1,
                                                    formats.get(namespace, {}), acted.get(action))]}
+                continue
+            if "members" in source:
+                found[action] = member_routed(name, action, source["members"], formats.get(namespace, {}),
+                                              acted.get(action))
                 continue
             if "on" not in authorized:
                 found[action] = labelled_routed(name, action, routes, routed_located(source, routes),
@@ -13582,6 +13588,36 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
             found[action] = {"action": action, "types": [kind],
                              "resources": [{"type": kind, "fill": {}, "fixed": {own[0]: source[kind]["id"]}}]}
     return found
+
+
+def member_routed(name: str, action: str, members: list[dict], formats: dict[str, str],
+                  types: list[str] | None) -> dict:
+    """The resources of an action of an endpoint whose page gives the header and the query parameter naming each part of
+    the resource a request acts on: the HTTP ingestion endpoints of CloudWatch Logs, whose requests name their log group
+    in `x-aws-log-group` or `logGroup` and their log stream in `x-aws-log-stream` or `logStream`. The resource is of the
+    one type the Service Reference gives the action (`types`), each of whose format's own variables is filled from the
+    header or the parameter of the member the page calls by the variable's words (`LogGroupName` of "log group"). A
+    request gives each part either way, so there is a row for each choice, read where the request gives every member of
+    it, and a request giving a part both ways is checked on what each names. An action given no or several types, or a
+    variable no one member is called by, fails the generation."""
+    kind = types[0] if types and len(types) == 1 else None
+    own = [variable for variable in re.findall(r"\$\{([A-Za-z0-9]+)\}", formats.get(kind, ""))
+           if variable not in KNOWN_VARIABLES]
+    ways = []
+    for variable in own:
+        called = [member for member in members
+                  if member["names"].split() == [word.lower() for word in re.findall(r"[A-Z][a-z0-9]*", variable)
+                                                 if word != "Name"]]
+        if len(called) != 1:
+            raise ValueError(f"{name}: {len(called)} members of its requests are called by the {variable} of the "
+                             f"{kind} its routes are authorized as {action} on, not one")
+        ways.append([(variable, called[0]["header"].replace("-", "_")), (variable, called[0]["query"])])
+    if not own or len(own) != len(members):
+        raise ValueError(f"{name}: its requests name {[member['names'] for member in members]}, and its routes are "
+                         f"authorized as {action}, which the Service Reference gives the types {types}")
+    return {"action": action, "types": [kind], "resources": [
+        {"type": kind, "fill": dict(sorted(way)), "unless": {member: [None] for member in sorted(dict(way).values())}}
+        for way in itertools.product(*ways)]}
 
 
 def labelled_routed(name: str, action: str, routes: list[dict], located: list[dict[str, str]],
