@@ -5804,34 +5804,12 @@ public class Ec2ContainerManager {
         String script = String.join("\n",
                 "set -eu",
                 "name=$(cat /proc/sys/kernel/hostname)",
-                "hosts=$(awk -v name=\"$name\" '{ for (i = 2; i <= NF; i++) if ($i == name) next; print }' \"$3\")",
+                // As text: awk reads a container id such as 41e981025755 as a number otherwise.
+                "hosts=$(awk -v name=\"$name\" '{ for (i = 2; i <= NF; i++) if ($i \"\" == name \"\") next; print }' "
+                        + "\"$3\")",
                 "printf '%s\\n%s\\t%s%s\\n' \"$hosts\" \"$1\" \"${2:+$2 ${2%%.*} }\" \"$name\" > \"$3\"");
         return new String[] {"sh", "-c", script, "own-name", privateAddress,
                 privateDnsName == null ? "" : privateDnsName, hostsFile};
-    }
-
-    /**
-     * Drops from {@code hostsFile} the lines that give the container's host name one of {@code otherAddresses}, and
-     * leaves every other line, one that gives that name a loopback address included. Changes nothing, and fails, when
-     * no line gives the name {@code privateAddress}, which would leave the name without an address. Run from a
-     * container that joins the instance's network namespace, which has its hosts file and host name too. Docker mounts
-     * the file, so it is written in place.
-     */
-    static String ownNameScript(String hostsFile, String privateAddress, List<String> otherAddresses) {
-        return String.join("\n",
-                "set -eu",
-                "hosts=$(awk -v name=\"$(uname -n)\" -v own='" + privateAddress + "' -v others=' "
-                        + String.join(" ", otherAddresses) + " ' '",
-                // As text: awk reads a container id such as 41e981025755 as a number otherwise.
-                "  { named = 0; for (i = 2; i <= NF && $i !~ /^#/; i++) if ($i \"\" == name \"\") named = 1 }",
-                "  named && index(others, \" \" $1 \" \") { next }",
-                "  named && $1 == own { found = 1 }",
-                "  { print }",
-                "  END { exit !found }' '" + hostsFile + "') || {",
-                "  echo 'the hosts file does not name " + privateAddress + "' >&2",
-                "  exit 1",
-                "}",
-                "[ \"$hosts\" = \"$(cat '" + hostsFile + "')\" ] || printf '%s\\n' \"$hosts\" > '" + hostsFile + "'");
     }
 
     /** The primary interface when guest IPv6 is enabled and it holds an IPv6 address, else null. */

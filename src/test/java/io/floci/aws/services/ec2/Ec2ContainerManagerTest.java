@@ -97,7 +97,6 @@ import org.mockito.stubbing.Answer;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
@@ -4446,44 +4445,6 @@ class Ec2ContainerManagerTest {
                 eq(TEST_HELPER_ID), eq("10.0.1.10"), eq(false))).thenReturn(Optional.of(network));
         when(harness.vpcNetworkManager.networkNameFor(any(), eq("us-west-2"), eq("vpc-lease")))
                 .thenReturn(Optional.of(network));
-    }
-
-    @Test
-    void ownNameScriptDropsOnlyTheNamesLinesOnOtherNetworks(@TempDir Path directory) throws Exception {
-        String kept = "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost\n127.0.1.1\t41e981025755\n";
-        String added = "172.17.0.1\thost.docker.internal\n172.17.0.9\t42e981025755\n10.0.1.99\tpeer\n"
-                + "172.17.0.9\tproxy # not 41e981025755\n";
-        Path hosts = Files.writeString(directory.resolve("hosts"), kept
-                + "172.17.0.9\t41e981025755\nfd00::9\t41e981025755\n10.0.1.10\t41e981025755\n" + added);
-
-        for (int run = 0; run < 2; run++) {
-            assertEquals(0, runOwnNameScript(directory, hosts, List.of("172.17.0.9", "fd00::9")),
-                    HelperShellFixture.output(directory));
-            assertEquals(kept + "10.0.1.10\t41e981025755\n" + added, Files.readString(hosts));
-        }
-    }
-
-    @Test
-    void ownNameScriptChangesNothingWhenNoLineGivesThePrivateAddress(@TempDir Path directory) throws Exception {
-        String before = "127.0.0.1\tlocalhost\n172.17.0.9\t41e981025755\n";
-        Path hosts = Files.writeString(directory.resolve("hosts"), before);
-
-        assertEquals(1, runOwnNameScript(directory, hosts, List.of("172.17.0.9")));
-
-        assertEquals("the hosts file does not name 10.0.1.10", HelperShellFixture.output(directory).strip());
-        assertEquals(before, Files.readString(hosts));
-    }
-
-    /**
-     * Runs the script for 10.0.1.10 as in a container whose host name is 41e981025755: a container id that reads as a
-     * number, which the network helper image's awk does not find equal to itself unless they are compared as text.
-     */
-    private static int runOwnNameScript(Path directory, Path hosts, List<String> otherAddresses) throws Exception {
-        Path bin = Files.createDirectories(directory.resolve("bin"));
-        HelperShellFixture.writeTool(bin, "uname", "echo 41e981025755\n");
-        return HelperShellFixture.run(new String[]{"sh", "-c",
-                Ec2ContainerManager.ownNameScript(hosts.toString(), "10.0.1.10", otherAddresses)}, directory,
-                Map.of("PATH", bin + File.pathSeparator + System.getenv("PATH")));
     }
 
     @ParameterizedTest

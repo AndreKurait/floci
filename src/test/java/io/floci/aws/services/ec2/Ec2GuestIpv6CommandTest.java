@@ -68,6 +68,20 @@ class Ec2GuestIpv6CommandTest {
         assertEquals(3, Files.readAllLines(hosts).size());
     }
 
+    /** Such container ids read as numbers, which awk may find equal to each other, or not equal to themselves. */
+    @Test
+    void theGuestsOwnNameIsComparedAsText(@TempDir Path directory) throws Exception {
+        Path own = Files.writeString(directory.resolve("hostname"), "41e981025755\n");
+        Path hosts = Files.writeString(directory.resolve("hosts"),
+                "172.17.0.9\t41e981025755\n10.0.1.10\t41e981025755\n172.17.0.8\t42e981025755\n");
+        String[] command = Ec2ContainerManager.ownNameCommand("10.0.1.10", null, hosts.toString());
+        command[2] = command[2].replace("/proc/sys/kernel/hostname", own.toString());
+
+        run(command);
+
+        assertEquals(List.of("172.17.0.8\t42e981025755", "10.0.1.10\t41e981025755"), Files.readAllLines(hosts));
+    }
+
     private static void run(String[] command) throws Exception {
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
