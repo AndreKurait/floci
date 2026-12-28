@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -507,13 +508,17 @@ class RouteAuthorizerIdResponseTest {
     @Test
     void createRouteOnWebSocketApiRefusesJwt() {
         String apiId = createApi("authz-route-ws-jwt", "WEBSOCKET");
-        String authorizerId = createJwtAuthorizer(apiId);
+        // CreateAuthorizer refuses a JWT one here, so this is one that an earlier version stored.
+        Authorizer stored = new Authorizer();
+        stored.setAuthorizerId("storedjwt");
+        stored.setAuthorizerType("JWT");
+        service.restoreAuthorizer(config.defaultRegion(), apiId, stored);
 
         given()
                 .contentType(ContentType.JSON)
                 .body("""
-                        {"routeKey":"$connect","authorizationType":"JWT","authorizerId":"%s"}
-                        """.formatted(authorizerId))
+                        {"routeKey":"$connect","authorizationType":"JWT","authorizerId":"storedjwt"}
+                        """)
                 .when().post("/v2/apis/" + apiId + "/routes")
                 .then().statusCode(400)
                 .body("message", equalTo("Currently, JWT authorization type is restricted to APIs with a protocol "
