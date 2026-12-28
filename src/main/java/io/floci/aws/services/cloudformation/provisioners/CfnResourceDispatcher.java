@@ -537,6 +537,7 @@ public class CfnResourceDispatcher {
         Map<String, String> ownTags = CfnStackTags.own(resource.getResourceType(), ctx.stackOwnTags(resource));
         JsonNode given = CfnStackTags.merged(resource.getResourceType(), properties, ownTags, ctx.engine());
         Map<String, String> tags = MovedTags.given(resource, given, ctx);
+        Map<String, String> before = new HashMap<>(resource.getAttributes());
         try {
             SystemTags.during(ownTags.keySet(), () -> owner.provision(resource, given, ctx));
         } catch (RuntimeException e) {
@@ -566,6 +567,15 @@ public class CfnResourceDispatcher {
         }
         CfnHandlerAccess.keep(resource, told);
         MovedTags.keep(resource, tags);
+        if (ctx.leavesTags(resource)) {
+            // A tag that a skipped rollback left is still there, and the record has the update that changes the tags
+            // take it, so it stays as well.
+            before.forEach((key, value) -> {
+                if (key.endsWith("TagKeys")) {
+                    resource.getAttributes().put(key, value);
+                }
+            });
+        }
     }
 
     /**

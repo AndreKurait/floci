@@ -862,7 +862,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     }
                     reconcileTags(r, tags, ctx);
                 });
-        DECLARED_TARGETS.record(r, ctx, attributesBefore, declaredRecord);
+        if (!left.test("Targets") || DECLARED_TARGETS.read(r.getAttributes()) == null) {
+            DECLARED_TARGETS.record(r, ctx, attributesBefore, declaredRecord);
+        }
     }
 
     /**

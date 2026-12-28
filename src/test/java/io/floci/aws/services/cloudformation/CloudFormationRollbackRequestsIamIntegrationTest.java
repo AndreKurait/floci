@@ -503,23 +503,35 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
-    /** The next update leaves what the skipped undo left and it does not change, as nobody asks for the right to. */
+    /**
+     * The next update leaves what the skipped undo left and it does not change, as nobody asks for the right to. An
+     * update that changes it takes it away.
+     */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            AWS::Logs::LogGroup | "LogGroupName": "NAME" | "RetentionInDays": 7 | logs:DeleteRetentionPolicy | "DeletionProtectionEnabled": true | "retentionInDays":7 | logs Logs_20140328.DescribeLogGroups {"logGroupNamePrefix": "NAME"}
-            AWS::ElasticLoadBalancingV2::TargetGroup | "Protocol": "HTTP", "Port": 80, "TargetType": "ip", "VpcId": "DEFAULT_VPC" | "Targets": [{"Id": "172.31.0.10"}] | elasticloadbalancing:DeregisterTargets | "HealthCheckPath": "/b" | 172.31.0.10 | elasticloadbalancing Action=DescribeTargetHealth&TargetGroupArn=PHYSICAL&Version=2015-12-01
-            AWS::SNS::Topic | "TopicName": "NAME" | "Subscription": [{"Protocol": "email", "Endpoint": "red@example.com"}] | sns:Unsubscribe | "DisplayName": "b" | red@example.com | sns Action=ListSubscriptionsByTopic&TopicArn=PHYSICAL&Version=2010-03-31
+            AWS::Logs::LogGroup | "LogGroupName": "NAME" | "RetentionInDays": 7 | logs:DeleteRetentionPolicy | "DeletionProtectionEnabled": true | "RetentionInDays": 14 | "retentionInDays":7 | logs Logs_20140328.DescribeLogGroups {"logGroupNamePrefix": "NAME"}
+            AWS::ElasticLoadBalancingV2::TargetGroup | "Protocol": "HTTP", "Port": 80, "TargetType": "ip", "VpcId": "DEFAULT_VPC" | "Targets": [{"Id": "172.31.0.10"}] | elasticloadbalancing:DeregisterTargets | "HealthCheckPath": "/b" | "Targets": [{"Id": "172.31.0.11"}] | 172.31.0.10 | elasticloadbalancing Action=DescribeTargetHealth&TargetGroupArn=PHYSICAL&Version=2015-12-01
+            AWS::SNS::Topic | "TopicName": "NAME" | "Subscription": [{"Protocol": "email", "Endpoint": "red@example.com"}] | sns:Unsubscribe | "DisplayName": "b" | "Subscription": [{"Protocol": "email", "Endpoint": "blue@example.com"}] | red@example.com | sns Action=ListSubscriptionsByTopic&TopicArn=PHYSICAL&Version=2010-03-31
+            AWS::SNS::Topic | "TopicName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sns:UntagResource | "DisplayName": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | red | sns Action=ListTagsForResource&ResourceArn=PHYSICAL&Version=2010-03-31
+            AWS::EC2::VPC | "CidrBlock": "10.0.0.0/16" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "EnableDnsHostnames": true | "Tags": [{"Key": "cost", "Value": "blue"}] | red | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
+            AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Tags": [{"Key": "team", "Value": "red"}] | iam:UntagRole | "Description": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | red | iam Action=ListRoleTags&RoleName=PHYSICAL&Version=2010-05-08
+            AWS::CodeArtifact::Domain | "DomainName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | codeartifact:UntagResource | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | "Tags": [{"Key": "cost", "Value": "blue"}] | red | codeartifact /v1/tags?resourceArn=PHYSICAL {}
             """)
-    void theUpdateAfterASkippedUndoLeavesWhatItDoesNotChange(
-            String type, String properties, String left, String undo, String more, String mark, String read) {
+    void theUpdateAfterASkippedUndoLeavesWhatItDoesNotChange(String type, String properties, String left, String undo,
+                                                             String more, String then, String mark, String read) {
         String before = named(properties);
         skipTheUndo(type, before, left, undo);
+        String next = before + ", " + named(more);
 
-        deploy("UpdateStack", caller(ALL, statement("Deny", undo, "*")), resource(type, before + ", " + more),
-                "UPDATE_COMPLETE");
+        deploy("UpdateStack", caller(ALL, statement("Deny", undo, "*")), resource(type, next), "UPDATE_COMPLETE");
 
-        assertThat(read(named(read).replace("PHYSICAL",
-                CfnRequests.physicalId(stack, "Resource", root.get("Authorization")))), containsString(mark));
+        String request = named(read).replace("PHYSICAL",
+                CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
+        assertThat(read(request), containsString(mark));
+
+        deploy("UpdateStack", root, resource(type, next + ", " + then), "UPDATE_COMPLETE");
+
+        assertThat(read(request), not(containsString(mark)));
     }
 
     /** A policy or group that the skipped undo left stays until an update changes the list, which takes it off. */
