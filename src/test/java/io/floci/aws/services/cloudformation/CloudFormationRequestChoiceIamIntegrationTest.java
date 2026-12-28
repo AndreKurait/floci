@@ -10,7 +10,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -29,10 +29,12 @@ class CloudFormationRequestChoiceIamIntegrationTest extends CloudFormationEnforc
     static final String CASES = """
             AWS::APS::Workspace | AlertManagerDefinition | "Alias": "NAME" | | "AlertManagerDefinition": "alertmanager_config: \\"{route: {receiver: red}, receivers: [{name: red}]}\\"" | aps:CreateAlertManagerDefinition | aps:DeleteAlertManagerDefinition
             AWS::APS::Workspace | AlertManagerDefinition | "Alias": "NAME" | "AlertManagerDefinition": "alertmanager_config: \\"{route: {receiver: red}, receivers: [{name: red}]}\\"" | "AlertManagerDefinition": "alertmanager_config: \\"{route: {receiver: blue}, receivers: [{name: blue}]}\\"" | aps:PutAlertManagerDefinition | aps:PutAlertManagerDefinition
-            AWS::APS::Workspace | LoggingConfiguration | "Alias": "NAME" | | "LoggingConfiguration": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}} | aps:CreateLoggingConfiguration logs:CreateLogDelivery | aps:DeleteLoggingConfiguration
-            AWS::APS::Workspace | LoggingConfiguration | "Alias": "NAME" | "LoggingConfiguration": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}} | "LoggingConfiguration": {"LogGroupArn": {"Fn::GetAtt": ["Second", "Arn"]}} | aps:UpdateLoggingConfiguration logs:UpdateLogDelivery | aps:UpdateLoggingConfiguration
-            AWS::APS::Workspace | QueryLoggingConfiguration | "Alias": "NAME" | | "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}}, "Filters": {"QspThreshold": 100}}]} | aps:CreateQueryLoggingConfiguration logs:CreateLogDelivery | aps:DeleteQueryLoggingConfiguration
-            AWS::APS::Workspace | QueryLoggingConfiguration | "Alias": "NAME" | "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}}, "Filters": {"QspThreshold": 100}}]} | "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": {"Fn::GetAtt": ["Second", "Arn"]}}, "Filters": {"QspThreshold": 100}}]} | aps:UpdateQueryLoggingConfiguration logs:UpdateLogDelivery | aps:UpdateQueryLoggingConfiguration
+            AWS::APS::Workspace | LoggingConfiguration | "Alias": "NAME" | | "LoggingConfiguration": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}} | aps:CreateLoggingConfiguration logs:CreateLogDelivery | aps:DeleteLoggingConfiguration logs:DeleteLogDelivery
+            AWS::APS::Workspace | LoggingConfiguration | "Alias": "NAME" | "LoggingConfiguration": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}} | "LoggingConfiguration": {"LogGroupArn": {"Fn::GetAtt": ["Second", "Arn"]}} | aps:UpdateLoggingConfiguration logs:UpdateLogDelivery | aps:UpdateLoggingConfiguration logs:UpdateLogDelivery
+            AWS::APS::Workspace | LoggingConfiguration | "Alias": "NAME" | "LoggingConfiguration": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}} | | aps:DeleteLoggingConfiguration logs:DeleteLogDelivery | aps:CreateLoggingConfiguration logs:CreateLogDelivery
+            AWS::APS::Workspace | QueryLoggingConfiguration | "Alias": "NAME" | | "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}}, "Filters": {"QspThreshold": 100}}]} | aps:CreateQueryLoggingConfiguration logs:CreateLogDelivery | aps:DeleteQueryLoggingConfiguration logs:DeleteLogDelivery
+            AWS::APS::Workspace | QueryLoggingConfiguration | "Alias": "NAME" | "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}}, "Filters": {"QspThreshold": 100}}]} | "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": {"Fn::GetAtt": ["Second", "Arn"]}}, "Filters": {"QspThreshold": 100}}]} | aps:UpdateQueryLoggingConfiguration logs:UpdateLogDelivery | aps:UpdateQueryLoggingConfiguration logs:UpdateLogDelivery
+            AWS::APS::Workspace | QueryLoggingConfiguration | "Alias": "NAME" | "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}}, "Filters": {"QspThreshold": 100}}]} | | aps:DeleteQueryLoggingConfiguration logs:DeleteLogDelivery | aps:CreateQueryLoggingConfiguration logs:CreateLogDelivery
             AWS::Cognito::UserPool | MfaConfiguration | "UserPoolName": "NAME" | "MfaConfiguration": "OFF" | "MfaConfiguration": "OPTIONAL" | cognito-idp:UpdateUserPool | cognito-idp:UpdateUserPool
             AWS::Cognito::UserPool | MfaConfiguration | "UserPoolName": "NAME" | "MfaConfiguration": "OPTIONAL", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | "MfaConfiguration": "ON", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | cognito-idp:SetUserPoolMfaConfig | cognito-idp:UpdateUserPool cognito-idp:SetUserPoolMfaConfig
             AWS::Cognito::UserPool | MfaConfiguration | "UserPoolName": "NAME" | "MfaConfiguration": "ON", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | "MfaConfiguration": "OPTIONAL", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | cognito-idp:UpdateUserPool cognito-idp:SetUserPoolMfaConfig | cognito-idp:SetUserPoolMfaConfig
@@ -91,19 +93,22 @@ class CloudFormationRequestChoiceIamIntegrationTest extends CloudFormationEnforc
             assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
         }
         Map<String, String> updates = caller(STACKS_ONLY, allow(needed.split(" ")));
-        Optional<String> lacks = List.of(undoing.split(" ")).stream().filter(action -> !makes.contains(action))
-                .findFirst();
-
-        if (lacks.isPresent()) {
-            assertUndoRefused(updates, changed, lacks.get());
+        List<String> undoes = List.of(undoing.split(" "));
+        for (String lacks : undoes.stream().filter(action -> !makes.contains(action)).toList()) {
+            String[] others = Stream.concat(makes.stream(), undoes.stream()).filter(action -> !action.equals(lacks))
+                    .toArray(String[]::new);
+            assertUndoRefused(caller(STACKS_ONLY, allow(others)), changed, lacks);
             continueRollback(caller(STACKS_ONLY, allow(undoing.split(" "))), "UPDATE_ROLLBACK_COMPLETE");
-        } else {
+        }
+        if (makes.containsAll(undoes)) {
             deploy("UpdateStack", updates, failingAfter("Resource", changed), "UPDATE_ROLLBACK_COMPLETE");
             assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                     containsString("is not authorized to perform: sns:CreateTopic"));
         }
 
         deploy("UpdateStack", updates, changed, "UPDATE_COMPLETE");
+        deploy("UpdateStack", caller(allow("*")), template(type, properties, before), "UPDATE_COMPLETE");
+        deploy("UpdateStack", caller(allow("*")), changed, "UPDATE_COMPLETE");
         deleteStack(root);
     }
 
