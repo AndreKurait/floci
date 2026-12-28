@@ -18,6 +18,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -93,12 +94,16 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
             if (!written.has("tags") && !ctx.leaves(PROJECT, props, "Tags") && ctx.previouslyDeclared("Tags")) {
                 written.putArray("tags");
             }
+            boolean leavesTriggers = ctx.leaves(PROJECT, props, "Triggers");
+            if (!leavesTriggers) {
+                requireWebhookCall(r, name, request, ctx);
+            }
             change(r, null, Map.of(), ctx, () -> {
                 JsonNode response = handle("UpdateProject", written, ctx.region(), ctx.accountId());
                 identify(r, name, response, ctx);
                 // Both take requests of their own, whose rights an update that leaves these properties is not asked for.
                 applyVisibility(r, props, request, response, ctx);
-                if (!ctx.leaves(PROJECT, props, "Triggers")) {
+                if (!leavesTriggers) {
                     applyWebhook(r, request, response, ctx);
                 }
             });
@@ -198,27 +203,51 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
         handle("UpdateProjectVisibility", request, ctx.region(), ctx.accountId());
     }
 
+    private record WebhookCall(String operation, ObjectNode body) {
+    }
+
     /** Gives the project the webhook its triggers ask for, and removes the one a template before this asked for. */
     private void applyWebhook(StackResource r, JsonNode properties, JsonNode response, ProvisionContext ctx) {
-        String name = r.getPhysicalId();
+        webhookCall(r.getPhysicalId(), properties, response.path("project").path("webhook"), ctx)
+                .ifPresent(call -> handle(call.operation(), call.body(), ctx.region(), ctx.accountId()));
+    }
+
+    /**
+     * Requires the request that {@link #applyWebhook} is about to make. The templates do not tell whether the project
+     * still has its webhook, and with that whether one is made, changed or deleted.
+     */
+    private void requireWebhookCall(StackResource r, String name, JsonNode properties, ProvisionContext ctx) {
+        JsonNode existing = project(name, ctx.region()).map(Project::getWebhook)
+                .<JsonNode>map(mapper::valueToTree).orElseGet(MissingNode::getInstance);
+        webhookCall(name, properties, existing, ctx).ifPresent(call -> {
+            ctx.requireUpdateCall(r, "codebuild:" + call.operation(), call.body());
+            if ("CreateWebhook".equals(call.operation())) {
+                ctx.undoneBy(r, "codebuild:DeleteWebhook", named(name));
+            }
+        });
+    }
+
+    private ObjectNode named(String project) {
+        return mapper.createObjectNode().put("projectName", project);
+    }
+
+    /** The request that brings the webhook a project has to what its triggers ask for; empty where none is needed. */
+    private Optional<WebhookCall> webhookCall(String name, JsonNode properties, JsonNode existing,
+                                              ProvisionContext ctx) {
         JsonNode triggers = properties.path("triggers");
-        JsonNode existing = response.path("project").path("webhook");
         boolean exists = existing.isObject();
         if (!wantsWebhook(triggers.path("webhook"))) {
-            if (exists && ctx.previouslyDeclared("Triggers") && (ctx.writesAll() || wantsWebhook(
-                    ctx.priorEngine().resolveNode(ctx.priorProperties().get("Triggers")).path("Webhook")))) {
-                handle("DeleteWebhook", mapper.createObjectNode().put("projectName", name), ctx.region(),
-                        ctx.accountId());
-            }
-            return;
+            boolean ofTheStack = exists && ctx.previouslyDeclared("Triggers") && (ctx.writesAll() || wantsWebhook(
+                    ctx.priorEngine().resolveNode(ctx.priorProperties().get("Triggers")).path("Webhook")));
+            return ofTheStack ? Optional.of(new WebhookCall("DeleteWebhook", named(name))) : Optional.empty();
         }
         ObjectNode request = exists ? webhookChanges(triggers, existing) : ((ObjectNode) triggers).deepCopy();
         request.remove("webhook");
         if (exists && request.isEmpty()) {
-            return;
+            return Optional.empty();
         }
         request.put("projectName", name);
-        handle(exists ? "UpdateWebhook" : "CreateWebhook", request, ctx.region(), ctx.accountId());
+        return Optional.of(new WebhookCall(exists ? "UpdateWebhook" : "CreateWebhook", request));
     }
 
     private static boolean wantsWebhook(JsonNode webhook) {

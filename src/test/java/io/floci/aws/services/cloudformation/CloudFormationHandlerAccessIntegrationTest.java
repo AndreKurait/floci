@@ -647,6 +647,45 @@ class CloudFormationHandlerAccessIntegrationTest {
         assertReason("UPDATE_FAILED", "Webhook");
     }
 
+    /** Which of its three requests an update sends hangs on the webhook the project has, and that one is asked for. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            codebuild:DeleteWebhook | false | none
+            codebuild:DeleteWebhook | false | off
+            codebuild:CreateWebhook | true  | GITHUB_GLOBAL
+            """)
+    void aWebhookIsMadeOrTakenOffOnlyByWhoMay(String denied, boolean lost, String after) {
+        CfnStackWaits.createStack(root, stack, project(triggers(true, "GITHUB_ORGANIZATION")), "CREATE_COMPLETE");
+        CodeBuildRequests codeBuild = CodeBuildRequests.of(ACCOUNT);
+        if (lost) {
+            codeBuild.call("DeleteWebhook", "{\"projectName\": \"" + stack + "\"}").statusCode(200);
+        }
+        grantStatements(statement("Allow", "*", "*") + "," + statement("Deny", denied, "*"));
+
+        CfnStackWaits.updateStack(deployer, stack, project(switch (after) {
+            case "none" -> "";
+            case "off" -> triggers(false, "GITHUB_ORGANIZATION");
+            default -> triggers(true, after);
+        }), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertReason("UPDATE_FAILED", denied);
+        assertEquals(lost, codeBuild.call("BatchGetProjects", "{\"names\": [\"" + stack + "\"]}").statusCode(200)
+                .extract().jsonPath().get("projects[0].webhook") == null);
+    }
+
+    /** The rollback takes the webhook off again that the update made. */
+    @Test
+    void aWebhookThatAnUpdateMadeStaysWhereItsCallerMayNotDeleteIt() {
+        CfnStackWaits.createStack(root, stack, project(""), "CREATE_COMPLETE");
+        grantStatements(statement("Allow", "*", "*") + "," + statement("Deny", "codebuild:DeleteWebhook", "*"));
+
+        String with = project(triggers(true, "GITHUB_ORGANIZATION"));
+        CfnStackWaits.updateStack(deployer, stack, with.substring(0, with.length() - 2)
+                + CfnStackWaits.failingResourceAfter("Set") + "}}", "UPDATE_ROLLBACK_FAILED");
+
+        assertReason("UPDATE_FAILED", "codebuild:DeleteWebhook");
+    }
+
     /** The settings of an environment and its variables are written by an action each. */
     @Test
     void anEnvironmentIsChangedWithTheRightOfWhatTheTemplateChangesAlone() {
