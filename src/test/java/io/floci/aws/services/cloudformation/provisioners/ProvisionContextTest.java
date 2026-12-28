@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -536,6 +537,8 @@ class ProvisionContextTest {
         String truncated = longStack.generatePhysicalName(longLogicalId, 64, false);
         assertEquals(64, truncated.length(), truncated);
         assertTrue(longStack.isGeneratedPhysicalName(truncated, longLogicalId, 64, false), truncated);
+        assertTrue(longStack.isGeneratedPhysicalName("a-stack-name-long-enough-to-force-truncation-AVeryL-0123456789ab",
+                longLogicalId, 64, false), "a name from before both parts were shortened");
 
         assertFalse(ctx.isGeneratedPhysicalName("admin", "AdminGroup", 128, false), "an explicit name");
         assertFalse(ctx.isGeneratedPhysicalName(ctx.generatePhysicalName("OtherGroup", 128, false),
@@ -543,6 +546,26 @@ class ProvisionContextTest {
         assertFalse(ctx.isGeneratedPhysicalName("my-stack-AdminGroup-0123456789zz", "AdminGroup", 128, false),
                 "a suffix that is not hex");
         assertFalse(ctx.isGeneratedPhysicalName(null, "AdminGroup", 128, false));
+    }
+
+    /** Shapes of role names that AWS CloudFormation generates, with 64 characters as the limit. */
+    @Test
+    void aLongGeneratedNameKeepsBothTheStackAndTheResourceRecognizable() {
+        assertShortened("an-orders-cluster-infrastructure-stack-in-west", "InstanceRole",
+                "an-orders-cluster-infrastructure-stack-InstanceRole-");
+        assertShortened("Network-west-staging-shared-part", "SandboxCodeBuildServiceRole",
+                "Network-west-staging-shar-SandboxCodeBuildServiceRo-");
+        assertShortened("a-stack-name-long-enough-to-force-truncation", "SandboxCodeBuildServiceRole",
+                "a-stack-name-long-enough--SandboxCodeBuildServiceRo-");
+        assertShortened("orders", "ServiceTaskDefinitionExecutionRoleForTheWholeFleet",
+                "orders-ServiceTaskDefinitionExecutionRoleForTheWhol-");
+        assertShortened("orders-eu-west-1-gamma-ap-", "SandboxCodeBuildServiceRole",
+                "orders-eu-west-1-gamma-ap-SandboxCodeBuildServiceRo-");
+    }
+
+    private static void assertShortened(String stack, String logicalId, String prefix) {
+        String name = ProvisionContext.generatePhysicalName(stack, logicalId, 64, false);
+        assertTrue(name.matches(Pattern.quote(prefix) + "[0-9a-f]{12}"), name);
     }
 
 
