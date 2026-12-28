@@ -580,6 +580,8 @@ class ElastiCacheSnapshotServiceTest {
     void aFinalSnapshotThatCannotBeTakenKeepsTheCache() {
         group("source");
         service.createSnapshot("taken", "source", null);
+        when(containerManager.start(anyString(), anyString(), any(), any())).thenAnswer(inv ->
+                ElastiCacheServiceFixture.containerHandle(inv.getArgument(0)));
         service.createReplicationGroup(request("sharded", "enabled"));
 
         assertEquals("SnapshotAlreadyExistsFault", fault(() -> service.deleteReplicationGroup("source", "taken")));

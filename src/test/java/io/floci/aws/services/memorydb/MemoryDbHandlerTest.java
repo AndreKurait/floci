@@ -24,7 +24,6 @@ import java.util.Map;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -74,12 +73,14 @@ class MemoryDbHandlerTest {
         cluster.setName("carts");
         when(service.getCluster("carts", "us-east-1")).thenReturn(cluster);
         when(service.deleteCluster("carts", "us-east-1")).thenReturn(cluster);
-        JsonNode request = objectMapper.readTree("{\"ClusterName\":\"carts\",\"FinalSnapshotName\":\"last\"}");
 
-        AwsException refused = assertThrows(AwsException.class,
-                () -> handler.handle("DeleteCluster", request, "us-east-1"));
+        for (String name : List.of("last", "")) {
+            Response refused = handler.handle("DeleteCluster", objectMapper.readTree(
+                    "{\"ClusterName\":\"carts\",\"FinalSnapshotName\":\"" + name + "\"}"), "us-east-1");
+            assertEquals(400, refused.getStatus());
+            assertEquals("InvalidParameterValueException", ((AwsErrorResponse) refused.getEntity()).type());
+        }
 
-        assertEquals("InvalidParameterValueException", refused.getErrorCode());
         verify(service, never()).deleteCluster(any(), any());
         assertEquals(200, handler.handle("DeleteCluster", objectMapper.readTree("{\"ClusterName\":\"carts\"}"),
                 "us-east-1").getStatus());

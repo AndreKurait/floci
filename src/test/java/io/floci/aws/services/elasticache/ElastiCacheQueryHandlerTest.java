@@ -1343,6 +1343,13 @@ class ElastiCacheQueryHandlerTest {
         primary.add("ReplicationGroupId", "carts");
         primary.add("RetainPrimaryCluster", "true");
 
+        MultivaluedMap<String, String> unnamed = params();
+        unnamed.add("ReplicationGroupId", "carts");
+        unnamed.add("FinalSnapshotIdentifier", "");
+
+        Response empty = handler.handle("DeleteReplicationGroup", unnamed, "us-east-1");
+        assertEquals(400, empty.getStatus());
+        assertTrue(((String) empty.getEntity()).contains("FinalSnapshotIdentifier is empty"));
         Response snapshot = handler.handle("DeleteCacheCluster", memcached, "us-east-1");
         Response retained = handler.handle("DeleteReplicationGroup", primary, "us-east-1");
 

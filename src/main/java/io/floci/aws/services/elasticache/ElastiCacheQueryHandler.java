@@ -341,7 +341,11 @@ public class ElastiCacheQueryHandler {
     /** The snapshot a delete of a cache takes first, or null for none. */
     private static String finalSnapshotName(MultivaluedMap<String, String> params) {
         String name = params.getFirst("FinalSnapshotIdentifier");
-        return name == null || name.isBlank() ? null : name;
+        if (name != null && name.isBlank()) {
+            throw new AwsException("InvalidParameterValue",
+                    "FinalSnapshotIdentifier is empty. Name the snapshot, or leave it out to delete without one.", 400);
+        }
+        return name;
     }
 
     private Response handleDeleteReplicationGroup(MultivaluedMap<String, String> params) {
