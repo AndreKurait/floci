@@ -4561,6 +4561,52 @@ class IamEnforcementFilterTest {
         callingAfterTheRequest();
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        RequestEndpoints endpoints = endpointDenyingAll();
+        requestContext.setServedScopes(Set.of("dynamodb"));
+        CurrentVertxRequest current = arrivingFrom("10.0.1.15");
+        IamEnforcementFilter filter = routingFilter(current, endpoints);
+
+        IamEnforcementFilter.CallerRequestCheck check = filter.callerRequestCheck();
+        IamEnforcementFilter.OperationRecheck recheck = filter.operationRecheck();
+        when(current.getCurrent()).thenReturn(null);
+        // Another scope, which served no request.
+        requestContext.setServedScopes(null);
+
+        assertEquals(Optional.empty(), check.refusal("dynamodb", "s3:GetObject", "arn:aws:s3:::data/t/f"));
+        assertTrue(recheck.action("dynamodb:ImportTable", TABLE_ARN).isPresent());
+        assertNull(requestContext.getServedScopes());
+        ArgumentCaptor<Map<String, List<String>>> made = ArgumentCaptor.captor();
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3:GetObject"),
+                eq("arn:aws:s3:::data/t/f"), made.capture());
+        assertFalse(made.getValue().containsKey("aws:SourceVpce"), made.getValue().toString());
+    }
+
+    /**
+     * A recheck is routed as its request was: one another service sent for its caller, or one made to another
+     * service, never went through the VPC endpoint, whose policy decides neither when it is asked again.
+     */
+    @ParameterizedTest
+    @CsvSource(value = {"dynamodb, cloudformation.amazonaws.com", "states, NULL"}, nullValues = "NULL")
+    void aRecheckOfARequestNoVpcEndpointCarriedIsNotSentThroughOne(String served, String forwardedVia) {
+        callingAfterTheRequest();
+        requestContext.setServedScopes(Set.of(served));
+        requestContext.setForwardedVia(forwardedVia);
+        CurrentVertxRequest current = arrivingFrom("10.0.1.15");
+        IamEnforcementFilter filter = routingFilter(current, endpointDenyingAll());
+
+        IamEnforcementFilter.OperationRecheck recheck = filter.operationRecheck();
+        when(current.getCurrent()).thenReturn(null);
+        // Another scope, which another request for the table is served in.
+        requestContext.setServedScopes(Set.of("dynamodb"));
+        requestContext.setForwardedVia(null);
+
+        assertEquals(Optional.empty(), recheck.action("dynamodb:ImportTable", TABLE_ARN));
+        assertEquals(Set.of("dynamodb"), requestContext.getServedScopes());
+        assertNull(requestContext.getForwardedVia());
+    }
+
+    /** Routes that send each request through a VPC endpoint whose policy denies everything. */
+    private RequestEndpoints endpointDenyingAll() {
         String denyAll = """
                 {"Statement":[{"Effect":"Deny","Principal":"*","Action":"*","Resource":"*"}]}""";
         when(evaluator.evaluateResourcePolicyFor(eq(List.of(denyAll)), any(), any(), any(), any()))
@@ -4571,19 +4617,7 @@ class IamEnforcementFilterTest {
         RequestEndpoints endpoints = mock(RequestEndpoints.class);
         when(endpoints.route(any(), any(), any())).thenAnswer(call -> call.getArgument(0) == null ? null
                 : call.<RequestConnection>getArgument(0).through(endpoint));
-        CurrentVertxRequest current = arrivingFrom("10.0.1.15");
-        IamEnforcementFilter filter = routingFilter(current, endpoints);
-
-        IamEnforcementFilter.CallerRequestCheck check = filter.callerRequestCheck();
-        IamEnforcementFilter.OperationRecheck recheck = filter.operationRecheck();
-        when(current.getCurrent()).thenReturn(null);
-
-        assertEquals(Optional.empty(), check.refusal("dynamodb", "s3:GetObject", "arn:aws:s3:::data/t/f"));
-        assertTrue(recheck.action("dynamodb:ImportTable", TABLE_ARN).isPresent());
-        ArgumentCaptor<Map<String, List<String>>> made = ArgumentCaptor.captor();
-        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3:GetObject"),
-                eq("arn:aws:s3:::data/t/f"), made.capture());
-        assertFalse(made.getValue().containsKey("aws:SourceVpce"), made.getValue().toString());
+        return endpoints;
     }
 
     /**

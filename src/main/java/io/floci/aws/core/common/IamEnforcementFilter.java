@@ -3970,19 +3970,23 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * What a check asked after the current request was answered acts as: the request's account, Region, partition,
-     * credentials and connection, and the caller's ARN as the request named it.
+     * credentials and connection, the caller's ARN as the request named it, and the services the request was made to
+     * with the one that sent it for its caller, which say whether a VPC endpoint carried it ({@link #routed}).
      */
     private record DeferredCaller(String accountId, String region, String partition, String accessKeyId,
                                   String sessionToken, RequestConnection connection, String callerArn,
-                                  Map<String, List<String>> forwardedConnectionKeys) {
+                                  Map<String, List<String>> forwardedConnectionKeys, Set<String> servedScopes,
+                                  String forwardedVia) {
 
         /**
-         * {@code body} with the request's credentials in scope ({@link RequestScopes#callAsCaller}), and the request's
-         * keys a call a service makes for it carries ({@link RequestContext#callWithForwardedConnectionKeys}).
+         * {@code body} with the request's credentials in scope ({@link RequestScopes#callAsCaller}), the request's
+         * keys a call a service makes for it carries ({@link RequestContext#callWithForwardedConnectionKeys}), and
+         * the services it was made to ({@link RequestContext#callServing}).
          */
         <T> T call(RequestContext context, Supplier<T> body) {
             return RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken,
-                    () -> context.callWithForwardedConnectionKeys(forwardedConnectionKeys, body));
+                    () -> context.callServing(servedScopes, forwardedVia,
+                            () -> context.callWithForwardedConnectionKeys(forwardedConnectionKeys, body)));
         }
     }
 
@@ -3992,7 +3996,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return new DeferredCaller(accountId, requestRegion(), requestPartition(), accessKeyId,
                 requestContext.getSessionToken(), requestConnection(), accessKeyId == null ? null
                         : callerArn(iamService.resolveCallerArns(accessKeyId).orElse(null), accountId, accessKeyId),
-                requestContext.getForwardedConnectionKeys());
+                requestContext.getForwardedConnectionKeys(), requestContext.getServedScopes(),
+                requestContext.getForwardedVia());
     }
 
     private Optional<String> deferredForwardedRefusal(DeferredCaller caller, String calledVia,

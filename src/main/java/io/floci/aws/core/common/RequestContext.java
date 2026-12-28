@@ -229,6 +229,24 @@ public class RequestContext {
     }
 
     /**
+     * Runs {@code body} as a check of a request made to {@code servedScopes} ({@link #getServedScopes}) that the
+     * service {@code forwardedVia} sent for its caller, null for the caller's own ({@link #getForwardedVia}), restoring
+     * what this scope held afterwards: a check asked after its request was answered, in another scope.
+     */
+    public <T> T callServing(Set<String> servedScopes, String forwardedVia, Supplier<T> body) {
+        Set<String> previousScopes = this.servedScopes;
+        String previousVia = this.forwardedVia;
+        this.servedScopes = servedScopes;
+        this.forwardedVia = forwardedVia;
+        try {
+            return body.get();
+        } finally {
+            this.servedScopes = previousScopes;
+            this.forwardedVia = previousVia;
+        }
+    }
+
+    /**
      * The values IAM allows the caller of the ones the request's operation takes one or more of, or null when it has
      * none or IAM did not decide.
      */
