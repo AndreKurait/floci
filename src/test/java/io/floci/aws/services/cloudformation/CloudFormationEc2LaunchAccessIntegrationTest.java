@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateTagSpecificationRequest;
+import software.amazon.awssdk.services.ec2.model.PlacementGroup;
 import software.amazon.awssdk.services.ec2.model.RequestLaunchTemplateData;
 
 import java.util.List;
@@ -105,6 +106,28 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
                 .toArray(String[]::new)), launch(byName, "$Latest", """
                 ,"ImageId":"%s","KeyName":"%s","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"%s","GroupSet":["%s"]}]
                 """.formatted(OWN_IMAGE, named("own"), subnet("10.20.2.0/24"), group("own"))), "CREATE_COMPLETE");
+    }
+
+    @Test
+    void aLaunchIsCheckedOnThePlacementGroupOfItsTemplate() {
+        PlacementGroup group = ec2.createPlacementGroup(request -> request.groupName(named("spread"))
+                .strategy("spread")).placementGroup();
+        version(data(groups.getFirst()).placement(placement -> placement.groupName(group.groupName())));
+        version(data(groups.getFirst()).placement(placement -> placement.groupId(group.groupId())));
+        String own = arn("placement-group/" + group.groupName());
+
+        for (String version : List.of("4", "5")) {
+            String launched = launch("\"LaunchTemplateId\":\"" + template + "\"", version, "");
+            Map<String, String> refused = launcher(statement("Deny", RUN, own));
+            assertEquals("UnauthorizedOperation", direct(refused, version));
+            assertCreateRefused(refused, launched, RUN, own);
+            deleteStack(root);
+        }
+
+        deploy("CreateStack", launcher(statement("Deny", RUN, arn("placement-group/another"))),
+                launch("\"LaunchTemplateId\":\"" + template + "\"", "5", ""), "CREATE_COMPLETE");
+        assertEquals(1, ec2.describeInstances(request -> request.filters(filter -> filter
+                .name("placement-group-name").values(group.groupName()))).reservations().size());
     }
 
     @Test

@@ -102,7 +102,9 @@ class Ec2InstanceFiltersTest {
         values.put("availability-zone", "us-east-1a");
         values.put("availability-zone-id", "use1-az1");
         values.put("host-id", "h-0123456789abcdef0");
+        values.put("affinity", "host");
         values.put("placement-group-name", "cluster-a");
+        values.put("placement-partition-number", "2");
         values.put("tenancy", "dedicated");
 
         values.put("enclave-options.enabled", "false");
@@ -502,6 +504,8 @@ class Ec2InstanceFiltersTest {
         placement.setAvailabilityZoneId("use1-az1");
         placement.setTenancy("dedicated");
         placement.setGroupName("cluster-a");
+        placement.setPartitionNumber(2);
+        placement.setAffinity("host");
         placement.setHostId("h-0123456789abcdef0");
         instance.setPlacement(placement);
 

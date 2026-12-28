@@ -19,6 +19,7 @@ import io.floci.aws.services.ec2.Ec2QueryHandler;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
+import io.floci.aws.services.ec2.InstancePlacementRequest;
 import io.floci.aws.services.ec2.LaunchAddresses;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
@@ -416,9 +417,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         List<Tag> templateInterfaceTags = List.of();
         boolean spot = false;
         LaunchTemplateData.CapacityReservationSpecification capacity = null;
+        // What RunInstances takes from the template beside this request, its groups and its interface among it.
+        LaunchTemplateData taken = ltData == null ? null : Ec2LaunchTemplateInputs.taken(ltData, request);
         if (ltData != null) {
-            // What RunInstances takes from the template beside this request, its groups and its interface among it.
-            LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(ltData, request);
             if (primaryInterface == null && !ltData.getNetworkInterfaces().isEmpty()) {
                 requireNoneBesideInterfaces(request);
             }
@@ -456,8 +457,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         // What the properties declare wins over the template's, whole setting by whole setting. Checked before
         // the launch creates anything, as RunInstances checks them.
-        Ec2InstanceLaunchSettings launchSettings = overTemplate(declaredSettings, ltData);
-        ec2Service.validateInstanceLaunchSettings(region, launchSettings);
+        Ec2InstanceLaunchSettings launchSettings = overTemplate(declaredSettings,
+                InstancePlacementRequest.ofLaunch(request, taken), ltData);
+        ec2Service.validateInstanceLaunchSettings(region, instanceType, launchSettings);
         ctx.passRoles(r, props,
                 List.of(new RoleRequest("ec2:RunInstances", profileRequest(iamInstanceProfileArn))));
         Reservation reservation;
@@ -1017,7 +1019,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             enclave = new LaunchTemplateData.EnclaveOptions();
             enclave.setEnabled(enabled);
         }
-        return new Ec2InstanceLaunchSettings(placementGroup, cpu, hibernation, enclave);
+        return new Ec2InstanceLaunchSettings(InstancePlacementRequest.inGroup(placementGroup), cpu, hibernation,
+                enclave);
     }
 
     private static LaunchTemplateData.PrivateDnsNameOptions hostNames(JsonNode props, ProvisionContext ctx) {
@@ -1036,15 +1039,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return node != null && node.isObject() ? node : null;
     }
 
-    /** The settings the properties declare, over those the instance's launch template supplies. */
+    /** The settings the properties declare, over those the instance's launch template supplies, and its placement. */
     private static Ec2InstanceLaunchSettings overTemplate(Ec2InstanceLaunchSettings declared,
+                                                          InstancePlacementRequest placement,
                                                           LaunchTemplateData template) {
         if (template == null) {
-            return declared;
+            return new Ec2InstanceLaunchSettings(placement, declared.cpuOptions(), declared.hibernationOptions(),
+                    declared.enclaveOptions());
         }
-        String templateGroup = template.getPlacement() == null ? null : template.getPlacement().getGroupName();
-        return new Ec2InstanceLaunchSettings(
-                declared.placementGroupName() != null ? declared.placementGroupName() : declaredText(templateGroup),
+        return new Ec2InstanceLaunchSettings(placement,
                 declared.cpuOptions() != null ? declared.cpuOptions() : template.getCpuOptions(),
                 declared.hibernationOptions() != null ? declared.hibernationOptions()
                         : template.getHibernationOptions(),

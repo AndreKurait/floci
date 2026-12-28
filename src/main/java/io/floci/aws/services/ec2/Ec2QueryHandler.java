@@ -1537,20 +1537,25 @@ public class Ec2QueryHandler {
             shutdownBehavior = launchTemplateData.getInstanceInitiatedShutdownBehavior();
         }
         String availabilityZone = runInstancesAvailabilityZone(p, region, launchTemplateData);
-        Reservation res = attempt == null ? service.runInstances(region, imageId, instanceType, minCount, maxCount,
-                keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
-                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone, metadataOptions,
-                creditSpecificationCpuCredits, userDataEncoded, dryRun(p),
-                p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
-                "spot".equals(marketType), privateIpAddress, capacitySpecification, networkInterfaceDeleteOnTermination,
-                shutdownBehavior, launchAddresses)
-                : service.launchInstances(region, imageId, instanceType, minCount, maxCount,
-                keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
-                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone, metadataOptions,
-                creditSpecificationCpuCredits, userDataEncoded, false,
-                p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
-                "spot".equals(marketType), privateIpAddress, capacitySpecification,
-                networkInterfaceDeleteOnTermination, shutdownBehavior, launchAddresses, attempt);
+        InstancePlacementRequest placement = InstancePlacementRequest.ofLaunch(p, taken);
+        Reservation res;
+        try (Ec2PlacementGroupService.Hold held = service.holdLaunchPlacement(region, instanceType, placement)) {
+            res = attempt == null ? service.runInstances(region, imageId, instanceType, minCount, maxCount,
+                    keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
+                    associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone,
+                    metadataOptions, creditSpecificationCpuCredits, userDataEncoded, dryRun(p),
+                    p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
+                    "spot".equals(marketType), privateIpAddress, capacitySpecification,
+                    networkInterfaceDeleteOnTermination, shutdownBehavior, launchAddresses)
+                    : service.launchInstances(region, imageId, instanceType, minCount, maxCount,
+                    keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
+                    associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone,
+                    metadataOptions, creditSpecificationCpuCredits, userDataEncoded, false,
+                    p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
+                    "spot".equals(marketType), privateIpAddress, capacitySpecification,
+                    networkInterfaceDeleteOnTermination, shutdownBehavior, launchAddresses, attempt);
+            service.placeLaunchedInstances(region, res.getInstances(), placement);
+        }
 
         if (!templateInterfaceTags.isEmpty()) {
             List<String> made = res.getInstances().stream()
@@ -7151,9 +7156,13 @@ public class Ec2QueryHandler {
             xml.start("placement")
                     .elem("availabilityZone", inst.getPlacement().getAvailabilityZone())
                     .elem("availabilityZoneId", inst.getPlacement().getAvailabilityZoneId())
-                    .elem("groupName", inst.getPlacement().getGroupName())
+                    .elem("groupName", Objects.requireNonNullElse(inst.getPlacement().getGroupName(), ""))
+                    .elem("groupId", inst.getPlacement().getGroupId())
+                    .elem("partitionNumber", inst.getPlacement().getPartitionNumber() == null ? null
+                            : String.valueOf(inst.getPlacement().getPartitionNumber()))
                     .elem("tenancy", inst.getPlacement().getTenancy())
                     .elem("hostId", inst.getPlacement().getHostId())
+                    .elem("affinity", inst.getPlacement().getAffinity())
                     .end("placement");
         }
 

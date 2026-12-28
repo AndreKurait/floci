@@ -16,6 +16,7 @@ import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
+import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.services.iam.IamService;
@@ -593,6 +594,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
                         AvailabilityZoneIds.forZoneName(inst.getRegion(), availabilityZone(inst))));
         metadataGet(router, "meta-data/placement/region", "2020-08-24")
                 .handler(ctx -> handleText(ctx, inst -> inst.getRegion()));
+        metadataGet(router, "meta-data/placement/group-name", "2020-08-24")
+                .handler(ctx -> handleText(ctx, inst -> placement(inst, Placement::getGroupName)));
+        metadataGet(router, "meta-data/placement/partition-number", "2020-08-24")
+                .handler(ctx -> handleText(ctx, inst -> placement(inst, Placement::getPartitionNumber)));
+        metadataGet(router, "meta-data/placement/host-id", "2020-08-24")
+                .handler(ctx -> handleText(ctx, inst -> placement(inst, Placement::getHostId)));
         versionedGet(router, "meta-data/services", "2014-02-25").handler(this::handleServicesListing);
         versionedGet(router, "meta-data/services/", "2014-02-25").handler(this::handleServicesListing);
         metadataGet(router, "meta-data/services/partition", "2015-10-20")
@@ -750,6 +757,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         ctx.response().putHeader("content-type", "text/plain").end(String.join("\n", entries) + "\n");
     }
 
+    /** A value of the instance's placement as its metadata gives it, null for none. */
+    private static String placement(Instance instance, Function<Placement, ?> value) {
+        Object held = instance.getPlacement() == null ? null : value.apply(instance.getPlacement());
+        return held == null || held.toString().isEmpty() ? null : held.toString();
+    }
+
     private boolean metadataAvailable(Instance instance, String category) {
         return switch (category) {
             case "/meta-data/ami-id" -> instance.getImageId() != null;
@@ -766,6 +779,11 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
                     && (instance.getRootDeviceName() != null || !instance.getStartBlockDevices().isEmpty());
             case "/meta-data/placement/availability-zone-id" ->
                     AvailabilityZoneIds.forZoneName(instance.getRegion(), availabilityZone(instance)) != null;
+            // Each only for an instance in a placement group, in a partition of one or on a Dedicated Host.
+            case "/meta-data/placement/group-name" -> placement(instance, Placement::getGroupName) != null;
+            case "/meta-data/placement/partition-number" ->
+                    placement(instance, Placement::getPartitionNumber) != null;
+            case "/meta-data/placement/host-id" -> placement(instance, Placement::getHostId) != null;
             case "/meta-data/hostname", "/meta-data/local-hostname" -> instance.getPrivateDnsName() != null;
             case "/meta-data/public-keys/0/openssh-key" ->
                     instance.getKeyName() != null && instance.getKeyPairPublicKey() != null;

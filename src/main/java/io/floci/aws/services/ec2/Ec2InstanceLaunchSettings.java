@@ -5,16 +5,22 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 
 /**
  * What a CloudFormation instance fixes at launch that RunInstances' arguments do not carry in Floci: the placement
- * group it joins, its CPU options and whether it is configured for hibernation or enclaves. A null member leaves
- * the launch default, which DescribeInstances reports as one core with one thread, no hibernation and no enclave.
+ * group it joins and its partition of it, its CPU options and whether it is configured for hibernation or enclaves. A
+ * null member leaves the launch default, which DescribeInstances reports as one core with one thread, no hibernation
+ * and no enclave.
  */
-public record Ec2InstanceLaunchSettings(String placementGroupName, LaunchTemplateData.CpuOptions cpuOptions,
+public record Ec2InstanceLaunchSettings(InstancePlacementRequest placement, LaunchTemplateData.CpuOptions cpuOptions,
                                         LaunchTemplateData.HibernationOptions hibernationOptions,
                                         LaunchTemplateData.EnclaveOptions enclaveOptions) {
 
+    /** The name of the placement group; null for none, and for one named by its id. */
+    public String placementGroupName() {
+        return placement == null ? null : placement.groupName();
+    }
+
     /** Whether the settings change nothing about the launch. */
     public boolean isEmpty() {
-        return placementGroupName == null && cpuOptions == null && hibernationOptions == null
+        return (placement == null || !placement.followsLaunch()) && cpuOptions == null && hibernationOptions == null
                 && enclaveOptions == null;
     }
 

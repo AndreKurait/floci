@@ -122,6 +122,10 @@ class Ec2PlacementGroupServiceTest {
         assertCode("UnsupportedOperation",
                 () -> fixture.service.create(REGION, "n", "precision-time", null, null, Map.of(), false));
         assertCode("InvalidParameterValue",
+                () -> fixture.service.create(REGION, "n", "scattered", null, null, Map.of(), false));
+        assertCode("InvalidParameterValue",
+                () -> fixture.service.create(REGION, "n", "spread", null, "row", Map.of(), false));
+        assertCode("InvalidParameterValue",
                 () -> fixture.service.create(REGION, "n", "partition", 8, null, Map.of(), false));
         assertCode("InvalidParameterValue",
                 () -> fixture.service.create(REGION, "n", "partition", null, null, Map.of(), false));
@@ -135,6 +139,30 @@ class Ec2PlacementGroupServiceTest {
                 List.of(Map.entry("unknown-filter", List.of("x"))), false));
         assertTrue(fixture.raw.keys().isEmpty());
         assertEquals(0, fixture.raw.writes.get());
+    }
+
+    @Test
+    void aSpreadGroupIsSpreadOverRacksUnlessItSaysOtherwise() {
+        Fixture fixture = new Fixture();
+        assertEquals("rack", fixture.service.create(REGION, "n", "spread", null, null, Map.of(), false).spreadLevel());
+    }
+
+    @Test
+    void aGroupHeldForALaunchIsNotDeletedBeforeEveryLaunchIsThrough() {
+        Fixture fixture = new Fixture();
+        Ec2PlacementGroup group = fixture.create(REGION, "held", Map.of());
+        InstancePlacementRequest named = InstancePlacementRequest.inGroup("held");
+        InstancePlacementRequest byId = new InstancePlacementRequest(null, null, null, null, group.groupId(), null);
+        try (Ec2PlacementGroupService.Hold first = fixture.service.hold(REGION, named, "default")) {
+            try (Ec2PlacementGroupService.Hold second = fixture.service.hold(REGION, byId, "dedicated")) {
+                assertEquals(group, first.group());
+                assertEquals(group, second.group());
+            }
+            assertCode("InvalidPlacementGroup.InUse", () -> fixture.service.delete(REGION, "held", false));
+        }
+        assertCode("InvalidParameterCombination", () -> fixture.service.hold(REGION, named, "host"));
+        fixture.service.delete(REGION, "held", false);
+        assertTrue(fixture.all(REGION).isEmpty());
     }
 
     @Test

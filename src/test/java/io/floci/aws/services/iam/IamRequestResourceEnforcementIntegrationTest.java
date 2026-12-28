@@ -1963,6 +1963,34 @@ class IamRequestResourceEnforcementIntegrationTest {
         }
     }
 
+    /** A launch is checked on the group it takes from its launch template too, which also names it either way. */
+    @Test
+    void aLaunchIsCheckedOnThePlacementGroupOfItsTemplate() {
+        String action = "ec2:RunInstances";
+        String kept = "res-kept-" + suffix();
+        String keptId = placementGroup(kept, "ops", "cluster");
+        String open = "res-open-" + suffix();
+        placementGroup(open, "data", "spread");
+        User user = user("res-template-placement");
+        user.policy(allowOn(action, "*") + ","
+                + denyOn(action, "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":placement-group/" + kept));
+
+        for (Map<String, String> named : List.of(Map.of("GroupName", kept), Map.of("GroupId", keptId))) {
+            RequestSpecification create = adminEc2("CreateLaunchTemplate")
+                    .formParam("LaunchTemplateName", "res-placement-" + suffix())
+                    .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890")
+                    .formParam("LaunchTemplateData.InstanceType", "c5.large");
+            named.forEach((member, value) -> create.formParam("LaunchTemplateData.Placement." + member, value));
+            String template = create.post("/").then().statusCode(200).extract()
+                    .path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+            cleanup.register(() -> adminEc2("DeleteLaunchTemplate").formParam("LaunchTemplateId", template).post("/")
+                    .then().statusCode(200));
+            refused(templateLaunchDryRun(user, template).post("/").then(), action);
+            templateLaunchDryRun(user, template).formParam("Placement.GroupName", open).post("/").then()
+                    .statusCode(412);
+        }
+    }
+
     private static ValidatableResponse placedLaunch(User user, Map<String, String> placement) {
         return runInstancesDryRun(user, "c5.large").formParams(placement).post("/").then();
     }
@@ -2083,7 +2111,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      * RunInstances is checked on each security group its {@code SecurityGroupId.N} names, or its primary network
      * interface's {@code NetworkInterface.1.SecurityGroupId.N} does, so a deny on one holds against a grant on
      * {@code *}. Its {@code Placement.GroupId} is the placement group's id, so a deny on a security group of the same
-     * id does not reach a launch naming it there.
+     * id does not reach a launch naming it there, which the handler refuses.
      */
     @Test
     void runInstancesIsCheckedOnItsSecurityGroupsAndNotOnItsPlacementGroupId() {
@@ -2099,8 +2127,8 @@ class IamRequestResourceEnforcementIntegrationTest {
         refused(runInstancesDryRun(user).formParam("SecurityGroupId.1", group).post("/").then(), "ec2:RunInstances");
         refused(runInstancesDryRun(user).formParam("NetworkInterface.1.DeviceIndex", "0")
                 .formParam("NetworkInterface.1.SecurityGroupId.1", group).post("/").then(), "ec2:RunInstances");
-        runInstancesDryRun(user).formParam("Placement.GroupId", group).post("/").then().statusCode(412)
-                .body(containsString("DryRunOperation"));
+        runInstancesDryRun(user).formParam("Placement.GroupId", group).post("/").then().statusCode(400)
+                .body(containsString("InvalidPlacementGroupId.Malformed"));
     }
 
     /**

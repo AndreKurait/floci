@@ -696,6 +696,7 @@ public final class RequestResources {
         Set<String> read = new HashSet<>();
         inheritable.forEach(resource -> {
             resource.fill().values().forEach(member -> addNames(read, member));
+            resource.find().forEach(member -> addNames(read, member));
             if (resource.arn() != null) {
                 addNames(read, resource.arn());
             }
@@ -837,19 +838,21 @@ public final class RequestResources {
     }
 
     /**
-     * Whether a thing whose parameters the request takes may give the resource: one filled from members, or read as an
-     * ARN from one, each under a top-level member named as one of the thing's parameters. Which of them the request
-     * takes beside its own is the service's to answer ({@link StoredResourceArns#parameters}), as its handler applies
-     * the thing's: a value a request gives blank, or a list it numbers from past 1, is not its own to EC2's.
+     * Whether a thing whose parameters the request takes may give the resource: one filled from members, found by
+     * them or read as an ARN from one, each under a top-level member named as one of the thing's parameters. Which of
+     * them the request takes beside its own is the service's to answer ({@link StoredResourceArns#parameters}), as its
+     * handler applies the thing's: a value a request gives blank, or a list it numbers from past 1, is not its own to
+     * EC2's.
      */
     private static boolean inheritable(RequestResourceMembers.Resource resource,
                                        RequestResourceMembers.Inherits inherits) {
-        if (resource.made() || resource.fill().isEmpty() && resource.arn() == null || resource.through() != null
-                || !resource.find().isEmpty() || resource.byDefault() || resource.used() || resource.statement() != null
+        if (resource.made() || resource.fill().isEmpty() && resource.find().isEmpty() && resource.arn() == null
+                || resource.through() != null || resource.byDefault() || resource.used() || resource.statement() != null
                 || resource.path() != null || resource.signer() || resource.types().equals(List.of(inherits.type()))) {
             return false;
         }
         List<RequestResourceMembers.Member> members = new ArrayList<>(resource.fill().values());
+        members.addAll(resource.find());
         if (resource.arn() != null) {
             members.add(resource.arn());
         }

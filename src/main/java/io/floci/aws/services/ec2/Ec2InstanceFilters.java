@@ -65,7 +65,6 @@ final class Ec2InstanceFilters {
      * and a filter on them matches nothing. Floci stores nothing under them.
      */
     static final Set<String> NAMES_WITHOUT_VALUES = Set.of(
-            "affinity",
             "boot-mode",
             "current-instance-boot-mode",
             "kernel-id",
@@ -79,7 +78,6 @@ final class Ec2InstanceFilters {
             "network-interface.outpost-arn",
             "network-performance-options.bandwidth-weighting",
             "outpost-arn",
-            "placement-partition-number",
             "product-code",
             "product-code.type",
             "ramdisk-id",
@@ -322,7 +320,10 @@ final class Ec2InstanceFilters {
         v.put("availability-zone", s -> s.placement(Placement::getAvailabilityZone));
         v.put("availability-zone-id", s -> s.placement(Placement::getAvailabilityZoneId));
         v.put("host-id", s -> s.placement(Placement::getHostId));
+        v.put("affinity", s -> s.placement(Placement::getAffinity));
         v.put("placement-group-name", s -> s.placement(Placement::getGroupName));
+        v.put("placement-partition-number", s -> s.placement(placement -> placement.getPartitionNumber() == null
+                ? null : String.valueOf(placement.getPartitionNumber())));
         v.put("tenancy", s -> s.placement(Placement::getTenancy));
 
         // Enclave and hibernation settings, as the launch recorded them.

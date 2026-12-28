@@ -48,6 +48,7 @@ import io.floci.aws.services.ec2.model.CapacityReservationMove;
 import io.floci.aws.services.ec2.model.DhcpConfiguration;
 import io.floci.aws.services.ec2.model.DhcpOptions;
 import io.floci.aws.services.ec2.model.EbsBlockDevice;
+import io.floci.aws.services.ec2.model.Ec2PlacementGroup;
 import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.EgressOnlyInternetGatewayListResult;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
@@ -218,6 +219,7 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInRecordAccount;
@@ -497,6 +499,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // Serialises a launch onto a host against ModifyHosts/ReleaseHosts, so a host cannot be
     // released between the launch's availability check and the store of its instance.
     private final Object hostLock = new Object();
+    // Serialises the choice of a partition of a placement group; taken before an instance's monitor.
+    private final Object partitionLock = new Object();
     private final Set<String> seededAccountRegions = ConcurrentHashMap.newKeySet();
     // References held while a group assignment applies firewall state before publishing its instance.
     private final Map<String, Integer> pendingSecurityGroupAssignments = new ConcurrentHashMap<>();
@@ -7412,6 +7416,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (blockDeviceMappings == null) {
             blockDeviceMappings = List.of();
         }
+        InstancePlacementRequest.requireLaunchTenancy(tenancy);
         if (hostId != null && !hostId.isBlank()) {
             Host host = getRequiredAvailableHost(region, hostId);
             availabilityZone = launchZone(availabilityZone, subnetId, networkInterfaceId, host::getAvailabilityZone);
@@ -12188,16 +12193,111 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Refuses launch settings EC2 would refuse, before a launch creates anything: a value out of range, hibernation
-     * together with enclaves, or a placement group the caller's account does not hold in {@code region}.
+     * Refuses launch settings EC2 would refuse, before a launch of {@code instanceType} creates anything: a value out
+     * of range, hibernation together with enclaves, or a placement group the caller's account does not hold in
+     * {@code region} or the instance may not be in.
      */
-    public void validateInstanceLaunchSettings(String region, Ec2InstanceLaunchSettings settings) {
+    public void validateInstanceLaunchSettings(String region, String instanceType,
+                                               Ec2InstanceLaunchSettings settings) {
         settings.validate();
-        String group = settings.placementGroupName();
-        if (group != null) {
-            placementGroups().ifPresent(groups ->
-                    groups.describe(region, List.of(group), List.of(), List.of(), false));
+        Ec2PlacementGroupService.Hold held = holdLaunchPlacement(region, instanceType, settings.placement());
+        if (held != null) {
+            held.close();
         }
+    }
+
+    /**
+     * Checks where a launch of {@code instanceType} places its instances, before it creates any, and holds the
+     * placement group they go into, so that nobody deletes it before {@link #placeLaunchedInstances} put them there.
+     * Null for a launch into no group.
+     */
+    Ec2PlacementGroupService.Hold holdLaunchPlacement(String region, String instanceType,
+                                                      InstancePlacementRequest placement) {
+        if (placement == null) {
+            return null;
+        }
+        placement.validateLaunch();
+        Ec2PlacementGroupService.Hold held = placementGroups()
+                .map(groups -> groups.hold(region, placement, placement.launchTenancy())).orElse(null);
+        String type = instanceType == null || instanceType.isBlank() ? DEFAULT_INSTANCE_TYPE : instanceType;
+        if (held != null && "cluster".equals(held.group().strategy())
+                && Ec2PlacementGroupService.excludesFromClusters(type)) {
+            held.close();
+            throw new AwsException("InvalidParameterCombination", "Cluster placement groups are not supported by the '"
+                    + type + "' instance type. Specify a supported instance type or change the placement group"
+                    + " strategy, and try again.", 400);
+        }
+        return held;
+    }
+
+    /**
+     * Puts the instances a launch made into the placement group {@code placement} names, each into the partition it
+     * names or else the one with the fewest instances, and gives them its affinity.
+     */
+    void placeLaunchedInstances(String region, List<Instance> launched, InstancePlacementRequest placement) {
+        if (!placement.followsLaunch()) {
+            return;
+        }
+        for (Instance inst : launched) {
+            inst.setPlacement(operationAdmission.call(() -> placeLaunched(region, inst.getInstanceId(), placement)));
+        }
+    }
+
+    private Placement placeLaunched(String region, String instanceId, InstancePlacementRequest placement) {
+        Instance inst = getRequiredInstance(region, instanceId);
+        String tenancy = inst.getPlacement() == null ? null : inst.getPlacement().getTenancy();
+        Placement placed = inst.getPlacement() == null ? new Placement() : new Placement(inst.getPlacement());
+        try (Ec2PlacementGroupService.Hold held = placementGroups()
+                .map(groups -> groups.hold(region, placement, tenancy == null ? "default" : tenancy)).orElse(null)) {
+            // One at a time, so that two launches find the same partition the emptiest only one after the other.
+            synchronized (partitionLock) {
+                if (held != null) {
+                    join(region, inst, placed, held.group(), placement.partitionNumber());
+                } else if (placement.namesGroup()) {
+                    placed.setGroupName(placement.groupName());
+                }
+                if (placement.affinity() != null && "host".equals(tenancy)) {
+                    placed.setAffinity(placement.affinity());
+                }
+                synchronized (inst) {
+                    inst.setPlacement(placed);
+                    storeInstance(region, inst);
+                }
+            }
+        }
+        return placed;
+    }
+
+    /** Records on {@code placed}, where {@code inst} is to be, the group and its partition of it. */
+    private void join(String region, Instance inst, Placement placed, Ec2PlacementGroup group, Integer partition) {
+        placed.setGroupName(group.groupName());
+        placed.setGroupId(group.groupId());
+        placed.setPartitionNumber(group.partitionCount() == null ? null : partition != null ? partition
+                : emptiestPartition(region, inst, group));
+    }
+
+    private int emptiestPartition(String region, Instance placed, Ec2PlacementGroup group) {
+        Map<Integer, Long> taken = instancesIn(region, group)
+                .filter(inst -> !inst.getInstanceId().equals(placed.getInstanceId())
+                        && inst.getPlacement().getPartitionNumber() != null)
+                .collect(Collectors.groupingBy(inst -> inst.getPlacement().getPartitionNumber(),
+                        Collectors.counting()));
+        return IntStream.rangeClosed(1, group.partitionCount()).boxed()
+                .min(Comparator.comparing(number -> taken.getOrDefault(number, 0L))).orElse(1);
+    }
+
+    /** Whether the caller has an instance in the group, one that is shutting down included. */
+    boolean hasInstanceIn(String region, Ec2PlacementGroup group) {
+        return instancesIn(region, group).findAny().isPresent();
+    }
+
+    private Stream<Instance> instancesIn(String region, Ec2PlacementGroup group) {
+        String prefix = key(region, "");
+        return instances.scan(stored -> stored.startsWith(prefix)).stream()
+                .filter(inst -> inst.getState() == null || !"terminated".equals(inst.getState().getName()))
+                .filter(inst -> inst.getPlacement() != null && (inst.getPlacement().getGroupId() == null
+                        ? group.groupName().equals(inst.getPlacement().getGroupName())
+                        : group.groupId().equals(inst.getPlacement().getGroupId())));
     }
 
     /** The placement groups EC2 keeps; none on the hand-built instances of tests. */
@@ -12207,7 +12307,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Records on a launched instance what {@code settings} fix about it: the placement group it joined and its CPU,
+     * Records on a launched instance what {@code settings} fix about it: the placement group it joins and its CPU,
      * hibernation and enclave options. Members that are null are left as the launch made them.
      */
     public Instance applyInstanceLaunchSettings(String region, String instanceId, Ec2InstanceLaunchSettings settings) {
@@ -12220,13 +12320,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (settings.isEmpty()) {
             return inst;
         }
+        if (settings.placement() != null && settings.placement().followsLaunch()) {
+            placeLaunched(region, instanceId, settings.placement());
+        }
         synchronized (inst) {
-            if (settings.placementGroupName() != null) {
-                if (inst.getPlacement() == null) {
-                    inst.setPlacement(new Placement(null));
-                }
-                inst.getPlacement().setGroupName(settings.placementGroupName());
-            }
             if (settings.cpuOptions() != null) {
                 inst.setCpuOptions(settings.cpuOptions());
             }

@@ -103,11 +103,12 @@ stay on `*`. Each resource checked by its own ARN carries that resource's stored
 `DeleteVpcEndpoints` statements reach the endpoints tagged `OpenSearchManaged=true` and no other; an
 untagged resource carries no key.
 
-## Placement-group metadata
+## Placement groups
 
 `CreatePlacementGroup`, `DescribePlacementGroups`, and `DeletePlacementGroup` support native EC2 Query clients.
-Create accepts `cluster`, `spread` with explicit `SpreadLevel=rack`, and `partition` with an explicit
-`PartitionCount` from 1 to 7. Each group has a stable name, generated ID, `available` state, and a
+Create accepts `cluster`, `spread` across racks (`SpreadLevel` is `rack` or left out), and `partition` with an
+explicit `PartitionCount` from 1 to 7. `precision-time` and a spread across hosts are refused with
+`UnsupportedOperation`, any other strategy or spread level with `InvalidParameterValue`. Each group has a stable name, generated ID, `available` state, and a
 name-based ARN (`placement-group/<GroupName>`). Create-time placement-group tags preserve empty values.
 Deleting and recreating a name creates a new ID and discards the old tags.
 
@@ -123,18 +124,31 @@ Tagged creation also requires `ec2:CreateTags` on that same ARN with the `ec2:Cr
 Delete resolves both resource-tag condition aliases from the stored group without writing storage.
 It captures the group's generation, or its absence, for the request and checks it again under the
 registry lock before deletion. A concurrent delete/recreate or creation after an absent authorization
-lookup cannot delete the replacement. This guard covers these metadata operations; there is no
-placement-group tag update API. `DryRun` performs authorization and validation without changing groups.
+lookup cannot delete the replacement. `DryRun` performs authorization and validation without changing groups.
 
 The registry stores immutable records through the configured EC2 storage backend. Persistent and WAL
 modes commit create/delete before publishing the new state; a failed commit keeps the previous state.
 Hybrid mode retains its existing deferred-flush durability behavior.
 
-This is a metadata API. It does not schedule instances, enforce rack or partition placement, track
-instance membership, share groups, or implement parent groups, host spread, or client-token idempotency.
-Omitted spread/partition defaults and simultaneous name/ID selectors are outside this supported slice
-and return an error. Unknown or empty filters are rejected. These local limits and the refusal after
-a concurrent replacement do not establish AWS's error precedence, defaults, or concurrency behavior.
+`RunInstances` puts its instances into the group that `Placement.GroupName` or `Placement.GroupId` names, or else
+into the group of its launch template:
+
+- `DescribeInstances` gives the group's name and ID, and for a `partition` group the number of the partition: the one
+  that `Placement.PartitionNumber` names, or else the partition with the fewest instances. The filters
+  `placement-group-name` and `placement-partition-number` read them, and an instance reads its own under
+  `placement/` in its metadata.
+- The instances share the Docker host whatever the group's strategy is. The limit of seven running instances for each
+  Availability Zone of a `spread` group is not checked.
+- A `cluster` group takes no burstable (T), `mac1` or `m7i-flex` instance, as
+  [AWS's rules](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/placement-strategies.html) say. Instance types of
+  previous generations are not refused. No group takes an instance on a Dedicated Host. A `spread` group and a
+  `partition` group of more than two partitions take no Dedicated Instance.
+- `DeletePlacementGroup` answers `InvalidPlacementGroup.InUse` until every instance of the group is terminated.
+- The launches of Auto Scaling groups and fleets do not put their instances into a group.
+
+Groups are not shared between accounts, and there are no parent groups and no client-token idempotency. A request
+that names a group by its name and its ID is refused. Unknown or empty filters are rejected. These local limits and the
+refusal after a concurrent replacement do not establish AWS's error precedence, defaults, or concurrency behavior.
 
 ## Instance Execution Model
 
@@ -1261,6 +1275,9 @@ their metadata version or parsers.
 | `GET /latest/meta-data/placement/availability-zone` | AZ |
 | `GET /latest/meta-data/placement/availability-zone-id` | AZ ID (for example `use1-az1`), the same ID `DescribeSubnets` reports for the zone |
 | `GET /latest/meta-data/placement/region` | Region |
+| `GET /latest/meta-data/placement/group-name` | Name of the instance's [placement group](#placement-groups), if it is in one |
+| `GET /latest/meta-data/placement/partition-number` | Number of its partition, in a `partition` group |
+| `GET /latest/meta-data/placement/host-id` | ID of its Dedicated Host, if it is on one |
 | `GET /latest/meta-data/services/` | Service metadata keys (`domain` and `partition`); also accepts the path without a trailing slash |
 | `GET /latest/meta-data/services/partition` | AWS partition for the instance's region |
 | `GET /latest/meta-data/services/domain` | AWS DNS suffix for the instance's region |
@@ -1457,12 +1474,12 @@ below, so a filter on one of them matches no instance, whatever its values and a
 widens the result. Floci logs each such filter at debug level (logger `io.floci.aws.services.ec2.Ec2Service`), so an
 empty answer can be traced to it:
 
-`affinity`, `boot-mode`, `current-instance-boot-mode`, `kernel-id`, `metadata-options.http-protocol-ipv4`,
+`boot-mode`, `current-instance-boot-mode`, `kernel-id`, `metadata-options.http-protocol-ipv4`,
 `network-interface.addresses.association.carrier-ip`, `network-interface.addresses.association.customer-owned-ip`,
 `network-interface.association.carrier-ip`, `network-interface.association.customer-owned-ip`,
 `network-interface.attachment.network-card-index`,
 `network-interface.operator.principal`, `network-interface.outpost-arn`,
-`network-performance-options.bandwidth-weighting`, `outpost-arn`, `placement-partition-number`, `product-code`,
+`network-performance-options.bandwidth-weighting`, `outpost-arn`, `product-code`,
 `product-code.type`, `ramdisk-id`, `requester-id`, `tpm-support`, `usage-operation` and
 `usage-operation-update-time`.
 
@@ -2622,8 +2639,10 @@ deleting a host that carries instances fails.
 `DescribeHosts` with an unknown id fails with `InvalidHostID.NotFound`. `ModifyHosts` and
 `ReleaseHosts` report each host separately: an unknown or already released host, or a host
 still carrying instances on release, goes to `unsuccessful` instead of failing the call.
-`RunInstances` accepts `Placement.HostId` and `Placement.Tenancy`; naming a host defaults the
-tenancy to `host` and, without a subnet, the zone to the host's. `hostProperties` reports a
+`RunInstances` accepts `Placement.HostId`, `Placement.Tenancy` (`default`, `dedicated` or `host`) and
+`Placement.Affinity`, whose value `host` needs host tenancy; naming a host defaults the
+tenancy to `host` and, without a subnet, the zone to the host's. The tenancy, host and affinity of a launch template
+are stored and not applied. `hostProperties` reports a
 fixed socket/core/vCPU shape rather than one derived from the instance family.
 
 ### Elastic IPs

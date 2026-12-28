@@ -518,6 +518,40 @@ class RequestResourcesTest {
                 "000000000000", null));
     }
 
+    /** A launch template's {@code Placement.GroupId} is taken as the group its service finds by it. */
+    @Test
+    void aLaunchTakesTheResourceItsTemplateNamesByAnIdItsArnDoesNotEndIn() throws Exception {
+        JsonNode taken = new ObjectMapper().readTree("{\"placement\":{\"groupId\":\"pg-0template\"}}");
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findByMembers(String type, List<String> members, List<String> names,
+                                                  String region) {
+                return "placement-group".equals(type) && List.of("pg-0template").equals(names)
+                        ? Optional.of("arn:aws:ec2:us-east-1:000000000000:placement-group/racks") : Optional.empty();
+            }
+
+            @Override
+            public Optional<JsonNode> parameters(String type, Map<String, String> names, Map<String, String> request,
+                                                 String region) {
+                return Optional.of(taken);
+            }
+        };
+        assertEquals(Set.of("arn:aws:ec2:us-east-1:000000000000:placement-group/racks"),
+                RequestResources.inheritance("ec2:RunInstances",
+                        form("Action=RunInstances&LaunchTemplate.LaunchTemplateId=lt-0abc"), "aws", "us-east-1",
+                        "000000000000", stored).orElseThrow().taken());
+    }
+
     /**
      * A fleet's launch is read with what it uses beside what it takes, as the service gives it, of each type the
      * table's {@code inheritedAs} says it is checked as {@code ec2:RunInstances} on ({@code uses}): the interface and

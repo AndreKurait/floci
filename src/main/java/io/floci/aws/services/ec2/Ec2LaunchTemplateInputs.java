@@ -31,12 +31,12 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
  * authorization alike, so that IAM checks the resources the launch applies: the template's image, key pair, security
  * groups, network interfaces and capacity reservation, the snapshots its block device mappings make volumes
  * from, and the instance type and EBS optimization of the instances it makes, each where the request gives none of
- * its own, and the tags it gives what the launch makes. A
- * template's other resources (its placement group, license configurations) are not applied by the
- * launch, and are not taken, nor are its security groups or subnet where the launch uses an existing interface, which
- * brings its own ({@code Ec2Service.runInstances}). And what each launch of a fleet takes from its config's launch
- * template beside the config's override, read by the fleet and by its authorization alike ({@link #fleetConfigs},
- * {@link #fleetTaken}).
+ * its own, its placement group where the request names none, and the tags it gives what the launch makes. A
+ * template's other resources (its license configurations) and the rest of its placement (its tenancy, host and
+ * affinity) are not applied by the launch, and are not taken, nor are its security groups or subnet where the launch
+ * uses an existing interface, which brings its own ({@code Ec2Service.runInstances}). And what each launch of a fleet
+ * takes from its config's launch template beside the config's override, read by the fleet and by its authorization
+ * alike ({@link #fleetConfigs}, {@link #fleetTaken}).
  */
 public final class Ec2LaunchTemplateInputs {
 
@@ -50,7 +50,8 @@ public final class Ec2LaunchTemplateInputs {
      * interface; its interfaces where the request sends none, the primary one first, without its groups, which travel
      * as the launch's, and without its subnet where it names an existing interface; its capacity reservation where the
      * request sends none; its block device mappings, as the launch applies them, for each device the request gives no
-     * snapshot of its own ({@link #takenMappings}); its instance type and EBS optimization where the request gives
+     * snapshot of its own ({@link #takenMappings}); its placement group, with the partition of it, where the request
+     * names no group; its instance type and EBS optimization where the request gives
      * none that is not blank; and its tags, which the launch gives each resource of their type it makes, the request's
      * own of that type over them: those of a network interface where the launch makes one.
      */
@@ -92,6 +93,15 @@ public final class Ec2LaunchTemplateInputs {
         }
         if (request.keySet().stream().noneMatch(name -> name.startsWith("CapacityReservationSpecification."))) {
             taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
+        }
+        LaunchTemplateData.Placement group = template.getPlacement();
+        if (group != null && (isSet(group.getGroupName()) || isSet(group.getGroupId()))
+                && !isSet(request.getFirst("Placement.GroupName")) && !isSet(request.getFirst("Placement.GroupId"))) {
+            LaunchTemplateData.Placement placement = new LaunchTemplateData.Placement();
+            placement.setGroupName(group.getGroupName());
+            placement.setGroupId(group.getGroupId());
+            placement.setPartitionNumber(group.getPartitionNumber());
+            taken.setPlacement(placement);
         }
         if (!isSet(request.getFirst("InstanceType"))) {
             taken.setInstanceType(template.getInstanceType());

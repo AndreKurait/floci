@@ -1956,7 +1956,7 @@ class Ec2InstanceCfnProvisionerTest {
         assertEquals(1, applied.cpuOptions().getThreadsPerCore());
         assertTrue(applied.hibernationOptions().getConfigured());
         assertFalse(applied.enclaveOptions().getEnabled());
-        verify(ec2).validateInstanceLaunchSettings("us-east-1", applied);
+        verify(ec2).validateInstanceLaunchSettings("us-east-1", "t3.micro", applied);
     }
 
     @Test
@@ -1997,7 +1997,7 @@ class Ec2InstanceCfnProvisionerTest {
     @Test
     void launchSettingsTheServiceRefusesFailBeforeAnythingLaunches() throws Exception {
         doThrow(new AwsException("InvalidPlacementGroup.Unknown", "The placement group 'pg-1' does not exist", 400))
-                .when(ec2).validateInstanceLaunchSettings(eq("us-east-1"), any());
+                .when(ec2).validateInstanceLaunchSettings(eq("us-east-1"), any(), any());
         StackResource r = resource("Server");
 
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
