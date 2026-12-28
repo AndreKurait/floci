@@ -358,6 +358,8 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 if (undone) {
                     // Nothing is left for the stack rollback, which must not take a later edit for the update's.
                     snapshot.set("changes", MAPPER.createObjectNode());
+                } else {
+                    CfnHandlerWork.oweUndo(r);
                 }
                 store(r, snapshot);
             }
@@ -511,7 +513,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
-        if (!requiresUpdateRecovery(resource)) {
+        if (!retainsFailedUpdateState(resource)) {
             return false;
         }
         ObjectNode snapshot = readSnapshot(resource);
@@ -686,12 +688,13 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean retainsFailedUpdateState(StackResource resource) {
-        return requiresUpdateRecovery(resource);
+        return resource.getAttributes().containsKey(DURATION_SNAPSHOT_ATTR);
     }
 
+    /** Not where the snapshot is that of an update that succeeded and whose rollback was skipped. */
     @Override
     public boolean requiresUpdateRecovery(StackResource resource) {
-        return resource.getAttributes().containsKey(DURATION_SNAPSHOT_ATTR);
+        return "UPDATE_FAILED".equals(resource.getStatus()) && retainsFailedUpdateState(resource);
     }
 
     @Override

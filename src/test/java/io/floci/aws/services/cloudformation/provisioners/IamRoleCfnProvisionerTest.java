@@ -245,7 +245,7 @@ class IamRoleCfnProvisionerTest {
         assertTrue(owner.rollbackUpdate(restored));
         assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
         assertEquals(originalAttributes, restored.getAttributes());
-        assertFalse(owner.requiresUpdateRecovery(restored));
+        assertFalse(owner.retainsFailedUpdateState(restored));
         assertFalse(owner.rollbackUpdate(restored));
     }
 
@@ -516,7 +516,7 @@ class IamRoleCfnProvisionerTest {
         assertTrue(refused.getMessage().contains("was replaced by a different role of the same name"));
         assertEquals(21600, realIam.getRole("app-role").getMaxSessionDuration());
         assertEquals(List.of(), realIam.getRole("app-role").getAttachedPolicyArns());
-        assertTrue(owner.requiresUpdateRecovery(r));
+        assertTrue(owner.retainsFailedUpdateState(r));
     }
 
     @Test
@@ -527,7 +527,7 @@ class IamRoleCfnProvisionerTest {
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":7200}"), ctx());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
         owner.completeUpdate(r);
-        assertFalse(owner.requiresUpdateRecovery(r));
+        assertFalse(owner.retainsFailedUpdateState(r));
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":21600}"), ctx());
         assertTrue(owner.rollbackUpdate(r));
         assertEquals(14400, realIam.getRole("app-role").getMaxSessionDuration());
@@ -547,7 +547,7 @@ class IamRoleCfnProvisionerTest {
         realIam.putRolePolicy("app-role", "later", EMPTY_TRUST);
         assertFalse(owner.rollbackUpdate(r));
         assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
-        assertTrue(owner.requiresUpdateRecovery(r));
+        assertTrue(owner.retainsFailedUpdateState(r));
         realIam.deleteRolePolicy("app-role", "later");
         assertTrue(owner.rollbackUpdate(r));
     }
@@ -569,7 +569,7 @@ class IamRoleCfnProvisionerTest {
 
         AwsException failure = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
         assertEquals("attach failed", failure.getMessage());
-        assertTrue(owner.requiresUpdateRecovery(r));
+        assertTrue(owner.retainsFailedUpdateState(r));
 
         assertTrue(owner.rollbackUpdate(r));
         assertEquals(List.of(before), realIam.getRole("app-role").getAttachedPolicyArns());
@@ -667,7 +667,7 @@ class IamRoleCfnProvisionerTest {
         assertEquals("Policy " + arn + " was replaced by a different policy of the same ARN; "
                 + "refusing to restore it on role app-role.", failure.getMessage());
         assertEquals(List.of(), realIam.getRole("app-role").getAttachedPolicyArns());
-        assertTrue(owner.requiresUpdateRecovery(r));
+        assertTrue(owner.retainsFailedUpdateState(r));
     }
 
     /** Someone deletes the role while its creation fails, and in one case creates another one of that name. */
@@ -721,7 +721,7 @@ class IamRoleCfnProvisionerTest {
         assertEquals(List.of(arn), role.getAttachedPolicyArns());
         assertEquals("before", role.getDescription());
         assertEquals(7200, role.getMaxSessionDuration());
-        assertTrue(owner.requiresUpdateRecovery(r));
+        assertTrue(owner.retainsFailedUpdateState(r));
     }
 
     /** Someone attaches the policy while the update runs, so the update finds it there and adds nothing. */
@@ -982,7 +982,7 @@ class IamRoleCfnProvisionerTest {
         assertEquals(before, role.getPermissionsBoundaryArn());
         assertEquals(Map.of("a", original.get("a")), role.getInlinePolicies());
         assertEquals(List.of(removed), role.getAttachedPolicyArns());
-        assertTrue(owner.requiresUpdateRecovery(r));
+        assertTrue(owner.retainsFailedUpdateState(r));
 
         assertTrue(owner.rollbackUpdate(r));
         role = realIam.getRole("app-role");
@@ -1212,7 +1212,7 @@ class IamRoleCfnProvisionerTest {
         assertEquals("later", role.getDescription());
         assertEquals(7200, role.getMaxSessionDuration());
         assertEquals(List.of(), role.getAttachedPolicyArns());
-        assertTrue(owner.requiresUpdateRecovery(r));
+        assertTrue(owner.retainsFailedUpdateState(r));
     }
 
     @Test
@@ -1307,7 +1307,7 @@ class IamRoleCfnProvisionerTest {
 
         assertEquals("skipped", realIam.getRole("app-role").getDescription());
         assertEquals(10800, realIam.getRole("app-role").getMaxSessionDuration());
-        assertFalse(owner.requiresUpdateRecovery(r));
+        assertFalse(owner.retainsFailedUpdateState(r));
     }
 
     /** An update refused at its first write changed nothing, so the undo of the skipped one is owed as before. */
@@ -1342,7 +1342,7 @@ class IamRoleCfnProvisionerTest {
 
         owner.provision(r, described("next", 7200), ctx());
 
-        assertFalse(owner.requiresUpdateRecovery(r));
+        assertFalse(owner.retainsFailedUpdateState(r));
         assertEquals("next", realIam.getRole("app-role").getDescription());
     }
 
@@ -1901,7 +1901,7 @@ class IamRoleCfnProvisionerTest {
         verify(realIam).untagRole("app-role", List.of("env"));
         verify(realIam, never()).tagRole("app-role", Map.of("team", "prior"));
         assertEquals(Map.of("team", "new"), realIam.listRoleTags("app-role"));
-        assertTrue(owner.requiresUpdateRecovery(tagged.resource()));
+        assertTrue(owner.retainsFailedUpdateState(tagged.resource()));
         clearInvocations(realIam);
 
         assertTrue(owner.rollbackUpdate(tagged.resource()));
@@ -1910,7 +1910,7 @@ class IamRoleCfnProvisionerTest {
         order.verify(realIam).detachRolePolicy("app-role", tagged.added());
         order.verify(realIam).tagRole("app-role", Map.of("team", "prior"));
         assertEquals(Map.of("team", "prior"), realIam.listRoleTags("app-role"));
-        assertFalse(owner.requiresUpdateRecovery(tagged.resource()));
+        assertFalse(owner.retainsFailedUpdateState(tagged.resource()));
     }
 
     @Test
@@ -2325,7 +2325,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
 
         assertEquals(trustBefore, realIam.getRole("app-role").getAssumeRolePolicyDocument());
         assertEquals(boundaryBefore, realIam.getRole("app-role").getPermissionsBoundaryArn());
-        assertFalse(owner.requiresUpdateRecovery(r));
+        assertFalse(owner.retainsFailedUpdateState(r));
     }
 
     @Test
@@ -2367,7 +2367,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         assertTrue(owner.rollbackUpdate(r));
 
         assertEquals(before, realIam.getRole("app-role").getInlinePolicies());
-        assertFalse(owner.requiresUpdateRecovery(r));
+        assertFalse(owner.retainsFailedUpdateState(r));
     }
 
     @Test
@@ -2390,7 +2390,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         assertTrue(owner.rollbackUpdate(r));
 
         assertEquals(Set.of(kept, dropped), new HashSet<>(realIam.getRole("app-role").getAttachedPolicyArns()));
-        assertFalse(owner.requiresUpdateRecovery(r));
+        assertFalse(owner.retainsFailedUpdateState(r));
     }
 
     @Test
@@ -2410,7 +2410,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
 
         assertEquals(trustBefore, realIam.getRole("app-role").getAssumeRolePolicyDocument());
         assertTrue(realIam.getRole("app-role").getInlinePolicies().containsKey("by-hand"));
-        assertFalse(owner.requiresUpdateRecovery(r));
+        assertFalse(owner.retainsFailedUpdateState(r));
     }
 
     @Test
@@ -2435,12 +2435,12 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         assertEquals("ServiceFailure", failure.getErrorCode());
         assertEquals(trustBefore, realIam.getRole("app-role").getAssumeRolePolicyDocument());
         assertNotEquals(inlineBefore, realIam.getRole("app-role").getInlinePolicies());
-        assertTrue(owner.requiresUpdateRecovery(r));
+        assertTrue(owner.retainsFailedUpdateState(r));
 
         assertTrue(owner.rollbackUpdate(r));
 
         assertEquals(inlineBefore, realIam.getRole("app-role").getInlinePolicies());
-        assertFalse(owner.requiresUpdateRecovery(r));
+        assertFalse(owner.retainsFailedUpdateState(r));
     }
 
     /** A role as its first deployment left it, with the boundary, trust policy and policies an update replaces. */
@@ -2522,7 +2522,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         assertEquals(held.boundaryAfter(), role.getPermissionsBoundaryArn());
         assertEquals(Set.of(), role.getInlinePolicies().keySet());
         assertEquals(Set.of(), new HashSet<>(role.getAttachedPolicyArns()));
-        assertTrue(owner.requiresUpdateRecovery(held.resource()));
+        assertTrue(owner.retainsFailedUpdateState(held.resource()));
     }
 
     @Test
@@ -2555,7 +2555,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         assertEquals(held.boundaryBefore(), role.getPermissionsBoundaryArn());
         assertEquals(Set.of("old"), role.getInlinePolicies().keySet());
         assertEquals(Set.of(held.dropped()), new HashSet<>(role.getAttachedPolicyArns()));
-        assertFalse(owner.requiresUpdateRecovery(held.resource()));
+        assertFalse(owner.retainsFailedUpdateState(held.resource()));
     }
 
     @Test
@@ -2575,7 +2575,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         IamRole role = realIam.getRole("app-role");
         assertEquals(got.boundary(), role.getPermissionsBoundaryArn());
         assertEquals(Set.of(got.added()), new HashSet<>(role.getAttachedPolicyArns()));
-        assertTrue(owner.requiresUpdateRecovery(got.resource()));
+        assertTrue(owner.retainsFailedUpdateState(got.resource()));
     }
 
     @Test
@@ -2596,7 +2596,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         order.verify(realIam).detachRolePolicy("app-role", got.added());
         order.verify(realIam).deleteRolePermissionsBoundary(eq("app-role"), anyString());
         assertNull(realIam.getRole("app-role").getPermissionsBoundaryArn());
-        assertFalse(owner.requiresUpdateRecovery(got.resource()));
+        assertFalse(owner.retainsFailedUpdateState(got.resource()));
     }
 
     @Test
@@ -2767,7 +2767,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         assertThrows(AwsException.class, () -> owner.rollbackUpdate(held.resource()));
 
         assertTheOldConfigurationStaysOff(realIam, held);
-        assertTrue(owner.requiresUpdateRecovery(held.resource()));
+        assertTrue(owner.retainsFailedUpdateState(held.resource()));
         letTheUpdatesPolicyGo(realIam, held, inline);
 
         assertTrue(owner.rollbackUpdate(held.resource()));
@@ -2777,7 +2777,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         assertEquals(held.boundaryBefore(), role.getPermissionsBoundaryArn());
         assertEquals(Set.of("old"), role.getInlinePolicies().keySet());
         assertEquals(Set.of(held.dropped()), new HashSet<>(role.getAttachedPolicyArns()));
-        assertFalse(owner.requiresUpdateRecovery(held.resource()));
+        assertFalse(owner.retainsFailedUpdateState(held.resource()));
     }
 
     private static void failTrustWrite(IamService realIam) {
@@ -2800,7 +2800,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
 
         verify(realIam, never()).deleteRolePermissionsBoundary(anyString(), anyString());
         assertEquals(got.boundary(), realIam.getRole("app-role").getPermissionsBoundaryArn());
-        assertTrue(owner.requiresUpdateRecovery(got.resource()));
+        assertTrue(owner.retainsFailedUpdateState(got.resource()));
         clearInvocations(realIam);
 
         assertTrue(owner.rollbackUpdate(got.resource()));
@@ -2809,7 +2809,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         order.verify(realIam).restoreAssumeRolePolicy(eq("app-role"), anyString(), anyString());
         order.verify(realIam).deleteRolePermissionsBoundary(eq("app-role"), anyString());
         assertNull(realIam.getRole("app-role").getPermissionsBoundaryArn());
-        assertFalse(owner.requiresUpdateRecovery(got.resource()));
+        assertFalse(owner.retainsFailedUpdateState(got.resource()));
     }
 
     @Test
@@ -2843,7 +2843,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
 
         assertEquals("ServiceFailure", failed.getErrorCode());
         assertNothingWentBackWhileTheUpdateStaysOn(realIam, held);
-        assertTrue(owner.requiresUpdateRecovery(held.resource()));
+        assertTrue(owner.retainsFailedUpdateState(held.resource()));
     }
 
     @Test
@@ -2905,12 +2905,12 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
 
         assertEquals(Set.of(), realIam.getRole("app-role").getInlinePolicies().keySet());
-        assertTrue(owner.requiresUpdateRecovery(r));
+        assertTrue(owner.retainsFailedUpdateState(r));
 
         assertTrue(owner.rollbackUpdate(r));
 
         assertEquals(inlineBefore, realIam.getRole("app-role").getInlinePolicies());
-        assertFalse(owner.requiresUpdateRecovery(r));
+        assertFalse(owner.retainsFailedUpdateState(r));
     }
 
     @Test
@@ -2958,7 +2958,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         verify(realIam, never()).restoreAssumeRolePolicy(anyString(), anyString(), anyString());
         verify(realIam, never()).updateRole(anyString(), any(), anyInt(), any(), anyBoolean(), anyString());
         assertEquals(replacementTrust, realIam.getRole("app-role").getAssumeRolePolicyDocument());
-        assertTrue(owner.requiresUpdateRecovery(r));
+        assertTrue(owner.retainsFailedUpdateState(r));
     }
 
     private static String trustForPrincipal(String arn) {
@@ -3012,7 +3012,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
         assertNotEquals(held.trustBefore(), role.getAssumeRolePolicyDocument());
         assertEquals(Set.of(), role.getInlinePolicies().keySet());
         assertEquals(List.of(), role.getAttachedPolicyArns());
-        assertTrue(owner.requiresUpdateRecovery(held.resource()));
+        assertTrue(owner.retainsFailedUpdateState(held.resource()));
     }
 
     @Test

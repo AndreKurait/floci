@@ -567,6 +567,34 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** The update attached a managed policy, was refused the inline one and could not detach the first again. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            Role | , "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Description": "b"
+            User | '' | "Path": "/b/"
+            Group | '' | "Path": "/b/"
+            """)
+    void aPolicyThatAFailedUpdateCouldNotDetachIsTakenOffByTheNext(String kind, String required, String more) {
+        String type = "AWS::IAM::" + kind;
+        String before = "\"" + kind + "Name\": \"" + stack + "\"" + required;
+        String policies = "iam Action=ListAttached" + kind + "Policies&Version=2010-05-08&" + kind + "Name=" + stack;
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(ALL, statement("Deny", "iam:Put" + kind + "Policy", "*"),
+                statement("Deny", "iam:Detach" + kind + "Policy", "*")), resource(type, before
+                + ", \"ManagedPolicyArns\": [\"arn:aws:iam::aws:policy/ReadOnlyAccess\"], \"Policies\": [{"
+                + "\"PolicyName\": \"red\", \"PolicyDocument\": {\"Version\": \"2012-10-17\", \"Statement\": [{"
+                + "\"Effect\": \"Allow\", \"Action\": \"s3:ListBucket\", \"Resource\": \"*\"}]}}]"),
+                "UPDATE_ROLLBACK_FAILED");
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertThat(read(policies), containsString("ReadOnlyAccess"));
+
+        deploy("UpdateStack", root, resource(type, before + ", " + more), "UPDATE_COMPLETE");
+
+        assertThat(read(policies), not(containsString("ReadOnlyAccess")));
+        deleteStack(root);
+    }
+
     /**
      * The next update changes something else and is rolled back. That takes nothing of what the skipped undo left from
      * who may not undo it, whether the stack then says so or leaves it.
