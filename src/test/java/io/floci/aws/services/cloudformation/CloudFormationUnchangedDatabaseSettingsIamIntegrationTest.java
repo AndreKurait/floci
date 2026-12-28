@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RdsMockEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -141,6 +142,27 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
             deploy("UpdateStack", caller(STACKS_ONLY, everyOther + "," + allow("rds:PromoteReadReplica")), promoted,
                     "UPDATE_COMPLETE");
             assertEquals(List.of(), replicas.get());
+        }
+    }
+
+    /** A blue/green deployment takes the right on the database it copies. */
+    @Test
+    void aBlueGreenDeploymentAsksForItsSource() {
+        String source = "arn:aws:rds:us-east-1:" + account + ":db:blue";
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri)) {
+            rds.createDBInstance(request -> request.dbInstanceIdentifier("blue").engine("postgres")
+                    .engineVersion("16.3").dbInstanceClass("db.m6g.large").allocatedStorage(20)
+                    .masterUsername("shopadmin").masterUserPassword("password123"));
+            String user = caller(allow("rds:CreateBlueGreenDeployment"),
+                    statement("Deny", "rds:CreateBlueGreenDeployment", source)).get("Authorization");
+
+            EnforcementFixtures.query(port(), user.replace("/cloudformation/", "/rds/"), "CreateBlueGreenDeployment",
+                            "BlueGreenDeploymentName", "copy", "Source", source)
+                    .statusCode(403)
+                    .body(containsString("rds:CreateBlueGreenDeployment on resource: " + source));
+
+            assertEquals(List.of(), rds.describeBlueGreenDeployments(request -> { }).blueGreenDeployments());
+            rds.deleteDBInstance(request -> request.dbInstanceIdentifier("blue").skipFinalSnapshot(true));
         }
     }
 

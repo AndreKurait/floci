@@ -30198,6 +30198,7 @@
               "DBClusterParameterGroupName": "DBClusterParameterGroupName",
               "GlobalClusterIdentifier": "GlobalClusterIdentifier",
               "DBSubnetGroupName": "DBSubnetGroupName",
+              "ReplicationSourceIdentifier": "ReplicationSourceIdentifier",
               "AssociatedRoles[].RoleArn": "AssociatedRoles[]/RoleArn"
             },
             "conditions": {

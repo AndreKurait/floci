@@ -7262,6 +7262,25 @@ def test_a_member_documented_whole_as_a_types_arn_holds_its_arn():
     modeled["shapes"]["GetPointRoutesIn"]["members"]["Mrap"]["documentation"] = "<p>The role ARN.</p>"
     assert r.documented_arn_members({"svc": modeled}, "GetPointRoutes", ["point"], POINT_FORMATS) == set()
 
+
+@pytest.mark.parametrize("member, documentation, held", [
+    ("ReplicationSourceIdentifier", "The Amazon Resource Name (ARN) of the source DB instance or DB cluster if this DB "
+                                    "cluster is created as a read replica. Valid for Cluster Type: Aurora", True),
+    ("Source", "The Amazon Resource Name (ARN) of the source production database. Specify the database that you want "
+               "to clone.", True),
+    ("Source", "The ARN of the source resource.", False),
+    ("Source", "The identifier or ARN for the source DB instance.", False)])
+def test_a_member_documented_as_the_arn_of_its_source_holds_one_of_the_types(member, documentation, held):
+    formats = {"db": "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}",
+               "cluster": "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}"}
+    modeled = model({"CopyThing": {member: "String"}}, protocol="query")
+    modeled["shapes"]["CopyThingIn"]["members"][member]["documentation"] = f"<p>{documentation}</p>"
+    assert r.documented_arn_members({"rds": modeled}, "CopyThing", ["cluster", "db"], formats) == (
+        {member} if held else set())
+    rows = r.read_resources("rds:CopyThing", ["cluster", "db"], formats, {"rds": modeled})
+    assert ({"types": ["cluster", "db"], "arn": member} in rows) == held
+
+
 def test_an_arn_identifying_a_type_replaces_the_identifier_name_mapping():
     modeled = model({"RemoveFromPool": {"ThingIdentifier": "String"}}, protocol="query")
     modeled["shapes"]["RemoveFromPoolIn"]["members"]["ThingIdentifier"]["documentation"] = (
