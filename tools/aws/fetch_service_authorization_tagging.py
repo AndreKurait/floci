@@ -11,8 +11,8 @@ its actions table:
 
     https://docs.aws.amazon.com/service-authorization/latest/reference/list_kinesis-video-streams.md
 
-This script reads, for each namespace the request resources table gives ARN formats for (`arnFormats` in
-src/main/resources/aws/iam-request-resources.json), its tagging-only actions from the namespace's Service Reference
+This script reads, for each namespace Floci serves (`served_namespaces`) that the request resources table gives ARN
+formats for (`arnFormats` in src/main/resources/aws/iam-request-resources.json), its tagging-only actions from the namespace's Service Reference
 document, and the namespace's pages from the reference's table of contents, which names each page with its service
 prefix ("Amazon Kinesis Video Streams (kinesisvideo)"). It copies each tagging-only action's Description, as it stands,
 from every page of the namespace that lists it. A namespace may have several pages (Elastic Load Balancing and its V2),
@@ -47,6 +47,7 @@ from pathlib import Path
 import http_fetch
 import vendored_sources
 from fetch_eks_conditions import fetch_url
+from served_namespaces import served_namespaces
 
 REFERENCE = "https://docs.aws.amazon.com/service-authorization/latest/reference/"
 CONTENTS = REFERENCE + "reference_policies_actions-resources-contextkeys.md"
@@ -87,8 +88,10 @@ ROW_RE = re.compile(rf"^\|\s+{NAME}\s+\| (?P<description>[^|]+?) \|(?:[^|]*\|){{
 
 
 def namespaces(source: Path | None = None) -> list[str]:
-    """The namespaces the request resources table gives ARN formats for, which the tagging API action table maps."""
-    return sorted(json.loads((source or REQUEST_RESOURCES).read_text(encoding="utf-8"))["arnFormats"])
+    """The namespaces the request resources table gives ARN formats for, of those Floci serves, which the tagging API
+    action table maps: a resource of any other is none the tagging API of Floci can tag."""
+    return sorted(set(json.loads((source or REQUEST_RESOURCES).read_text(encoding="utf-8"))["arnFormats"])
+                  & set(served_namespaces()))
 
 
 def method_namespaces(source: Path | None = None) -> set[str]:

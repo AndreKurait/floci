@@ -187,7 +187,9 @@ aws pipes create-pipe   --name sqs-to-redshift   --source "arn:aws:sqs:us-east-1
   honored) and, with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, be allowed
   `redshift-data:BatchExecuteStatement` and the action that authenticates the statement
   (`secretsmanager:GetSecretValue`, or the one that issues its
-  [temporary credentials](redshift-data.md#authentication-modes)). A refusal fails the delivery: on a DynamoDB stream source the
+  [temporary credentials](redshift-data.md#authentication-modes): `redshift:GetClusterCredentials` for a `DbUser`,
+  `redshift:GetClusterCredentialsWithIAM` for a cluster target with neither, or
+  `redshift-serverless:GetCredentials`). A refusal fails the delivery: on a DynamoDB stream source the
   batch is retried under the source's limits (see DynamoDB Streams Source), on an SQS or Kinesis source
   the record goes to the pipe's dead-letter queue when it has one, and a Kafka record is delivered
   again.

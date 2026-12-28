@@ -42,6 +42,13 @@ subnets. Floci does not run a packet-inspection data plane.
 | `UpdateLoggingConfiguration` | Creates or updates the firewall's logging configuration. |
 | `DescribeLoggingConfiguration` | Returns the firewall's logging configuration. |
 | `AssociateFirewallPolicy` | Sets Firewall.FirewallPolicyArn on the stored firewall. |
+| `UpdateFirewallEncryptionConfiguration` | Sets the firewall's KMS encryption settings. |
+| `DescribeFirewallMetadata` | Returns a firewall's policy, status and Availability Zones. |
+| `DescribeRuleGroupMetadata` | Returns a rule group without its rules. |
+| `DescribeRuleGroupSummary` | Returns the sid, msg and metadata of each rule of a stateful rule group, as its summary configuration selects. |
+| `PutResourcePolicy` | Sets the resource policy of a rule group, firewall policy or firewall. |
+| `DescribeResourcePolicy` | Returns the resource policy. |
+| `DeleteResourcePolicy` | Deletes the resource policy. |
 | `TagResource` | Adds or replaces tags on a rule group, firewall policy or firewall. |
 | `UntagResource` | Removes tags by key from a rule group, firewall policy or firewall. |
 | `ListTagsForResource` | Lists one page of a resource's tags: MaxResults sizes the page and NextToken resumes it, either outside its modeled bounds is a ValidationException. |
@@ -70,6 +77,14 @@ cursor within the modeled lengths that this listing did not mint is `InvalidRequ
 
 `CreateFirewall` without a `FirewallName` or a `FirewallPolicyArn` is a `ValidationException` naming each one left out.
 
+`DescribeRuleGroupSummary` reads the rules from the `Rules` string, the `RulesString` or the
+`StatefulRules` of the rule group. The `RuleOptions` of its `SummaryConfiguration` select which of the
+sid, msg and metadata come back. Without them the summary is empty, as is that of a domain list, which
+has no such rules.
+
+A resource policy is returned with an account ID principal written as the account's root ARN, as AWS
+does, and is deleted with its resource.
+
 ## CloudFormation
 
 A stack creates, updates and deletes
@@ -88,3 +103,9 @@ A stack creates, updates and deletes
 - A logging configuration for a firewall that has one already is refused.
 - The properties of proxy mode firewalls are ignored. `AWS::NetworkFirewall::TLSInspectionConfiguration` and
   `VpcEndpointAssociation` are stubs.
+
+## Limitations
+
+- **A resource policy shares nothing.** It is stored and returned, but another account does not see the
+  resource because of it, and no AWS RAM share is made.
+- **AWS managed rule groups are not served**, so their metadata and summaries are not either.

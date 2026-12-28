@@ -6,9 +6,10 @@ permission of the service that owns each resource: "In addition to the tag:TagRe
 operation, you must also have the tagging permission defined by the service that created the resource"
 (tools/aws/sources/tagging-api-permissions.json, which tools/aws/fetch_tagging_api_permissions.py copies from the API
 reference's pages). The Service Reference lists only `tag:TagResources` for the operation, so that permission is not
-in the authorized-actions table: this file gives it, for each resource type of each namespace the request resources
-table gives ARN formats for (`arnFormats` in src/main/resources/aws/iam-request-resources.json), keyed by the ARN's
-service segment and the type whose format the ARN fits, as Floci reads `aws:ResourceTag` from it.
+in the authorized-actions table: this file gives it, for each resource type of each namespace Floci serves
+(`served_namespaces`) that the request resources table gives ARN formats for (`arnFormats` in
+src/main/resources/aws/iam-request-resources.json), keyed by the ARN's service segment and the type whose
+format the ARN fits, as Floci reads `aws:ResourceTag` from it.
 
 A type's candidates are the actions the Service Reference marks as only tagging (`IsTaggingOnly`) and lists for the
 type, each on the side its description in the Service Authorization Reference gives
@@ -86,6 +87,7 @@ import fetch_tagging_api_exceptions
 import fetch_tagging_api_permissions
 import http_fetch
 from regen_iam_authorized_actions import fetch_references
+from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tagging-api-actions.json"
@@ -99,8 +101,9 @@ EXCEPTIONS = fetch_tagging_api_exceptions.OUTPUT
 TAG_RE = re.compile(r"^(tag|add|create|put|change)", re.IGNORECASE)
 UNTAG_RE = re.compile(r"^(untag|remove|delete|change)", re.IGNORECASE)
 # The verbs a description starts with, after "Grants permission to" and any "use <something> to" (S3's "use the
-# tagging subresource to remove"), joined by commas, "or" and "and".
-GRANTS_RE = re.compile(r"^(?:Grants|Controls) permissions? to (?:use [^,]+? to )?"
+# tagging subresource to remove") or "call <operation> API to" (Performance Insights' "call UntagResource API to untag"),
+# joined by commas, "or" and "and".
+GRANTS_RE = re.compile(r"^(?:Grants|Controls) permissions? to (?:use [^,]+? to |call \w+ API to )?"
                        r"(?P<verbs>[A-Za-z]+(?:(?:, or |, | or | and )[A-Za-z]+)*) ")
 VERB_SEPARATOR_RE = re.compile(r", or |, | or | and ")
 TAG_VERBS = frozenset({"add", "apply", "assign", "associate", "attach", "create", "edit", "overwrite", "overwrites",
@@ -636,8 +639,10 @@ def _entry_problems(namespace: str, kind: str, entry: object) -> list[str]:
 
 
 def load_inputs() -> dict:
-    """The vendored files the file is derived from and checked against, by name."""
-    return {"arnFormats": json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"],
+    """The vendored files the file is derived from and checked against, by name, the ARN formats of the namespaces Floci
+    serves alone."""
+    formats = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"]
+    return {"arnFormats": {namespace: formats[namespace] for namespace in served_namespaces() if namespace in formats},
             "permissions": fetch_tagging_api_permissions.load(PERMISSIONS),
             "routes": json.loads(REST_ROUTES.read_text(encoding="utf-8")),
             "tagOnCreate": json.loads(TAG_ON_CREATE.read_text(encoding="utf-8")),

@@ -201,9 +201,15 @@ aws events put-events \
 ## Target Settings
 
 `PutTargets` defaults omitted ECS `TaskCount` to `1`, and `EnableECSManagedTags` and
-`EnableExecuteCommand` to `false`. Explicit values are preserved. A task count below
-one or a malformed target `RoleArn` or `DeadLetterConfig.Arn` returns a
-`ValidationException` before any targets in the request are stored.
+`EnableExecuteCommand` to `false`. Explicit values are preserved. When the rule fires, the
+target's `Group`, `Tags`, `PropagateTags`, `EnableECSManagedTags`, `EnableExecuteCommand`,
+`PlatformVersion`, `ReferenceId` and `CapacityProviderStrategy` go to `RunTask` with the task
+definition, the count, the launch type and the network configuration; `PlacementConstraints` and
+`PlacementStrategy` are stored only. A target with both `LaunchType` and `CapacityProviderStrategy` is
+stored, but `RunTask` refuses the pair, so the rule launches no task: leave the launch type out. A task count below
+one, an ECS tag key over 128 or value over 256 characters, or a malformed target `RoleArn` or `DeadLetterConfig.Arn` returns a
+`ValidationException` before any targets in the request are stored. An ECS `CapacityProviderStrategy`
+or `Tags` that is not a list is refused with a `SerializationException`, whose wording was not measured on AWS.
 Role ARNs must identify an IAM role with a non-empty name; dead-letter ARNs must
 identify an SQS queue with a region. Both require a published AWS partition and a
 12-digit account ID. Queue names are limited to 80 characters, including a FIFO
@@ -441,8 +447,10 @@ of the target can do what EventBridge does with it:
 - it is allowed `redshift-data:ExecuteStatement`, or `redshift-data:BatchExecuteStatement` with `Sqls`,
   on the cluster or workgroup ARN of the target;
 - it is allowed the action that authenticates the statement: `secretsmanager:GetSecretValue` on the
-  secret for `SecretManagerArn`, or the one that issues the
-  [temporary credentials](redshift-data.md#authentication-modes) the statement connects with otherwise.
+  secret for `SecretManagerArn`, `redshift-serverless:GetCredentials` on the workgroup for a Serverless
+  target, `redshift:GetClusterCredentials` on the database user and the database for `DbUser`, or
+  `redshift:GetClusterCredentialsWithIAM` on the database for a cluster target with neither, or the one that issues
+  the [temporary credentials](redshift-data.md#authentication-modes) the statement connects with otherwise.
 
 The role's identity policies, permissions boundary and the account's service control policies all apply. A
 secret is checked when the Data API reads it as the role, so its tags, its own resource policy and the policy of its

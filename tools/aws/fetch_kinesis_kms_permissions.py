@@ -1,245 +1,152 @@
 #!/usr/bin/env python3
-"""Vendor what AWS says a producer to and a consumer of an Amazon Kinesis data stream encrypted with a customer managed
-key need of AWS KMS into tools/aws/sources/kinesis-kms-permissions.json, a source of the IAM tables.
+"""Vendor what the Amazon Kinesis Data Streams developer guide says the callers of an encrypted stream need on its AWS
+KMS key into tools/aws/sources/kinesis-kms-permissions.json, a source of the IAM tables.
 
-The Service Reference lists PutRecord, PutRecords, GetRecords and SubscribeToShard as authorized by their own kinesis:
-action alone, and botocore says nothing of AWS KMS. The Amazon Kinesis Data Streams developer guide does, on its page on
-permissions to use user-generated KMS keys, in the words of each paragraph:
+Kinesis calls AWS KMS on its caller's behalf for a stream encrypted under a key of the account, and neither the Service
+Reference nor botocore says for which action. The guide does:
 
-- Producers: "Your Kinesis stream producers must have the kms:GenerateDataKey permission", with a policy giving it, and
-  kinesis:PutRecord and kinesis:PutRecords, as its example.
-- Consumers: "Your Kinesis stream consumers must have the kms:Decrypt permission", with a policy giving it, and
-  kinesis:GetRecords and kinesis:DescribeStream, as its example. Amazon Managed Service for Apache Flink and AWS Lambda
-  consume through roles that need the same.
-- The encryption context: "Kinesis Data Streams uses the stream ARN as the encryption context in all AWS KMS calls",
-  under the key aws:kinesis:arn, which the condition key kms:EncryptionContext:aws:kinesis:arn matches.
-- That "The use of the default service key for encryption does not require application of custom IAM permissions."
+    Your Kinesis stream producers must have the kms:GenerateDataKey permission.
+    Your Kinesis stream consumers must have the kms:Decrypt permission.
+    Kinesis Data Streams uses the stream ARN as the encryption context in all AWS KMS calls.
+    The use of the default service key for encryption does not require application of custom IAM permissions.
 
-https://docs.aws.amazon.com/streams/latest/dev/permissions-user-key-KMS.html
+    https://docs.aws.amazon.com/streams/latest/dev/permissions-user-key-KMS.html
 
-and, from the API reference, the errors PutRecord, PutRecords, GetRecords, SubscribeToShard and StartStreamEncryption
-give for a request the key refuses, and the alias StartStreamEncryption names for the key Kinesis Data Streams owns:
+This script copies, each with the sentence or the table row saying it:
 
-https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecord.html
-https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html
-https://docs.aws.amazon.com/kinesis/latest/APIReference/API_GetRecords.html
-https://docs.aws.amazon.com/kinesis/latest/APIReference/API_SubscribeToShard.html
-https://docs.aws.amazon.com/kinesis/latest/APIReference/API_StartStreamEncryption.html
+- what producers and what consumers need, with the Kinesis actions of the example policy under the sentence;
+- the actions of each kind of stream consumer the guide's table of consumption paths gives (`SubscribeToShard`, an
+  enhanced fan-out consumer's);
+- the operations a queue's consumer needs the permission for;
+- the encryption context's key and the resource type whose ARN its value is;
+- that the default key needs no permission, and the kinds of key the guide names.
 
-The `kms:ViaService` value of Amazon Kinesis Data Streams's requests is the one the AWS KMS guide's table gives it,
-which tools/aws/sources/kms-condition-keys.json vendors. Each sentence is copied as it stands, with the actions,
-operations and principals it names. A page that no longer says it in these words fails rather than dropping a check, and
-nothing in the output is written by hand: the generator (`regen_iam_authorized_actions.kinesis_forwarded`) reads it
-against the Service Reference.
+A page in any other form is refused, so a reworded page fails rather than dropping a check. Nothing in the output is
+written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_kinesis_kms_permissions.py           # rewrite the vendored file
-    python3 tools/aws/fetch_kinesis_kms_permissions.py --verify  # online: the file still says it
+    python3 tools/aws/fetch_kinesis_kms_permissions.py --verify  # online: the file still says what the pages do
 """
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fetch_secretsmanager_required_permissions import body, fetch_url, text
+from fetch_aps_kms_permissions import blocks, one, section
+from fetch_eks_conditions import fetch_url
+from regen_aps_prometheus_apis import inline_text
 
-GUIDE = "https://docs.aws.amazon.com/streams/latest/dev/permissions-user-key-KMS.html"
-API = "https://docs.aws.amazon.com/kinesis/latest/APIReference/API_{operation}.html"
-OPERATIONS = ("PutRecord", "PutRecords", "GetRecords", "SubscribeToShard", "StartStreamEncryption")
-START_ENCRYPTION = API.format(operation="StartStreamEncryption")
-SUBSCRIBE = API.format(operation="SubscribeToShard")
-PAGES = (GUIDE, *(API.format(operation=operation) for operation in OPERATIONS))
+GUIDE = "https://docs.aws.amazon.com/streams/latest/dev/"
+KEY_PAGE = GUIDE + "permissions-user-key-KMS.html"
+ENCRYPTION_PAGE = GUIDE + "what-is-sse.html"
+ACCESS_PAGE = GUIDE + "controlling-access.html"
+PAGES = (KEY_PAGE, ENCRYPTION_PAGE, ACCESS_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/kinesis-kms-permissions.json"
 
-PRODUCER_RE = re.compile(r"^Your Kinesis stream producers must have the (?P<needed>kms:[A-Za-z*]+) permission\.$")
-CONSUMER_RE = re.compile(r"^Your Kinesis stream consumers must have the (?P<needed>kms:[A-Za-z*]+) permission\.$")
-ROLES_RE = re.compile(r"^(?P<who>Amazon Managed Service for Apache Flink and AWS Lambda) use roles to consume Kinesis "
-                      r"streams\. Make sure to add the (?P<needed>kms:[A-Za-z*]+) permission to the roles that these "
-                      r"consumers use\.$")
-CONTEXT_RE = re.compile(r"^Kinesis Data Streams uses the stream ARN as the encryption context in all AWS KMS calls\.$")
-CONDITION_RE = re.compile(r"use the (?P<key>kms:EncryptionContext:aws:kinesis:arn) condition key in the KMS key policy "
-                          r"or IAM policy\.$")
+# The sections this script reads, by the id of their headings.
+CONTEXT_SECTION = "sse-kms-encryption-context"
+CALLER_SECTIONS = ("example-producer-permissions", "example-consumer-permissions")
+PATHS_SECTION = "kinesis-using-iam-consumption-paths"
+
+CALLER_RE = re.compile(r"^Your Kinesis stream (?P<callers>producers|consumers) must have the "
+                       r"(?P<action>kms:[A-Z][A-Za-z]+) permission\.$")
 DEFAULT_KEY_RE = re.compile(r"^The use of the default service key for encryption does not require application of "
                             r"custom IAM permissions\.$")
-CONTEXT_KEY_RE = re.compile(r'"(?P<key>aws:kinesis:arn)":\s*"arn:aws:kinesis:')
-MANAGED_RE = re.compile(r"master key owned by Kinesis Data Streams by specifying the alias (?P<alias>aws/kinesis)\b")
-STATUS_RE = re.compile(r"^HTTP Status Code: (?P<status>\d+)$")
-KMS_ERROR_NAMES = ("KMSAccessDenied", "KMSDisabled", "KMSInvalidState", "KMSNotFound", "KMSOptInRequired",
-                   "KMSThrottling")
+CONTEXT_RE = re.compile(r"^Kinesis Data Streams uses the (?P<of>[a-z]+) ARN as the encryption context in all AWS KMS "
+                        r"calls\.$")
+CONTEXT_PAIR_RE = re.compile(r'"encryptionContext":\s*\{\s*"(?P<key>aws:kinesis:[A-Za-z]+)":\s*"arn:aws:kinesis:'
+                             r'[^"]*"\s*\}')
+KEY_KINDS_RE = re.compile(r"\bwith (?P<default>[A-Z]+) managed KMS key and want to share access via a resource policy, "
+                          r"you must switch to using (?P<own>[a-z]+)-managed key\b")
+QUEUE_RE = re.compile(r"\ba queue consumer that calls (?P<operations>[A-Z][A-Za-z]+(?: or [A-Z][A-Za-z]+)*) on an "
+                      r"encrypted stream needs (?P<action>kms:[A-Z][A-Za-z]+) permission on the stream's AWS KMS "
+                      r"key\.$")
+PATH_COLUMNS = ["Consumption path", "Actions to grant"]
+STREAM_CONSUMERS_RE = re.compile(r"\bstream consumers$")
+ACTION_RE = re.compile(r"kinesis:[A-Z][A-Za-z]+")
 
 
-def paragraphs(page: str) -> list[str]:
-    """The text of each paragraph of the page's own content."""
-    return [text(paragraph) for paragraph in re.findall(r"<p>(.*?)</p>", body(page), re.S)]
-
-
-def sentences(page: str) -> list[str]:
-    """Each sentence of each paragraph of the page's own content."""
-    return [each for paragraph in paragraphs(page) for each in re.split(r"(?<=\.)\s+", paragraph)]
-
-
-def _one(page_url: str, said: list[str], pattern: re.Pattern, what: str) -> re.Match:
-    found = [match for match in map(pattern.search, said) if match]
-    if len(found) != 1:
-        raise ValueError(f"{page_url} no longer says {what} once, as it did: its wording changed")
-    return found[0]
-
-
-def _listed(each: object) -> list[str]:
-    return [each] if isinstance(each, str) else list(each) if isinstance(each, list) else []
-
-
-def _policies(page: str) -> list[list[dict]]:
-    """The statements of each policy the page gives as an example."""
-    policies = []
-    for pre in re.findall(r"<pre[^>]*>(.*?)</pre>", body(page), re.S):
-        block = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<!--.*?-->", "", pre, flags=re.S)))
-        try:
-            parsed = json.loads(block)
-        except ValueError:
-            continue
-        if isinstance(parsed, dict) and isinstance(parsed.get("Statement"), list):
-            policies.append([each for each in parsed["Statement"] if isinstance(each, dict)])
-    return policies
-
-
-def _example(who: str, page: str, needed: list[str]) -> dict:
-    """The one example policy giving `needed` on the key beside the Kinesis actions it gives on the stream."""
+def callers(page: str) -> list[dict]:
+    """What the producers and the consumers of an encrypted stream need, each with the Kinesis actions the example
+    policy under its sentence allows beside it."""
     found = []
-    for statements in _policies(page):
-        kms = [statement for statement in statements if _listed(statement.get("Action")) == needed]
-        others = [statement for statement in statements if statement not in kms]
-        if len(kms) == 1 and len(others) == 1 and kms[0].get("Effect") == "Allow":
-            found.append({"actions": needed, "alsoAllows": _listed(others[0].get("Action"))})
-    if len(found) != 1 or not found[0]["alsoAllows"] or not all(
-            action.startswith("kinesis:") for action in found[0]["alsoAllows"]):
-        raise ValueError(f"{GUIDE} no longer gives one example policy allowing {who} {needed} and their Kinesis "
-                         f"actions: its layout changed")
-    return found[0]
+    for anchor in CALLER_SECTIONS:
+        part = section(page, anchor, KEY_PAGE)
+        match, sentence = one(part, CALLER_RE, f"what the callers of {anchor} need", KEY_PAGE)
+        policies = [json.loads(block) for block in blocks(part)]
+        allowed = [statement["Action"] for policy in policies for statement in policy["Statement"]
+                   if statement["Effect"] == "Allow"]
+        own = [action for actions in allowed for action in actions if ACTION_RE.fullmatch(action)]
+        if len(policies) != 1 or [match.group("action")] not in allowed or not own:
+            raise ValueError(f"{KEY_PAGE} gives {anchor} no one policy allowing {match.group('action')} beside "
+                             f"Kinesis actions: its layout changed")
+        found.append({"callers": match.group("callers"), "action": match.group("action"), "actions": own,
+                      "sentence": sentence})
+    if len({each["callers"] for each in found}) != len(found):
+        raise ValueError(f"{KEY_PAGE} gives one kind of caller twice: its wording changed")
+    return found
 
 
-def producer(page: str) -> dict:
-    """What the producer needs of AWS KMS, and the actions the example policy gives it beside it."""
-    match = _one(GUIDE, paragraphs(page), PRODUCER_RE, "what a producer needs of AWS KMS")
-    needed = re.findall(r"kms:[A-Za-z*]+", match.group("needed"))
-    return {"sentence": match.group(0), "needed": needed, "example": _example("a producer", page, needed)}
+def consumption_paths(page: str) -> list[dict]:
+    """The actions the guide's table gives each kind of stream consumer, by the name its row gives it."""
+    rows = [[inline_text(cell) for cell in re.findall(r"<t[hd]\b[^>]*>(.*?)</t[hd]>", row, re.S)]
+            for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", section(page, PATHS_SECTION, ACCESS_PAGE), re.S)]
+    if not rows or rows[0][:2] != PATH_COLUMNS:
+        raise ValueError(f"{ACCESS_PAGE} gives no table of {PATH_COLUMNS}: its layout changed")
+    found = [{"path": row[0], "actions": ACTION_RE.findall(row[1])} for row in rows[1:]
+             if STREAM_CONSUMERS_RE.search(row[0])]
+    if not found or any(not each["actions"] for each in found):
+        raise ValueError(f"{ACCESS_PAGE} gives no kind of stream consumer, or one without actions: its wording "
+                         f"changed")
+    return found
 
 
-def consumer(page: str) -> dict:
-    """What the consumer needs of AWS KMS, the actions the example policy gives it beside it and the consumers that
-    use a role for it."""
-    said = paragraphs(page)
-    match = _one(GUIDE, said, CONSUMER_RE, "what a consumer needs of AWS KMS")
-    needed = re.findall(r"kms:[A-Za-z*]+", match.group("needed"))
-    roles = _one(GUIDE, said, ROLES_RE, "which consumers use a role that needs the same")
-    if re.findall(r"kms:[A-Za-z*]+", roles.group("needed")) != needed:
-        raise ValueError(f"{GUIDE} now gives the roles of the consumers other actions than the consumer's own")
-    return {"sentence": match.group(0), "needed": needed, "example": _example("a consumer", page, needed),
-            "roles": {"sentence": roles.group(0), "consumers": re.split(r" and ", roles.group("who"))}}
-
-
-def encryption_context(page: str) -> dict:
-    """That every AWS KMS call carries the stream's ARN as the context, under which key, and the condition key."""
-    said = sentences(page)
-    sentence = _one(GUIDE, said, CONTEXT_RE, "that the stream ARN is the encryption context").group(0)
-    keys = {match.group("key") for pre in re.findall(r"<pre[^>]*>(.*?)</pre>", body(page), re.S)
-            for match in CONTEXT_KEY_RE.finditer(text(pre))}
-    if len(keys) != 1:
-        raise ValueError(f"{GUIDE} no longer gives one encryption context key in its example: its layout changed")
-    condition = _one(GUIDE, [text(paragraph) for paragraph in re.findall(r"<p>(.*?)</p>", body(page), re.S)],
-                     CONDITION_RE, "the condition key that matches the encryption context")
-    return {"sentence": sentence, "key": keys.pop(), "conditionKey": condition.group("key")}
-
-
-def default_key(page: str) -> str:
-    """That the key Kinesis Data Streams owns needs no custom IAM permissions."""
-    return _one(GUIDE, sentences(page), DEFAULT_KEY_RE, "that the default service key needs no custom IAM "
-                                                         "permissions").group(0)
-
-
-def managed_alias(page: str) -> str:
-    """The alias StartStreamEncryption gives for the key Kinesis Data Streams owns."""
-    match = MANAGED_RE.search(text(body(page)))
-    if match is None:
-        raise ValueError(f"{START_ENCRYPTION} no longer names the alias of the key Kinesis Data Streams owns")
-    return "alias/" + match.group("alias")
-
-
-def _errors(page_url: str, page: str) -> dict[str, dict]:
-    """The AWS KMS errors the page lists by name (the suffix `Exception` removed), each with its description and its
-    HTTP status. Each error is a term and a definition that holds the term `message` and its own definition."""
-    heads = list(re.finditer(r'<dt[^>]*>\s*<span class="term">\s*<b>(?P<name>[^<]+)</b>', body(page)))
-    found: dict[str, dict] = {}
-    for index, head in enumerate(heads):
-        name = text(head.group("name"))
-        if not name.startswith("KMS"):
-            continue
-        end = next((later.start() for later in heads[index + 1:] if text(later.group("name")) != "message"), None)
-        definition = body(page)[head.end():end]
-        said = [text(each) for each in re.findall(r"<p>(.*?)</p>", definition, re.S)]
-        status = next((STATUS_RE.match(each) for each in said if STATUS_RE.match(each)), None)
-        if len(said) < 2 or status is None:
-            raise ValueError(f"{page_url} no longer gives {name} a description and an HTTP status: its layout changed")
-        found[name.removesuffix("Exception")] = {"description": said[0], "httpStatus": int(status.group("status"))}
-    if set(found) != set(KMS_ERROR_NAMES):
-        raise ValueError(f"{page_url} lists the AWS KMS errors {sorted(found)}, not {sorted(KMS_ERROR_NAMES)}")
-    return dict(sorted(found.items()))
-
-
-def _stream_errors(page: str) -> list[str]:
-    """The AWS KMS errors SubscribeToShard's event stream names, the suffix `Exception` removed."""
-    names = {name.removesuffix("Exception") for name in re.findall(r'>(KMS[A-Za-z]+)</a>"', body(page))}
-    if names != set(KMS_ERROR_NAMES):
-        raise ValueError(f"{SUBSCRIBE} names the AWS KMS errors {sorted(names)}, not {sorted(KMS_ERROR_NAMES)}")
-    return sorted(names)
-
-
-def errors(pages: dict[str, str]) -> dict:
-    """The AWS KMS errors of each operation, which must agree on each error's description and status."""
-    listed = {operation: _errors(API.format(operation=operation), pages[API.format(operation=operation)])
-              for operation in OPERATIONS if operation != "SubscribeToShard"}
-    reference = next(iter(listed.values()))
-    for operation, said in listed.items():
-        if {name: each["httpStatus"] for name, each in said.items()} != {name: each["httpStatus"]
-                                                                          for name, each in reference.items()}:
-            raise ValueError(f"the Amazon Kinesis pages give the AWS KMS errors of {operation} different HTTP "
-                             f"statuses than those of the other operations")
-    return {**listed, "SubscribeToShard": {"eventStream": _stream_errors(pages[SUBSCRIBE])}}
+def context(page: str) -> dict:
+    """The encryption context's key, and the resource type whose ARN is its value."""
+    part = section(page, CONTEXT_SECTION, KEY_PAGE)
+    match, sentence = one(part, CONTEXT_RE, "the encryption context", KEY_PAGE)
+    pairs = [pair for block in blocks(part) for pair in CONTEXT_PAIR_RE.finditer(block)]
+    if len(pairs) != 1:
+        raise ValueError(f"{KEY_PAGE} gives {len(pairs)} examples of the encryption context, not one of one pair: its "
+                         f"layout changed")
+    return {"key": pairs[0].group("key"), "arnOf": match.group("of"), "sentence": sentence}
 
 
 def build(pages: dict[str, str]) -> dict:
-    """The vendored file from each page, by URL."""
-    guide = pages[GUIDE]
+    """The vendored document, from the pages by their URL."""
+    encryption = pages[ENCRYPTION_PAGE]
+    kinds, kinds_sentence = one(encryption, KEY_KINDS_RE, "the kinds of key", ENCRYPTION_PAGE)
+    queue, queue_sentence = one(encryption, QUEUE_RE, "what a queue's consumer needs", ENCRYPTION_PAGE)
+    _, default_sentence = one(pages[KEY_PAGE], DEFAULT_KEY_RE, "the default key", KEY_PAGE)
     return {
         "_source": {
+            "generator": "tools/aws/fetch_kinesis_kms_permissions.py",
             "pages": list(PAGES),
-            "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "note": "What the pages say a producer to and a consumer of an Amazon Kinesis data stream encrypted with a "
-                    "customer managed key need of AWS KMS, as they stand: what each needs, the encryption context, "
-                    "the key Kinesis Data Streams owns and the errors a refused request gets.",
         },
-        "producer": producer(guide),
-        "consumer": consumer(guide),
-        "encryptionContext": encryption_context(guide),
-        "defaultKey": {"sentence": default_key(guide), "alias": managed_alias(pages[START_ENCRYPTION])},
-        "errors": errors(pages),
+        "callers": callers(pages[KEY_PAGE]),
+        "consumptionPaths": consumption_paths(pages[ACCESS_PAGE]),
+        "queueConsumers": {"operations": queue.group("operations").split(" or "), "action": queue.group("action"),
+                           "sentence": queue_sentence},
+        "context": context(pages[KEY_PAGE]),
+        "keys": {"default": kinds.group("default"), "own": kinds.group("own"),
+                 "sentences": [default_sentence, kinds_sentence]},
     }
 
 
-def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:
-    """Every page `build` reads, by URL."""
-    return ({url: fetch(url) for url in PAGES},)
+def fetch_all(fetch=fetch_url) -> dict[str, str]:
+    """Each page this script reads, by its URL."""
+    return {url: fetch(url) for url in PAGES}
 
 
 def stale(vendored: dict, pages: dict[str, str]) -> bool:
-    """Whether the pages now say something other than the vendored file, its date aside."""
+    """Whether the pages now give something other than the vendored file, its date aside."""
     built = build(pages)
     return any(vendored.get(key) != built[key] for key in built if key != "_source")
 
@@ -249,21 +156,22 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     parser.add_argument("--verify", action="store_true", help="online: the vendored file matches the pages")
     args = parser.parse_args(argv)
     try:
-        (pages,) = fetch_all(fetch)
-        if args.verify:
-            if stale(json.loads(OUTPUT.read_text(encoding="utf-8")), pages):
-                print(f"error: {OUTPUT.relative_to(REPO_ROOT)} no longer says what the Amazon Kinesis pages do: run "
-                      f"tools/aws/fetch_kinesis_kms_permissions.py and then make iam-authorized-actions-sync",
-                      file=sys.stderr)
-                return 1
-            print(f"{OUTPUT.relative_to(REPO_ROOT)} matches the Amazon Kinesis pages")
-            return 0
-        built = build(pages)
-    except (OSError, ValueError) as e:
-        print(f"error: could not read the Amazon Kinesis pages ({e})", file=sys.stderr)
+        pages = fetch_all(fetch)
+    except OSError as e:
+        print(f"error: could not read the Kinesis Data Streams developer guide ({e})", file=sys.stderr)
         return 2
-    OUTPUT.write_text(json.dumps(built, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)}")
+    name = OUTPUT.relative_to(REPO_ROOT)
+    if args.verify:
+        if stale(json.loads(OUTPUT.read_text(encoding="utf-8")), pages):
+            print(f"error: {name} no longer says what the Kinesis Data Streams developer guide does: run "
+                  f"tools/aws/fetch_kinesis_kms_permissions.py and then make iam-authorized-actions-sync",
+                  file=sys.stderr)
+            return 1
+        print(f"{name} matches the Kinesis Data Streams developer guide")
+        return 0
+    built = build(pages)
+    OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {name} ({len(built['callers'])} kinds of caller)")
     return 0
 
 
