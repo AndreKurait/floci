@@ -154,4 +154,17 @@ class EventBridgeBusPolicyCommitTest {
         assertEquals(Map.of("env", "dev"), service.describeEventBus("guarded", REGION).getTags());
         assertTrue(service.findBusPolicy(arn).orElseThrow().contains("first"));
     }
+
+    @Test
+    void aPutPermissionGivenAPolicyAndAStatementIdStoresExactlyThatPolicy() {
+        EventBridgeService service = service(new InMemoryStorage<>());
+        String arn = service.createEventBus("guarded", null, null, Map.of(), REGION).getArn();
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"given\",\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"111122223333\"},\"Action\":\"events:PutEvents\",\"Resource\":\"" + arn
+                + "\"}]}";
+
+        service.putPermission("guarded", null, null, "given", null, policy, REGION);
+
+        assertEquals(Optional.of(policy), service.findBusPolicy(arn));
+    }
 }

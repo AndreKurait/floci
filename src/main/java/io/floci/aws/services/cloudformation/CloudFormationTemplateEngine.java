@@ -1,10 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -25,13 +27,14 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Resolves CloudFormation intrinsic functions and pseudo-parameters in template nodes.
@@ -117,6 +120,8 @@ public class CloudFormationTemplateEngine {
     private JsonNode templateResources = MissingNode.getInstance();
     /** The keys of the stack's own tags, or null where nothing gave them. */
     private Set<String> stackTagKeys;
+    /** What the stack only has to delete it, beside its resources. */
+    private Supplier<List<StackResource>> undeletedResources = List::of;
     /**
      * Above zero while an intrinsic-only property or {@code Fn::GetStackOutput}'s arguments resolve,
      * including nested intrinsic calls.
@@ -289,6 +294,12 @@ public class CloudFormationTemplateEngine {
     /** Gives the engine the template's {@code Resources}, which {@link #declared} reads. */
     public CloudFormationTemplateEngine withTemplateResources(JsonNode resources) {
         templateResources = resources;
+        return this;
+    }
+
+    /** Gives the engine what a rollback could not delete, which counts among the other resources of the stack. */
+    CloudFormationTemplateEngine withUndeletedResources(Supplier<List<StackResource>> undeleted) {
+        undeletedResources = undeleted;
         return this;
     }
 
@@ -525,6 +536,17 @@ public class CloudFormationTemplateEngine {
     /** Resolves optional structured properties, omitting only selected AWS::NoValue expressions. */
     public JsonNode resolveNodeOmittingNoValue(JsonNode node) {
         return resolveNode(omitNoValue(node));
+    }
+
+    /** Returns null if a reference did not resolve and leaves the unresolved list as it was. */
+    JsonNode resolveKnownNode(JsonNode node) {
+        int before = unresolvedIntrinsics.size();
+        try {
+            JsonNode resolved = resolveNodeOmittingNoValue(node);
+            return unresolvedIntrinsics.size() == before ? resolved : null;
+        } finally {
+            unresolvedIntrinsics.subList(before, unresolvedIntrinsics.size()).clear();
+        }
     }
 
     /**
@@ -1239,12 +1261,16 @@ public class CloudFormationTemplateEngine {
     /**
      * The attributes of every resource of the stack but {@code logicalId}, as this deployment has them: what an
      * update already provisioned is as it now stands, the rest as the update started. A policy resource reads the
-     * claims its peers kept there before it takes a policy off a target.
+     * claims its peers kept there before it takes a policy off a target. What the stack only has to delete it is
+     * among them, also where {@code logicalId} is made anew.
      */
     public List<Map<String, String>> attributesOfOtherResources(String logicalId) {
-        return resourceAttributes.entrySet().stream()
-                .filter(entry -> !entry.getKey().equals(logicalId) && entry.getValue() != null)
-                .map(Map.Entry::getValue).toList();
+        return Stream.concat(
+                resourceAttributes.entrySet().stream()
+                        .filter(entry -> !entry.getKey().equals(logicalId) && entry.getValue() != null)
+                        .map(Map.Entry::getValue),
+                undeletedResources.get().stream().map(StackResource::getAttributes).filter(Objects::nonNull))
+                .toList();
     }
 
     private Map<String, String> findAttributeSource(String logicalId, String attrName) {
@@ -1402,7 +1428,6 @@ public class CloudFormationTemplateEngine {
      * reference: the service's message followed by the SDK's description of the call.
      */
     static String sdkErrorMessage(String message, String service, int status, String errorCode) {
-        return message + " (Service: " + service + "; Status Code: " + status + "; Error Code: " + errorCode
-                + "; Request ID: " + UUID.randomUUID() + "; Proxy: null)";
+        return AwsErrorMessages.relayedBySdkV1(message, service, status, errorCode);
     }
 }

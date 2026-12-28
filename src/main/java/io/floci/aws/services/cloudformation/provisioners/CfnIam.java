@@ -109,6 +109,13 @@ public class CfnIam {
                 resetMaxSigninSessionDuration, expectedRoleId);
     }
 
+    /** Puts back the description that an update of a role replaced, or takes the update's away where it had none. */
+    IamRole restoreRoleDescription(String roleName, String description, String expectedRoleId) {
+        access.requireIam("iam:UpdateRole", form("RoleName", roleName,
+                "Description", Objects.requireNonNullElse(description, "")));
+        return iam.restoreRoleDescription(roleName, description, expectedRoleId);
+    }
+
     private static boolean sameSigninLimit(IamRole role, Integer limit, boolean reset) {
         if (reset) {
             return role.getMaxSigninSessionDuration() == null;
@@ -247,9 +254,10 @@ public class CfnIam {
         return held(() -> iam.getRolePolicy(roleName, policyName));
     }
 
-    void deleteRole(String roleName) {
+    /** Deletes a role, but not another one that has taken its name when {@code expectedRoleId} is given. */
+    void deleteRole(String roleName, String expectedRoleId) {
         access.requireIam("iam:DeleteRole", form("RoleName", roleName));
-        iam.deleteRole(roleName);
+        iam.deleteRole(roleName, expectedRoleId);
     }
 
     IamRole createServiceLinkedRole(String serviceName, String customSuffix, String description) {

@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshift.model.EventSubscription;
 import software.amazon.awssdk.services.redshift.model.RedshiftException;
+import software.amazon.awssdk.services.redshift.model.Tag;
 
 import java.net.URI;
 import java.time.Instant;
@@ -149,7 +150,7 @@ class RedshiftEventSubscriptionCfnIntegrationTest {
                 assertEquals(created.subscriptionCreationTime(), Instant.parse(outputs.get("SubscriptionCreationTime")));
                 assertEquals("", outputs.get("SourceIdsList"));
                 assertEquals("management", outputs.get("EventCategoriesList"));
-                assertEquals("initial", created.tags().getFirst().value());
+                assertEquals(Map.of("phase", "initial"), tags(created));
 
                 cfn.updateStack(request -> request.stackName(stack).templateBody(template(name, false, false)));
                 assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, AUTH).status());
@@ -158,7 +159,7 @@ class RedshiftEventSubscriptionCfnIntegrationTest {
                 assertNull(updated.sourceType());
                 assertNull(updated.severity());
                 assertTrue(updated.eventCategoriesList().isEmpty());
-                assertTrue(updated.tags().isEmpty());
+                assertEquals(Map.of(), tags(updated));
                 assertEquals(created.subscriptionCreationTime(), updated.subscriptionCreationTime());
 
                 cfn.updateStack(request -> request.stackName(stack).templateBody(template(replacement, true, true)));
@@ -175,6 +176,12 @@ class RedshiftEventSubscriptionCfnIntegrationTest {
 
     private static EventSubscription subscription(RedshiftClient redshift, String name) {
         return redshift.describeEventSubscriptions(request -> request.subscriptionName(name)).eventSubscriptionsList().getFirst();
+    }
+
+    /** The tags of the subscription but for those CloudFormation gives it. */
+    private static Map<String, String> tags(EventSubscription subscription) {
+        return subscription.tags().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private static String template(String name, boolean enabled, boolean filtered) {

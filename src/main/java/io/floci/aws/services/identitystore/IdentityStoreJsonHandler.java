@@ -1,5 +1,6 @@
 package io.floci.aws.services.identitystore;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -8,6 +9,7 @@ import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.identitystore.model.Membership;
 import io.floci.aws.services.identitystore.model.User;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
+import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -18,6 +20,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -40,9 +44,13 @@ public class IdentityStoreJsonHandler {
         this.requestContext = requestContext;
     }
 
-    public Response handle(String action, JsonNode request) {
+    public Response handle(String action, JsonNode body) {
+        JsonNode request = withStoreId(body);
         requireAccess(action, request);
         return switch (action) {
+            case "DescribeIdentityStore" -> describeIdentityStore(request);
+            case "ListIdentityStores" -> listIdentityStores(request);
+            case "UpdateIdentityStore" -> updateIdentityStore(request);
             case "CreateGroup" -> createGroup(request);
             case "DeleteGroup" -> emptyAfter(() -> service.deleteGroup(request));
             case "DescribeGroup" -> Response.ok(groupDetails(service.describeGroup(request))).build();
@@ -65,6 +73,64 @@ public class IdentityStoreJsonHandler {
             default -> throw new AwsException("UnknownOperationException",
                     "Operation " + action + " is not supported.", 400);
         };
+    }
+
+    /** The request with the identity store's ID where it names the store by its ARN, as every operation may. */
+    private JsonNode withStoreId(JsonNode request) {
+        String given = request == null ? null : JsonNodes.asText(request.path("IdentityStoreId"), null);
+        if (!AwsArnUtils.isArn(given)) {
+            return request;
+        }
+        IdentityStoreRequestShapes.checkStoreId(request);
+        String storeId = given.substring(given.lastIndexOf('/') + 1);
+        if (!given.equals(storeArn(storeId))) {
+            throw storeNotFound(given);
+        }
+        return ((ObjectNode) request.deepCopy()).put("IdentityStoreId", storeId);
+    }
+
+    private String storeArn(String storeId) {
+        return ssoAdmin.identityStoreArn(storeId, requestContext.getAccountId(), requestContext.getRegion());
+    }
+
+    private Response describeIdentityStore(JsonNode request) {
+        IdentityStoreRequestShapes.check("DescribeIdentityStore", request);
+        String storeId = IdentityStoreService.required(request, "IdentityStoreId");
+        Optional<ObjectNode> network = service.networkConfiguration(storeId);
+        ObjectNode out = storeNode(storeId, storeArn(storeId));
+        network.ifPresent(configuration -> out.set("NetworkConfiguration", configuration));
+        return Response.ok(out).build();
+    }
+
+    private Response updateIdentityStore(JsonNode request) {
+        service.updateIdentityStore(request);
+        String storeId = IdentityStoreService.required(request, "IdentityStoreId");
+        return Response.ok(storeNode(storeId, storeArn(storeId))).build();
+    }
+
+    private Response listIdentityStores(JsonNode request) {
+        IdentityStoreRequestShapes.check("ListIdentityStores", request);
+        String account = requestContext.getAccountId();
+        PaginatedResult<SsoInstance> page = IdentityStoreService.pageOfStores(
+                ssoAdmin.instancesWithReadableIdentityStore(account), request);
+        ObjectNode out = mapper.createObjectNode();
+        ArrayNode stores = out.putArray("IdentityStores");
+        for (SsoInstance instance : page.items()) {
+            stores.add(storeNode(instance.identityStoreId(), SsoAdminService.identityStoreArn(instance, account)));
+        }
+        if (page.nextToken() != null) {
+            out.put("NextToken", page.nextToken());
+        }
+        return Response.ok(out).build();
+    }
+
+    private ObjectNode storeNode(String storeId, String arn) {
+        return mapper.createObjectNode().put("IdentityStoreId", storeId).put("IdentityStoreArn", arn);
+    }
+
+    private static AwsException storeNotFound(String storeId) {
+        return new AwsException("ResourceNotFoundException", "Identity store not found: " + storeId, 400,
+                Map.of("ResourceType", "IDENTITY_STORE", "ResourceId", storeId));
     }
 
     private void requireAccess(String action, JsonNode request) {

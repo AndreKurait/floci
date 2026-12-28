@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -877,7 +878,8 @@ class DocDbServiceTest {
         docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false,
                 new DocDbClusterSettings(null, null, null, null, null, null, null, "thu:10:00-thu:10:30", null, null), Map.of());
         docDbService.createDbInstance("i1", "c1", "db.t3.medium", null, false,
-                new DocDbInstanceSettings(false, "mon:05:00-mon:06:00", true, 2), Map.of("Name", "i1"));
+                new DocDbInstanceSettings(false, "mon:05:00-mon:06:00", true, 2, null, null, null),
+                Map.of("Name", "i1"));
         docDbService.createDbInstance("i2", "c1", "db.t3.medium", null, false);
 
         DocDbInstance i1 = docDbService.getDbInstance("i1");
@@ -892,9 +894,117 @@ class DocDbServiceTest {
         assertFalse(i2.isCopyTagsToSnapshot());
         assertEquals(1, i2.getPromotionTier());
 
-        docDbService.modifyDbInstance("i2", null, null, new DocDbInstanceSettings(false, null, true, null));
+        docDbService.modifyDbInstance("i2", null, null,
+                new DocDbInstanceSettings(false, null, true, null, null, null, null));
         assertFalse(docDbService.getDbInstance("i2").isAutoMinorVersionUpgrade());
         assertTrue(docDbService.getDbInstance("i2").isCopyTagsToSnapshot());
         assertEquals("thu:10:00-thu:10:30", docDbService.getDbInstance("i2").getPreferredMaintenanceWindow());
+    }
+
+    /** Settings with these four members alone. */
+    private static DocDbClusterSettings placed(String networkType, String storageType, Double min, Double max) {
+        return new DocDbClusterSettings(null, null, null, null, null, null, null, null, null, null, null,
+                networkType, storageType, min, max);
+    }
+
+    private static List<Object> placement(DocDbCluster cluster) {
+        return Arrays.asList(cluster.getNetworkType(), cluster.getStorageType(), cluster.getServerlessV2MinCapacity(),
+                cluster.getServerlessV2MaxCapacity(), cluster.getServerlessV2PlatformVersion());
+    }
+
+    @Test
+    void networkTypeStorageTypeAndServerlessCapacityAreStoredChangedAndLeftAloneWhenNotGiven() {
+        docDbService.createDbCluster("plain", "5.0.0", "u", "pw", false);
+        assertEquals(Arrays.asList("IPV4", "standard", null, null, null),
+                placement(docDbService.getDbCluster("plain")));
+
+        docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false, placed("DUAL", "iopt1", 0.5, 16.0), Map.of());
+        assertEquals(List.of("DUAL", "iopt1", 0.5, 16.0, "4"), placement(docDbService.getDbCluster("c1")));
+
+        docDbService.modifyDbCluster("c1", null, null, DocDbClusterSettings.unchanged());
+        assertEquals(List.of("DUAL", "iopt1", 0.5, 16.0, "4"), placement(docDbService.getDbCluster("c1")));
+
+        docDbService.modifyDbCluster("c1", null, null, placed("IPV4", "standard", 8.0, null));
+        assertEquals(List.of("IPV4", "standard", 8.0, 16.0, "4"), placement(docDbService.getDbCluster("c1")));
+
+        docDbService.removeServerlessCapacity("c1");
+        assertEquals(Arrays.asList("IPV4", "standard", null, null, null), placement(docDbService.getDbCluster("c1")));
+    }
+
+    @Test
+    void aNetworkTypeStorageTypeOrCapacityThereIsNotIsRefusedAndChangesNothing() {
+        docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false, placed(null, null, 1.0, 16.0), Map.of());
+        Mockito.doThrow(new AwsException("NetworkTypeNotSupported", "no IPv6", 400)).when(rdsService)
+                .requireInstanceNetworkType("DUAL", null, "default", "us-east-1");
+        String range = ". The valid scaling range for this cluster is 0.5 to 256.0. To change the cluster's scaling "
+                + "range, use the ModifyDBCluster call.";
+        String invalid = "Serverless v2 capacity value ";
+
+        assertUnchangedBy(placed("DUAL", null, null, null), "NetworkTypeNotSupported", "no IPv6");
+        assertUnchangedBy(placed("IPV6", null, null, null), "InvalidParameterValue",
+                "Invalid network type: IPV6. Valid values are DUAL, IPV4.");
+        assertUnchangedBy(placed(null, "gp3", null, null), "InvalidParameterValue",
+                "Invalid storage type: gp3. Valid values are iopt1, standard.");
+        assertUnchangedBy(placed(null, null, 17.0, null), "InvalidParameterValue",
+                "Serverless v2 minimum capacity must be less than or equal to maximum capacity");
+        assertUnchangedBy(placed(null, null, 1.3, null), "InvalidParameterValue",
+                invalid + "1.3 is not valid. It must be a multiple of 0.5.");
+        assertUnchangedBy(placed(null, null, null, 256.5), "InvalidParameterValue",
+                invalid + "256.5 is not valid" + range);
+        assertUnchangedBy(placed(null, null, 0.0, null), "InvalidParameterValue", invalid + "0.0 is not valid" + range);
+        assertUnchangedBy(placed(null, null, Double.NaN, null), "InvalidParameterValue",
+                invalid + "NaN is not valid" + range);
+    }
+
+    /** A change of {@code c1}, which has 1 to 16 DCUs, to {@code settings} is refused. */
+    private void assertUnchangedBy(DocDbClusterSettings settings, String code, String message) {
+        AwsException modify = assertThrows(AwsException.class,
+                () -> docDbService.modifyDbCluster("c1", null, null, settings));
+        assertEquals(code, modify.getErrorCode());
+        assertEquals(message, modify.getMessage());
+        assertEquals(List.of("IPV4", "standard", 1.0, 16.0, "4"), placement(docDbService.getDbCluster("c1")));
+    }
+
+    @Test
+    void anInstanceTakesTheAccountsCertificateAuthorityAndTheDefaultInsightsKey() {
+        knownReferences();
+        when(rdsService.resolveCaCertificate(null, "us-east-1")).thenReturn("rds-ca-ecc384-g1");
+        when(rdsService.resolveCaCertificate("RDS-CA-RSA4096-G1", "us-east-1")).thenReturn("rds-ca-rsa4096-g1");
+        when(rdsService.resolveCaCertificate("nope", "us-east-1"))
+                .thenThrow(new AwsException("CertificateNotFound", "Certificate nope not found.", 404));
+        KmsKey managed = new KmsKey();
+        managed.setArn("arn:aws:kms:us-east-1:000000000000:key/managed");
+        managed.setEnabled(true);
+        Mockito.doReturn(managed).when(kmsService).describeKey("alias/aws/rds", "us-east-1");
+        docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false);
+
+        docDbService.createDbInstance("i1", "c1", null, null, false);
+        assertInstance("rds-ca-ecc384-g1", false, null);
+
+        docDbService.modifyDbInstance("i1", null, null, observed("RDS-CA-RSA4096-G1", true, null));
+        assertInstance("rds-ca-rsa4096-g1", true, managed.getArn());
+
+        assertEquals("CertificateNotFound", assertThrows(AwsException.class, () -> docDbService.modifyDbInstance("i1",
+                "db.r6g.large", null, observed("nope", false, null))).getErrorCode());
+        assertEquals("KMSKeyNotAccessibleFault", assertThrows(AwsException.class, () -> docDbService.modifyDbInstance(
+                "i1", "db.r6g.large", null, observed(null, false, "alias/nope"))).getErrorCode());
+        assertInstance("rds-ca-rsa4096-g1", true, managed.getArn());
+        assertEquals("db.r5.large", docDbService.getDbInstance("i1").getDbInstanceClass());
+
+        docDbService.modifyDbInstance("i1", null, null, observed(null, true, "alias/docs"));
+        assertInstance("rds-ca-rsa4096-g1", true, KEY_ARN);
+        docDbService.modifyDbInstance("i1", null, null, observed(null, null, null));
+        assertInstance("rds-ca-rsa4096-g1", true, KEY_ARN);
+    }
+
+    private static DocDbInstanceSettings observed(String certificate, Boolean insights, String key) {
+        return new DocDbInstanceSettings(null, null, null, null, certificate, insights, key);
+    }
+
+    private void assertInstance(String certificate, boolean insights, String key) {
+        DocDbInstance instance = docDbService.getDbInstance("i1");
+        assertEquals(certificate, instance.getCaCertificateIdentifier());
+        assertEquals(insights, instance.isPerformanceInsightsEnabled());
+        assertEquals(key, instance.getPerformanceInsightsKmsKeyId());
     }
 }

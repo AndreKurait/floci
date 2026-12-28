@@ -112,7 +112,7 @@ public class SsmDocumentCfnProvisioner implements CfnResourceProvisioner {
                 ssm.updateDocumentDefaultVersion(name, Long.toString(updated.getDocumentVersion()), ctx.region());
             }
         } else {
-            ctx.requireCreate(resource, props);
+            ctx.requireCreate(resource, props, replace);
             ssm.createDocument(name, content, type, ctx.region());
         }
         resource.setPhysicalId(name);

@@ -550,22 +550,16 @@ class ServiceLinkedRolesTest {
     @ParameterizedTest
     @ValueSource(strings = {"example.internal", "example.internal\"},\"AWS\":\"*", "a\\\"b/c"})
     void theTrustPolicyIsOneStatementTrustingTheServiceAlone(String principal) {
-        JsonNode policy = JacksonConfig.jsonMapper().readTree(ServiceLinkedRoles.trustPolicy(principal));
+        JsonNode policy = JacksonConfig.jsonMapper().readTree(RoleTrustPolicies.serviceLinked(principal));
         assertEquals(List.of("Version", "Statement"), List.copyOf(policy.propertyNames()));
         assertEquals(1, policy.path("Statement").size());
         JsonNode statement = policy.path("Statement").get(0);
         assertEquals("Allow", statement.path("Effect").asString());
-        assertEquals("sts:AssumeRole", statement.path("Action").asString());
+        assertEquals(1, statement.path("Action").size());
+        assertEquals("sts:AssumeRole", statement.path("Action").get(0).asString());
         assertEquals(List.of("Service"), List.copyOf(statement.path("Principal").propertyNames()));
-        assertEquals(principal, statement.path("Principal").path("Service").asString());
+        assertEquals(1, statement.path("Principal").path("Service").size());
+        assertEquals(principal, statement.path("Principal").path("Service").get(0).asString());
         assertFalse(statement.path("Principal").has("AWS"));
-    }
-
-    /** For a principal with nothing to escape, the document is byte for byte the one this emulator always wrote. */
-    @Test
-    void theTrustPolicyOfAPlainPrincipalIsTheCompactDocument() {
-        assertEquals("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                        + "\"Principal\":{\"Service\":\"guardduty.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}",
-                ServiceLinkedRoles.trustPolicy(ServicePrincipals.of("guardduty")));
     }
 }

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.StsResourceType;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.model.AccessConfig;
@@ -251,7 +252,7 @@ public class EksAccessEntryService {
                 : request.kubernetesGroups() == null ? List.of() : request.kubernetesGroups();
         requireGroupNames(groups);
         Map<String, String> tags = request.tags() == null ? Map.of() : request.tags();
-        if (tags.size() > 50 || tags.entrySet().stream().anyMatch(tag -> tag.getKey() == null
+        if (SystemTags.counted(tags) > 50 || tags.entrySet().stream().anyMatch(tag -> tag.getKey() == null
                 || tag.getKey().isEmpty() || tag.getKey().length() > 128 || tag.getValue() == null
                 || tag.getValue().length() > 256)) {
             throw invalid("Invalid access entry tags");
@@ -393,6 +394,34 @@ public class EksAccessEntryService {
                 AUTO_MODE_NODE_POLICY, CLUSTER_SCOPE, List.of(), null);
     }
 
+    /** Whether {@code principal} has an access entry on {@code cluster}, whatever its authentication mode is. */
+    public synchronized boolean hasEntry(Cluster cluster, String principal) {
+        return entries.get(prefix(cluster) + principal).isPresent();
+    }
+
+    /**
+     * Deletes the entry {@link #ensureAutoModeNodeEntry} made for the node role, when an update that made it is undone.
+     * One that isn't as that made it stays: a caller made it, or changed it, its tags or its access policies since.
+     */
+    public synchronized void undoAutoModeNodeEntry(Cluster cluster, String nodeRoleArn) {
+        String key = prefix(cluster) + nodeRoleArn;
+        entries.get(key).filter(stored -> isAsAutoModeMadeIt(cluster, stored)).ifPresent(stored -> entries.delete(key));
+    }
+
+    private static boolean isAsAutoModeMadeIt(Cluster cluster, StoredEntry stored) {
+        AccessEntry entry = stored.entry();
+        double made = entry.createdAt();
+        return AUTO_MODE_NODE_TYPE.equals(entry.type()) && stored.clientRequestToken() == null
+                && entry.modifiedAt() == made && (entry.tags() == null || entry.tags().isEmpty())
+                && stored.accessPolicies().equals(
+                        List.of(associated(cluster, AUTO_MODE_NODE_POLICY, CLUSTER_SCOPE, made)));
+    }
+
+    private static AssociatedAccessPolicy associated(Cluster cluster, String policyName, String scopeType, double at) {
+        return new AssociatedAccessPolicy(accessPolicyArn(AwsArnUtils.parse(cluster.getArn()).partition(), policyName),
+                new AccessScope(scopeType, List.of()), at, at);
+    }
+
     /**
      * Makes the STANDARD access entry an AWS service makes for its own service-linked role {@code roleArn} on
      * {@code cluster}: the username EKS gives a role, no Kubernetes group and no access policy, with the Kubernetes
@@ -477,9 +506,8 @@ public class EksAccessEntryService {
         double now = EpochSeconds.fromMillis(clock.millis());
         AccessEntry entry = new AccessEntry(entryArn(cluster, arn, role), cluster.getName(), principalArn, type,
                 username, groups, Map.of(), now, now);
-        List<AssociatedAccessPolicy> policies = policyName == null ? List.of() : List.of(new AssociatedAccessPolicy(
-                accessPolicyArn(AwsArnUtils.parse(cluster.getArn()).partition(), policyName),
-                new AccessScope(scopeType, List.of()), now, now));
+        List<AssociatedAccessPolicy> policies = policyName == null ? List.of()
+                : List.of(associated(cluster, policyName, scopeType, now));
         entries.put(key, new StoredEntry(entry, principalId.get(), null, policies, rules));
     }
 

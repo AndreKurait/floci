@@ -40,6 +40,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -66,9 +67,9 @@ class WebSocketCombinedAuthorizationMergeTest {
         ServiceCallAuthorizer sharedCalls = mock(ServiceCallAuthorizer.class);
         when(legacy.authorize(any(), any(), any(), any(), any()))
                 .thenReturn(legacyAllowed ? Decision.ALLOW : Decision.DENY);
-        when(sharedCalls.authorize(any(), any(), any(), any(), any()))
+        when(sharedCalls.authorize(any(), any(), any(), any(), any(), any()))
                 .thenReturn(sharedAllowed ? Decision.ALLOW : Decision.DENY);
-        ApiGatewayIntegrationAuthorizer shared = new ApiGatewayIntegrationAuthorizer(config, sharedCalls, null, null);
+        ApiGatewayIntegrationAuthorizer shared = overTheTables(config, sharedCalls);
         LambdaService lambda = mock(LambdaService.class);
         String function = "arn:aws:lambda:us-east-1:111122223333:function:backend:live";
         when(lambda.invokeTarget(eq(REGION), eq(function), any(), any())).thenReturn(new InvokeResult(200, null,
@@ -92,7 +93,8 @@ class WebSocketCombinedAuthorizationMergeTest {
                 assertEquals(200, invoker.invoke(REGION, "api", "live", "send", integration, "{}",
                         Map.of(), Map.of(), Map.of()).statusCode());
                 verify(lambda).invokeTarget(eq(REGION), eq(function), any(), any());
-                verify(sharedCalls).authorize("apigateway", "lambda:InvokeFunction", function, SOURCE, OWNER);
+                verify(sharedCalls).authorize(eq("apigateway"), eq("lambda:InvokeFunction"), eq(function), eq(SOURCE),
+                        eq(OWNER), any());
                 verify(legacy).authorize("apigateway", "lambda:InvokeFunction", function, SOURCE, OWNER);
             }
             if (!legacyAllowed || !sharedAllowed) {
@@ -157,7 +159,7 @@ class WebSocketCombinedAuthorizationMergeTest {
         when(legacy.authorize(any(), any(), any(), any(), any()))
                 .thenReturn(legacyAllowed ? Decision.ALLOW : Decision.DENY);
         ApiGatewayIntegrationAuthorizer shared = mock(ApiGatewayIntegrationAuthorizer.class);
-        when(shared.mayCallWithoutCallerIdentity(any(), any(), any(), any(), any(), any())).thenReturn(sharedAllowed);
+        when(shared.mayInvokeFunction(any(), any(), any(), any(), any(), anyBoolean())).thenReturn(sharedAllowed);
         ApiGatewayV2Service gateway = mock(ApiGatewayV2Service.class);
         Authorizer authorizer = new Authorizer();
         authorizer.setAuthorizerType("REQUEST");
@@ -181,19 +183,20 @@ class WebSocketCombinedAuthorizationMergeTest {
         }
     }
 
-    /** The integration authorizer over the generated IAM tables, which ask {@code queues} for the queue of a URL. */
+    /** The integration authorizer over the generated IAM tables, which ask {@code held} for what a service stores. */
     @SuppressWarnings("unchecked")
-    private static ApiGatewayIntegrationAuthorizer overTheTables(EmulatorConfig config, ServiceCallAuthorizer calls,
-                                                                 SqsStoredResourceArns queues) {
+    static ApiGatewayIntegrationAuthorizer overTheTables(EmulatorConfig config, ServiceCallAuthorizer calls,
+                                                         StoredResourceArns... held) {
         Instance<StoredResourceArns> stores = mock(Instance.class);
-        when(stores.iterator()).thenAnswer(call -> List.<StoredResourceArns>of(queues).iterator());
+        when(stores.iterator()).thenAnswer(call -> List.of(held).iterator());
         IamService iam = mock(IamService.class);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam,
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()), mock(Instance.class),
                 new ResourceArnBuilder(JacksonConfig.jsonMapper(), stores),
-                StoredResourceKeys.resolver(OWNER, REGION, queues), new PassedRoleLookups(iam, List.of()));
+                StoredResourceKeys.resolver(OWNER, REGION, held), new PassedRoleLookups(iam, List.of()));
         ResolvedServiceCatalog catalog = mock(ResolvedServiceCatalog.class);
         when(catalog.canonicalCredentialScope("sqs")).thenReturn("sqs");
+        when(catalog.canonicalCredentialScope("lambda")).thenReturn("lambda");
         return new ApiGatewayIntegrationAuthorizer(config, calls, null, access, catalog,
                 new RegionResolver(REGION, OWNER));
     }

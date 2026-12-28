@@ -227,7 +227,8 @@ class CloudFormationServiceCatalogIntegrationTest {
     }
 
     private static Map<String, String> tags(JsonNode held) {
-        return held.path("Tags").valueStream().collect(Collectors.toMap(
+        return held.path("Tags").valueStream().filter(tag -> !tag.path("Key").stringValue().startsWith("aws:"))
+                .collect(Collectors.toMap(
                 tag -> tag.path("Key").stringValue(), tag -> tag.path("Value").stringValue()));
     }
 

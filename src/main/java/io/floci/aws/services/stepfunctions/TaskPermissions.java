@@ -51,8 +51,17 @@ import java.util.function.Predicate;
  * @param checksExecutionRole whether the task also needs its execution role to exist and to trust Step Functions,
  *                            which a nested execution does not, on the maintainer's decision to leave nested and
  *                            Lambda tasks as they are
+ * @param operation           the operation the call is, as {@code <namespace>:<Operation>}, whose requests its
+ *                            service makes to another as the role, on what the records of the resources it acts on
+ *                            hold ({@link IamAuthorizedActions#heldUses}), the role needs as well; null where the
+ *                            integration names none
+ * @param request             the request the call sends for {@code operation}, by which the role also needs to have
+ *                            its service create the service-linked roles it creates where the account has none yet
+ *                            ({@code CreatedServiceLinkedRoles.due}); null where it creates
+ *                            none
  */
-record TaskPermissions(String deniedError, List<Permission> permissions, boolean checksExecutionRole) {
+record TaskPermissions(String deniedError, List<Permission> permissions, boolean checksExecutionRole,
+                       String operation, JsonNode request) {
 
     private static final Logger LOG = Logger.getLogger(TaskPermissions.class);
     private static final String ANY_RESOURCE = "*";
@@ -87,6 +96,20 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     TaskPermissions(String deniedError, List<Permission> permissions) {
         this(deniedError, permissions, true);
+    }
+
+    TaskPermissions(String deniedError, List<Permission> permissions, boolean checksExecutionRole) {
+        this(deniedError, permissions, checksExecutionRole, null, null);
+    }
+
+    /** These permissions, for a call that is {@code operation} ({@link #operation}). */
+    TaskPermissions madeAs(String operation) {
+        return madeAs(operation, null);
+    }
+
+    /** These permissions, for a call that is {@code operation} sending {@code request} ({@link #request}). */
+    TaskPermissions madeAs(String operation, JsonNode request) {
+        return new TaskPermissions(deniedError, permissions, checksExecutionRole, operation, request);
     }
 
     /** The permissions of an integration whose refusal is its prefix and {@code AccessDeniedException}. */
@@ -409,7 +432,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 owner.region(), owner.accountId(), null).stream()
                 .filter(AwsArnUtils::isArn)
                 .flatMap(resource -> contexts.stream().map(context -> new Permission(action, resource, context)))
-                .toList());
+                .toList()).madeAs(operation);
     }
 
     /**
@@ -465,18 +488,18 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                         .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
                         .forEach(resource -> permissions.add(new Permission(target.action(), resource, context)));
             }
-            return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
+            return accessDenied(DYNAMODB_SDK_PREFIX, permissions).madeAs(namedAs, input);
         }
-        if (RequestResources.namedByMapKeys(namedAs) && input.path("RequestItems").isObject()) {
+        if (DynamoDbConditionKeys.batchTables(namedAs, input) != null) {
             List<Permission> permissions = new ArrayList<>();
-            DynamoDbConditionKeys.batchTableRequests(input).forEach((reference, single) -> {
+            DynamoDbConditionKeys.batchTableRequests(namedAs, input).forEach((reference, single) -> {
                 Map<String, List<String>> context = Map.copyOf(DynamoDbConditionKeys.extract(namedAs, single,
                         dynamoDbTable(StringNode.valueOf(reference), owner.region(), lookups)).conditionKeys());
                 RequestResources.ofBody(namedAs, single, owner.partition(), owner.region(), owner.accountId(), null)
                         .stream().filter(AwsArnUtils::isArn)
                         .forEach(resource -> permissions.add(new Permission(action, resource, context)));
             });
-            return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
+            return accessDenied(DYNAMODB_SDK_PREFIX, permissions).madeAs(namedAs, input);
         }
         List<String> named = RequestResources.ofBody(namedAs, input, owner.partition(), owner.region(),
                 owner.accountId(), null);
@@ -506,7 +529,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 .flatMap(resource -> merged.stream().map(context -> new Permission(action, resource, context)))
                 .toList());
         direct.stream().filter(own.negate()).forEach(permissions::add);
-        return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
+        return accessDenied(DYNAMODB_SDK_PREFIX, permissions).madeAs(namedAs, input);
     }
 
     /**

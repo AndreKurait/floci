@@ -58,6 +58,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -101,6 +102,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private final ObjectMapper objectMapper;
     private final KmsService kmsService;
     private final List<ManagedSecretRotator> managedSecretRotators;
+    private final CrossAccountReplicator crossAccount;
 
     // Fixed threads with an unbounded queue: a burst of rotations is queued, not rejected,
     // because RotateSecret documents no overload error.
@@ -127,9 +129,24 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         return stripes;
     }
 
-    private Object lockFor(String secretArn) {
+    Object lockFor(String secretArn) {
         int index = Math.floorMod(secretArn.hashCode(), rotationLockStripes.length);
         return rotationLockStripes[index];
+    }
+
+    /** The time the service's changes are dated, the clock it was built with. */
+    Instant now() {
+        return clock.instant();
+    }
+
+    /**
+     * The lock for a change to a secret that a replica in another account also takes, or is the replica of: the
+     * primary's, so that the copy a primary makes to its replica and a write to the replica's own tags or policy
+     * never race. Every write to either side of a cross-account link is made under it.
+     */
+    private Object lockForChange(Secret secret) {
+        return lockFor(secret.getCrossAccountPrimary() == null ? secret.getArn()
+                : secret.getCrossAccountPrimary().primarySecretArn());
     }
 
     private Object nameLockFor(String accountId, String region, String name) {
@@ -156,12 +173,12 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     public SecretsManagerService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
                                  LambdaService lambdaService, ObjectMapper objectMapper,
                                  KmsService kmsService, Instance<ManagedSecretRotator> managedSecretRotators,
-                                 ServiceCallAuthorizer serviceCalls) {
+                                 ServiceCallAuthorizer serviceCalls, ReplicationAccess replicationAccess) {
         this(factory.create("secretsmanager", "secretsmanager-secrets.json",
                         new TypeReference<Map<String, Secret>>() {}),
                 config.services().secretsmanager().defaultRecoveryWindowDays(),
                 regionResolver, new RotationFunctions(lambdaService, serviceCalls), objectMapper, kmsService,
-                managedSecretRotators.stream().toList());
+                managedSecretRotators.stream().toList(), replicationAccess);
     }
 
     public SecretsManagerService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
@@ -200,7 +217,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                           ObjectMapper objectMapper, KmsService kmsService,
                           List<ManagedSecretRotator> managedSecretRotators) {
         this(store, defaultRecoveryWindowDays, regionResolver, rotationFunctions, objectMapper, kmsService,
-                managedSecretRotators, Clock.systemUTC());
+                managedSecretRotators, Clock.systemUTC(), null);
     }
 
     /** Package-private so tests can stamp and schedule secrets on a clock they control. */
@@ -208,6 +225,23 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                           RegionResolver regionResolver, RotationFunctions rotationFunctions,
                           ObjectMapper objectMapper, KmsService kmsService,
                           List<ManagedSecretRotator> managedSecretRotators, Clock clock) {
+        this(store, defaultRecoveryWindowDays, regionResolver, rotationFunctions, objectMapper, kmsService,
+                managedSecretRotators, clock, null);
+    }
+
+    SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays,
+                          RegionResolver regionResolver, RotationFunctions rotationFunctions,
+                          ObjectMapper objectMapper, KmsService kmsService,
+                          List<ManagedSecretRotator> managedSecretRotators, ReplicationAccess replicationAccess) {
+        this(store, defaultRecoveryWindowDays, regionResolver, rotationFunctions, objectMapper, kmsService,
+                managedSecretRotators, Clock.systemUTC(), replicationAccess);
+    }
+
+    SecretsManagerService(StorageBackend<String, Secret> store, int defaultRecoveryWindowDays,
+                          RegionResolver regionResolver, RotationFunctions rotationFunctions,
+                          ObjectMapper objectMapper, KmsService kmsService,
+                          List<ManagedSecretRotator> managedSecretRotators, Clock clock,
+                          ReplicationAccess replicationAccess) {
         this.clock = clock;
         this.store = store;
         AccountAwareStorageBackend.registerLegacyOwner(store,
@@ -218,6 +252,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         this.objectMapper = objectMapper;
         this.kmsService = kmsService;
         this.managedSecretRotators = List.copyOf(managedSecretRotators);
+        this.crossAccount = new CrossAccountReplicator(this, kmsService, replicationAccess);
     }
 
     @PreDestroy
@@ -278,22 +313,54 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     Secret createSecret(String name, String secretString, String secretBinary, String description, String kmsKeyId,
                         String type, List<Secret.Tag> tags, String owningService, String clientRequestToken,
                         String region, SecretKeyAccess access) {
+        return createSecret(name, secretString, secretBinary, description, kmsKeyId, type, tags, owningService,
+                clientRequestToken, null, region, access);
+    }
+
+    /**
+     * Creates the replica of {@code primaryArn}, a secret of another account, holding no value until that account
+     * associates it. A replica "cannot use the AWS managed key", which no other account can use. {@code access} is
+     * asked first for the replica's key, as for any secret that names one.
+     */
+    Secret createCrossAccountReplica(String name, String primaryArn, String kmsKeyId, List<Secret.Tag> tags,
+                                     String clientRequestToken, String region, SecretKeyAccess access) {
+        Secret.CrossAccountPrimary primary =
+                CrossAccountReplicator.pendingFrom(primaryArn, currentAccountId(), region,
+                        regionResolver.partitionForRegion(region));
+        if (namesAwsManagedKey(kmsKeyId) || kmsService != null
+                && kmsService.findKeyArnOfAccount(kmsKeyId, currentAccountId(), region)
+                        .filter(kmsService::isAwsManagedKey).isPresent()) {
+            throw new AwsException("InvalidParameterException",
+                    "You must specify a customer managed KMS key for a cross-account replica secret.", 400);
+        }
+        return createSecret(name, null, null, null, kmsKeyId, null, tags, null, clientRequestToken, primary, region,
+                access);
+    }
+
+    private String currentAccountId() {
+        return store instanceof AccountAwareStorageBackend<Secret> aware
+                ? aware.accountId() : regionResolver.getAccountId();
+    }
+
+    private Secret createSecret(String name, String secretString, String secretBinary, String description,
+                                String kmsKeyId, String type, List<Secret.Tag> tags, String owningService,
+                                String clientRequestToken, Secret.CrossAccountPrimary crossAccountPrimary,
+                                String region, SecretKeyAccess access) {
         requireTokenLength(clientRequestToken);
         requireTypeLength(type);
         throwIfBothSecretValues(secretString, secretBinary);
         validateKmsKey(kmsKeyId, null, region);
 
-        String accountId = store instanceof AccountAwareStorageBackend<Secret> aware
-                ? aware.accountId() : regionResolver.getAccountId();
-        synchronized (nameLockFor(accountId, region, name)) {
+        synchronized (nameLockFor(currentAccountId(), region, name)) {
             return createSecretLocked(name, secretString, secretBinary, description, kmsKeyId, type, tags,
-                    owningService, clientRequestToken, region, access);
+                    owningService, clientRequestToken, crossAccountPrimary, region, access);
         }
     }
 
     private Secret createSecretLocked(String name, String secretString, String secretBinary,
                                       String description, String kmsKeyId, String type, List<Secret.Tag> tags,
-                                      String owningService, String clientRequestToken, String region,
+                                      String owningService, String clientRequestToken,
+                                      Secret.CrossAccountPrimary crossAccountPrimary, String region,
                                       SecretKeyAccess access) {
         String storageKey = regionKey(region, name);
         Secret existing = store.get(storageKey).orElse(null);
@@ -361,6 +428,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         secret.setCurrentVersionId(versionId);
         secret.setOwningService(owningService);
         secret.setType(type);
+        secret.setCrossAccountPrimary(crossAccountPrimary);
 
         store.put(storageKey, secret);
         LOG.infov("Created secret: {0} in region {1}", name, region);
@@ -876,11 +944,26 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     /**
+     * The policy Secrets Manager keeps itself on the secret stored under {@code arn} while it is a cross-account
+     * replica, letting its primary's account replicate to it, beside {@link #storedResourcePolicy}.
+     */
+    Optional<String> storedManagedPolicy(String arn) {
+        return storedByArn(arn).flatMap(SecretsManagerService::managedPolicy);
+    }
+
+    static Optional<String> managedPolicy(Secret secret) {
+        return Optional.ofNullable(secret.getCrossAccountPrimary())
+                .map(primary -> ReplicationAccess.replication().policy()
+                        .of(AwsArnUtils.parse(primary.primarySecretArn())).toString());
+    }
+
+    /**
      * What decrypting the current value of the secret stored under the full ARN {@code arn} takes, read as
      * {@link #storedTags} reads its tags: for {@code KmsKeyId} the key it is encrypted with ({@link #encryptionKeys},
      * the newest), whatever an alias naming it points at since, {@code alias/aws/secretsmanager} for the AWS managed
      * key and the secret's own for a secret without a value; for {@code SecretVersionId} that value's version. Empty
-     * for another member, and when there is no such secret or value.
+     * for another member, and when there is no such secret or value. For {@code CrossAccountPrimary}, the ARN of the
+     * secret in another account a replica is of.
      */
     @Override
     public Optional<String> recorded(String arn, String member) {
@@ -890,6 +973,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             case "KmsKeyId" -> secret.map(found -> current.map(version -> encryptionKeys(found, version).getFirst())
                     .orElseGet(() -> encryptionKey(found)));
             case "SecretVersionId" -> current.map(SecretVersion::getVersionId);
+            case "CrossAccountPrimary" -> secret.map(Secret::getCrossAccountPrimary)
+                    .map(Secret.CrossAccountPrimary::primarySecretArn);
             default -> Optional.empty();
         };
     }
@@ -899,7 +984,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * name without the hyphen and random characters Secrets Manager adds, so this reads that one entry and matches it
      * on the whole ARN, never scanning the store.
      */
-    private Optional<Secret> storedByArn(String arn) {
+    Optional<Secret> storedByArn(String arn) {
         return storedUnder(arn).filter(candidate -> arn.equals(candidate.getArn()));
     }
 
@@ -1228,7 +1313,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
             if (secret != null) {
                 throwIfReplica(secret);
-                if (secret.getReplicationStatus() != null && !secret.getReplicationStatus().isEmpty()) {
+                if (secret.getReplicationStatus() != null && !secret.getReplicationStatus().isEmpty()
+                        || secret.getCrossAccountReplica() != null) {
                     return false;
                 }
             }
@@ -1355,6 +1441,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 throw new AwsException("InvalidRequestException",
                         "You can't delete a secret that is replicated to other Regions. "
                                 + "Remove the replicas with RemoveRegionsFromReplication first.", 400);
+            }
+            if (secret.getCrossAccountReplica() != null) {
+                throw new AwsException("InvalidRequestException",
+                        "You can't delete a secret that has a cross-account replica. "
+                                + "Remove the replica with DisassociateCrossAccountReplica first.", 400);
             }
             String storageKey = regionKey(region, secret.getName());
 
@@ -1661,7 +1752,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         return replica;
     }
 
-    private static SecretVersion copyVersion(SecretVersion source, String kmsKey, SecretVersion held) {
+    static SecretVersion copyVersion(SecretVersion source, String kmsKey, SecretVersion held) {
         SecretVersion copy = new SecretVersion();
         copy.setVersionId(source.getVersionId());
         copy.setSecretString(source.getSecretString());
@@ -1727,6 +1818,9 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      */
     public Secret stopReplicationToReplica(String secretId, String region) {
         Secret replica = resolveSecret(secretId, region);
+        if (replica.getCrossAccountPrimary() != null) {
+            return crossAccount.stop(replica);
+        }
         if (!replica.isReplica()) {
             throw new AwsException("InvalidRequestException",
                     "You must call StopReplicationToReplica from the Region of the replica "
@@ -1773,10 +1867,16 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         return replica;
     }
 
-    /**
-     * Persists a primary and pushes the change out to its replicas, so a replica never serves a
-     * value the primary has moved past.
-     */
+    /** Associates a replica in another account with a primary of the caller's, and copies the secret to it. */
+    Secret associateCrossAccountReplica(CrossAccountReplicator.Association asked, String region) {
+        return crossAccount.associate(asked, currentAccountId(), region);
+    }
+
+    /** Ends the replication of a primary to its replica in another account, from the primary's side. */
+    Secret disassociateCrossAccountReplica(String secretId, String replicaArn, String region) {
+        return crossAccount.disassociate(secretId, replicaArn, region);
+    }
+
     /**
      * Writes the secret to its Region and to each in-sync replica, undoing the change it made if a write is refused:
      * the secret is given its old value back and written again, so the primary and every replica that had taken the
@@ -1784,12 +1884,22 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * that too. The caller holds the secret's lock.
      */
     private void persistOrUndo(Secret updated, String updatedRegion, Runnable undo) {
+        persistOrUndo(updated, updatedRegion, undo, this::persist);
+    }
+
+    /** As {@link #persistOrUndo(Secret, String, Runnable)}, for a change a replica in another account does not take. */
+    private void persistToRegionsOrUndo(Secret updated, String updatedRegion, Runnable undo) {
+        persistOrUndo(updated, updatedRegion, undo, this::persistToRegions);
+    }
+
+    private void persistOrUndo(Secret updated, String updatedRegion, Runnable undo,
+                               BiConsumer<Secret, String> write) {
         try {
-            persist(updated, updatedRegion);
+            write.accept(updated, updatedRegion);
         } catch (RuntimeException failure) {
             undo.run();
             try {
-                persist(updated, updatedRegion);
+                write.accept(updated, updatedRegion);
             } catch (RuntimeException restoreFailure) {
                 failure.addSuppressed(restoreFailure);
             }
@@ -1797,7 +1907,17 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
     }
 
+    /**
+     * Persists a primary and pushes the change out to its replicas, in its own Region and in other accounts, so a
+     * replica never serves a value the primary has moved past.
+     */
     private void persist(Secret updated, String updatedRegion) {
+        persistToRegions(updated, updatedRegion);
+        crossAccount.propagate(updated);
+    }
+
+    /** As {@link #persist}, for a change a cross-account replica does not take: its tags and policy are its own. */
+    private void persistToRegions(Secret updated, String updatedRegion) {
         putSecret(updatedRegion, updated);
 
         List<Secret.ReplicaStatus> statuses = updated.getReplicationStatus();
@@ -1825,7 +1945,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * {@code store.put} would write a foreign account's secret into the default account's
      * namespace - a phantom copy, and the real secret left unrotated.
      */
-    private void putSecret(String region, Secret secret) {
+    void putSecret(String region, Secret secret) {
         String key = regionKey(region, secret.getName());
         AwsArnUtils.Arn arn = parseOrNull(secret.getArn());
         if (arn != null && store instanceof AccountAwareStorageBackend<Secret> aware) {
@@ -1835,8 +1955,25 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
     }
 
-    /** A replica is read-only; AWS directs the caller to the primary's region instead. */
+    /** Refuses to replicate a secret to another account that is itself a replica, or on its way out. */
+    void throwIfNotReplicable(Secret secret) {
+        throwIfManagedRelease(secret.getArn());
+        throwIfPendingDeletion(secret);
+        throwIfReplica(secret);
+    }
+
+    /** Refuses a change a replica takes from its primary only, whichever Region or account that is in. */
     private static void throwIfReplica(Secret secret) {
+        throwIfRegionReplica(secret);
+        if (secret.getCrossAccountPrimary() != null) {
+            throw new AwsException("InvalidRequestException",
+                    "You can't perform this operation on a cross-account replica secret. Make the change in the "
+                            + "primary secret, or call StopReplicationToReplica first.", 400);
+        }
+    }
+
+    /** A replica is read-only; AWS directs the caller to the primary's region instead. */
+    private static void throwIfRegionReplica(Secret secret) {
         if (secret.isReplica()) {
             throw new AwsException("InvalidRequestException",
                     "You can't modify a replica secret. Make the change in the primary secret's "
@@ -2412,10 +2549,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     public void tagResource(String secretId, List<Secret.Tag> tags, String region) {
         Secret resolved = resolveSecret(secretId, region);
         // The secret's lock, which its other writers take, and the secret read again under it.
-        synchronized (lockFor(resolved.getArn())) {
+        synchronized (lockForChange(resolved)) {
             Secret secret = resolveSecret(resolved.getArn(), region);
             throwIfPendingDeletion(secret);
-            throwIfReplica(secret);
+            throwIfRegionReplica(secret);
 
             List<Secret.Tag> previous = secret.getTags();
             List<Secret.Tag> existing = previous != null ? new ArrayList<>(previous) : new ArrayList<>();
@@ -2424,22 +2561,22 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 existing.add(newTag);
             }
             secret.setTags(existing);
-            persistOrUndo(secret, region, () -> secret.setTags(previous));
+            persistToRegionsOrUndo(secret, region, () -> secret.setTags(previous));
         }
     }
 
     public void untagResource(String secretId, List<String> tagKeys, String region) {
         Secret resolved = resolveSecret(secretId, region);
-        synchronized (lockFor(resolved.getArn())) {
+        synchronized (lockForChange(resolved)) {
             Secret secret = resolveSecret(resolved.getArn(), region);
             throwIfPendingDeletion(secret);
-            throwIfReplica(secret);
+            throwIfRegionReplica(secret);
 
             List<Secret.Tag> previous = secret.getTags();
             List<Secret.Tag> existing = previous != null ? new ArrayList<>(previous) : new ArrayList<>();
             existing.removeIf(t -> tagKeys.contains(t.key()));
             secret.setTags(existing);
-            persistOrUndo(secret, region, () -> secret.setTags(previous));
+            persistToRegionsOrUndo(secret, region, () -> secret.setTags(previous));
         }
     }
 
@@ -2453,13 +2590,13 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      */
     public Secret updateResourcePolicy(String secretId, UnaryOperator<String> update, String region) {
         Secret resolved = resolveSecret(secretId, region);
-        synchronized (lockFor(resolved.getArn())) {
+        synchronized (lockForChange(resolved)) {
             Secret secret = resolveSecret(resolved.getArn(), region);
             throwIfPendingDeletion(secret);
-            throwIfReplica(secret);
+            throwIfRegionReplica(secret);
             String previous = secret.getResourcePolicy();
             secret.setResourcePolicy(update.apply(previous));
-            persistOrUndo(secret, region, () -> secret.setResourcePolicy(previous));
+            persistToRegionsOrUndo(secret, region, () -> secret.setResourcePolicy(previous));
             LOG.infov("Put resource policy on secret: {0}", secret.getName());
             return secret;
         }
@@ -2476,13 +2613,13 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     public Secret deleteResourcePolicy(String secretId, String region) {
         Secret resolved = resolveSecret(secretId, region);
-        synchronized (lockFor(resolved.getArn())) {
+        synchronized (lockForChange(resolved)) {
             Secret secret = resolveSecret(resolved.getArn(), region);
             throwIfPendingDeletion(secret);
-            throwIfReplica(secret);
+            throwIfRegionReplica(secret);
             String previous = secret.getResourcePolicy();
             secret.setResourcePolicy(null);
-            persistOrUndo(secret, region, () -> secret.setResourcePolicy(previous));
+            persistToRegionsOrUndo(secret, region, () -> secret.setResourcePolicy(previous));
             LOG.infov("Deleted resource policy on secret: {0}", secret.getName());
             return secret;
         }
@@ -2743,7 +2880,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     /** Whether {@code kmsKeyId}, a secret's, names the AWS managed key, as none does. */
-    private static boolean namesAwsManagedKey(String kmsKeyId) {
+    static boolean namesAwsManagedKey(String kmsKeyId) {
         return kmsKeyId == null || kmsKeyId.isBlank() || AWS_MANAGED_KEY.equals(kmsKeyId)
                 || AWS_MANAGED_KEY_ALIAS.equals(kmsKeyId);
     }
@@ -2870,7 +3007,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
     }
 
-    private Secret resolveSecret(String secretId, String region) {
+    Secret resolveSecret(String secretId, String region) {
         if (AwsArnUtils.looksLikeArn(secretId)) {
             // 1. Exact full-ARN match
             List<Secret> found = store.scan(key -> {

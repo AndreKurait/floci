@@ -51,6 +51,37 @@ public class Secret {
      * standalone secret and silently accept writes.
      */
     private String primaryRegion;
+    /** The replica of this secret in another account, once associated. Only a primary carries one. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private CrossAccountReplica crossAccountReplica;
+    /** The secret in another account this one was created to replicate, until replication is stopped from here. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private CrossAccountPrimary crossAccountPrimary;
+
+    /** A primary's replica in another account, as reported in {@code CrossAccountReplicas}. */
+    @RegisterForReflection
+    public record CrossAccountReplica(
+            @JsonProperty("ReplicaSecretARN") String replicaSecretArn,
+            @JsonProperty("ReplicationRoleARN") String replicationRoleArn,
+            @JsonProperty("ReplicationStatus") String replicationStatus,
+            @JsonProperty("StatusMessage") String statusMessage) {
+
+        public CrossAccountReplica withStatus(String status, String message) {
+            return new CrossAccountReplica(replicaSecretArn, replicationRoleArn, status, message);
+        }
+    }
+
+    /** The primary in another account a replica copies, as reported in {@code CrossAccountPrimary}. */
+    @RegisterForReflection
+    public record CrossAccountPrimary(
+            @JsonProperty("PrimarySecretARN") String primarySecretArn,
+            @JsonProperty("ReplicationStatus") String replicationStatus,
+            @JsonProperty("StatusMessage") String statusMessage) {
+
+        public CrossAccountPrimary withStatus(String status, String message) {
+            return new CrossAccountPrimary(primarySecretArn, status, message);
+        }
+    }
 
     /** One replica's location and health, as reported in {@code ReplicationStatus}. */
     @RegisterForReflection
@@ -277,5 +308,21 @@ public class Secret {
 
     public boolean isReplica() {
         return primaryRegion != null;
+    }
+
+    public CrossAccountReplica getCrossAccountReplica() {
+        return crossAccountReplica;
+    }
+
+    public void setCrossAccountReplica(CrossAccountReplica crossAccountReplica) {
+        this.crossAccountReplica = crossAccountReplica;
+    }
+
+    public CrossAccountPrimary getCrossAccountPrimary() {
+        return crossAccountPrimary;
+    }
+
+    public void setCrossAccountPrimary(CrossAccountPrimary crossAccountPrimary) {
+        this.crossAccountPrimary = crossAccountPrimary;
     }
 }

@@ -131,7 +131,7 @@ class RedshiftServerlessServiceTest {
         }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
         when(runtime.generatePassword()).thenReturn("Generated123");
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
         EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(dumpDir.toString());
@@ -850,7 +850,7 @@ class RedshiftServerlessServiceTest {
         Workgroup workgroup = createWorkgroup("rt-wg", "rt-ns");
 
         verify(runtime).start(eq(ACCOUNT_ID), eq(REGION), eq("rt-wg"), eq("root"), eq("Secret123"),
-                eq("analytics"), eq(workgroup.getEndpoint()), eq(false), any());
+                eq("analytics"), eq(workgroup.getEndpoint()), eq(false), any(), any());
         Workgroup stored = service.getWorkgroup("rt-wg", REGION);
         assertEquals("127.0.0.1", stored.getRuntimeHost());
         assertEquals(55432, stored.getRuntimePort());
@@ -864,7 +864,7 @@ class RedshiftServerlessServiceTest {
         createWorkgroup("gen-wg", "gen-ns");
 
         verify(runtime).start(eq(ACCOUNT_ID), eq(REGION), eq("gen-wg"), eq("admin"), eq("Generated123"),
-                eq("dev"), any(Endpoint.class), eq(false), any());
+                eq("dev"), any(Endpoint.class), eq(false), any(), any());
         assertEquals("Generated123", store.get(REGION + "::gen-ns").orElseThrow().getAdminUserPassword());
     }
 
@@ -875,7 +875,7 @@ class RedshiftServerlessServiceTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Supplier<Optional<RedshiftServerlessRuntime.AdminCredentials>>> supplier =
                 ArgumentCaptor.forClass(Supplier.class);
-        verify(runtime).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), supplier.capture());
+        verify(runtime).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), supplier.capture(), any());
 
         assertEquals(new RedshiftServerlessRuntime.AdminCredentials("root", "Secret123"),
                 supplier.getValue().get().orElseThrow());
@@ -889,7 +889,7 @@ class RedshiftServerlessServiceTest {
     void aRuntimeThatFailsToStartLeavesNoWorkgroupAndReleasesTheEndpoint() {
         create("fail-ns");
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                 .thenThrow(new AwsException("InternalFailure", "Failed to start container", 500));
 
         assertThrows(AwsException.class, () -> createWorkgroup("fail-wg", "fail-ns"));
@@ -1091,10 +1091,10 @@ class RedshiftServerlessServiceTest {
         createWorkgroup("rec-bad-wg", "rec-bad-ns");
         when(endpoints.restore(any(Endpoint.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(runtime.start(any(String.class), any(String.class), eq("rec-bad-wg"), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), eq(true), any()))
+                any(String.class), any(String.class), any(Endpoint.class), eq(true), any(), any()))
                 .thenThrow(new AwsException("InternalFailure", "no container", 500));
         when(runtime.start(any(String.class), any(String.class), eq("rec-wg"), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), eq(true), any()))
+                any(String.class), any(String.class), any(Endpoint.class), eq(true), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("10.0.0.9", 6000));
 
         service.onStart(null);
@@ -1226,7 +1226,7 @@ class RedshiftServerlessServiceTest {
         service.auditPublisher = instanceOf(publisher);
         service.createNamespace("fail-ns", "admin", null, null, null, null, List.of("connectionlog"), Map.of(), REGION);
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                 .thenThrow(new IllegalStateException("container failed"));
 
         assertThrows(IllegalStateException.class, () -> createWorkgroup("fail-wg", "fail-ns"));
@@ -1330,7 +1330,7 @@ class RedshiftServerlessServiceTest {
         reset();
 
         verify(storageFactory).clearAll();
-        verify(runtime, never()).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        verify(runtime, never()).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
         assertFalse(Files.exists(dumps));
         create("free-ns");
         assertEquals("127.0.0.1", createWorkgroup("free-wg", "free-ns").getRuntimeHost());
@@ -1400,7 +1400,7 @@ class RedshiftServerlessServiceTest {
         create("late-ns");
         CountDownLatch starting = new CountDownLatch(1);
         CountDownLatch started = new CountDownLatch(1);
-        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
+        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
                 .thenAnswer(invocation -> {
                     starting.countDown();
                     assertTrue(started.await(10, TimeUnit.SECONDS));
@@ -1424,7 +1424,7 @@ class RedshiftServerlessServiceTest {
 
         clearInvocations(runtime);
         assertThrows(IllegalStateException.class, () -> createWorkgroup("late-wg", "late-ns"));
-        verify(runtime, never()).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        verify(runtime, never()).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
         assertTrue(service.findWorkgroup("late-wg", REGION).isEmpty());
 
         service.clear();
@@ -1440,7 +1440,7 @@ class RedshiftServerlessServiceTest {
         when(endpoints.restore(any(Endpoint.class))).thenAnswer(call -> call.getArgument(0));
         CountDownLatch recovering = new CountDownLatch(1);
         CountDownLatch recovered = new CountDownLatch(1);
-        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), eq(true), any()))
+        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), eq(true), any(), any()))
                 .thenAnswer(invocation -> {
                     recovering.countDown();
                     assertTrue(recovered.await(10, TimeUnit.SECONDS));

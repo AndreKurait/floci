@@ -4,6 +4,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
@@ -431,10 +432,10 @@ public final class CfnHandlerWork {
 
     /** The same for a request made in {@code region}, or in the stack's when it is null. */
     void undoneByIn(String region, StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
-        if (!restores && access.enforces() && ctx.isUpdate()) {
+        if (!restores && access.enforces() && ctx.isUpdate() && !SystemTags.only(operation, body)) {
             ArrayNode calls = calls(resource);
             ObjectNode call = calls.addObject().put("operation", operation);
-            call.set("body", body);
+            call.set("body", SystemTags.without(body));
             if (region != null) {
                 call.put("region", region);
             }
@@ -447,7 +448,7 @@ public final class CfnHandlerWork {
         if (!restores && access.enforces() && ctx.isUpdate()) {
             ArrayNode calls = calls(resource);
             ObjectNode call = calls.addObject().put("action", request.action()).put("operation", request.operation());
-            call.set("body", body);
+            call.set("body", SystemTags.without(body));
             call.set("known", JacksonConfig.jsonMapper().valueToTree(request.known()));
             resource.getAttributes().put(CALLS_ATTR, calls.toString());
         }
@@ -467,7 +468,7 @@ public final class CfnHandlerWork {
     /** The same however often it was asked for, for {@code properties} other than the template's. */
     void requireCreateAs(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         if (handlers.asks(resource.getResourceType())) {
-            handlers.requireCreate(resource.getResourceType(), applied(resource, properties, ctx),
+            handlers.requireCreate(resource.getResourceType(), SystemTags.without(applied(resource, properties, ctx)),
                     ctx.engine()::resolveNode, ctx.engine().stackTagKeys(), ctx.region());
         }
     }
@@ -491,12 +492,13 @@ public final class CfnHandlerWork {
         if (held.isEmpty() || !asks(type)) {
             return;
         }
-        Function<String, JsonNode> given = name -> value(properties.path(name), ctx.engine());
+        JsonNode asked = SystemTags.without(properties);
+        Function<String, JsonNode> given = name -> value(asked.path(name), ctx.engine());
         CfnUpdatedValues updated = new CfnUpdatedValues(held::get, given, false);
         Map<String, List<Grant>> writes = new LinkedHashMap<>();
         held.properties().forEach(property -> writes.put(property.getKey(),
                 CfnPropertyValues.change(property.getValue(), given.apply(property.getKey()))));
-        handlers.requireWritten(type, writes, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
+        handlers.requireWritten(type, writes, asked, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), updated, ctx.region());
         String undone = updated.undo(type);
         if (undone != null) {
@@ -525,7 +527,7 @@ public final class CfnHandlerWork {
         if (held.isEmpty() || !restores && another) {
             ObjectNode body = definition.deepCopy();
             held.forEach(body::put);
-            handlers.requireOneOf(requests, body, ctx.region());
+            handlers.requireOneOf(requests, SystemTags.without(body), ctx.region());
         }
         resource.getAttributes().put(DEFINITION_ATTR, digest);
         return another;
@@ -540,7 +542,7 @@ public final class CfnHandlerWork {
     /** Requires what changing the resource that the create in flight made takes. */
     void requireUpdate(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         if (asks(resource.getResourceType())) {
-            handlers.requireChange(resource.getResourceType(), List.of(Work.UPDATE), properties,
+            handlers.requireChange(resource.getResourceType(), List.of(Work.UPDATE), SystemTags.without(properties),
                     ctx.engine()::resolveNode, resource.getPhysicalId(), resource.getAttributes(), ctx.region());
         }
     }

@@ -266,17 +266,18 @@ class EmrStudioCfnProvisionerTest {
     }
 
     @Test
-    void aDescriptionTheUpdateAddedIsPutBackEmpty() {
+    void aDescriptionTheUpdateAddedIsTakenAway() {
         when(studios.describeStudio(STUDIO_ID)).thenReturn(studio("notebooks", Map.of("stage", "v1")));
         StackResource r = provisionedStudio();
         ObjectNode props = studioProps("notebooks", "v1");
         props.put("Description", "for the ETL team");
 
         provisioner.provision(r, props, ctx(STUDIO_ID, studioProps("notebooks", "v1")));
-        provisioner.rollbackUpdate(r);
+        assertTrue(provisioner.rollbackUpdate(r));
 
         verify(studios).updateStudio(STUDIO_ID, null, "for the ETL team", null, null, null);
-        verify(studios).updateStudio(STUDIO_ID, null, "", null, null, null);
+        verify(studios).clearDescription(STUDIO_ID);
+        verify(studios, never()).updateStudio(STUDIO_ID, null, "", null, null, null);
     }
 
     private static JsonNode mappingProps(String identityName, String policy) {

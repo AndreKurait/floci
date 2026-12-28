@@ -15,6 +15,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
@@ -105,7 +106,8 @@ class AppConfigNativeProfileUpdateIntegrationTest extends AppConfigOwnedApplicat
         Map<String, AwsResponse> unrelated = unrelatedState();
         assertEquals(200, client.updateConfigurationProfile(request -> request.applicationId(application)
                 .configurationProfileId(profile).validators(List.of())).sdkHttpResponse().statusCode());
-        assertEquals(modeled(before.toBuilder().validators(List.of()).build()), modeled(getProfile()));
+        // As on AWS, a profile without validators is returned without the member.
+        assertEquals(modeled(before.toBuilder().validators((Collection<Validator>) null).build()), modeled(getProfile()));
         assertEquals(unrelated, unrelatedState());
         Map<String, AwsResponse> accepted = snapshot();
         assertEquals(204, client.validateConfiguration(request -> request.applicationId(application)

@@ -541,7 +541,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
         LoadBalancer prior = ctx.isUpdate() ? elbV2Service.getLoadBalancer(ctx.region(), ctx.priorPhysicalId()) : null;
         if (prior == null || replaces || !name.equals(prior.getLoadBalancerName())) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior != null);
         }
         LoadBalancer lb;
         boolean created;
@@ -790,7 +790,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
         TargetGroup prior = ctx.isUpdate() ? elbV2Service.getTargetGroup(ctx.region(), ctx.priorPhysicalId()) : null;
         if (prior == null || replaces || !name.equals(prior.getTargetGroupName())) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior != null);
         }
         TargetGroup tg;
         boolean created;
@@ -1047,7 +1047,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         Set<String> droppedAttributes = ElbV2CfnListenerAttributes.dropped(props, ctx);
 
         if (!modifies) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior != null);
             requireSignIn("elasticloadbalancing:CreateListener", "DefaultActions", props, ctx);
             Listener listener = elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy,
                     certificates, defaultActions, alpnPolicy, mutualAuthentication(props, ctx), tags);
@@ -1113,7 +1113,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         if (!modifies) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior != null);
             requireSignIn("elasticloadbalancing:CreateRule", "Actions", props, ctx);
             nameRule(r, elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions,
                     transforms == null ? List.of() : transforms, tags));

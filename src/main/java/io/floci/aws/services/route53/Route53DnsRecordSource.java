@@ -6,12 +6,15 @@ import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.DnsRecordSource;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.dns.PtrRecord;
+import io.floci.aws.core.common.dns.SrvRecord;
+import io.floci.aws.core.common.dns.TxtRecord;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
+import io.floci.core.dns.DnsRecord;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -244,7 +247,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
                     case 1, 28 -> new DnsRecord.Address(type, value.getValue());
                     case 2 -> new DnsRecord.Ns(value.getValue());
                     case 6 -> new DnsRecord.Soa(value.getValue());
-                    default -> new DnsRecord.Txt(value.getValue());
+                    default -> new TxtRecord(value.getValue());
                 };
                 answer.data();
                 answers.add(answer);
@@ -340,7 +343,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         if (fields.length != 4) {
             throw new IllegalArgumentException("SRV record must contain priority, weight, port and target");
         }
-        return new DnsRecord.Srv(Integer.parseInt(fields[0]), Integer.parseInt(fields[1]),
+        return new SrvRecord(Integer.parseInt(fields[0]), Integer.parseInt(fields[1]),
                 Integer.parseInt(fields[2]), fields[3]);
     }
 
@@ -415,7 +418,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
             return resolvePrivateValues(name, "SRV", Route53DnsRecordSource::srvRecord, origin);
         }
         if (type == 12) {
-            return resolvePrivateValues(name, "PTR", value -> new DnsRecord.Ptr(value.trim()), origin);
+            return resolvePrivateValues(name, "PTR", value -> new PtrRecord(value.trim()), origin);
         }
         return resolveIpv4(name, origin, clientAddress).map(answer -> type == 1 ? answer
                 : answer.nameExists() ? DnsAnswer.noData() : DnsAnswer.nxDomain());

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
@@ -82,7 +83,8 @@ class CloudFormationBatchConsumableResourceIntegrationTest {
                           "made": {"Fn::GetAtt": ["Tokens", "CreatedAt"]}}}}"""), "CREATE_COMPLETE");
             DescribeConsumableResourceResponse copy = describe(batch, "copy");
             assertEquals(5, copy.totalQuantity());
-            assertEquals(Map.of("used", "0", "made", String.valueOf(describe(batch, "read").createdAt())), copy.tags());
+            assertEquals(Map.of("used", "0", "made", String.valueOf(describe(batch, "read").createdAt())),
+                    StackTags.others(copy.tags()));
             CfnStackWaits.deleteStack(stacks, numbers);
         }
     }
@@ -105,7 +107,7 @@ class CloudFormationBatchConsumableResourceIntegrationTest {
         assertEquals(total, resource.totalQuantity());
         assertEquals(total, resource.availableQuantity());
         assertEquals("NON_REPLENISHABLE", resource.resourceType());
-        assertEquals(Map.of("team", team, "kept", "1"), resource.tags());
+        assertEquals(Map.of("team", team, "kept", "1"), StackTags.others(resource.tags()));
     }
 
     private static DescribeConsumableResourceResponse describe(BatchClient batch, String name) {

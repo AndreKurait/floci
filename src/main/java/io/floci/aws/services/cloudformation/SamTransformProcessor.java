@@ -978,7 +978,7 @@ class SamTransformProcessor {
         permission.put("Type", "AWS::Lambda::Permission");
         ObjectNode properties = permission.putObject("Properties");
         properties.set("FunctionName", function);
-        properties.put("Action", "lambda:InvokeFunction");
+        properties.put("Action", SamPolicies.permissionAction("PushEventSource._construct_permission"));
         properties.put("Principal", ServicePrincipals.of("apigateway"));
         ArrayNode sourceArn = properties.putObject("SourceArn").putArray("Fn::Sub");
         sourceArn.add(new AwsArnUtils.Arn("${AWS::Partition}", "execute-api", "${AWS::Region}", "${AWS::AccountId}",
@@ -1628,8 +1628,7 @@ class SamTransformProcessor {
                 resolved = createdArn;
             }
         }
-        context.policies().add(new SamRolePolicies(objectMapper)
-                .delivery("S3Bucket".equals(type) ? "S3" : type, destinationLogicalId, resolved));
+        context.policies().add(new SamRolePolicies(objectMapper).delivery(type, destinationLogicalId, resolved));
         return resolved;
     }
 

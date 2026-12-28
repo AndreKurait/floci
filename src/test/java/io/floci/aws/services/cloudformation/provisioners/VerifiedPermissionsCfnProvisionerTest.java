@@ -278,6 +278,25 @@ class VerifiedPermissionsCfnProvisionerTest {
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
+    // Catches: an empty description on a policy store that had none before the update.
+    @Test
+    void policyStoreRollbackTakesAwayTheDescriptionTheUpdateAdded() {
+        PolicyStore described = store("STRICT", SCHEMA, null);
+        when(service.getPolicyStore(STORE_ID, REGION)).thenReturn(described.withSettings("STRICT",
+                described.deletionProtection(), null, described.createdDate()));
+        when(service.updatePolicyStore(any(), eq(REGION))).thenReturn(described);
+        StackResource r = resource("AWS::VerifiedPermissions::PolicyStore", STORE_ID,
+                Map.of("Arn", STORE_ARN, "PolicyStoreId", STORE_ID));
+        ObjectNode prior = storeProps("STRICT");
+        prior.remove("Description");
+        provisioner.provision(r, storeProps("STRICT"), ctx(STORE_ID, prior));
+        verify(service, never()).clearDescription(any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(service).clearDescription(STORE_ID, REGION);
+    }
+
     // Catches: a later resource failing the update leaving the store with this update's settings,
     // schema and tags, since an in-place change has no replacement to roll back.
     @Test
@@ -462,7 +481,7 @@ class VerifiedPermissionsCfnProvisionerTest {
                 Map.of("PolicyTemplateId", "PT1"));
         ObjectNode prior = props.deepCopy().put("Description", "per-document grants");
 
-        provisioner.provision(same, props, ctx(STORE_ID + "|PT1", prior));
+        same = ProvisionContexts.provisionUpdate(provisioner, same, props, ctx(STORE_ID + "|PT1", prior));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicyTemplate(request.capture(), eq(REGION));
@@ -482,7 +501,7 @@ class VerifiedPermissionsCfnProvisionerTest {
         StackResource moved = resource("AWS::VerifiedPermissions::PolicyTemplate", STORE_ID + "|PT1",
                 Map.of("PolicyTemplateId", "PT1"));
 
-        provisioner.provision(moved, props, ctx(STORE_ID + "|PT1", prior));
+        moved = ProvisionContexts.provisionUpdate(provisioner, moved, props, ctx(STORE_ID + "|PT1", prior));
 
         assertEquals("PS2|PT2", moved.getPhysicalId());
         assertEquals("PT2", moved.getAttributes().get("PolicyTemplateId"));
@@ -540,7 +559,7 @@ class VerifiedPermissionsCfnProvisionerTest {
         ObjectNode prior = props.deepCopy();
         ((ObjectNode) prior.path("Definition").path("Static")).put("Description", "everyone");
 
-        provisioner.provision(r, props, ctx("SP1", prior));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx("SP1", prior));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicy(request.capture(), eq(REGION));
@@ -574,7 +593,7 @@ class VerifiedPermissionsCfnProvisionerTest {
                 Map.of("PolicyId", "SP1", "PolicyType", "STATIC"));
         ObjectNode prior = props.deepCopy().put("PolicyStoreId", STORE_ID);
 
-        provisioner.provision(r, props, ctx("SP1", prior));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx("SP1", prior));
 
         verify(service, never()).updatePolicy(any(), any());
         assertEquals("SP2", r.getPhysicalId());

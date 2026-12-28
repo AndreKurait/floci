@@ -933,7 +933,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                 throw failure;
             }
         } else {
-            ctx.requireCreate(resource, props);
+            ctx.requireCreate(resource, props, prior != null);
             String callerReference = ctx.stackName() + "/" + resource.getLogicalId() + "/" + UUID.randomUUID();
             id = route53Service.createHealthCheck(callerReference, config, configNode.toString()).getId();
             try {

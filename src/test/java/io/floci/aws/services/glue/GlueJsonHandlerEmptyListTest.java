@@ -2,13 +2,9 @@ package io.floci.aws.services.glue;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
-import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.testing.GlueServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
-import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,9 +12,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
-import java.util.Map;
 
-import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -30,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class GlueJsonHandlerEmptyListTest {
 
     private static final String REGION = "us-east-1";
-    private static final String ACCOUNT_ID = "000000000000";
 
     private GlueJsonHandler handler;
     private ObjectMapper mapper;
@@ -38,14 +31,8 @@ class GlueJsonHandlerEmptyListTest {
     @BeforeEach
     void setUp() {
         mapper = JacksonConfig.jsonMapper();
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT_ID);
-        StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
-        GlueSchemaRegistryService schemaRegistryService =
-                new GlueSchemaRegistryService(storageFactory, regionResolver);
-        GlueService glueService = new GlueService(
-            storageFactory, schemaRegistryService, regionResolver,
-            new ResourceGroupsTaggingService(storageFactory),
-            anyPasswordKey(new KmsService(storageFactory, regionResolver)));
+        GlueServiceFixtures.Wiring wiring = GlueServiceFixtures.inMemory();
+        GlueService glueService = wiring.glue();
         GlueJobRunService jobRunService =
                 new GlueJobRunService(new InMemoryStorage<>(), new InMemoryStorage<>(), glueService, 0, Clock.systemUTC());
         GlueCrawlerRunService crawlerRunService =
@@ -53,9 +40,10 @@ class GlueJsonHandlerEmptyListTest {
         handler = new GlueJsonHandler(glueService, jobRunService, crawlerRunService,
                 new GlueTriggerService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), glueService,
                         jobRunService, crawlerRunService),
-                schemaRegistryService, new GlueCatalogService(new InMemoryStorage<>(), null, null,
+                wiring.schemaRegistry(), new GlueCatalogService(new InMemoryStorage<>(), null, null,
                         new RegionResolver("us-east-1", "000000000000"), null, mapper), mapper,
-                new GlueCustomEntityService(storageFactory, regionResolver, mapper));
+                new GlueCustomEntityService(new InMemoryStorageFactory(GlueServiceFixtures.ACCOUNT), wiring.regions(),
+                        mapper));
     }
 
     @Test

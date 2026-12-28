@@ -251,7 +251,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         if (inPlace) {
             updateClusterInPlace(r, ctx, applied, tags);
         } else {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, !stub);
             warnNotStored(r.getLogicalId(), template);
             EmrCluster created = emrService.runJobFlow(emrHandler.clusterFrom(runJobFlowRequest(template),
                     ctx.region()), ctx.region());
@@ -608,9 +608,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         });
         if (tagsTouched) {
             JsonNode tags = snapshot.path("tags");
-            List<String> touched = new ArrayList<>();
-            tags.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-            reconcileTags(id, touched, CfnRollback.snapshotTags(tags));
+            reconcileTags(id, Ec2Tags.touchedKeys(tags), CfnRollback.snapshotTags(tags));
         }
     }
 

@@ -2912,7 +2912,7 @@
     "type": "AWS::Lambda::MicrovmImage",
     "fixed": {"Name": "{S}", "BaseImageArn": "arn:aws:lambda:us-east-1:aws:microvm-image:al2023-1", "BuildRoleArn": "@{RoleAArn}", "CodeArtifact": {"Uri": "s3://@{BucketA}/a.zip"}},
     "a": {},
-    "b": {"Description": "changed"}
+    "b": {"Description": "changed", "BaseImageVersion": "3", "Logging": {"CloudWatch": {"LogGroup": "/images", "LogStream": "builds"}}, "CpuConfigurations": [{"Architecture": "ARM_64"}], "Resources": [{"MinimumMemoryInMiB": 512}], "AdditionalOsCapabilities": ["ALL"], "Hooks": {"Port": 9000, "MicrovmHooks": {"Run": "ENABLED"}}, "EnvironmentVariables": [{"Key": "K", "Value": "v"}]}
   },
   "LambdaNetworkConnector": {
     "type": "AWS::Lambda::NetworkConnector",

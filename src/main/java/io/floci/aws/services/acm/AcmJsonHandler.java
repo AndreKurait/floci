@@ -5,13 +5,15 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.acm.model.AmazonN2;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
 import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.CertificateType;
-import io.floci.aws.services.acm.model.CertificateUsage;
 import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ListResult;
@@ -50,11 +52,14 @@ public class AcmJsonHandler {
     private static final Logger LOG = Logger.getLogger(AcmJsonHandler.class);
 
     private final AcmService service;
+    private final AcmCertificateSearch search;
     private final ObjectMapper objectMapper;
+    private final SignedMarkers validationMarkers = new SignedMarkers();
 
     @Inject
-    public AcmJsonHandler(AcmService service, ObjectMapper objectMapper) {
+    public AcmJsonHandler(AcmService service, AcmCertificateSearch search, ObjectMapper objectMapper) {
         this.service = service;
+        this.search = search;
         this.objectMapper = objectMapper;
     }
 
@@ -76,10 +81,70 @@ public class AcmJsonHandler {
             case "RevokeCertificate" -> handleRevokeCertificate(request, region);
             case "RenewCertificate" -> handleRenewCertificate(request, region);
             case "ResendValidationEmail" -> handleResendValidationEmail(request, region);
+            case "SearchCertificates" -> Response.ok(search.search(request, region)).build();
+            case "ListCertificateDomainValidations" -> handleListCertificateDomainValidations(request, region);
+            case "TagResource" -> throw noTaggableResource(action, "AddTagsToCertificate", request);
+            case "UntagResource" -> throw noTaggableResource(action, "RemoveTagsFromCertificate", request);
+            case "ListTagsForResource" -> throw noTaggableResource(action, "ListTagsForCertificate", request);
             default -> Response.status(400)
                 .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
                 .build();
         };
+    }
+
+    /**
+     * What a generic tag operation answers. It takes every ACM resource but a certificate, and Floci holds nothing
+     * but certificates.
+     */
+    private static AwsException noTaggableResource(String operation, String certificateOperation, JsonNode request) {
+        AcmRequestShapes.check(operation, request);
+        String arn = JsonNodes.asText(request.path("ResourceArn"));
+        String type = AwsArnUtils.parse(arn).resourceType();
+        if ("certificate".equals(type)) {
+            return new AwsException("ValidationException", operation + " only supports non-certificate resource types."
+                + " Resource " + arn + " is a certificate resource. Use " + certificateOperation + " API instead.",
+                400);
+        }
+        return new AwsException("ResourceNotFoundException", "Could not find " + type + " " + arn + ".", 400);
+    }
+
+    /** Lists the certificate's names in alphabetical order, as AWS does whatever the order they were requested in. */
+    private Response handleListCertificateDomainValidations(JsonNode request, String region) {
+        AcmRequestShapes.check("ListCertificateDomainValidations", request);
+        Certificate cert = service.describeCertificate(JsonNodes.asText(request.path("CertificateArn")), region);
+        PaginatedResult<DomainValidation> page = Pagination.slice(
+            cert.getDomainValidationOptions(), DomainValidation::domainName,
+            JsonNodes.asInt(request.path("MaxItems"), 1000), JsonNodes.asText(request.path("NextToken"), null),
+            validationMarkers, cert.getArn(),
+            token -> new AwsException("ValidationException", "Invalid next token.", 400));
+
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode summaries = response.putArray("DomainValidationSummaryList");
+        page.items().forEach(validation -> summaries.add(domainValidationSummary(validation)));
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    /** A configuration is the requested one until the domain is validated with it, and the active one from then on. */
+    private ObjectNode domainValidationSummary(DomainValidation validation) {
+        ObjectNode summary = objectMapper.createObjectNode();
+        summary.put("DomainName", validation.domainName());
+        ObjectNode configuration = summary.putObject("SUCCESS".equals(validation.validationStatus())
+            ? "ActiveValidationConfiguration" : "RequestedValidationConfiguration");
+        configuration.put("ValidationMethod", validation.validationMethod());
+        configuration.put("ValidationStatus", validation.validationStatus());
+        if (validation.resourceRecord() != null) {
+            configuration.putObject("ValidationChallenge").putObject("DnsValidationChallenge")
+                .set("ResourceRecord", resourceRecordNode(validation));
+        } else if (validation.validationEmails() != null && !validation.validationEmails().isEmpty()) {
+            ObjectNode challenge = configuration.putObject("ValidationChallenge").putObject("EmailValidationChallenge");
+            challenge.put("ValidationDomain", validation.validationDomain());
+            ArrayNode emails = challenge.putArray("ValidationEmails");
+            validation.validationEmails().forEach(emails::add);
+        }
+        return summary;
     }
 
     private ObjectNode resourceRecordNode(DomainValidation dv) {
@@ -475,27 +540,12 @@ public class AcmJsonHandler {
             node.set("RenewalSummary", renewal);
         }
 
-        ArrayNode keyUsages = objectMapper.createArrayNode();
-        ObjectNode ku1 = objectMapper.createObjectNode();
-        ku1.put("Name", "DIGITAL_SIGNATURE");
-        keyUsages.add(ku1);
-        ObjectNode ku2 = objectMapper.createObjectNode();
-        ku2.put("Name", "KEY_ENCIPHERMENT");
-        keyUsages.add(ku2);
-        node.set("KeyUsages", keyUsages);
-
-        ArrayNode extKeyUsages = objectMapper.createArrayNode();
-        if (authenticatesServers(cert)) {
-            ObjectNode eku1 = objectMapper.createObjectNode();
-            eku1.put("Name", "TLS_WEB_SERVER_AUTHENTICATION");
-            eku1.put("OID", "1.3.6.1.5.5.7.3.1");
-            extKeyUsages.add(eku1);
-        }
-        ObjectNode eku2 = objectMapper.createObjectNode();
-        eku2.put("Name", "TLS_WEB_CLIENT_AUTHENTICATION");
-        eku2.put("OID", "1.3.6.1.5.5.7.3.2");
-        extKeyUsages.add(eku2);
-        node.set("ExtendedKeyUsages", extKeyUsages);
+        CertificateDetails details = CertificateDetails.of(cert);
+        ArrayNode keyUsages = node.putArray("KeyUsages");
+        details.keyUsages().forEach(usage -> keyUsages.addObject().put("Name", usage));
+        ArrayNode extendedKeyUsages = node.putArray("ExtendedKeyUsages");
+        details.extendedKeyUsages().forEach(purpose ->
+            extendedKeyUsages.addObject().put("Name", purpose.name()).put("OID", purpose.oid()));
 
         if (cert.getCertOptions() != null) {
             ObjectNode opts = objectMapper.createObjectNode();
@@ -531,17 +581,11 @@ public class AcmJsonHandler {
             node.put("KeyAlgorithm", cert.getKeyAlgorithm().getAwsName());
         }
 
-        ArrayNode keyUsages = objectMapper.createArrayNode();
-        keyUsages.add("DIGITAL_SIGNATURE");
-        keyUsages.add("KEY_ENCIPHERMENT");
-        node.set("KeyUsages", keyUsages);
-
-        ArrayNode extKeyUsages = objectMapper.createArrayNode();
-        if (authenticatesServers(cert)) {
-            extKeyUsages.add("TLS_WEB_SERVER_AUTHENTICATION");
-        }
-        extKeyUsages.add("TLS_WEB_CLIENT_AUTHENTICATION");
-        node.set("ExtendedKeyUsages", extKeyUsages);
+        CertificateDetails details = CertificateDetails.of(cert);
+        ArrayNode keyUsages = node.putArray("KeyUsages");
+        details.keyUsages().forEach(keyUsages::add);
+        ArrayNode extendedKeyUsages = node.putArray("ExtendedKeyUsages");
+        details.extendedKeyUsages().forEach(purpose -> extendedKeyUsages.add(purpose.name()));
 
         if (cert.getCreatedAt() != null) {
             node.put("CreatedAt", EpochSeconds.fromInstant(cert.getCreatedAt()));
@@ -571,11 +615,6 @@ public class AcmJsonHandler {
             node.put("RootHierarchyType", cert.getAmazonN2().rootHierarchyType().name());
             node.put("CertificateUsage", cert.getAmazonN2().certificateUsage().name());
         }
-    }
-
-    private static boolean authenticatesServers(Certificate cert) {
-        return cert.getAmazonN2() == null
-            || cert.getAmazonN2().certificateUsage() != CertificateUsage.CLIENT_AUTH_ONLY;
     }
 
     private List<String> parseStringList(JsonNode node) {
@@ -689,7 +728,7 @@ public class AcmJsonHandler {
      * expires (and on RenewCertificate); INELIGIBLE otherwise, as imported certificates and the public ones
      * Floci cannot validate again are not renewed.
      */
-    private static String renewalEligibility(Certificate cert) {
+    static String renewalEligibility(Certificate cert) {
         return cert.getType() == CertificateType.PRIVATE && cert.getCertAuthorityArn() != null
                 && !cert.getCertAuthorityArn().isEmpty() ? "ELIGIBLE" : "INELIGIBLE";
     }

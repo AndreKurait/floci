@@ -58,7 +58,7 @@ public class Ec2GatewayRouteTableCfnProvisioner implements CfnResourceProvisione
         Map<String, String> before = Map.copyOf(r.getAttributes());
         RouteTableAssociation held = ctx.isUpdate() ? association(ctx.region(), ctx.priorPhysicalId()) : null;
         if (held == null || !gatewayId.equals(held.getGatewayId())) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, held != null);
             name(r, gateways.associate(ctx.region(), routeTableId, gatewayId, false));
             ReplacementCleanup.record(r, ctx, before);
         } else if (!routeTableId.equals(held.getRouteTableId())) {

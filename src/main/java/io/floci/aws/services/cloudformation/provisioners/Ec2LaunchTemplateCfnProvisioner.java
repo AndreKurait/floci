@@ -112,7 +112,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
                 }
             });
         } else {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, existing != null);
             // A changed name is a replacement. The template of the previous execution stays until the update commits.
             lt = ec2Service.createLaunchTemplate(region, name, data, validatedTags, versionDescription);
         }

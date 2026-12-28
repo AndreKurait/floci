@@ -988,6 +988,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         String taken = resource.getAttributes().get(POLICY_TAKEOVER_ATTR);
         if (bucketName != null && taken != null) {
             ReplacementCleanup.note(resource, bucketName, OWED_PUT_BACK_NOTE, taken);
+            ReplacementCleanup.failRollback(resource);
         }
     }
 
@@ -1401,6 +1402,11 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean undoTakeover(StackResource resource, String region) {
         return putBackPolicyOfAnotherResource(resource, resource.getPhysicalId());
+    }
+
+    @Override
+    public String takeoverRecord() {
+        return POLICY_TAKEOVER_ATTR;
     }
 
     /**

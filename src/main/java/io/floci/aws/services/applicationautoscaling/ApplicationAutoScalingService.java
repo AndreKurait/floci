@@ -16,6 +16,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.applicationautoscaling.model.Alarm;
 import io.floci.aws.services.applicationautoscaling.model.PredefinedMetricSpecification;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
 import io.floci.aws.services.applicationautoscaling.model.ScalingActivity;
 import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
@@ -41,8 +42,10 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -105,6 +108,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             "sagemaker:inference-component:DesiredCopyCount",
             "workspaces:workspacespool:DesiredUserSessions");
 
+    private static final Duration FORECAST_RANGE = Duration.ofDays(30);
     private static final Set<String> POLICY_TYPES =
             Set.of("StepScaling", "TargetTrackingScaling", "PredictiveScaling");
 
@@ -912,7 +916,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                                           String resourceId, String scalableDimension,
                                           TargetTrackingConfiguration targetTracking,
                                           StepScalingConfiguration stepScaling,
-                                          Map<String, Object> predictiveScaling, String region) {
+                                          PredictiveScalingConfiguration predictiveScaling, String region) {
         if (DynamoDbRegistrationTarget.supports(serviceNamespace, scalableDimension)) {
             synchronized (targetLock(region, serviceNamespace, resourceId, scalableDimension)) {
                 return putScalingPolicyCurrent(policyName, policyType, serviceNamespace, resourceId,
@@ -927,7 +931,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                                           String resourceId, String scalableDimension,
                                           TargetTrackingConfiguration targetTracking,
                                           StepScalingConfiguration stepScaling,
-                                          Map<String, Object> predictiveScaling, String region) {
+                                          PredictiveScalingConfiguration predictiveScaling, String region) {
         validateTriple(serviceNamespace, resourceId, scalableDimension);
         requirePolicyName(policyName);
         if (policyType != null && !POLICY_TYPES.contains(policyType)) {
@@ -938,6 +942,21 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             throw new AwsException("ValidationException",
                     "Lambda provisioned concurrency supports TargetTrackingScaling policies.", 400);
         }
+        String key = policyKey(region, serviceNamespace, resourceId, scalableDimension, policyName);
+        ScalingPolicy existing = policies.get(key).orElse(null);
+        String type = policyType != null ? policyType : existing != null ? existing.getPolicyType() : "StepScaling";
+        boolean predictive = "PredictiveScaling".equals(type);
+        if (predictive && !"ecs".equals(serviceNamespace)) {
+            throw new AwsException("ValidationException",
+                    "Predictive scaling is only supported for the ecs service namespace.", 400);
+        }
+        if (predictive != (predictiveScaling != null)) {
+            throw new AwsException("ValidationException", "PredictiveScalingPolicyConfiguration must be specified "
+                    + "for the PredictiveScaling policy type, and only for it.", 400);
+        }
+        if (predictive) {
+            PredictiveScalingValidator.validate(predictiveScaling);
+        }
         String targetKey = targetKey(region, serviceNamespace, resourceId, scalableDimension);
         if (targets.get(targetKey).isEmpty()) {
             throw new AwsException("ObjectNotFoundException",
@@ -945,9 +964,6 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                             + ", resource ID: " + resourceId
                             + ", scalable dimension: " + scalableDimension, 400);
         }
-
-        String key = policyKey(region, serviceNamespace, resourceId, scalableDimension, policyName);
-        ScalingPolicy existing = policies.get(key).orElse(null);
 
         boolean dynamoPolicy = DynamoDbRegistrationTarget.supports(serviceNamespace, scalableDimension);
         if (dynamoPolicy) {
@@ -963,13 +979,13 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         ScalingPolicy policy = existing == null ? new ScalingPolicy()
                 : dynamoPolicy ? DynamoDbTargetTracking.copyPolicy(existing) : existing;
         policy.setPolicyName(policyName);
-        policy.setPolicyType(policyType != null ? policyType : "StepScaling");
+        policy.setPolicyType(type);
         policy.setServiceNamespace(serviceNamespace);
         policy.setResourceId(resourceId);
         policy.setScalableDimension(scalableDimension);
         policy.setTargetTrackingConfiguration(targetTracking);
         policy.setStepScalingConfiguration(stepScaling);
-        policy.setPredictiveScalingPolicyConfiguration(predictiveScaling);
+        policy.setPredictiveScalingConfiguration(predictiveScaling);
         if (existing == null) {
             policy.setCreationTime(nowEpochSeconds());
             policy.setPolicyArn(buildPolicyArn(region, serviceNamespace, resourceId, policyName));
@@ -1087,6 +1103,40 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         policies.delete(key);
         LOG.infov("DeleteScalingPolicy: {0} for {1} {2} in {3}",
                 policyName, serviceNamespace, resourceId, region);
+    }
+
+    /** The forecast of a predictive scaling policy for the hours from {@code start} to before {@code end}. */
+    PredictiveScalingForecaster.Forecast predictiveScalingForecast(String policyName, String serviceNamespace,
+                                                                   String resourceId, String scalableDimension,
+                                                                   Double start, Double end, String region,
+                                                                   Instant now) {
+        validateTriple(serviceNamespace, resourceId, scalableDimension);
+        requirePolicyName(policyName);
+        List<String> missing = new ArrayList<>();
+        if (start == null) {
+            missing.add(SmithyValidationErrors.notNull("startTime"));
+        }
+        if (end == null) {
+            missing.add(SmithyValidationErrors.notNull("endTime"));
+        }
+        if (!missing.isEmpty()) {
+            throw SmithyValidationErrors.validationException(missing);
+        }
+        if (!(start < end) || end - start > FORECAST_RANGE.toSeconds()) {
+            throw new AwsException("ValidationException",
+                    "EndTime must be after StartTime and at most 30 days later.", 400);
+        }
+        if (start < now.atOffset(ZoneOffset.UTC).minusYears(1).toEpochSecond()) {
+            throw new AwsException("ValidationException", "StartTime can be at most one year ago.", 400);
+        }
+        ScalingPolicy policy = policies
+                .get(policyKey(region, serviceNamespace, resourceId, scalableDimension, policyName))
+                .filter(found -> found.getPredictiveScalingConfiguration() != null)
+                .orElseThrow(() -> new AwsException("ValidationException",
+                        "No predictive scaling policy named " + policyName + " was found.", 400));
+        return new PredictiveScalingForecaster(cloudWatchMetricsService).forecast(policy,
+                Instant.ofEpochMilli(Math.round(start * 1000)), Instant.ofEpochMilli(Math.round(end * 1000)), now,
+                region);
     }
 
     // ---------------------------------------------------------------- tagging
@@ -1210,7 +1260,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      * service metrics by {@code ClusterName} + {@code ServiceName}. Lambda's alias metrics
      * use {@code FunctionName} + {@code Resource}.
      */
-    private static List<Dimension> resolveDimensions(ScalingPolicy policy) {
+    static List<Dimension> resolveDimensions(ScalingPolicy policy) {
         if ("ecs".equals(policy.getServiceNamespace()) && policy.getResourceId() != null) {
             String[] parts = policy.getResourceId().split("/");
             if (parts.length == 3 && "service".equals(parts[0])) {
@@ -1323,7 +1373,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      * {@code app/{name}/{id}/targetgroup/{name}/{id}}, which are verbatim the {@code
      * LoadBalancer} and {@code TargetGroup} dimension values the metric is published under.
      */
-    private static List<Dimension> resourceLabelDimensions(String resourceLabel) {
+    static List<Dimension> resourceLabelDimensions(String resourceLabel) {
         int split = resourceLabel == null ? -1 : resourceLabel.indexOf("/" + ElbResourceType.TARGET_GROUP.prefix());
         return split <= 0 ? List.of() : List.of(
                 new Dimension("LoadBalancer", resourceLabel.substring(0, split)),

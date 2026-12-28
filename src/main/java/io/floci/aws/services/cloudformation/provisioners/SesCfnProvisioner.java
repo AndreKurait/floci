@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesIdentityService;
@@ -136,12 +137,6 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
                     resource.getAttributes().clear();
                     resource.getAttributes().putAll(attributesBefore);
                 });
-                if (ctx.isUpdate()) {
-                    // The identity before this one was never changed, so the rollback does not fail where this one could
-                    // not be deleted. The next cleanup deletes it.
-                    resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
-                    ReplacementCleanup.endRollbackRetry(resource);
-                }
             }
             if (recoveredSnapshot && !resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR)) {
                 // The prior recovery already restored the live identity. Keep the attempted
@@ -229,7 +224,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         List<Runnable> optionWrites = new ArrayList<>();
 
         if (written.contains("TrackingOptions")
-                && !sameTree(current.getTrackingOptions(), desired.tracking())) {
+                && !sameTracking(current.getTrackingOptions(), desired.tracking())) {
             priorOptions.set("TrackingOptions", MAPPER.valueToTree(current.getTrackingOptions()));
             optionWrites.add(() -> sesService.setConfigurationSetTrackingOptions(name, desired.tracking(), region));
         }
@@ -333,6 +328,14 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         return MAPPER.valueToTree(left).equals(MAPPER.valueToTree(right));
     }
 
+    /** MessageThreading is not a CloudFormation property, and the service keeps the stored one. */
+    private boolean sameTracking(TrackingOptions stored, TrackingOptions wanted) {
+        TrackingOptions left = stored == null ? new TrackingOptions() : stored;
+        TrackingOptions right = wanted == null ? new TrackingOptions() : wanted;
+        return same(left.getCustomRedirectDomain(), right.getCustomRedirectDomain())
+                && same(left.getHttpsPolicy(), right.getHttpsPolicy());
+    }
+
     /** SharedPoolDeliveryMode is not a CloudFormation property, and the service keeps the stored one. */
     private boolean sameDelivery(DeliveryOptions stored, DeliveryOptions wanted) {
         DeliveryOptions left = stored == null ? new DeliveryOptions() : stored;
@@ -356,9 +359,10 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         String region = JsonNodes.asText(snapshot.path("region"));
         ConfigurationSet live = configurationSets.get(name, region);
         JsonNode options = snapshot.path("options");
+        TrackingOptions priorTracking = null;
         try {
             if (options.has("TrackingOptions")) {
-                live.setTrackingOptions(MAPPER.treeToValue(options.get("TrackingOptions"), TrackingOptions.class));
+                priorTracking = MAPPER.treeToValue(options.get("TrackingOptions"), TrackingOptions.class);
             }
             if (options.has("DeliveryOptions")) {
                 live.setDeliveryOptions(MAPPER.treeToValue(options.get("DeliveryOptions"), DeliveryOptions.class));
@@ -402,6 +406,9 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         });
         live.setTags(toTagList(tags));
         configurationSets.save(live, region);
+        if (options.has("TrackingOptions")) {
+            configurationSets.replaceTrackingOptions(name, priorTracking, region);
+        }
         JsonNode tagKeys = snapshot.path("tagKeys");
         if (tagKeys.isString()) {
             resource.getAttributes().put(CONFIGURATION_SET_TAG_KEYS_ATTR, tagKeys.stringValue(null));
@@ -516,7 +523,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         for (Tag tag : parseTags(resolved.get("Tags"))) {
             tags.put(tag.key(), tag.value());
         }
-        if (tags.size() > 50) {
+        if (SystemTags.counted(tags) > 50) {
             throw invalid("Tags must have at most 50 items.");
         }
         return new ConfigurationSetProperties(name, declared, tags, tracking, delivery, reputation, sending,

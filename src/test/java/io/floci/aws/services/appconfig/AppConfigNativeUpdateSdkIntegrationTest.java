@@ -97,6 +97,9 @@ class AppConfigNativeUpdateSdkIntegrationTest {
                 assertEquals("ReadyForDeployment", client.getEnvironment(r -> r.applicationId(app)
                         .environmentId(fixture.environments.get(1))).stateAsString());
             } finally {
+                client.listHostedConfigurationVersionsPaginator(r -> r.applicationId(app)
+                        .configurationProfileId(profile)).items().forEach(version -> client.deleteHostedConfigurationVersion(
+                        r -> r.applicationId(app).configurationProfileId(profile).versionNumber(version.versionNumber())));
                 client.deleteConfigurationProfile(r -> r.applicationId(app).configurationProfileId(profile));
                 missing(() -> client.getConfigurationProfile(r -> r.applicationId(app).configurationProfileId(profile)));
             }

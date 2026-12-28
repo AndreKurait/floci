@@ -327,7 +327,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         boolean tagsChanged = existing != null && !ctx.leavesTags(r) && !Objects.equals(existing.getTags(), tags);
 
         if (existing == null || replacement) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, replacement);
         }
         StateMachine sm;
         if (existing == null) {

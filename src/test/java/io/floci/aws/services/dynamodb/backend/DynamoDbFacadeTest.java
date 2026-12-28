@@ -24,6 +24,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.RecordingDynamoDbBackend.Invocation;
 import io.floci.aws.services.firehose.FirehoseService;
+import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iot.IotMqttBrokerService;
 import io.floci.aws.services.iot.IotPublishEventRecorder;
@@ -107,7 +108,8 @@ class DynamoDbFacadeTest {
         DynamoDbOperations operations = mock(DynamoDbOperations.class);
         when(operations.execute(any())).thenReturn(new Reply(200, null, Map.of()));
         DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, operations,
-                mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked());
+                mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked(),
+                mock(CreatedServiceLinkedRoles.class));
         StackResource table = cfnResource("Orders", "AWS::DynamoDB::Table");
 
         provisioner.provision(table, mapper.readTree("{\"TableName\":\"orders\",\"ProvisionedThroughput\":"
@@ -125,7 +127,8 @@ class DynamoDbFacadeTest {
     @Test
     void cloudFormationProvisionsUnderTheStackAccountRatherThanTheAmbientOne() throws Exception {
         DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, mock(DynamoDbOperations.class),
-                mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked());
+                mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked(),
+                mock(CreatedServiceLinkedRoles.class));
         ProvisionContext stack = cfnContext(OWNER_ACCOUNT, OTHER_REGION);
 
         provisioner.provision(cfnResource("Orders", "AWS::DynamoDB::GlobalTable"), mapper.readTree("""

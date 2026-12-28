@@ -5,6 +5,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -15,14 +16,17 @@ public class SageMakerJsonHandler {
     private final SageMakerDomainService domainService;
     private final SageMakerNotebookService notebooks;
     private final SageMakerModelPackageGroupService groups;
+    private final SageMakerAsyncInference asyncInference;
 
     @Inject
     public SageMakerJsonHandler(SageMakerService service, SageMakerDomainService domainService,
-                                SageMakerNotebookService notebooks, SageMakerModelPackageGroupService groups) {
+                                SageMakerNotebookService notebooks, SageMakerModelPackageGroupService groups,
+                                SageMakerAsyncInference asyncInference) {
         this.service = service;
         this.domainService = domainService;
         this.notebooks = notebooks;
         this.groups = groups;
+        this.asyncInference = asyncInference;
     }
 
     public Response handle(String action, JsonNode request, String region, Caller caller) {
@@ -35,11 +39,11 @@ public class SageMakerJsonHandler {
             case "DescribeEndpointConfig" -> service.describeEndpointConfig(request, region);
             case "DeleteEndpointConfig" -> service.deleteEndpointConfig(request, region);
             case "ListEndpointConfigs" -> service.listEndpointConfigs(request, region);
-            case "CreateEndpoint" -> service.createEndpoint(request, region);
+            case "CreateEndpoint" -> started(service.createEndpoint(request, region), request, region);
             case "DescribeEndpoint" -> service.describeEndpoint(request, region);
             case "DeleteEndpoint" -> service.deleteEndpoint(request, region);
             case "ListEndpoints" -> service.listEndpoints(request, region);
-            case "UpdateEndpoint" -> service.updateEndpoint(request, region);
+            case "UpdateEndpoint" -> started(service.updateEndpoint(request, region), request, region);
             case "CreateTrainingJob" -> service.createTrainingJob(request, region);
             case "DescribeTrainingJob" -> service.describeTrainingJob(request, region);
             case "ListTrainingJobs" -> service.listTrainingJobs(request, region);
@@ -101,5 +105,10 @@ public class SageMakerJsonHandler {
 
     private boolean inDomain(JsonNode request) {
         return domainService.supportsArn(SageMakerService.text(request, "ResourceArn"));
+    }
+
+    private ObjectNode started(ObjectNode answer, JsonNode request, String region) {
+        asyncInference.sendTestNotifications(region, SageMakerService.text(request, "EndpointName"));
+        return answer;
     }
 }

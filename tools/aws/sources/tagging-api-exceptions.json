@@ -4,6 +4,7 @@
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_sts.md",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticbeanstalk.md",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.md",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3-object-lambda.md",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bcm-pricing-calculator.md",
       "https://docs.aws.amazon.com/batch/latest/userguide/capacity-tags-access-policy.md",
       "https://docs.aws.amazon.com/lake-formation/latest/dg/tag-based-access-control.md",
@@ -23,7 +24,7 @@
       "https://docs.aws.amazon.com/scheduler/latest/APIReference/API_TagResource.md"
     ],
     "fetcher": "tools/aws/fetch_tagging_api_exceptions.py",
-    "retrieved": "2026-12-21",
+    "retrieved": "2026-12-25",
     "note": "Each sentence of AWS's documentation the tagging API action table reads beside the Service Reference, as a record of what it says of a type or an action, copied as it stands."
   },
   "exceptions": [
@@ -65,6 +66,46 @@
       "url": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.md",
       "sentences": [
         "Grants permission to replicate object tags to the destination bucket"
+      ]
+    },
+    {
+      "kind": "notRead",
+      "actions": [
+        "s3-object-lambda:PutObjectTagging"
+      ],
+      "url": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3-object-lambda.md",
+      "sentences": [
+        "Grants permission to set the supplied tag-set to an object that already exists in a bucket"
+      ]
+    },
+    {
+      "kind": "notRead",
+      "actions": [
+        "s3-object-lambda:PutObjectVersionTagging"
+      ],
+      "url": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3-object-lambda.md",
+      "sentences": [
+        "Grants permission to set the supplied tag-set for a specific version of an object"
+      ]
+    },
+    {
+      "kind": "notRead",
+      "actions": [
+        "s3-object-lambda:DeleteObjectTagging"
+      ],
+      "url": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3-object-lambda.md",
+      "sentences": [
+        "Grants permission to use the tagging subresource to remove the entire tag set from the specified object"
+      ]
+    },
+    {
+      "kind": "notRead",
+      "actions": [
+        "s3-object-lambda:DeleteObjectVersionTagging"
+      ],
+      "url": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3-object-lambda.md",
+      "sentences": [
+        "Grants permission to remove the entire tag set for a specific version of the object"
       ]
     },
     {

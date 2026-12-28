@@ -94,7 +94,7 @@ class AppConfigResourceArnsTest {
         assertEquals(List.of(arn), fixture.arns().through("ConfigurationToken", next, region));
 
         // A deleted profile's ID must not be reinterpreted as a different profile's name.
-        fixture.service().deleteConfigurationProfile(fixture.application(), fixture.profile());
+        fixture.service().deleteConfigurationProfileById(fixture.application(), fixture.profile());
         fixture.service().createConfigurationProfile(fixture.application(),
                 Map.of("Name", fixture.profile(), "LocationUri", "hosted"));
         assertEquals(List.of(arn), fixture.arns().through("ConfigurationToken", next, region));

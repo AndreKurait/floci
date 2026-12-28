@@ -194,7 +194,7 @@ public class SpectrumQueryPreparation {
                              ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, BiFunction<String, String, String> clusterRegion) {
         this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions,
-                new LambdaUdfEvaluator(functions, unconfiguredUdfInvoker()), materializer, parser, glue, glueAccess,
+                unconfiguredEvaluator(functions), materializer, parser, glue, glueAccess,
                 metadata, catalogLocks, views, MskStreamingViews.inMemory(), clusterRegion,
                 (statement, session, backend) -> {
                     throw new SpectrumSqlException("0A000", "CREATE DATABASE ... FROM INTEGRATION is not supported");
@@ -231,12 +231,26 @@ public class SpectrumQueryPreparation {
                              KinesisStreamingViews views, MskStreamingViews mskViews,
                              BiFunction<String, String, String> clusterRegion) {
         this(registry, kinesisSchemas, mskSchemas, functions,
-                new LambdaUdfEvaluator(functions, unconfiguredUdfInvoker()),
+                unconfiguredEvaluator(functions),
                 materializer, parser, glue, glueAccess, metadata, catalogLocks, views, mskViews, clusterRegion);
     }
 
+    private static LambdaUdfEvaluator unconfiguredEvaluator(ExternalFunctionRegistry functions) {
+        return new LambdaUdfEvaluator(functions, inMemoryModels(), unconfiguredUdfInvoker(), unconfiguredMlInvoker());
+    }
+
+    private static RedshiftMlInvoker unconfiguredMlInvoker() {
+        return new RedshiftMlInvoker(null, null) {
+            @Override
+            public List<String> invoke(ModelBinding model, SpectrumSession session, String clusterRegion,
+                                       List<List<String>> rows) {
+                throw new SpectrumSqlException("XX000", "Redshift ML invoker is not configured");
+            }
+        };
+    }
+
     private static LambdaUdfInvoker unconfiguredUdfInvoker() {
-        return new LambdaUdfInvoker(null, null, null, null, null, null) {
+        return new LambdaUdfInvoker(null, null, null, null, null, null, null) {
             @Override
             public List<String> invoke(ExternalFunctionBinding function, SpectrumSession session, String clusterRegion,
                                        String user, long queryId, List<List<String>> rows) {
@@ -285,7 +299,7 @@ public class SpectrumQueryPreparation {
                              KinesisStreamingViews views, MskStreamingViews mskViews,
                              BiFunction<String, String, String> clusterRegion,
                              IntegrationDatabaseCreator integrationDatabases) {
-        this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, inMemoryModels(), udfEvaluator,
+        this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, udfEvaluator.models(), udfEvaluator,
                 materializer, federatedMaterializer, parser, glue, glueAccess, metadata, catalogLocks, views, mskViews,
                 clusterRegion, (accountId, clusterIdentifier) -> null, integrationDatabases);
     }
@@ -348,15 +362,16 @@ public class SpectrumQueryPreparation {
     }
 
     /**
-     * Prepares Spectrum external tables and DDL without running Lambda UDF collect passes, used during Extended Query
-     * {@code Bind} so UDF preparation runs per portal at {@code Execute} time.
+     * Prepares Spectrum external tables and DDL without running external function collect passes, used during Extended
+     * Query {@code Bind} so UDF preparation runs per portal at {@code Execute} time.
      */
     public boolean prepareTables(String sql, SpectrumSession session, BackendSql backend, List<String> parameters) {
         return prepare(sql, session, backend, parameters, false);
     }
 
     /**
-     * Evaluates Lambda UDF calls for a bound Extended Query portal right before {@code Execute}.
+     * Evaluates Lambda UDF and Redshift ML prediction function calls for a bound Extended Query portal right before
+     * {@code Execute}.
      */
     public boolean prepareExternalFunctions(String sql, SpectrumSession session, BackendSql backend,
                                             List<String> parameters, BackendSql.RawParameters rawParameters) {
@@ -1636,7 +1651,7 @@ public class SpectrumQueryPreparation {
         if (schema == null) {
             throw new SpectrumSqlException("42P01", "external schema \"" + view.streamSchema() + "\" does not exist");
         }
-        views.refresh(view, schema, catalogRegion(session), backend);
+        views.refresh(view, schema, catalogRegion(session), session.roleCaller(), backend);
     }
 
     private void refreshMskStreamingView(MskViewBinding view, Map<String, MskSchemaBinding> msk,
@@ -1649,7 +1664,7 @@ public class SpectrumQueryPreparation {
         if (schema == null) {
             throw new SpectrumSqlException("42P01", "external schema \"" + view.topicSchema() + "\" does not exist");
         }
-        mskViews.refresh(view, schema, backend);
+        mskViews.refresh(view, schema, session.roleCaller(), backend);
     }
 
     private <B extends SchemaBinding> Map<String, B> bindingsOf(SchemaBindingRegistry<B> schemaRegistry,

@@ -152,6 +152,7 @@ nav:
     - Aurora DSQL: services/dsql.md
     - RDS: services/rds.md
     - RDS Data API: services/rds-data.md
+    - Performance Insights: services/pi.md
     - Timestream for InfluxDB: services/timestream-influxdb.md
     - MSK (Kafka): services/msk.md
     - Amazon MQ: services/amazonmq.md
@@ -185,6 +186,8 @@ nav:
     - AWS Private CA: services/acm-pca.md
     - AWS Signer: services/signer.md
     - IAM Roles Anywhere: services/rolesanywhere.md
+    - AWS Amplify: services/amplify.md
+    - AWS Amplify UI Builder: services/amplifyuibuilder.md
     - Payment Cryptography: services/payment-cryptography.md
     - Payment Cryptography data plane: services/payment-cryptography-data.md
     - ECS: services/ecs.md

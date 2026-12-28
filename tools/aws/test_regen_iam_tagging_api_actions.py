@@ -74,6 +74,7 @@ DOCUMENTS = [
                                       action("TagResource", "proxy"), action("UntagResource", "proxy")]),
     document("kinesisvideo", [action("TagResource", "channel", "stream"), action("TagStream", "stream"),
                               action("UntagResource", "channel", "stream"), action("UntagStream", "stream")]),
+    document("cloudwatch", [action("TagResource", "alarm"), action("UntagResource", "alarm")]),
     document("rds", [action("AddTagsToResource", "db"), action("RemoveTagsFromResource", "db"),
                      action("AddTagsToDataGroup")]),
 ]
@@ -102,6 +103,7 @@ ARN_FORMATS = {
         "proxy": "arn:${Partition}:elasticloadbalancing:${Region}:${Account}:proxy/${Name}"},
     "kinesisvideo": {"channel": "arn:${Partition}:kinesisvideo:${Region}:${Account}:channel/${ChannelName}",
                      "stream": "arn:${Partition}:kinesisvideo:${Region}:${Account}:stream/${StreamName}"},
+    "cloudwatch": {"alarm": "arn:${Partition}:cloudwatch:${Region}:${Account}:alarm:${AlarmName}"},
     "rds": {"db": "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}",
             "data-group": "arn:${Partition}:rds:${Region}:${Account}:data-group:${DataGroupId}"},
 }
@@ -116,13 +118,15 @@ ROUTES = {"models": {
 }}
 
 PERMISSIONS = {"operations": [
-    {"operation": "TagResources", "side": "tag",
-     "example": {"namespace": "ec2", "type": "instance", "permissions": ["tag:TagResources", "ec2:CreateTags"]},
+    {"operation": "TagResources", "action": "tag:TagResources", "side": "tag",
+     "examples": [{"namespace": "ec2", "type": "instance", "permissions": ["tag:TagResources", "ec2:CreateTags"]},
+                  {"namespace": "cloudwatch", "type": "alarm",
+                   "permissions": ["tag:TagResources", "cloudwatch:TagResource"]}],
      "also": [{"namespace": "s3", "type": "bucket", "action": "s3:GetBucketTagging",
                "sentence": "For example, to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging "
                            "permission."}]},
-    {"operation": "UntagResources", "side": "untag",
-     "example": {"namespace": "ec2", "type": "instance", "permissions": ["tag:UntagResources", "ec2:DeleteTags"]},
+    {"operation": "UntagResources", "action": "tag:UntagResources", "side": "untag",
+     "examples": [{"namespace": "ec2", "type": "instance", "permissions": ["tag:UntagResources", "ec2:DeleteTags"]}],
      "also": [{"namespace": "glue", "type": "connection", "action": "glue:GetConnection",
                "sentence": "For example, to untag AWS Glue Connection, you must also have the glue:GetConnection "
                            "permission."}]},
@@ -218,6 +222,8 @@ def test_the_name_rule_reads_tagging_and_untagging_actions_in_any_case():
     ("Grants permission to add tags to a resource", ("tag",)),
     ("Grants permission to Tag a Bedrock resource", ("tag",)),
     ("Grants permission to add or update the specified tags for the specified log group", ("tag",)),
+    ("Grants permission to call TagResource API to tag a resource", ("tag",)),
+    ("Grants permission to call UntagResource API to untag a resource", ("untag",)),
     ("Grants permission to add or overwrites one or more tags for the specified resource", ("tag",)),
     ("Grants permission to put or replace tags on an existing Amazon S3 Storage Lens configuration", ("tag",)),
     ("Controls permission to create or update tags that are attached to an AWS KMS key", ("tag",)),
@@ -557,6 +563,22 @@ def test_check_fails_when_the_vendored_source_s_example_no_longer_holds(built):
     edited = copy.deepcopy(built)
     edited["namespaces"]["ec2"]["instance"]["untag"] = ["ec2:RemoveTags"]
     assert any("does not give ec2:DeleteTags to untag" in problem for problem in g.derive(edited, inputs()))
+    # Each example of an operation has to hold, the FailureInfo page's of an alarm too.
+    edited = copy.deepcopy(built)
+    edited["namespaces"]["cloudwatch"]["alarm"]["tag"] = ["cloudwatch:LabelResource"]
+    assert any("cloudwatch alarm does not give cloudwatch:TagResource to tag, which an example of TagResources"
+               in problem for problem in g.derive(edited, inputs()))
+
+
+def test_the_tagging_api_s_own_namespace_has_no_entry(built):
+    # The namespace is the one of the actions its pages name as their operations' own.
+    changed = inputs()
+    for operation in changed["permissions"]["operations"]:
+        operation["action"] = operation["action"].replace("tag:", "sqs:")
+    document, _ = g.build(DOCUMENTS, "test", changed)
+    assert "sqs" not in document["namespaces"]
+    assert any("sqs is the tagging API's own namespace, which owns no taggable resource" in problem
+               for problem in g.derive(built, changed))
 
 
 def test_validate_refuses_what_the_loader_cannot_use(built):
@@ -630,4 +652,8 @@ def test_the_vendored_descriptions_read_as_the_names_do_so_only_the_records_chan
     assert g.not_read(exceptions) == {
         "sts:TagSession", "sts:TagGetWebIdentityToken", "batch:SetCapacityTags",
         "elasticbeanstalk:UpdateTagsForResource", "s3:ReplicateTags", "lakeformation:AddLFTagsToResource",
-        "lakeformation:RemoveLFTagsFromResource", "bcm-pricing-calculator:ListTagsForResource"}
+        "lakeformation:RemoveLFTagsFromResource", "bcm-pricing-calculator:ListTagsForResource",
+        "s3-object-lambda:PutObjectTagging", "s3-object-lambda:PutObjectVersionTagging",
+        "s3-object-lambda:DeleteObjectTagging", "s3-object-lambda:DeleteObjectVersionTagging"}
+    # Those four tag an object read through an Object Lambda access point, never the access point they are listed for.
+    assert "s3-object-lambda" not in json.loads(g.OUTPUT.read_text(encoding="utf-8"))["namespaces"]

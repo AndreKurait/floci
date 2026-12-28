@@ -21,7 +21,6 @@ import io.floci.aws.services.batch.BatchSchedulingPolicyTarget;
 import io.floci.aws.services.cloudfront.CloudFrontController;
 import io.floci.aws.services.cloudfront.CloudFrontFunctionTestController;
 import io.floci.aws.services.cloudfront.CloudFrontFunctionTestRoute;
-import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser;
 import io.floci.aws.services.eks.EksController;
 import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.lambda.LambdaRuntimeManagementController;
@@ -435,6 +434,14 @@ public class IamActionRegistry {
         return IamRestRoutes.vendored().accessDeniedStatus(credentialScope, fallback);
     }
 
+    /** As {@link #accessDeniedStatus(String, int)}, by the model whose route the request matches, when it does one. */
+    public static int accessDeniedStatus(String credentialScope, ContainerRequestContext ctx, int fallback) {
+        IamRestRoutes routes = IamRestRoutes.vendored();
+        return matchedRoute(routes, credentialScope, ctx)
+                .map(match -> routes.accessDeniedStatus(credentialScope, match, fallback))
+                .orElseGet(() -> routes.accessDeniedStatus(credentialScope, fallback));
+    }
+
     /**
      * The value a REST request's path gives each label of the vendored route it matches, decoded, by the label's
      * name; empty when it matches none. {@link RequestResources} reads a member the table of request resources
@@ -510,6 +517,10 @@ public class IamActionRegistry {
      */
     private static Optional<IamRestRoutes.Match> matchedRoute(IamRestRoutes routes, String credentialScope,
                                                               ContainerRequestContext ctx) {
+        if (credentialScope == null || ctx.getMethod() == null || ctx.getUriInfo() == null
+                || ctx.getUriInfo().getRequestUri() == null) {
+            return Optional.empty();
+        }
         return routes.match(credentialScope, routedMethod(ctx), withoutInternalPrefix(ctx, routedPath(ctx)),
                 ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters(), movedUnderPrefix(ctx),
                 ctx.getHeaders(), routedLabels(ctx)).filter(match -> ofRouteModel(match, ctx));

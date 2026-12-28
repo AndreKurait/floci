@@ -24,12 +24,17 @@ class IamUnmappedOperationsTest {
 
     /** Operations Floci does not serve: map one here to the actions AWS's pages say it needs when one is added. */
     private static final List<String> NOT_SERVED = List.of(
+            "cassandra:DeleteKeyspace", "cassandra:DeleteTable", "cassandra:DeleteType",
+            "cassandra:GetTableAutoScalingSettings", "cassandra:UpdateKeyspace", "cassandra:UpdateTable",
             "cloudtrail:ListInsightsMetricData",
             "dms:ModifyDataProvider", "dms:ModifyInstanceProfile", "dms:ModifyMigrationProject",
             "ecr:ListImageReferrers",
             "lightsail:UpdateSubdomainAssociation",
             "route53:ListResourceRecordSetChanges",
-            "sagemaker:MoveClusterNodes");
+            "sagemaker:MoveClusterNodes",
+            "support:CompleteAttachmentUpload", "support:DescribeAttachmentUploadStatus",
+            "support:GetAttachmentDownloadLink", "support:GetAttachmentUploadLinks",
+            "timestream:Query");
 
     /** Creates a role from a template, and no account holds one, so every request is answered {@code NoSuchEntity}. */
     private static final String ANSWERED_WITHOUT_EFFECT = "iam:AcquireRole";

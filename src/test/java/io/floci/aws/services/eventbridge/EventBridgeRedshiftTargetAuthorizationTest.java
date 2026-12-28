@@ -107,6 +107,62 @@ class EventBridgeRedshiftTargetAuthorizationTest {
     }
 
     @Test
+    void blankSecretIsIgnoredAndTheDataApiActionIsAskedAlone() {
+        RedshiftDataParameters parameters = parameters("dev");
+        parameters.setDbUser("admin");
+        parameters.setSecretManagerArn("");
+        parameters.setSql("select 1");
+
+        invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
+
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
+    }
+
+    @Test
+    void blankSecretOnAServerlessTargetAsksTheDataApiActionAlone() {
+        RedshiftDataParameters parameters = parameters("dev");
+        parameters.setSecretManagerArn(" ");
+        parameters.setSql("select 1");
+
+        invoker.invokeTarget(target(WORKGROUP_ARN, parameters), EVENT, "us-west-2");
+
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", WORKGROUP_ARN)), permissions());
+    }
+
+    @Test
+    void blankDbUserAsksTheDataApiActionAlone() {
+        RedshiftDataParameters parameters = parameters("dev");
+        parameters.setDbUser("");
+        parameters.setSql("select 1");
+
+        invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
+
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
+    }
+
+    @Test
+    void secretNamedWithoutAnArnAddsNoPermissionBecauseTheDataApiRejectsIt() {
+        RedshiftDataParameters parameters = parameters("dev");
+        parameters.setSecretManagerArn("db");
+        parameters.setSql("select 1");
+
+        invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
+
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
+    }
+
+    @Test
+    void serverlessTargetWithASecretAsksTheDataApiActionAlone() {
+        RedshiftDataParameters parameters = parameters("dev");
+        parameters.setSecretManagerArn(SECRET_ARN);
+        parameters.setSql("select 1");
+
+        invoker.invokeTarget(target(WORKGROUP_ARN, parameters), EVENT, "us-west-2");
+
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", WORKGROUP_ARN)), permissions());
+    }
+
+    @Test
     void batchNeedsTheBatchAction() {
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setSqls(List.of("select 1", "select 2"));
@@ -115,6 +171,26 @@ class EventBridgeRedshiftTargetAuthorizationTest {
 
         assertEquals(new Permission("redshift-data:BatchExecuteStatement", CLUSTER_ARN), permissions().getFirst());
         verify(redshiftDataService).batchExecuteStatement(any(JsonNode.class), eq("us-east-1"), eq(ROLE_ARN));
+    }
+
+    @Test
+    void serverlessTargetAsksTheDataApiActionAlone() {
+        RedshiftDataParameters parameters = parameters("dev");
+        parameters.setSql("select 1");
+
+        invoker.invokeTarget(target(WORKGROUP_ARN, parameters), EVENT, "us-west-2");
+
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", WORKGROUP_ARN)), permissions());
+    }
+
+    @Test
+    void clusterTargetWithoutADbUserOrSecretAsksTheDataApiActionAlone() {
+        RedshiftDataParameters parameters = parameters("dev");
+        parameters.setSql("select 1");
+
+        invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
+
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
     }
 
     @Test

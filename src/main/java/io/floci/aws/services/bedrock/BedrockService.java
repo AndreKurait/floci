@@ -10,6 +10,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -18,6 +19,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.core.storage.StorageBackend;
@@ -121,14 +123,6 @@ public class BedrockService implements ResourceProvider {
     private static final String GUARDRAIL_RESOURCE_PREFIX = BedrockResourceType.GUARDRAIL.prefix();
     private static final String GUARDRAIL_PROFILE_RESOURCE_PREFIX = BedrockResourceType.GUARDRAIL_PROFILE.prefix();
 
-    /**
-     * The actions the Bedrock user guide lets a guardrail resource-based policy grant. A guardrail
-     * profile's policy may grant only {@code bedrock:ApplyGuardrail}.
-     */
-    private static final Set<String> GUARDRAIL_POLICY_ACTIONS =
-            Set.of("bedrock:ApplyGuardrail", "bedrock:GetGuardrail");
-    private static final Set<String> GUARDRAIL_PROFILE_POLICY_ACTIONS = Set.of("bedrock:ApplyGuardrail");
-
     /** What {@code GetResourcePolicy} answers for a guardrail profile holding no policy under the called Region. */
     private static final String EMPTY_POLICY = "{}";
 
@@ -204,7 +198,7 @@ public class BedrockService implements ResourceProvider {
         String guardrailId = newGuardrailId();
         String guardrailArn = regionResolver.buildArn("bedrock", region, BedrockResourceType.GUARDRAIL.prefix() + guardrailId);
         Map<String, String> tags = parseTagList(request.get("tags"));
-        if (tags.size() > TAGS_PER_RESOURCE_MAX) {
+        if (SystemTags.counted(tags) > TAGS_PER_RESOURCE_MAX) {
             throw tooManyTags(guardrailArn, tags.size());
         }
         Instant now = Instant.now();
@@ -406,7 +400,7 @@ public class BedrockService implements ResourceProvider {
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         String arn = regionResolver.buildArn("bedrock", region, APPLICATION_INFERENCE_PROFILE_PREFIX + id);
         Map<String, String> initialTags = tags == null ? Map.of() : Map.copyOf(tags);
-        if (initialTags.size() > TAGS_PER_RESOURCE_MAX) {
+        if (SystemTags.counted(initialTags) > TAGS_PER_RESOURCE_MAX) {
             throw tooManyTags(arn, initialTags.size());
         }
         Instant now = Instant.now();
@@ -761,8 +755,8 @@ public class BedrockService implements ResourceProvider {
                     "resourcePolicy must be between 1 and " + RESOURCE_POLICY_MAX + " characters.", 400);
         }
         boolean profile = isGuardrailProfileArn(resourceArn);
-        validateResourcePolicy(policy, resourceArn,
-                profile ? GUARDRAIL_PROFILE_POLICY_ACTIONS : GUARDRAIL_POLICY_ACTIONS);
+        validateResourcePolicy(policy, resourceArn, IamAuthorizedActions.resourcePolicyActions("bedrock",
+                profile ? "guardrail-profile" : "guardrail"));
         if (profile) {
             requireOwnGuardrailProfile(resourceArn);
             guardrailProfilePolicies.put(profilePolicyKey(region, resourceArn), policy);
@@ -934,7 +928,7 @@ public class BedrockService implements ResourceProvider {
             ApplicationInferenceProfile profile = getApplicationInferenceProfile(resourceArn, region);
             Map<String, String> merged = new HashMap<>(profile.getTags() != null ? profile.getTags() : Map.of());
             merged.putAll(tags);
-            if (merged.size() > TAGS_PER_RESOURCE_MAX) {
+            if (SystemTags.counted(merged) > TAGS_PER_RESOURCE_MAX) {
                 throw tooManyTags(profile.getInferenceProfileArn(), merged.size());
             }
             applicationInferenceProfiles.put(applicationProfileKey(region, profile.getInferenceProfileId()),
@@ -946,7 +940,7 @@ public class BedrockService implements ResourceProvider {
                 ? new HashMap<>()
                 : new HashMap<>(guardrail.getTags());
         merged.putAll(tags);
-        if (merged.size() > TAGS_PER_RESOURCE_MAX) {
+        if (SystemTags.counted(merged) > TAGS_PER_RESOURCE_MAX) {
             throw tooManyTags(guardrail.getGuardrailArn(), merged.size());
         }
         guardrail.setTags(merged);
@@ -1246,7 +1240,7 @@ public class BedrockService implements ResourceProvider {
      * actions, either to the account's root or to {@code *} under an {@code aws:PrincipalOrgID} condition,
      * with no condition but that one and {@code aws:PrincipalOrgPaths}.
      */
-    private void validateResourcePolicy(String policy, String resourceArn, Set<String> allowedActions) {
+    private void validateResourcePolicy(String policy, String resourceArn, List<String> allowedActions) {
         JsonNode document;
         try {
             document = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(policy);
@@ -1458,7 +1452,7 @@ public class BedrockService implements ResourceProvider {
     }
 
     public static void validateTagListSize(JsonNode tagsNode, String errorCode, String propertyName) {
-        if (tagsNode.size() > TAG_LIST_MAX) {
+        if (SystemTags.counted(tagsNode) > TAG_LIST_MAX) {
             throw new AwsException(errorCode,
                     propertyName + " must have at most " + TAG_LIST_MAX + " items.", 400);
         }

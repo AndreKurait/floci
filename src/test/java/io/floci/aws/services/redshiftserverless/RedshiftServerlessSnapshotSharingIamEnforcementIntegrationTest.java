@@ -73,7 +73,7 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
             when(mock.generatePassword()).thenReturn("Generated123");
             when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                    any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                    any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                     .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
             when(mock.issueCredential(any(), any(), any(), any(), anyInt()))
                     .thenAnswer(invocation -> new TempCredential(invocation.getArgument(3), "temporary-password",

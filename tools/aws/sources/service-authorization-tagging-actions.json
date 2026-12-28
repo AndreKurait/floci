@@ -5,7 +5,7 @@
       "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{namespace}.json"
     ],
     "fetcher": "tools/aws/fetch_service_authorization_tagging.py",
-    "retrieved": "2026-12-24",
+    "retrieved": "2026-12-28",
     "note": "Each page of the Service Authorization Reference of a namespace with tagging-only actions, with how its actions table is laid out, and each tagging-only action's description on each page that lists it, copied as it stands; and the request-tag keys the Service Reference lists for each action the tagging API action table may name and for each resource type listing any."
   },
   "pages": [
@@ -27,6 +27,16 @@
     {
       "namespace": "airflow",
       "page": "list_mwaa",
+      "layout": "list"
+    },
+    {
+      "namespace": "amplify",
+      "page": "list_amplify",
+      "layout": "list"
+    },
+    {
+      "namespace": "amplifyuibuilder",
+      "page": "list_amplifyuibuilder",
       "layout": "list"
     },
     {
@@ -475,6 +485,11 @@
       "layout": "list"
     },
     {
+      "namespace": "pi",
+      "page": "list_pi",
+      "layout": "list"
+    },
+    {
       "namespace": "pipes",
       "page": "list_pipes",
       "layout": "list"
@@ -542,6 +557,11 @@
     {
       "namespace": "s3",
       "page": "list_s3",
+      "layout": "list"
+    },
+    {
+      "namespace": "s3-object-lambda",
+      "page": "list_s3-object-lambda",
       "layout": "list"
     },
     {
@@ -750,6 +770,26 @@
       "action": "airflow:UntagResource",
       "page": "list_mwaa",
       "description": "Grants permission to untag an Amazon MWAA environment"
+    },
+    {
+      "action": "amplify:TagResource",
+      "page": "list_amplify",
+      "description": "Grants permission to tag an AWS Amplify Console resource"
+    },
+    {
+      "action": "amplify:UntagResource",
+      "page": "list_amplify",
+      "description": "Grants permission to remove a tag from an AWS Amplify Console resource"
+    },
+    {
+      "action": "amplifyuibuilder:TagResource",
+      "page": "list_amplifyuibuilder",
+      "description": "Grants permission to tag the resource with a tag key and value"
+    },
+    {
+      "action": "amplifyuibuilder:UntagResource",
+      "page": "list_amplifyuibuilder",
+      "description": "Grants permission to untag a resource with a specified Amazon Resource Name (ARN)"
     },
     {
       "action": "app-integrations:TagResource",
@@ -1717,6 +1757,16 @@
       "description": "Grants permission to remove the specified tag or tags from the specified resource"
     },
     {
+      "action": "pi:TagResource",
+      "page": "list_pi",
+      "description": "Grants permission to call TagResource API to tag a resource"
+    },
+    {
+      "action": "pi:UntagResource",
+      "page": "list_pi",
+      "description": "Grants permission to call UntagResource API to untag a resource"
+    },
+    {
       "action": "pipes:TagResource",
       "page": "list_pipes",
       "description": "Grants permission to add tags to a resource"
@@ -1910,6 +1960,26 @@
       "action": "s3:UntagResource",
       "page": "list_s3",
       "description": "Grants permission to remove tags from the specified resource"
+    },
+    {
+      "action": "s3-object-lambda:DeleteObjectTagging",
+      "page": "list_s3-object-lambda",
+      "description": "Grants permission to use the tagging subresource to remove the entire tag set from the specified object"
+    },
+    {
+      "action": "s3-object-lambda:DeleteObjectVersionTagging",
+      "page": "list_s3-object-lambda",
+      "description": "Grants permission to remove the entire tag set for a specific version of the object"
+    },
+    {
+      "action": "s3-object-lambda:PutObjectTagging",
+      "page": "list_s3-object-lambda",
+      "description": "Grants permission to set the supplied tag-set to an object that already exists in a bucket"
+    },
+    {
+      "action": "s3-object-lambda:PutObjectVersionTagging",
+      "page": "list_s3-object-lambda",
+      "description": "Grants permission to set the supplied tag-set for a specific version of an object"
     },
     {
       "action": "s3express:TagResource",
@@ -2248,6 +2318,20 @@
         "aws:TagKeys"
       ],
       "airflow:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "amplify:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "amplify:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "amplifyuibuilder:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "amplifyuibuilder:UntagResource": [
         "aws:TagKeys"
       ],
       "apigateway:AddCertificateToDomain": [],
@@ -2945,6 +3029,13 @@
       "payment-cryptography:UntagResource": [
         "aws:TagKeys"
       ],
+      "pi:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "pi:UntagResource": [
+        "aws:TagKeys"
+      ],
       "pipes:TagResource": [
         "aws:RequestTag/${TagKey}",
         "aws:TagKeys"
@@ -3057,6 +3148,10 @@
       "s3:UntagResource": [
         "aws:TagKeys"
       ],
+      "s3-object-lambda:DeleteObjectTagging": [],
+      "s3-object-lambda:DeleteObjectVersionTagging": [],
+      "s3-object-lambda:PutObjectTagging": [],
+      "s3-object-lambda:PutObjectVersionTagging": [],
       "s3express:TagResource": [
         "aws:RequestTag/${TagKey}",
         "aws:TagKeys"

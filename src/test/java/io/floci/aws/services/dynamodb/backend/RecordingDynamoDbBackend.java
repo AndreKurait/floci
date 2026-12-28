@@ -146,6 +146,11 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType) {
+        return record("restoreStream", scope);
+    }
+
+    @Override
     public TableDefinition disableStream(Scope scope, String tableName) {
         return record("disableStream", scope);
     }
@@ -242,6 +247,12 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     public Map<String, String> storedTags(String arn) {
         invocations.add(new Invocation("storedTags", null, null));
         return Map.of();
+    }
+
+    @Override
+    public Optional<TableDefinition> storedTable(String arn) {
+        invocations.add(new Invocation("storedTable", null, null));
+        return Optional.empty();
     }
 
     @Override

@@ -15,6 +15,8 @@ import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.dns.DnsPackets;
+import io.floci.core.dns.DnsRecord;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
@@ -179,7 +181,7 @@ class Route53DnsPacketIntegrationTest {
         packet.position(request.length);
         List<String> values = new ArrayList<>();
         for (int i = 0; i < 2; i++) {
-            assertEquals(name, EmbeddedDnsServer.readName(packet, response));
+            assertEquals(name, DnsPackets.readName(packet, response));
             assertEquals(33, packet.getShort());
             assertEquals(1, packet.getShort());
             assertEquals(17, packet.getInt());
@@ -188,7 +190,7 @@ class Route53DnsPacketIntegrationTest {
             values.add(Short.toUnsignedInt(packet.getShort()) + " "
                     + Short.toUnsignedInt(packet.getShort()) + " "
                     + Short.toUnsignedInt(packet.getShort()) + " "
-                    + EmbeddedDnsServer.readName(packet, response));
+                    + DnsPackets.readName(packet, response));
             assertEquals(start + length, packet.position());
         }
         assertEquals(List.of("10 100 65535 second." + zone, "20 0 8080 first." + zone),
@@ -225,12 +227,12 @@ class Route53DnsPacketIntegrationTest {
         assertPrivateHeader(response, 0, 1);
         ByteBuffer packet = ByteBuffer.wrap(response);
         packet.position(DnsTestQuery.query(name, 12, 0x1234).length);
-        assertEquals(name, EmbeddedDnsServer.readName(packet, response));
+        assertEquals(name, DnsPackets.readName(packet, response));
         assertEquals(12, packet.getShort());
         assertEquals(1, packet.getShort());
         assertEquals(ttl, packet.getInt());
         packet.getShort(); // the length of the target's name
-        assertEquals(target, EmbeddedDnsServer.readName(packet, response));
+        assertEquals(target, DnsPackets.readName(packet, response));
     }
 
     @ParameterizedTest
@@ -308,7 +310,7 @@ class Route53DnsPacketIntegrationTest {
             byte[] response = query(request);
             assertHeader(response, 0, true, 1, 0);
             assertEquals(17, ByteBuffer.wrap(response).getInt(request.length + 6));
-            DnsRecord expected = type == 16 ? new DnsRecord.Txt(value) : new DnsRecord.Address(type, value);
+            DnsRecord expected = type == 16 ? new TxtRecord(value) : new DnsRecord.Address(type, value);
             assertArrayEquals(expected.data(),
                     Arrays.copyOfRange(response, request.length + 12, response.length));
         }
@@ -360,7 +362,7 @@ class Route53DnsPacketIntegrationTest {
         ByteBuffer packet = ByteBuffer.wrap(response);
         packet.position(request.length);
         for (String value : List.of(first, second)) {
-            assertEquals(endpoint, EmbeddedDnsServer.readName(packet, response));
+            assertEquals(endpoint, DnsPackets.readName(packet, response));
             assertEquals(type, packet.getShort());
             assertEquals(1, packet.getShort());
             assertEquals(23, packet.getInt());
@@ -386,12 +388,12 @@ class Route53DnsPacketIntegrationTest {
         packet.position(request.length);
         List<String> actual = new ArrayList<>();
         for (int i = 0; i < 4; i++) {
-            EmbeddedDnsServer.readName(packet, response);
+            DnsPackets.readName(packet, response);
             assertEquals(2, packet.getShort());
             assertEquals(1, packet.getShort());
             packet.getInt();
             packet.getShort();
-            actual.add(EmbeddedDnsServer.readName(packet, response));
+            actual.add(DnsPackets.readName(packet, response));
         }
         assertEquals(expected, actual);
         ResourceRecordSet soa = route53.listResourceRecordSets(id, null, null, 100).stream()
@@ -765,7 +767,7 @@ class Route53DnsPacketIntegrationTest {
         byte[] textRequest = DnsTestQuery.query("txt." + suffix, 16, 0x1234);
         byte[] text = query(textRequest);
         assertHeader(text, 0, true, 1, 0);
-        assertArrayEquals(new DnsRecord.Txt("\"txt\"").data(),
+        assertArrayEquals(new TxtRecord("\"txt\"").data(),
                 Arrays.copyOfRange(text, textRequest.length + 12, text.length));
         assertNegative(query(DnsTestQuery.query("foo." + suffix, 16, 0x1234)), suffix, 3, 900);
         assertHeader(query(DnsTestQuery.query(suffix, 2, 0x1234)), 0, true, 4, 0);
@@ -791,7 +793,7 @@ class Route53DnsPacketIntegrationTest {
         byte[] textRequest = DnsTestQuery.query(zone, 16, 0x1234);
         byte[] text = query(textRequest);
         assertHeader(text, 0, true, 1, 0);
-        assertArrayEquals(new DnsRecord.Txt("\"floci-measure-20261129\"").data(),
+        assertArrayEquals(new TxtRecord("\"floci-measure-20261129\"").data(),
                 Arrays.copyOfRange(text, textRequest.length + 12, text.length));
         byte[] response = query(DnsTestQuery.query(name, type, 0x1234));
         assertPrivateHeader(response, 0, type == 1 ? 1 : 0);
@@ -978,9 +980,9 @@ class Route53DnsPacketIntegrationTest {
         assertHeader(response, rcode, true, 0, 1);
         ByteBuffer packet = ByteBuffer.wrap(response);
         packet.position(12);
-        EmbeddedDnsServer.readName(packet, response);
+        DnsPackets.readName(packet, response);
         packet.getInt();
-        assertEquals(zone, EmbeddedDnsServer.readName(packet, response));
+        assertEquals(zone, DnsPackets.readName(packet, response));
         assertEquals(6, packet.getShort());
         assertEquals(1, packet.getShort());
         assertEquals(ttl, packet.getInt());
@@ -1003,12 +1005,10 @@ class Route53DnsPacketIntegrationTest {
     private byte[] queryWithSources(byte[] request, List<DnsRecordSource> sources,
                                     List<DnsClientVpcSource> runtimeOrigins) throws Exception {
         EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("amazonaws.com"), sources, List.of(), runtimeOrigins);
-        DatagramSocket server = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
+        DatagramSocket server = dns.bind(vertx, "127.0.0.1", 0, true)
+                .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         DatagramSocket client = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
         try {
-            server.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            server.handler(packet -> dns.handleQuery(vertx, server, packet.data().getBytes(),
-                    packet.sender().host(), packet.sender().port(), "127.0.0.1"));
             client.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
             CompletableFuture<byte[]> received = new CompletableFuture<>();
             client.handler(packet -> received.complete(packet.data().getBytes()));
@@ -1043,7 +1043,7 @@ class Route53DnsPacketIntegrationTest {
             byte[] response = query(request);
             assertHeader(response, 0, true, 1, 0);
             assertEquals(17, ByteBuffer.wrap(response).getInt(request.length + 6));
-            assertArrayEquals(new DnsRecord.Txt("\"" + value + "\"").data(),
+            assertArrayEquals(new TxtRecord("\"" + value + "\"").data(),
                     Arrays.copyOfRange(response, request.length + 12, response.length));
         }
         change(id, "DELETE", record(endpoint, "TXT", 17, "\"second\""));

@@ -850,6 +850,10 @@ class IamUserCfnProvisionerTest {
     }
 
     private IamUserCfnProvisioner provisionerRefusing(String action) {
+        return provisionerRefusing(iam, action);
+    }
+
+    private static IamUserCfnProvisioner provisionerRefusing(IamService iam, String action) {
         CfnResourceAccess access = mock(CfnResourceAccess.class);
         doThrow(new AwsException("AccessDenied", "The caller may not " + action + ".", 403))
                 .when(access).requireIam(eq(action), anyMap());
@@ -1726,10 +1730,8 @@ class IamUserCfnProvisionerTest {
     /** The user had chosen its own, which no template has. */
     @Test
     void aPasswordThatNoTemplateHasIsReported() {
-        StackResource r = resource();
+        StackResource r = userWithItsOwnPassword();
         realIam.createGroup("ops", "/");
-        owner.provision(r, appUser(OLD_PASSWORD), ctx());
-        realIam.changePassword("app-user", "0ld$ecret!", "0wn$ecret!");
         owner.provision(r, appUser("\"Groups\": [\"ops\"], " + OLD_PASSWORD), updateCtx("app-user"));
 
         assertThrows(IllegalStateException.class, () -> owner.rollbackUpdate(r, appUser(OLD_PASSWORD), ctx()));
@@ -1757,6 +1759,64 @@ class IamUserCfnProvisionerTest {
 
         assertEquals("ValidationError", failed.getErrorCode());
         assertPasswordStaysAndTheRestIsBack("N3w$ecret!", r);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"Path\": \"/after/\"", "\"Tags\": [{\"Key\": \"team\", \"Value\": \"after\"}]"})
+    void anUpdateThatLeavesTheLoginProfileLeavesThePasswordTheUserHasChosen(String change) {
+        // Catches: an update of a path or tag that signs the user out of its own password and lets the template's in,
+        // or that asks for the right to do so.
+        StackResource r = userWithItsOwnPassword();
+        IamUserCfnProvisioner refusing = provisionerRefusing(realIam, "iam:UpdateLoginProfile");
+
+        refusing.provision(r, appUser(change + ", " + OLD_PASSWORD),
+                updateCtxFrom("app-user", appUser(OLD_PASSWORD).toString()));
+
+        LoginProfile profile = realIam.getLoginProfile("app-user");
+        assertEquals("0wn$ecret!", profile.getPassword());
+        assertFalse(profile.isPasswordResetRequired());
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("0wn$ecret!", realIam.getLoginProfile("app-user").getPassword());
+    }
+
+    @Test
+    void anUpdateThatChangesThePasswordWritesItOverTheOneTheUserHasChosen() {
+        StackResource r = userWithItsOwnPassword();
+
+        owner.provision(r, appUser(NEW_PASSWORD), updateCtxFrom("app-user", appUser(OLD_PASSWORD).toString()));
+
+        assertEquals("N3w$ecret!", realIam.getLoginProfile("app-user").getPassword());
+    }
+
+    @Test
+    void anUpdateThatLeavesTheLoginProfileDoesNotMakeADeletedOneAgain() {
+        // Catches: an update of a path that gives console access back to a user it was taken from.
+        StackResource r = userWithItsOwnPassword();
+        realIam.deleteLoginProfile("app-user");
+
+        owner.provision(r, appUser("\"Path\": \"/after/\", " + OLD_PASSWORD),
+                updateCtxFrom("app-user", appUser(OLD_PASSWORD).toString()));
+
+        assertThrows(AwsException.class, () -> realIam.getLoginProfile("app-user"));
+    }
+
+    @Test
+    void aUserMadeAgainGetsTheLoginProfileTheUpdateLeaves() {
+        StackResource r = userWithItsOwnPassword();
+        realIam.deleteLoginProfile("app-user");
+        realIam.deleteUser("app-user");
+
+        owner.provision(r, appUser("\"Path\": \"/after/\", " + OLD_PASSWORD),
+                updateCtxFrom("app-user", appUser(OLD_PASSWORD).toString()));
+
+        assertEquals("0ld$ecret!", realIam.getLoginProfile("app-user").getPassword());
+    }
+
+    private StackResource userWithItsOwnPassword() {
+        StackResource r = resource();
+        owner.provision(r, appUser(OLD_PASSWORD), ctx());
+        realIam.changePassword("app-user", "0ld$ecret!", "0wn$ecret!");
+        return r;
     }
 
     private void assertPasswordStaysAndTheRestIsBack(String password, StackResource r) {

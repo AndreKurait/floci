@@ -15,6 +15,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.StreamingResponses;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -6802,7 +6803,8 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
             return merged;
         }
         newTags.forEach((k, v) -> {
-            if (k == null || k.isBlank() || k.length() > 128 || k.startsWith("aws:")) {
+            if (k == null || k.isBlank() || k.length() > 128
+                    || k.startsWith("aws:") && !SystemTags.given(k)) {
                 throw validation("Tag key '" + k + "' is invalid.");
             }
             if (v == null || v.length() > 256) {
@@ -6810,7 +6812,7 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
             }
             merged.put(k, v);
         });
-        if (merged.size() > 200) {
+        if (SystemTags.counted(merged) > 200) {
             throw new AwsException("ServiceQuotaExceededException",
                     "The maximum number of tags (200) for this resource has been exceeded.", 402,
                     resourceFields(resourceId, resourceType));

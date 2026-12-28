@@ -56,6 +56,12 @@ import java.util.function.Supplier;
  * {@code aps-prometheus} model, and only that model's routes are matched to a request this controller serves
  * ({@link IamRouteModel}), so a path no API is served on is matched to no operation and refused, never as the control
  * plane's DescribeWorkspace or DeleteWorkspace on the workspace's own path.
+ *
+ * <p>A workspace whose customer managed key AMP cannot use ({@link ApsWorkspaceKeys#access}) neither stores nor gives
+ * its data, as the AMP user guide's "Encryption at rest" page says: "the workspace data is no longer accessible. New
+ * data being sent to the workspace will not be accessible and may be permanently lost". A write is answered as one
+ * stored and dropped; a read of its samples is answered as for a workspace holding none. AWS documents no error for
+ * either.
  */
 @IamRouteModel("aps-prometheus")
 @Path(ApsDataPlaneRouteFilter.INTERNAL_PREFIX + "/workspaces/{workspaceId}/{route: .+}")
@@ -65,9 +71,15 @@ public class ApsDataPlaneController {
     /** The API whose reply holds the workspace's Alertmanager configuration. */
     private static final String STATUS_API = "GetAlertManagerStatus";
 
+    /** The API that stores samples in the workspace. */
+    private static final Set<String> STORES = Set.of("RemoteWrite");
+    /** The APIs that read the workspace's samples. */
+    private static final Set<String> READS = Set.of("QueryMetrics", "GetSeries", "GetLabels", "GetMetricMetadata");
+
     private final ApsService service;
     private final RegionResolver regionResolver;
     private final CortexSidecarClient cortex;
+    private final ApsWorkspaceKeys keys;
     private final ApsPrometheusApis apis;
     private final Supplier<String> rawQuery;
     /** Whether IAM enforcement is on, so a workspace another account shares can be served (ApsService#servedWorkspace). */
@@ -75,24 +87,24 @@ public class ApsDataPlaneController {
 
     @Inject
     public ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
-                                  CurrentVertxRequest currentVertxRequest, EmulatorConfig config) {
-        this(service, regionResolver, cortex, ApsPrometheusApis.table(),
+                                  ApsWorkspaceKeys keys, CurrentVertxRequest currentVertxRequest,
+                                  EmulatorConfig config) {
+        this(service, regionResolver, cortex, keys, ApsPrometheusApis.table(),
                 () -> currentVertxRequest.getCurrent().request().query(),
                 () -> config.services().iam().enforcementEnabled());
     }
 
-    /** Reads the current request's query string, as the client sent it or null for none, from {@code rawQuery}. */
+    /**
+     * Reads the current request's query string, as the client sent it or null for none, from {@code rawQuery}, and
+     * whether IAM enforcement is on from {@code iamEnforced}.
+     */
     ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
-                           ApsPrometheusApis apis, Supplier<String> rawQuery) {
-        this(service, regionResolver, cortex, apis, rawQuery, () -> false);
-    }
-
-    /** As above, asking {@code iamEnforced} whether IAM enforcement is on. */
-    ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
-                           ApsPrometheusApis apis, Supplier<String> rawQuery, BooleanSupplier iamEnforced) {
+                           ApsWorkspaceKeys keys, ApsPrometheusApis apis, Supplier<String> rawQuery,
+                           BooleanSupplier iamEnforced) {
         this.service = service;
         this.regionResolver = regionResolver;
         this.cortex = cortex;
+        this.keys = keys;
         this.apis = apis;
         this.rawQuery = rawQuery;
         this.iamEnforced = iamEnforced;
@@ -157,6 +169,13 @@ public class ApsDataPlaneController {
         }
         String tenant = ApsService.tenant(AwsArnUtils.parse(workspace.getArn()).accountId(),
                 workspace.getWorkspaceId());
+        String api = route.get().api();
+        if (STORES.contains(api) && keys.access(workspace) != ApsWorkspaceKeys.Access.USABLE) {
+            return Response.ok().build();
+        }
+        if (READS.contains(api)) {
+            tenant = keys.readTenant(workspace, tenant);
+        }
         String below = path.substring(path.indexOf('/', WORKSPACES.length()) + 1);
         // Only a Cortex that holds every workspace's rules and alert manager is sent the request: one started for it,
         // or replacing one that stopped, is handed them first.

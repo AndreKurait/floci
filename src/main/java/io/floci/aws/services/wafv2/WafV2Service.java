@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -636,7 +637,7 @@ public class WafV2Service {
         WafV2Resource resource = taggable(resourceArn);
         Map<String, String> previous = resource.getTags();
         Map<String, String> merged = TagCommits.with(previous, tags);
-        requireTagCount(merged.size());
+        requireTagCount(SystemTags.counted(merged));
         resource.setTags(merged);
         TagCommits.commit(() -> persistTagged(resource), previous, resource::setTags);
     }
@@ -782,9 +783,9 @@ public class WafV2Service {
         return resource;
     }
 
-    private static AwsException nonexistentItem() {
+    static AwsException nonexistentItem() {
         return new AwsException("WAFNonexistentItemException",
-                "AWS WAF couldn't perform the operation because your resource doesn't exist.", 400);
+                "AWS WAF couldn\u2019t perform the operation because your resource doesn\u2019t exist.", 400);
     }
 
     /** The resource of {@code scope} named {@code name} in {@code region}: a name is unique within one Region. */
@@ -883,7 +884,7 @@ public class WafV2Service {
                 throw invalidParameter("TAGS", tag.getKey(), "ILLEGAL_ARGUMENT");
             }
         }
-        requireTagCount(tags.size());
+        requireTagCount(SystemTags.counted(tags));
     }
 
     private void requireValidTagKey(String key, String field) {
@@ -968,10 +969,13 @@ public class WafV2Service {
      * Builds a {@code WAFInvalidParameterException} with the Field/Parameter/Reason triple
      * carried as structured extendedData, matching the real WAFV2 {@code ParameterExceptionField}
      * enum (e.g. {@code IP_ADDRESS}, {@code IP_ADDRESS_VERSION}), and in the message as AWS words it.
+     * {@code field} is null where WAF names none.
      */
     static AwsException invalidParameter(String field, String parameter, String reason) {
         Map<String, Object> extendedData = new LinkedHashMap<>();
-        extendedData.put("Field", field);
+        if (field != null) {
+            extendedData.put("Field", field);
+        }
         extendedData.put("Parameter", parameter);
         extendedData.put("Reason", reason);
         return new AwsException("WAFInvalidParameterException",
@@ -982,7 +986,7 @@ public class WafV2Service {
      * The Region a resource of {@code scope} lives in for a request in {@code region}: the request's for
      * {@code REGIONAL}, the partition's CloudFront Region for {@code CLOUDFRONT}, the Region its ARN names.
      */
-    private String homeRegion(String scope, String region) {
+    String homeRegion(String scope, String region) {
         return "CLOUDFRONT".equals(scope) ? cloudFrontScopeRegion(region) : region;
     }
 

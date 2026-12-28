@@ -614,10 +614,16 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             if (viewType == null || type.equals(current.getStreamViewType())) {
                 return current;
             }
-            // ponytail: Local cannot retarget a live stream, so a new view type starts a new stream ARN
+            // The view type of a live stream cannot change, so another one starts a new stream
             updateStream(scope, tableName, false, null);
         }
         return updateStream(scope, tableName, true, type);
+    }
+
+    /** DynamoDB Local cannot turn an earlier stream back on, so the table gets a live one of the same view type. */
+    @Override
+    public TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType) {
+        return enableStream(scope, tableName, viewType);
     }
 
     @Override
@@ -645,23 +651,17 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 text(description, "AttributeName"));
     }
 
+    // DynamoDB Local has no continuous backups, so recovery is always off here.
     @Override
     public PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName) {
-        JsonNode description = call(scope, "DescribeContinuousBackups", body(tableName))
-                .path("ContinuousBackupsDescription").path("PointInTimeRecoveryDescription");
-        boolean enabled = "ENABLED".equals(text(description, "PointInTimeRecoveryStatus"));
-        JsonNode period = description.path("RecoveryPeriodInDays");
-        return new PointInTimeRecovery(enabled, enabled && period.isNumber() ? period.asInt() : null);
+        return new PointInTimeRecovery(false, null);
     }
 
     @Override
     public void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled, Integer recoveryPeriodInDays) {
-        ObjectNode body = body(tableName);
-        ObjectNode spec = body.putObject("PointInTimeRecoverySpecification").put("PointInTimeRecoveryEnabled", enabled);
-        if (enabled && recoveryPeriodInDays != null) {
-            spec.put("RecoveryPeriodInDays", recoveryPeriodInDays);
+        if (enabled) {
+            LOG.warnv("DynamoDB Local has no point-in-time recovery, leaving it off for table {0}", tableName);
         }
-        call(scope, "UpdateContinuousBackups", body);
     }
 
     @Override
@@ -764,6 +764,24 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             return Map.of();
         }
         return held;
+    }
+
+    /**
+     * The table {@code arn} names, matched on the whole ARN in the account and Region it names, as DynamoDB Local
+     * describes it; empty for an index's ARN, any other, or a table DynamoDB Local does not have.
+     */
+    @Override
+    public Optional<TableDefinition> storedTable(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "dynamodb")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] parts = parsed.resource().split("/", -1);
+        if (parts.length != 2 || !"table".equals(parts[0]) || !arn.equals(
+                regionResolver.buildArn("dynamodb", parsed.region(), parsed.accountId(), parsed.resource()))) {
+            return Optional.empty();
+        }
+        return findTable(new Scope(parsed.accountId(), parsed.region()), parts[1]);
     }
 
     private String existingTableKey(Scope scope, String resourceArn) {

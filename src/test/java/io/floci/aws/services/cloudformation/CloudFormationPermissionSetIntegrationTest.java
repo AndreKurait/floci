@@ -267,7 +267,8 @@ class CloudFormationPermissionSetIntegrationTest extends CloudFormationEnforceme
     private Map<String, String> tags(String permissionSet) {
         List<Map<String, String>> tags = sso("ListTagsForResource", "{\"InstanceArn\":\"" + INSTANCE
                 + "\",\"ResourceArn\":\"" + permissionSet + "\"}").statusCode(200).extract().path("Tags");
-        return tags.stream().collect(Collectors.toMap(tag -> tag.get("Key"), tag -> tag.get("Value")));
+        return tags.stream().filter(tag -> !tag.get("Key").startsWith("aws:"))
+                .collect(Collectors.toMap(tag -> tag.get("Key"), tag -> tag.get("Value")));
     }
 
     private ValidatableResponse sso(String operation, String body) {

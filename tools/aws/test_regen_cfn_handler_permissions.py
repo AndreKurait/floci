@@ -20,6 +20,10 @@ THING = {
     },
     "tagging": {"taggable": True, "tagProperty": "/properties/Tags", "permissions": ["Test:TagResource"]},
 }
+TAG = {"type": "object", "properties": {"Value": {"type": "string"}, "Key": {"type": "string"}}}
+TAGS = {"type": "array", "items": {"$ref": "#/definitions/Tag"}}
+TAGGED = {**IDENTIFIER, "typeName": "AWS::Test::Tagged", "properties": {"Tags": TAGS}, "definitions": {"Tag": TAG},
+          "tagging": {}, "handlers": {"update": {"permissions": []}}}
 LEGACY = {**IDENTIFIER, "typeName": "AWS::Test::Legacy", "tagging": {"taggable": False}}
 OTHER = {**IDENTIFIER, "typeName": "AWS::Test::Other", "handlers": {"read": {"permissions": []}}}
 
@@ -53,6 +57,65 @@ def test_an_entry_holds_the_identifier_each_handlers_permissions_and_those_of_ta
 
 def test_a_schema_without_handlers_or_tagging_permissions_has_neither():
     assert r.entry(LEGACY) == {"identifier": ["Id"], "handlers": {}}
+
+
+@pytest.mark.parametrize("declared, form", [
+    (TAGS, "list"),
+    ({"$ref": "#/definitions/Tags"}, "list"),
+    ({"type": "array", "items": {"type": "object"}}, "list"),
+    ({"type": "array", "items": {"properties": {**TAG["properties"], "PropagateAtLaunch": {}}}}, "launch-list"),
+    ({"type": "object", "patternProperties": {".*": {"type": "string"}}}, "map"),
+    ({"type": "object"}, "map"),
+    ({"type": "object", "properties": {"Items": TAGS}}, "other"),
+    ({"type": "array", "items": {"properties": {"TagKey": {}, "TagValue": {}}}}, "other"),
+])
+def test_the_tags_of_a_type_say_the_form_of_their_property(declared, form):
+    schema = {**TAGGED, "properties": {"Tags": declared}, "definitions": {"Tag": TAG, "Tags": TAGS}}
+
+    assert r.entry(schema)["tags"] == {"property": "/properties/Tags", "form": form}
+
+
+@pytest.mark.parametrize("pointer", ["/properties/Specifications/*/Tags", "/properties/Specifications/0/Tags"])
+def test_the_tags_of_a_type_may_be_below_a_list(pointer):
+    entry = {"$ref": "#/definitions/Specification"}
+    schema = {**TAGGED, "properties": {"Specifications": {"type": "array", "items": entry}},
+              "definitions": {"Tag": TAG, "Specification": {"type": "object", "properties": {"Tags": TAGS}}},
+              "tagging": {"taggable": True, "tagProperty": pointer}}
+
+    assert r.tags(schema) == {"property": pointer, "form": "list"}
+
+
+@pytest.mark.parametrize("changes", [
+    {"tagging": {"taggable": False}},
+    {"tagging": {"tagProperty": "/properties/Labels"}},
+    {"properties": {}},
+])
+def test_a_type_that_can_have_no_tags_has_none(changes):
+    assert "tags" not in r.entry({**TAGGED, **changes})
+
+
+@pytest.mark.parametrize("older, tagged", [({"taggable": True}, True), ({"taggable": False}, False), ({}, False)])
+def test_a_schema_without_tagging_may_say_so_outside_of_it(older, tagged):
+    schema = {name: value for name, value in {**TAGGED, **older}.items() if name != "tagging"}
+
+    assert (r.tags(schema) is not None) is tagged
+
+
+@pytest.mark.parametrize("changes, updatable", [
+    ({}, True),
+    ({"handlers": {"create": {"permissions": []}}}, False),
+    ({"createOnlyProperties": ["/properties/Tags"]}, False),
+    ({"tagging": {"tagUpdatable": False}}, False),
+])
+def test_tags_that_only_a_new_resource_can_be_given_say_so(changes, updatable):
+    assert r.tags({**TAGGED, **changes}).get("update", True) is updatable
+
+
+@pytest.mark.parametrize("tagging, system", [({}, True), ({"cloudFormationSystemTags": True}, True),
+                                             ({"cloudFormationSystemTags": False}, False)])
+def test_a_type_that_cloudformation_gives_no_tags_of_its_own_says_so(tagging, system):
+    given = r.tags({**TAGGED, "tagging": {**TAGGED.get("tagging", {}), **tagging}})
+    assert given.get("system", True) is system
 
 
 @pytest.mark.parametrize("named", [None, [], "/properties/Id", ["Id"], [1]])
@@ -103,12 +166,13 @@ def test_two_schemas_of_one_type_are_refused():
 
 
 def test_the_rendered_document_reads_back_with_a_line_per_handler():
-    document = r.build([THING, LEGACY, OTHER], "schemas test")
+    document = r.build([THING, LEGACY, OTHER, TAGGED], "schemas test")
 
     text = r.render(document)
 
     assert json.loads(text) == document
-    assert list(document["types"]) == ["AWS::Test::Legacy", "AWS::Test::Other", "AWS::Test::Thing"]
+    assert list(document["types"]) == [
+        "AWS::Test::Legacy", "AWS::Test::Other", "AWS::Test::Tagged", "AWS::Test::Thing"]
     assert '        "create": ["test:CreateThing", "Test:TagResource"],\n' in text
 
 
@@ -126,6 +190,7 @@ def test_check_names_what_is_wrong(run, capsys):
         "AWS::Test::Unknown": {"handlers": {"invoke": ["test:Invoke"]}},
         "AWS::Test::Action": {"handlers": {"create": ["test:CreateThing:extra"]}},
         "AWS::Test::Tagging": {"handlers": {}, "tagging": {"property": "Tags", "permissions": []}},
+        "AWS::Test::Tags": {"handlers": {}, "tags": {"property": "/properties/Tags", "form": "set"}},
     }}), encoding="utf-8")
 
     assert run([], "--check") == 1
@@ -138,6 +203,7 @@ def test_check_names_what_is_wrong(run, capsys):
     assert "AWS::Test::Unknown has the unknown handler 'invoke'" in problems
     assert "AWS::Test::Action's create handler does not list actions" in problems
     assert "AWS::Test::Tagging's tagging does not have a property and a list of actions" in problems
+    assert "AWS::Test::Tags's tags do not have a property and a known form" in problems
 
 
 @pytest.mark.parametrize("flag", ["--check", "--verify"])

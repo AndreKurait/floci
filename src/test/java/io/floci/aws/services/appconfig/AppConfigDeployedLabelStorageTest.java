@@ -306,8 +306,8 @@ class AppConfigDeployedLabelStorageTest {
     }
 
     private static void remove(AppConfigService service, Selection selection) {
-        service.deleteEnvironment(selection.app(), selection.environment());
-        service.deleteConfigurationProfile(selection.app(), selection.profile());
+        service.deleteEnvironment(selection.app(), selection.environment(), null);
+        service.deleteConfigurationProfileById(selection.app(), selection.profile());
         service.deleteDeploymentStrategy(selection.strategy());
         service.deleteApplication(selection.app());
         assertEquals(List.of(), service.listApplications());

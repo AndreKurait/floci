@@ -4,6 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,7 @@ import software.amazon.awssdk.services.ecs.model.CapacityProvider;
 import software.amazon.awssdk.services.ecs.model.CapacityProviderStatus;
 import software.amazon.awssdk.services.ecs.model.CapacityProviderUpdateStatus;
 import software.amazon.awssdk.services.ecs.model.DescribeCapacityProvidersResponse;
+import software.amazon.awssdk.services.ecs.model.Tag;
 
 import java.util.List;
 
@@ -78,6 +80,8 @@ class CloudFormationEcsCapacityIntegrationTest {
         assertThat(providers, containsString(providerName));
         assertThat(providers, containsString("owner"));
         assertThat(providers, containsString("platform"));
+        // The stack gives its own tags to a provider too, beside the template's: the create must not refuse them.
+        assertThat(providers, containsString("aws:cloudformation:stack-name"));
     }
 
     @Test
@@ -161,7 +165,8 @@ class CloudFormationEcsCapacityIntegrationTest {
             CapacityProvider recreated = ecs.describeCapacityProviders(
                     request -> request.capacityProviders(name).includeWithStrings("TAGS")).capacityProviders().getFirst();
             assertThat(recreated.statusAsString(), equalTo("ACTIVE"));
-            assertThat(recreated.tags().getFirst().value(), equalTo("after"));
+            assertThat(StackTags.others(recreated.tags(), Tag::key),
+                    equalTo(List.of(Tag.builder().key("owner").value("after").build())));
             ecs.deleteCapacityProvider(request -> request.capacityProvider(name));
         } finally {
             CfnStackWaits.deleteStack(stack, CFN_AUTH);
@@ -270,6 +275,24 @@ class CloudFormationEcsCapacityIntegrationTest {
                     .map(CapacityProvider::name)
                     .toList();
             assertThat(active, equalTo(List.of(before)));
+        }
+    }
+
+    @Test
+    void aReservedTagFailsTheStackAndCreatesNoProvider() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ecscap-tag-" + suffix;
+        String name = "cap-provider-tag-" + suffix;
+        String template = template("cap-cluster-tag-" + suffix, name)
+                .replace("\"Key\": \"owner\"", "\"Key\": \"aws:owner\"");
+        try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
+            CfnRequests.deploy("CreateStack", stack, template, CFN_AUTH, "ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH),
+                    containsString("Tag keys cannot start with aws:, which is reserved for AWS use."));
+            assertThat(ecs.describeCapacityProviders(request -> request.capacityProviders(name)).capacityProviders(),
+                    empty());
+        } finally {
+            CfnStackWaits.deleteStack(stack, CFN_AUTH);
         }
     }
 

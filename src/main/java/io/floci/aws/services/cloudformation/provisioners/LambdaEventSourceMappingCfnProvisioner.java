@@ -22,7 +22,8 @@ import java.util.Set;
 
 /**
  * CloudFormation provisioning for {@code AWS::Lambda::EventSourceMapping}. Another event source or starting position
- * makes another mapping, and the old one is deleted once the stack update is done.
+ * makes another mapping. The {@code engine} row in {@code replacement-policy.tsv} has the old one deleted once the
+ * stack update commits, or kept when it fails.
  */
 @ApplicationScoped
 public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle {
@@ -184,7 +185,7 @@ public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle
             if (!tags.isEmpty()) {
                 req.put("Tags", tags);
             }
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, existing != null);
             EventSourceMapping esm = lambdaService.createEventSourceMapping(ctx.region(), req,
                     operationCaller.caller(ctx.region()));
             String esmArn = LambdaArnUtils.eventSourceMappingArn(esm.getRegion(), esm.getAccountId(), esm.getUuid());

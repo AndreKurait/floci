@@ -5,6 +5,7 @@ import io.floci.aws.core.common.BackupWindows;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * The placement, encryption, backup and snapshot settings of a DocumentDB cluster as a request carries
@@ -21,9 +22,27 @@ public record DocDbClusterSettings(String dbSubnetGroupName,
                                    String preferredMaintenanceWindow,
                                    Boolean deletionProtection,
                                    List<String> availabilityZones,
-                                   Boolean copyTagsToSnapshot) {
+                                   Boolean copyTagsToSnapshot,
+                                   String networkType,
+                                   String storageType,
+                                   Double serverlessV2MinCapacity,
+                                   Double serverlessV2MaxCapacity) {
 
-    /** Settings that leave the snapshot tag copying as it is. */
+    private static final Set<String> NETWORK_TYPES = Set.of("IPV4", "DUAL");
+    private static final Set<String> STORAGE_TYPES = Set.of("standard", "iopt1");
+
+    /** Settings that leave the network and storage type and the serverless capacities as they are. */
+    public DocDbClusterSettings(String dbSubnetGroupName, String dbClusterParameterGroupName,
+                                List<String> vpcSecurityGroupIds, Boolean storageEncrypted, String kmsKeyId,
+                                Integer backupRetentionPeriod, String preferredBackupWindow,
+                                String preferredMaintenanceWindow, Boolean deletionProtection,
+                                List<String> availabilityZones, Boolean copyTagsToSnapshot) {
+        this(dbSubnetGroupName, dbClusterParameterGroupName, vpcSecurityGroupIds, storageEncrypted, kmsKeyId,
+                backupRetentionPeriod, preferredBackupWindow, preferredMaintenanceWindow, deletionProtection,
+                availabilityZones, copyTagsToSnapshot, null, null, null, null);
+    }
+
+    /** Settings that leave the snapshot tag copying as it is too. */
     public DocDbClusterSettings(String dbSubnetGroupName, String dbClusterParameterGroupName,
                                 List<String> vpcSecurityGroupIds, Boolean storageEncrypted, String kmsKeyId,
                                 Integer backupRetentionPeriod, String preferredBackupWindow,
@@ -58,12 +77,23 @@ public record DocDbClusterSettings(String dbSubnetGroupName,
         if (preferredMaintenanceWindow != null) {
             BackupWindows.parseMaintenanceWindow(preferredMaintenanceWindow);
         }
+        requireOneOf("network", networkType, NETWORK_TYPES, "DUAL, IPV4");
+        requireOneOf("storage", storageType, STORAGE_TYPES, "iopt1, standard");
     }
 
-    public DocDbClusterSettings with(String resolvedKmsKeyId, String backupWindow, String maintenanceWindow) {
+    private static void requireOneOf(String what, String type, Set<String> known, String names) {
+        if (type != null && !type.isBlank() && !known.contains(type)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Invalid " + what + " type: " + type + ". Valid values are " + names + ".", 400);
+        }
+    }
+
+    /** The same settings for a cluster with this encryption and key. */
+    public DocDbClusterSettings encrypted(boolean encrypted, String keyId) {
         return new DocDbClusterSettings(dbSubnetGroupName, dbClusterParameterGroupName, vpcSecurityGroupIds,
-                storageEncrypted, resolvedKmsKeyId, backupRetentionPeriod, backupWindow, maintenanceWindow,
-                deletionProtection, availabilityZones, copyTagsToSnapshot);
+                encrypted, keyId, backupRetentionPeriod, preferredBackupWindow, preferredMaintenanceWindow,
+                deletionProtection, availabilityZones, copyTagsToSnapshot, networkType, storageType,
+                serverlessV2MinCapacity, serverlessV2MaxCapacity);
     }
 
     public void applyTo(DocDbCluster cluster) {
@@ -99,6 +129,18 @@ public record DocDbClusterSettings(String dbSubnetGroupName,
         }
         if (copyTagsToSnapshot != null) {
             cluster.setCopyTagsToSnapshot(copyTagsToSnapshot);
+        }
+        if (networkType != null && !networkType.isBlank()) {
+            cluster.setNetworkType(networkType);
+        }
+        if (storageType != null && !storageType.isBlank()) {
+            cluster.setStorageType(storageType);
+        }
+        if (serverlessV2MinCapacity != null) {
+            cluster.setServerlessV2MinCapacity(serverlessV2MinCapacity);
+        }
+        if (serverlessV2MaxCapacity != null) {
+            cluster.setServerlessV2MaxCapacity(serverlessV2MaxCapacity);
         }
     }
 }

@@ -300,10 +300,9 @@ part in authorizing calls to the function:
   the same for a function; the Resource Groups Tagging API acts in the caller's account only.
   `lambda-cross-account-actions.json` holds the guide's list, which the generated table reads.
 - Recursion-setting operations reject ARNs naming another account, region, or partition.
-- `ListDurableExecutionsByFunction`, given a full ARN with a version or alias, and
-  `GetFunctionUrlConfig`, given a full or partial ARN, read the function in the account in the ARN
-  too, and need its function policy to allow the caller. The guide does not list them, so they are
-  also authorized against the caller's own function of that name.
+- `ListDurableExecutionsByFunction` and `GetFunctionUrlConfig`, given a full or partial ARN, read the
+  function in the account in the ARN too, and need its function policy to allow the caller. The guide
+  does not list them, so they are also authorized against the caller's own function of that name.
 - Other operations act on the caller's own function of the name the ARN gives, whatever account
   the ARN names, and are authorized against both the function the ARN names and the caller's own
   function of that name.
@@ -982,6 +981,12 @@ agent does with the function's credentials:
 
 Under enforcement, attaching an AWS-managed layer is decided as `lambda:GetLayerVersion` on its layer version, which
 the layer grants to any principal, as a public layer's policy does.
+
+Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
+and neither does Floci. A function deleted and created again under the same name goes on with the
+number after the last one published, also after a restart with persistent storage. A stack that is
+deleted and deployed again therefore publishes the next version, not version 1. For this Floci keeps
+one counter per account, Region and function name that has published a version.
 
 **Layers:** `PublishLayerVersion`, `GetLayerVersion`, `GetLayerVersionByArn`, `ListLayerVersions`,
 `ListLayers`, and `DeleteLayerVersion` are implemented, with real local storage under

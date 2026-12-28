@@ -205,6 +205,13 @@ public final class CfnStackWaits {
         return awaitStatus(client, stackName, expectedStatus);
     }
 
+    /** As above with {@code DisableValidation}, so that a taken name is refused as its resource is made. */
+    public static Stack updateStackUnvalidated(CloudFormationClient client, String stackName, String template,
+                                               String expectedStatus) {
+        client.updateStack(request -> request.stackName(stackName).templateBody(template).disableValidation(true));
+        return awaitStatus(client, stackName, expectedStatus);
+    }
+
     /** As {@link #awaitTerminal(String)}, for a stack in the account and the Region of {@code client}. */
     public static Stack awaitTerminal(CloudFormationClient client, String stackName) {
         DescribeStacksRequest request = DescribeStacksRequest.builder().stackName(stackName).build();

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
@@ -80,8 +81,8 @@ class CloudFormationSsmPatchBaselineSdkIntegrationTest {
                 assertEquals(id, ssm.getDefaultPatchBaseline(request -> request
                         .operatingSystem("AMAZON_LINUX_2")).baselineId());
                 assertEquals(List.of(Tag.builder().key("purpose").value("cloudformation").build()),
-                        ssm.listTagsForResource(request -> request.resourceType("PatchBaseline")
-                                .resourceId(baselineId)).tagList());
+                        StackTags.others(ssm.listTagsForResource(request -> request.resourceType("PatchBaseline")
+                                .resourceId(baselineId)).tagList(), Tag::key));
             } finally {
                 deleteStack(cfn, name);
             }
@@ -232,7 +233,8 @@ class CloudFormationSsmPatchBaselineSdkIntegrationTest {
                 ObjectNode blocked = template.withObject("/Resources").putObject("Blocked");
                 blocked.put("Type", "AWS::SSM::Parameter").put("DependsOn", "Baseline");
                 blocked.putObject("Properties").put("Name", name).put("Type", "String").put("Value", "attempted");
-                Stack rollback = update(cfn, name, template, "UPDATE_ROLLBACK_COMPLETE");
+                Stack rollback = CfnStackWaits.updateStackUnvalidated(cfn, name, template.toString(),
+                        "UPDATE_ROLLBACK_COMPLETE");
                 assertEquals(original, output(rollback, "BaselineRef"));
                 assertEquals(original, output(rollback, "BaselineId"));
                 assertEquals(List.of(original), baselineIds(ssm, name));
@@ -446,7 +448,8 @@ class CloudFormationSsmPatchBaselineSdkIntegrationTest {
 
     private static Map<String, String> tags(SsmClient client, String id) {
         return client.listTagsForResource(request -> request.resourceType("PatchBaseline").resourceId(id))
-                .tagList().stream().collect(Collectors.toMap(Tag::key, Tag::value));
+                .tagList().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private static List<String> baselineIds(SsmClient client, String name) {

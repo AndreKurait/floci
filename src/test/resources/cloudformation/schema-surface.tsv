@@ -1,3 +1,10 @@
+AWS::Amplify::App	AppId,AppName,Arn,DefaultDomain	AccessToken,AutoBranchCreationConfig,BasicAuthConfig,BuildSpec,CacheConfig,ComputeRoleArn,CustomHeaders,CustomRules,Description,EnableBranchAutoDeletion,EnvironmentVariables,IAMServiceRole,JobConfig,Name,OauthToken,Platform,Repository,Tags
+AWS::Amplify::Branch	Arn	AppId,Backend,BasicAuthConfig,BranchName,BuildSpec,ComputeRoleArn,Description,EnableAutoBuild,EnablePerformanceMode,EnablePullRequestPreview,EnableSkewProtection,EnvironmentVariables,Framework,PullRequestEnvironmentName,Stage,Tags
+AWS::Amplify::Domain	Arn,Certificate,CertificateRecord,DomainStatus,StatusReason,UpdateStatus	AppId,AutoSubDomainCreationPatterns,AutoSubDomainIAMRole,CertificateSettings,DomainName,EnableAutoSubDomain,SubDomainSettings
+AWS::Amplify::Webhook	Arn,WebhookId,WebhookUrl	AppId,BranchName,Description,Tags
+AWS::AmplifyUIBuilder::Component	CreatedAt,Id,ModifiedAt	AppId,BindingProperties,Children,CollectionProperties,ComponentType,EnvironmentName,Events,Name,Overrides,Properties,SchemaVersion,SourceId,Tags,Variants
+AWS::AmplifyUIBuilder::Form	Id	AppId,Cta,DataType,EnvironmentName,Fields,FormActionType,LabelDecorator,Name,SchemaVersion,SectionalElements,Style,Tags
+AWS::AmplifyUIBuilder::Theme	CreatedAt,Id,ModifiedAt	AppId,EnvironmentName,Name,Overrides,Tags,Values
 AWS::ACMPCA::Certificate	Arn,Certificate	ApiPassthrough,CertificateAuthorityArn,CertificateSigningRequest,SigningAlgorithm,TemplateArn,Validity,ValidityNotBefore
 AWS::ACMPCA::CertificateAuthority	Arn,CertificateSigningRequest	CsrExtensions,KeyAlgorithm,KeyStorageSecurityStandard,RevocationConfiguration,ServiceAffiliation,SigningAlgorithm,Subject,Tags,Type,UsageMode
 AWS::ACMPCA::CertificateAuthorityActivation	CompleteCertificateChain	Certificate,CertificateAuthorityArn,CertificateChain,Status
@@ -495,7 +502,7 @@ AWS::Redshift::ClusterParameterGroup		Description,ParameterGroupFamily,Parameter
 AWS::Redshift::ClusterSecurityGroup	Id	Description,Tags
 AWS::Redshift::ClusterSubnetGroup	ClusterSubnetGroupName	Description,SubnetIds,Tags
 AWS::Redshift::EventSubscription	CustSubscriptionId,CustomerAwsId,EventCategoriesList,SourceIdsList,Status,SubscriptionCreationTime	Enabled,EventCategories,Severity,SnsTopicArn,SourceIds,SourceType,SubscriptionName,Tags
-AWS::Redshift::ScheduledAction	NextInvocations,State	Enable,EndTime,IamRole,Schedule,ScheduledActionDescription,ScheduledActionName,StartTime,TargetAction	iam:PassRole
+AWS::Redshift::ScheduledAction	NextInvocations,State	Enable,EndTime,IamRole,Schedule,ScheduledActionDescription,ScheduledActionName,StartTime,TargetAction
 AWS::Redshift::Snapshot	AvailabilityZone,ClusterCreateTime,ClusterVersion,DBName,Encrypted,EncryptedWithHSM,EngineFullVersion,EnhancedVpcRouting,KmsKeyId,MaintenanceTrackName,MasterUsername,NodeType,NumberOfNodes,OwnerAccount,Port,SnapshotArn,SnapshotCreateTime,SnapshotType,Status,VpcId	ClusterIdentifier,ManualSnapshotRetentionPeriod,SnapshotIdentifier,Tags
 AWS::Redshift::SnapshotCopyGrant	Arn	KmsKeyId,SnapshotCopyGrantName,Tags
 AWS::Redshift::SnapshotSchedule	Arn,AssociatedClusterCount	ScheduleDefinitions,ScheduleDescription,ScheduleIdentifier,Tags

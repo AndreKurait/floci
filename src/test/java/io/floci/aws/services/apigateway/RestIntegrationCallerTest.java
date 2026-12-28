@@ -25,7 +25,6 @@ import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -136,7 +135,7 @@ class RestIntegrationCallerTest {
         when(iam.resolveCallerArns(KEY)).thenReturn(Optional.of(new IamService.CallerArns(USER, USER)));
         CallerCallAuthorizer callers = new CallerCallAuthorizer(config, iam, evaluator, providers, scpInstance);
         serviceRouter = mock(AwsServiceRouter.class, CALLS_REAL_METHODS);
-        integrationAuthorizer = spy(new ApiGatewayIntegrationAuthorizer(config, direct, null, null));
+        integrationAuthorizer = spy(new ApiGatewayIntegrationAuthorizer(config, direct, null, null, null, null));
         controller = new ApiGatewayExecuteController(gateway, null, null, lambda,
                 new RegionResolver("us-east-1", OWNER), mapper, new VtlTemplateEngine(mapper, config), serviceRouter, null, null, null,
                 new ApiGatewayExecuteRouteContext(), null, new RequestContext(), signature, null, null, direct, roles,
@@ -151,9 +150,8 @@ class RestIntegrationCallerTest {
         integration.setType(type);
         integration.setUri("arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
                 + FUNCTION + "/invocations");
-        doReturn(false).when(integrationAuthorizer).mayCall(any(), any(), any(), any(), any(), any());
-        doReturn(false).when(integrationAuthorizer).mayCallWithoutCallerIdentity(
-                any(), any(), any(), any(), any(), any());
+        doReturn(false).when(integrationAuthorizer).mayInvokeFunction(
+                any(), any(), any(), any(), any(), anyBoolean());
 
         assertEquals(500, invoke());
         verify(lambda, never()).invokeTarget(anyString(), anyString(), any(byte[].class), any());
@@ -168,8 +166,8 @@ class RestIntegrationCallerTest {
         String credentials = "arn:aws-cn:iam::*:user/*";
         integration.setCredentials(credentials);
         doReturn(true).when(integrationAuthorizer).evaluatesRegisteredRoleSessions();
-        doReturn(true).when(integrationAuthorizer).mayCallWithoutCallerIdentity(
-                any(), any(), any(), any(), any(), any());
+        doReturn(true).when(integrationAuthorizer).mayInvokeFunction(
+                any(), any(), any(), any(), any(), anyBoolean());
         when(roles.authorizeWithoutSourceContext("apigateway", credentials, "lambda:InvokeFunction", FUNCTION,
                 OWNER, "aws")).thenReturn(Decision.DENY);
 
@@ -359,8 +357,8 @@ class RestIntegrationCallerTest {
     @Test
     void literalStarIsAnUnnamedRoleAndNotTheCallerPassthrough() {
         integration.setCredentials("*");
-        doReturn(true).when(integrationAuthorizer).mayCallWithoutCallerIdentity(
-                any(), any(), any(), any(), any(), any());
+        doReturn(true).when(integrationAuthorizer).mayInvokeFunction(
+                any(), any(), any(), any(), any(), anyBoolean());
         when(roles.authorizeWithoutSourceContext("apigateway", "*", "lambda:InvokeFunction", FUNCTION,
                 OWNER, "aws")).thenReturn(Decision.DENY);
         assertEquals(500, invoke());

@@ -2,7 +2,9 @@ package io.floci.aws.services.applicationautoscaling;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -25,7 +27,9 @@ class PredictiveScalingConfigurationParserTest {
 
     private Map<String, Object> parse(String body) {
         JsonNode node = mapper.readTree(body);
-        return ScalingConfigurationParser.parsePredictiveScaling(node, mapper);
+        PredictiveScalingConfiguration parsed = ScalingConfigurationParser.parsePredictiveScaling(node, mapper);
+        return parsed == null ? null : mapper.convertValue(parsed, new TypeReference<Map<String, Object>>() {
+        });
     }
 
     private String config(String targetValue, String rest) {

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
@@ -571,6 +572,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     void registerRelayPolicies() {
         proxyManager.forceSslWhen(this::relayForcesSsl);
         proxyManager.resourceVpcs(this::relayVpc);
+        if (endpointAddresses != null) {
+            proxyManager.endpointRelays(endpointAddresses.relays());
+        }
     }
 
     public void restorePersistedRuntime() {
@@ -1894,7 +1898,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             copiedTags.putAll(tags);
         }
         // CopyTags and Tags merge into one set, which RDS holds to the same quota as a create.
-        if (copiedTags.size() > MAX_USER_TAGS) {
+        if (SystemTags.counted(copiedTags) > MAX_USER_TAGS) {
             throw tooManyTags();
         }
         copy.setTags(copiedTags);
@@ -3435,7 +3439,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             copiedTags.putAll(tags);
         }
         // CopyTags and Tags merge into one set, which RDS holds to the same quota as a create.
-        if (copiedTags.size() > MAX_USER_TAGS) {
+        if (SystemTags.counted(copiedTags) > MAX_USER_TAGS) {
             throw tooManyTags();
         }
         copy.setTags(copiedTags);
@@ -4246,7 +4250,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         synchronized (recordWriteLock) {
             Map<String, String> previous = handle.tags();
             // All or nothing: a change that would leave the resource more than 50 user tags stores none of them.
-            if (updated.size() > MAX_USER_TAGS && updated.size() > previous.size()) {
+            if (SystemTags.counted(updated) > MAX_USER_TAGS && updated.size() > previous.size()) {
                 throw tooManyTags();
             }
             TagCommits.commit(() -> handle.save().accept(updated), previous, handle.restore());
@@ -4282,7 +4286,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 throw new AwsException("InvalidParameterValue",
                         "Tag keys must be between 1 and 128 characters in length.", 400);
             }
-            if (key.startsWith("aws:")) {
+            if (key.startsWith("aws:") && !SystemTags.given(key)) {
                 throw new AwsException("InvalidParameterValue",
                         "Tag keys cannot start with the reserved prefix \"aws:\".", 400);
             }
@@ -5661,9 +5665,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * The groups describe reports for an instance that keeps none: an Aurora member reports its
-     * cluster's groups, and otherwise, or for one stored before RDS gave one, the default security
-     * group of its VPC. No group when its VPC is unknown or gone.
+     * The groups describe reports for a cluster's member, which are the cluster's, and for an instance
+     * that keeps none, as one stored before RDS gave one: the default security group of its VPC, a
+     * member's too when its cluster has none. No group when its VPC is unknown or gone.
      */
     public List<String> defaultVpcSecurityGroupIds(DbInstance instance) {
         if (!isBlank(instance.getDbClusterIdentifier())) {
@@ -10332,9 +10336,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * override applies only to instances created after it.
      */
     public InstanceCertificate instanceCertificate(DbInstance instance) {
-        String region = regionResolver.regionOf(instance.getDbInstanceArn());
-        String identifier = instance.getCaCertificateIdentifier() != null
-                ? instance.getCaCertificateIdentifier() : RdsCaCertificates.DEFAULT_FOR_NEW_LAUNCHES;
+        return instanceCertificate(instance.getCaCertificateIdentifier(),
+                regionResolver.regionOf(instance.getDbInstanceArn()));
+    }
+
+    /** The same for the CA an instance was stored with, null for none, as a DocumentDB instance reports it too. */
+    public InstanceCertificate instanceCertificate(String stored, String region) {
+        String identifier = stored != null ? stored : RdsCaCertificates.DEFAULT_FOR_NEW_LAUNCHES;
         return RdsCaCertificates.find(region, identifier)
                 .map(ca -> new InstanceCertificate(ca.identifier(), ca.validTill()))
                 .orElse(new InstanceCertificate(identifier, null));
@@ -10346,7 +10354,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /** The requested CA in its canonical case, or the Region's default when none is requested. */
-    private String resolveCaCertificate(String requested, String region) {
+    public String resolveCaCertificate(String requested, String region) {
         if (isBlank(requested)) {
             return defaultCaCertificate(region);
         }

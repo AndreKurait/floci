@@ -250,6 +250,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final StorageBackend<String, FieldLevelEncryptionConfig> fleConfigStore;
     private final StorageBackend<String, FieldLevelEncryptionProfile> fleProfileStore;
     private final StorageBackend<String, MonitoringSubscription> monitoringStore;
+    private final String accountId;
     private final RegionResolver regionResolver;
     private final IamService iamService;
     private final CertificateReferenceResolver certificates;
@@ -339,6 +340,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 new TypeReference<Map<String, FieldLevelEncryptionProfile>>() {});
         this.monitoringStore = factory.create("cloudfront", "cloudfront-monitoring-subscriptions.json",
                 new TypeReference<Map<String, MonitoringSubscription>>() {});
+        this.accountId = config.defaultAccountId();
         this.regionResolver = regionResolver;
         this.configuredDomainSuffix = config.services().cloudfront().domainSuffix().orElse(null);
         this.localDeliverySuffixes = localDeliverySuffixes(config);
@@ -3452,6 +3454,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public CloudFrontOriginAccessIdentity getCloudFrontOriginAccessIdentity(String id) {
         return oaiStore.get(id).orElseThrow(CloudFrontErrors::noSuchCloudFrontOriginAccessIdentity);
+    }
+
+    /**
+     * Whether an origin access identity of {@code id} exists in any account: the principal a bucket policy names one
+     * by carries no account, and S3 resolves it against CloudFront.
+     */
+    public boolean holdsCloudFrontOriginAccessIdentity(String id) {
+        return AccountAwareStorageBackend.entryInAnyAccount(oaiStore, accountId, id, identity -> true).isPresent();
     }
 
     public synchronized CloudFrontOriginAccessIdentity updateCloudFrontOriginAccessIdentity(

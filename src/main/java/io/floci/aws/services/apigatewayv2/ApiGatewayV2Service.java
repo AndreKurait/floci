@@ -13,6 +13,9 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
 import io.floci.aws.services.apigateway.ApiGatewayResourcePath;
 import io.floci.aws.services.apigateway.ApiGatewayResourceType;
+import io.floci.aws.services.apigateway.AuthorizerResultCache;
+import io.floci.aws.services.apigateway.HttpApiAuthorizerKey;
+import io.floci.aws.services.apigateway.StageScope;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Deployment;
@@ -32,7 +35,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
+import java.time.Clock;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -66,6 +71,8 @@ public class ApiGatewayV2Service {
     private final StorageBackend<String, VpcLink> vpcLinkStore;
     private final RegionResolver regionResolver;
     private final ApiEndpointFormatter apiEndpointFormatter;
+    private final AuthorizerResultCache<HttpApiAuthorizerKey, JsonNode> authorizerResults =
+            new AuthorizerResultCache<>(Clock.systemUTC());
 
     public record ApiOwner(String accountId, String region) {}
 
@@ -332,6 +339,7 @@ public class ApiGatewayV2Service {
         StorageOperations.deleteByPrefix(modelStore, prefix);
         StorageOperations.deleteByPrefix(routeResponseStore, prefix);
         StorageOperations.deleteByPrefix(integrationResponseStore, prefix);
+        authorizerResults.flushApi(regionResolver.getAccountId(), region, apiId);
         LOG.infov("Deleted HTTP API: {0} in {1}", apiId, region);
     }
 
@@ -681,6 +689,7 @@ public class ApiGatewayV2Service {
         route.setTarget((String) request.get("target"));
         route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
         setRequestSettings(route, request);
+        route.setRequestParameters(toRouteParameters(request.get("requestParameters")));
 
         routeStore.put(routeKey(region, apiId, route.getRouteId()), route);
         return route;
@@ -757,7 +766,10 @@ public class ApiGatewayV2Service {
         }
     }
 
-    /** Sets the request settings {@code request} gives a value for; a route keeps the others. */
+    /**
+     * Sets the request settings {@code request} gives a value for; a route keeps the others. Its request parameters are
+     * read apart ({@link #toRouteParameters}), as an update adds to them.
+     */
     private static void setRequestSettings(Route route, Map<String, Object> request) {
         if (request.get("apiKeyRequired") != null) {
             route.setApiKeyRequired(booleanValue(request.get("apiKeyRequired")));
@@ -772,13 +784,6 @@ public class ApiGatewayV2Service {
             Map<String, String> requestModels = new LinkedHashMap<>();
             models.forEach((key, model) -> requestModels.put(String.valueOf(key), stringOrNull(model)));
             route.setRequestModels(requestModels);
-        }
-        if (request.get("requestParameters") instanceof Map<?, ?> parameters) {
-            Map<String, Route.ParameterConstraints> requestParameters = new LinkedHashMap<>();
-            parameters.forEach((name, constraints) -> requestParameters.put(String.valueOf(name),
-                    new Route.ParameterConstraints(constraints instanceof Map<?, ?> c
-                            ? booleanOrNull(c.get("required")) : null)));
-            route.setRequestParameters(requestParameters);
         }
     }
 
@@ -860,6 +865,7 @@ public class ApiGatewayV2Service {
                 ? toStringList(request.get("authorizationScopes")) : route.getAuthorizationScopes();
         requireScopesAllowed(authorizationType, authorizationScopes);
         requireAuthorizerThatDecides(region, apiId, authorizationType, authorizerId);
+        Map<String, Route.ParameterConstraints> parameters = toRouteParameters(request.get("requestParameters"));
 
         if (request.containsKey("routeKey") && request.get("routeKey") != null) {
             String requestedRouteKey = (String) request.get("routeKey");
@@ -882,9 +888,59 @@ public class ApiGatewayV2Service {
             route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
         }
         setRequestSettings(route, request);
+        if (parameters != null) {
+            Map<String, Route.ParameterConstraints> merged = new LinkedHashMap<>();
+            if (route.getRequestParameters() != null) {
+                merged.putAll(route.getRequestParameters());
+            }
+            merged.putAll(parameters);
+            route.setRequestParameters(merged);
+        }
 
         routeStore.put(routeKey(region, apiId, routeId), route);
         return route;
+    }
+
+    /** Removes one request parameter of a route, which UpdateRoute only adds to or changes. */
+    public void deleteRouteRequestParameter(String region, String apiId, String routeId, String parameterKey) {
+        getApi(region, apiId);
+        Route route = getRoute(region, apiId, routeId);
+        route.setRequestParameters(without(route.getRequestParameters(), parameterKey,
+                "Invalid request parameter specified"));
+        routeStore.put(routeKey(region, apiId, routeId), route);
+    }
+
+    /** {@code held} without {@code key}, null once empty. A key it does not hold is not found. */
+    private static <V> Map<String, V> without(Map<String, V> held, String key, String missing) {
+        if (held == null || !held.containsKey(key)) {
+            throw new AwsException("NotFoundException", missing, 404);
+        }
+        Map<String, V> left = new LinkedHashMap<>(held);
+        left.remove(key);
+        return left.isEmpty() ? null : left;
+    }
+
+    private static Map<String, Route.ParameterConstraints> toRouteParameters(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof Map<?, ?> parameters)) {
+            throw new AwsException("BadRequestException", "requestParameters must be an object", 400);
+        }
+        Map<String, Route.ParameterConstraints> constraints = new LinkedHashMap<>();
+        parameters.forEach((key, constraint) -> {
+            if (!(constraint instanceof Map<?, ?> members)) {
+                throw new AwsException("BadRequestException",
+                        "requestParameters entry " + key + " must be an object", 400);
+            }
+            Object required = members.get("required");
+            if (required != null && !(required instanceof Boolean)) {
+                throw new AwsException("BadRequestException",
+                        "required of requestParameters entry " + key + " must be a boolean", 400);
+            }
+            constraints.put(String.valueOf(key), new Route.ParameterConstraints((Boolean) required));
+        });
+        return constraints.isEmpty() ? null : constraints;
     }
 
     /**
@@ -1552,6 +1608,40 @@ public class ApiGatewayV2Service {
     public void deleteStage(String region, String apiId, String stageName) {
         getStage(region, apiId, stageName);
         stageStore.delete(stageKey(region, apiId, stageName));
+        authorizerResults.flush(stageScope(region, apiId, stageName));
+    }
+
+    /** Turns access logging off for a stage; one that has none stays as it is. */
+    public void deleteAccessLogSettings(String region, String apiId, String stageName) {
+        getApi(region, apiId);
+        Stage stage = getStage(region, apiId, stageName);
+        stage.setAccessLogSettings(null);
+        stageStore.put(stageKey(region, apiId, stageName), stage);
+    }
+
+    /** Removes a stage's own settings for one route, which then takes the stage's defaults. */
+    public void deleteRouteSettings(String region, String apiId, String stageName, String routeKey) {
+        getApi(region, apiId);
+        Stage stage = getStage(region, apiId, stageName);
+        stage.setRouteSettings(without(stage.getRouteSettings(), routeKey,
+                "The settings for the Route with key '" + routeKey + "' does not exist"));
+        stageStore.put(stageKey(region, apiId, stageName), stage);
+    }
+
+    /** Drops what the Lambda authorizers of a stage returned, so the next request of each caller asks again. */
+    public void resetAuthorizersCache(String region, String apiId, String stageName) {
+        getApi(region, apiId);
+        getStage(region, apiId, stageName);
+        authorizerResults.flush(stageScope(region, apiId, stageName));
+    }
+
+    /** The Lambda authorizer results of the HTTP APIs' stages. */
+    public AuthorizerResultCache<HttpApiAuthorizerKey, JsonNode> authorizerResults() {
+        return authorizerResults;
+    }
+
+    private StageScope stageScope(String region, String apiId, String stageName) {
+        return new StageScope(regionResolver.getAccountId(), region, apiId, stageName);
     }
 
     public Stage updateStage(String region, String apiId, String stageName,

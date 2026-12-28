@@ -11,6 +11,7 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -364,15 +365,33 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     // ============ DescribeCertificate ============
 
     public synchronized Certificate describeCertificate(String certificateArn, String region) {
-        Certificate cert = getCertificateByArn(certificateArn, region);
+        return expireWhenDue(getCertificateByArn(certificateArn, region), region);
+    }
 
-        // Check for expiration
-        if (cert.isExpired(clock.instant()) && cert.getStatus() != CertificateStatus.EXPIRED) {
+    /** Only an issued certificate expires: a revoked one stays revoked past its end date. */
+    private synchronized Certificate expireWhenDue(Certificate cert, String region) {
+        String storageKey = regionKey(region, cert.extractCertificateId());
+        // A certificate a listing scanned may have been deleted since, and must not be written back.
+        if (cert.isExpired(clock.instant()) && cert.getStatus() == CertificateStatus.ISSUED
+                && store.get(storageKey).isPresent()) {
             cert.setStatus(CertificateStatus.EXPIRED);
-            store.put(regionKey(region, cert.extractCertificateId()), cert);
+            store.put(storageKey, cert);
         }
-
         return cert;
+    }
+
+    /** A scanned certificate as a describe reports it, in one step so no replacement comes between. */
+    private synchronized Certificate described(Certificate scanned, String region) {
+        return expireWhenDue(settleValidation(scanned, region), region);
+    }
+
+    /** The certificates of {@code region}, each in the status a describe reports. */
+    List<Certificate> regionCertificates(String region) {
+        return store.scan(k -> true).stream()
+            .filter(c -> AwsArnUtils.isArnFor(c.getArn(), "acm")
+                && region.equals(AwsArnUtils.parse(c.getArn()).region()))
+            .map(c -> described(c, region))
+            .toList();
     }
 
     // ============ GetCertificate ============
@@ -440,10 +459,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             order = order.reversed();
         }
 
-        List<Certificate> allCerts = store.scan(k -> true).stream()
-            .filter(c -> AwsArnUtils.isArnFor(c.getArn(), "acm")
-                && AwsArnUtils.parse(c.getArn()).region().equals(region))
-            .map(c -> settleValidation(c, region))
+        List<Certificate> allCerts = regionCertificates(region).stream()
             .filter(filter)
             .sorted(order)
             .collect(Collectors.toList());
@@ -719,20 +735,25 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         // Encrypt the private key
         String encryptedKey = certificateGenerator.encryptPrivateKey(cert.getPrivateKey(), passphrase);
 
-        synchronized (this) {
-            store.get(regionKey(region, cert.extractCertificateId())).filter(current -> !current.isExported())
-                .ifPresent(current -> {
-                    current.setExported(true);
-                    store.put(regionKey(region, current.extractCertificateId()), current);
-                });
-        }
-
         // Return certificate with encrypted private key
         Certificate exportCert = new Certificate();
         exportCert.setCertificateBody(cert.getCertificateBody());
         exportCert.setCertificateChain(cert.getCertificateChain());
         exportCert.setPrivateKey(encryptedKey);
+        markExported(cert, region);
         return exportCert;
+    }
+
+    /** Marks the certificate {@code exported} was read from, unless a renewal or reimport replaced it meanwhile. */
+    private synchronized void markExported(Certificate exported, String region) {
+        String storageKey = regionKey(region, exported.extractCertificateId());
+        store.get(storageKey)
+            .filter(current -> !current.isExported()
+                && exported.getCertificateBody().equals(current.getCertificateBody()))
+            .ifPresent(current -> {
+                current.setExported(true);
+                store.put(storageKey, current);
+            });
     }
 
     // ============ Tagging Operations ============
@@ -744,7 +765,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         Map<String, String> currentTags = cert.getTags() != null ? new HashMap<>(cert.getTags()) : new HashMap<>();
         currentTags.putAll(tags);
 
-        if (currentTags.size() > MAX_TAGS) {
+        if (SystemTags.counted(currentTags) > MAX_TAGS) {
             throw new AwsException("TooManyTagsException",
                 "Certificate cannot have more than " + MAX_TAGS + " tags", 400);
         }
@@ -919,6 +940,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                     "Certificate " + certificateArn + " is in use by another service.", 400);
         }
         cert.setStatus(CertificateStatus.REVOKED);
+        cert.setRevokedAt(clock.instant());
         store.put(regionKey(region, cert.extractCertificateId()), cert);
         return cert;
     }
@@ -1292,7 +1314,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         if (tags == null) return;
 
         // Check total number of tags
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw new AwsException("ValidationException",
                 "Cannot have more than " + MAX_TAGS + " tags", 400);
         }
@@ -1305,7 +1327,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 throw new AwsException("ValidationException",
                     "Tag key must be 1-" + MAX_TAG_KEY_LENGTH + " characters", 400);
             }
-            if (key.toLowerCase().startsWith("aws:")) {
+            if (key.toLowerCase().startsWith("aws:") && !SystemTags.given(key)) {
                 throw new AwsException("ValidationException",
                     "Tag key cannot start with 'aws:'", 400);
             }
@@ -1386,22 +1408,25 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 httpRedirect(domain, region));
         }
 
-        String validationToken = generateValidationToken(domain);
-        String recordBase = baseDomain(domain);
-        ResourceRecord resourceRecord = new ResourceRecord(
-            "_" + validationToken.substring(0, 32) + "." + recordBase + ".",
-            "CNAME",
-            "_" + validationToken.substring(32) + "." + Digests.sha256Hex(validationToken).substring(0, 10)
-                + ".acm-validations.aws."
-        );
         return new DomainValidation(
             domain,
             requestedValidationDomain != null ? requestedValidationDomain : domain,
             validationStatus,
             method.name(),
-            resourceRecord,
+            dnsValidationRecord(domain),
             null,
             null
+        );
+    }
+
+    /** The CNAME that proves the caller's account controls {@code domain}, the same for every certificate of it. */
+    public ResourceRecord dnsValidationRecord(String domain) {
+        String validationToken = generateValidationToken(domain);
+        return new ResourceRecord(
+            "_" + validationToken.substring(0, 32) + "." + baseDomain(domain) + ".",
+            "CNAME",
+            "_" + validationToken.substring(32) + "." + Digests.sha256Hex(validationToken).substring(0, 10)
+                + ".acm-validations.aws."
         );
     }
 

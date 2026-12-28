@@ -406,10 +406,15 @@ public class TableDefinition {
     public void setWitnessRegion(String witnessRegion) { this.witnessRegion = witnessRegion; }
 
     public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
-    public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = v; }
+    public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = onDemandMaximum(v); }
 
     public Integer getOnDemandMaxWriteRequestUnits() { return onDemandMaxWriteRequestUnits; }
-    public void setOnDemandMaxWriteRequestUnits(Integer v) { this.onDemandMaxWriteRequestUnits = v; }
+    public void setOnDemandMaxWriteRequestUnits(Integer v) { this.onDemandMaxWriteRequestUnits = onDemandMaximum(v); }
+
+    /** A maximum as it is kept: the -1 that takes one away leaves none. */
+    static Integer onDemandMaximum(Integer requested) {
+        return requested != null && requested == -1 ? null : requested;
+    }
 
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
@@ -448,23 +453,6 @@ public class TableDefinition {
             }
         }
         return null;
-    }
-
-    /**
-     * Returns all sort key attribute names in key-schema order. For a composite sort key this
-     * contains more than one element; ordering must consider all of them, not just the first.
-     *
-     * <p>{@code @JsonIgnore}d: it is derived from {@code keySchema} (redundant with
-     * {@link #getSortKeyName()}), and without a backing setter Jackson's getter-as-setter
-     * fallback tries to append into the immutable list this method returns, throwing
-     * {@code UnsupportedOperationException} on deserialization whenever the table has a sort key.
-     */
-    @JsonIgnore
-    public List<String> getSortKeyNames() {
-        return keySchema.stream()
-                .filter(k -> "RANGE".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .toList();
     }
 
     public Optional<GlobalSecondaryIndex> findGsi(String indexName) {

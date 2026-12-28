@@ -31,9 +31,12 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -433,6 +436,64 @@ class EksAccessEntryServiceTest {
     }
 
     @Test
+    void takingAutoModeBackDeletesTheNodeRolesEntryAsAutoModeMadeItAndNoOther() {
+        String autoNode = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSAutoNodePolicy";
+        Map<String, Consumer<Fixture>> kept = new LinkedHashMap<>();
+        kept.put("tagged since", fixture -> {
+            fixture.service.ensureAutoModeNodeEntry(fixture.cluster, PRINCIPAL);
+            String arn = fixture.service.describe(fixture.cluster, PRINCIPAL).accessEntryArn();
+            fixture.service.retag(fixture.cluster, arn, tags -> Map.of("team", "platform"));
+        });
+        kept.put("another policy since", fixture -> {
+            fixture.service.ensureAutoModeNodeEntry(fixture.cluster, PRINCIPAL);
+            fixture.service.associate(fixture.cluster, PRINCIPAL, policy(VIEW, "cluster", null));
+        });
+        kept.put("its policy associated again", fixture -> {
+            fixture.service.ensureAutoModeNodeEntry(fixture.cluster, PRINCIPAL);
+            fixture.service.associate(fixture.cluster, PRINCIPAL, policy(autoNode, "cluster", null));
+        });
+        kept.put("its policy taken off", fixture -> {
+            fixture.service.ensureAutoModeNodeEntry(fixture.cluster, PRINCIPAL);
+            fixture.service.disassociate(fixture.cluster, PRINCIPAL, autoNode);
+        });
+        kept.put("made by a caller", fixture -> {
+            fixture.service.create(fixture.cluster,
+                    new CreateAccessEntryRequest(PRINCIPAL, "EC2", null, null, null, null));
+            fixture.service.associate(fixture.cluster, PRINCIPAL, policy(autoNode, "cluster", null));
+        });
+        kept.put("made by a caller with a token", fixture -> fixture.service.create(fixture.cluster,
+                new CreateAccessEntryRequest(PRINCIPAL, "EC2", null, null, null, "token")));
+        kept.put("another type", fixture -> fixture.service.create(fixture.cluster,
+                new CreateAccessEntryRequest(PRINCIPAL, "EC2_LINUX", null, null, null, null)));
+        kept.forEach((entry, make) -> {
+            Fixture fixture = steppingFixture();
+            make.accept(fixture);
+            List<EksAccessEntryService.StoredEntry> before = fixture.storage.scan(key -> true);
+            fixture.service.undoAutoModeNodeEntry(fixture.cluster, PRINCIPAL);
+            assertEquals(before, fixture.storage.scan(key -> true), entry);
+            assertTrue(fixture.service.hasEntry(fixture.cluster, PRINCIPAL), entry);
+        });
+
+        Fixture made = steppingFixture();
+        assertFalse(made.service.hasEntry(made.cluster, PRINCIPAL));
+        String user = "arn:aws:iam::123456789012:user/jane";
+        when(made.iam.findUser("123456789012", "jane")).thenReturn(Optional.of(
+                new IamUser("AIDA-jane", "jane", "/", user)));
+        made.service.create(made.cluster, new CreateAccessEntryRequest(user, null, null, null, null, null));
+        made.service.ensureAutoModeNodeEntry(made.cluster, PRINCIPAL);
+        // The rollback puts the authentication mode before back first, which may be one without access entries.
+        made.cluster.setAccessConfig(new AccessConfig("CONFIG_MAP", true));
+        assertTrue(made.service.hasEntry(made.cluster, PRINCIPAL));
+
+        made.service.undoAutoModeNodeEntry(made.cluster, PRINCIPAL);
+        made.service.undoAutoModeNodeEntry(made.cluster, PRINCIPAL);
+
+        assertFalse(made.service.hasEntry(made.cluster, PRINCIPAL));
+        assertEquals(List.of(user), made.storage.scan(key -> true).stream()
+                .map(stored -> stored.entry().principalArn()).toList());
+    }
+
+    @Test
     void aServiceMakesTheStandardEntryOfItsOwnServiceLinkedRoleThatACallerCannot() {
         Fixture fixture = fixture();
         String name = "AWSServiceRoleForAmazonPrometheusScraper_1234abcd-56ef-7";
@@ -799,6 +860,16 @@ class EksAccessEntryServiceTest {
 
     private static Fixture fixture() {
         return fixture("aws");
+    }
+
+    /** A fixture whose clock moves on a second with every read, so no two writes have the same time. */
+    private static Fixture steppingFixture() {
+        Fixture fixture = fixture();
+        AtomicLong now = new AtomicLong(1_790_000_000_000L);
+        Clock clock = mock(Clock.class);
+        when(clock.millis()).thenAnswer(call -> now.addAndGet(1000));
+        return new Fixture(fixture.cluster, fixture.iam, fixture.role, fixture.storage,
+                service(fixture.storage, fixture.iam, clock));
     }
 
     private static Fixture fixture(String partition) {

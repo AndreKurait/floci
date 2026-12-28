@@ -17,9 +17,9 @@ import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
@@ -108,7 +108,8 @@ class DynamoDbThroughputCfnProvisionerTest {
             new NativeDynamoDbBackend(null, null, tableService, dynamoDb, null, null, mapper);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
             new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")), backend,
-            mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked());
+            mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked(),
+            mock(CreatedServiceLinkedRoles.class));
 
     private ProvisionContext ctx() {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000", "my-stack");

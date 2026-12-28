@@ -1,7 +1,10 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.PartitionCleanup;
+import io.restassured.RestAssured;
+import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 
@@ -62,6 +65,32 @@ final class LambdaRestFixtures {
                 .post("/2015-03-31/functions/{name}/aliases", name)
         .then()
                 .statusCode(201);
+    }
+
+    /**
+     * Puts {@code zip} at that bucket and key of {@code account}, creating the bucket when it is missing and
+     * registering its removal.
+     */
+    static void putCode(PartitionCleanup cleanup, String account, String bucket, String key, byte[] zip) {
+        String authorization = authorization(account, "s3");
+        int port = RestAssured.port;
+        given().header("Authorization", authorization).put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(port, authorization, bucket));
+        given().header("Authorization", authorization).body(zip).put("/" + bucket + "/" + key).then().statusCode(200);
+    }
+
+    /** UpdateFunctionCode from that bucket and key. */
+    static Response updateCodeFromS3(String accessKeyId, String functionArn, String bucket, String key,
+                                     boolean dryRun) {
+        return lambda(accessKeyId)
+                .body(Map.of("S3Bucket", bucket, "S3Key", key, "DryRun", dryRun))
+                .put("/2015-03-31/functions/{name}/code", functionArn);
+    }
+
+    /** The {@code CodeSha256} the function's own account reads of it. */
+    static String codeSha256(String account, String functionArn) {
+        return lambda(account).get("/2015-03-31/functions/{name}/configuration", functionArn)
+                .then().statusCode(200).extract().path("CodeSha256");
     }
 
     /** Adds a statement granting {@code lambda:InvokeFunction} unless {@code grant} names another action. */

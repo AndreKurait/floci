@@ -754,6 +754,41 @@ class CustomResourceProvisionerTest {
         capturedEvents(4);
     }
 
+    /** An update that another resource failed and that stays: the stack may still go back to the id it replaced. */
+    @Test
+    void aReplacedIdOfAFailedUpdateGetsItsDeleteWithTheNextUpdateThatGetsThrough() {
+        respond(event -> success("phys-" + message(event, "ResourceProperties"), Map.of()));
+        StackResource resource = update(create(), "bye");
+        provisioner.oweReplaced(resource);
+        resource = update(resource, "ciao");
+        provisioner.oweReplaced(resource);
+        capturedEvents(3);
+
+        assertTrue(provisioner.hasReplacementUpdate(resource));
+        assertEquals("phys-hi", provisioner.updateCleanupPhysicalId(resource));
+        assertTrue(provisioner.completeUpdate(resource, "us-east-1").complete());
+        provisioner.clearUpdate(resource);
+
+        List<JsonNode> events = capturedEvents(5);
+        assertEquals(List.of("phys-hi hi", "phys-bye bye"), events.subList(3, 5).stream().map(event ->
+                event.get("PhysicalResourceId").asString() + " " + message(event, "ResourceProperties")).toList());
+        assertEquals("phys-ciao", resource.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(resource));
+    }
+
+    @Test
+    void theIdAResourceWentBackToGetsNoDelete() {
+        respond(event -> success("phys-" + message(event, "ResourceProperties"), Map.of()));
+        StackResource resource = update(create(), "bye");
+        provisioner.oweReplaced(resource);
+        resource = update(resource, "hi");
+
+        assertTrue(provisioner.completeUpdate(resource, "us-east-1").complete());
+
+        assertEquals("phys-bye", capturedEvents(4).get(3).get("PhysicalResourceId").asString());
+        assertEquals("phys-hi", resource.getPhysicalId());
+    }
+
     @Test
     void clearedReplacementOwesNoCleanup() {
         respond(event -> success(replacingId(event), Map.of()));

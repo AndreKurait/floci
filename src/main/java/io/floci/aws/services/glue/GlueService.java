@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
@@ -559,8 +560,11 @@ public class GlueService {
         return getTableOrElse(databaseName, tableName, () -> GlueErrors.tableNotFound(tableName));
     }
 
-    /** As {@link #getTable}, but a miss is GetTable's constant "Entity Not Found", which the table-version and statistics operations share. */
-    Table getTableEntity(String databaseName, String tableName) {
+    /**
+     * As {@link #getTable}, but a miss is GetTable's constant "Entity Not Found", which the table-version and
+     * statistics operations and Athena's GetTableMetadata share.
+     */
+    public Table getTableEntity(String databaseName, String tableName) {
         return getTableOrElse(databaseName, tableName, GlueErrors::tableEntityNotFound);
     }
 
@@ -575,24 +579,37 @@ public class GlueService {
                 .filter(table -> isIn(databaseName, table.getDatabaseName()));
     }
 
-    /** The tables of that database and of no other, whose name may begin with this one's and a colon. */
-    private List<Table> storedTables(String databaseName) {
-        String prefix = normalizeName(databaseName) + ":";
-        return tableStore.scan(key -> key.startsWith(prefix)).stream()
-                .filter(table -> isIn(databaseName, table.getDatabaseName())).toList();
-    }
-
     private static boolean isIn(String databaseName, String storedDatabaseName) {
         return storedDatabaseName == null || normalizeName(databaseName).equals(normalizeName(storedDatabaseName));
     }
 
     public List<Table> getTables(String databaseName) {
-        List<Table> tables = storedTables(databaseName);
+        return getTables(databaseName, null);
+    }
+
+    /** Every table of the database whose name the GetTables {@code expression} finds, all of them without one. */
+    public List<Table> getTables(String databaseName, String expression) {
+        List<Table> tables = scanTables(databaseName, GlueTableExpression.compile(expression));
         List<Table> resolved = new ArrayList<>(tables.size());
         for (Table table : tables) {
             resolved.add(withResolvedSchemaReference(table));
         }
         return resolved;
+    }
+
+    private static String tablePrefix(String databaseName) {
+        return normalizeName(databaseName) + ":";
+    }
+
+    /** The tables of that database and of no other, whose name may begin with this one's and a colon. */
+    private List<Table> scanTables(String databaseName, GlueTableExpression filter) {
+        String prefix = tablePrefix(databaseName);
+        List<Table> tables = tableStore.scan(key -> key.startsWith(prefix)).stream()
+                .filter(table -> isIn(databaseName, table.getDatabaseName())).toList();
+        if (filter == null) {
+            return tables;
+        }
+        return tables.stream().filter(table -> filter.matches(table.getName())).toList();
     }
 
     public Page<Table> getTables(String databaseName, Integer maxResults, String nextToken) {
@@ -602,17 +619,12 @@ public class GlueService {
     public Page<Table> getTables(String databaseName, String expression, Integer maxResults, String nextToken) {
         getDatabase(databaseName);
         GlueTableExpression filter = GlueTableExpression.compile(expression);
-        String prefix = normalizeName(databaseName) + ":";
+        String prefix = tablePrefix(databaseName);
         String namespace = filter == null
                 ? "glue-tables:" + prefix
                 : "glue-tables-expr:" + prefix + filter.tokenScope();
-        Page<Table> page = paginate(() -> {
-            List<Table> tables = storedTables(databaseName);
-            if (filter == null) {
-                return tables;
-            }
-            return tables.stream().filter(table -> filter.matches(table.getName())).toList();
-        }, maxResults, nextToken, 100, Table::getName, namespace);
+        Page<Table> page = paginate(() -> scanTables(databaseName, filter), maxResults, nextToken, 100,
+                Table::getName, namespace);
         return new Page<>(page.items().stream().map(this::withResolvedSchemaReference).toList(), page.nextToken());
     }
 
@@ -3725,7 +3737,7 @@ public class GlueService {
         if (securityConfiguration != null) {
             validateDataQualityName(securityConfiguration, "DataQualitySecurityConfiguration");
         }
-        if (tags != null && tags.size() > MAX_TAGS) {
+        if (tags != null && SystemTags.counted(tags) > MAX_TAGS) {
             throw new AwsException("InvalidInputException", "Tags must have at most " + MAX_TAGS + " entries.", 400);
         }
         String key = dataQualityRulesetKey(region, name);

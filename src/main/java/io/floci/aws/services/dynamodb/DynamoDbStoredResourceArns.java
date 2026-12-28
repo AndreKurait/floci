@@ -9,6 +9,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -16,8 +17,9 @@ import java.util.function.Function;
 
 /**
  * What IAM asks DynamoDB of the resources a request names: the tags of the table an ARN names, or of the table whose
- * index it names, and the Regions of a global table's replicas, from the selected backend, the verb, table and index of
- * a PartiQL statement, as execution parses it, and the stream a shard iterator reads.
+ * index it names, and the Regions of a global table's replicas, from the selected backend, the table an ARN names as
+ * DescribeTable describes it, the verb, table and index of a PartiQL statement, as execution parses it, and the stream
+ * a shard iterator reads.
  */
 @ApplicationScoped
 public class DynamoDbStoredResourceArns implements StoredResourceArns {
@@ -49,11 +51,14 @@ public class DynamoDbStoredResourceArns implements StoredResourceArns {
 
     private final DynamoDbTableAccess tables;
     private final DynamoDbStreamService streams;
+    private final NativeDynamoDbJsonHandler descriptions;
 
     @Inject
-    public DynamoDbStoredResourceArns(DynamoDbTableAccess tables, DynamoDbStreamService streams) {
+    public DynamoDbStoredResourceArns(DynamoDbTableAccess tables, DynamoDbStreamService streams,
+                                      NativeDynamoDbJsonHandler descriptions) {
         this.tables = tables;
         this.streams = streams;
+        this.descriptions = descriptions;
     }
 
     @Override
@@ -86,10 +91,25 @@ public class DynamoDbStoredResourceArns implements StoredResourceArns {
         return tables.storedTags(arn);
     }
 
-    /** The Regions of the replicas of the table {@code arn} names, as DescribeTable names them. */
+    /** The table {@code arn} names, as DescribeTable describes it ({@code Table}); empty for an index's or another. */
+    @Override
+    public Optional<Object> heldRecord(String arn) {
+        return tables.storedTable(arn).map(descriptions::description);
+    }
+
+    /**
+     * What the table {@code arn} names records in {@code members} ({@link #heldRecord}), the Regions of its replicas
+     * read from the backend, as DescribeTable names them.
+     */
     @Override
     public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
-        return members.contains(REPLICA_REGIONS) ? regions(tables.storedReplicaRegions(arn)) : Map.of();
+        List<String> others = members.stream().filter(member -> !REPLICA_REGIONS.equals(member)).toList();
+        Map<String, List<String>> values = others.isEmpty() ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(StoredResourceArns.super.recordedValues(arn, others));
+        if (members.contains(REPLICA_REGIONS)) {
+            values.putAll(regions(tables.storedReplicaRegions(arn)));
+        }
+        return values;
     }
 
     /** A PartiQL statement's verb and the table and index it names, as execution parses it. */

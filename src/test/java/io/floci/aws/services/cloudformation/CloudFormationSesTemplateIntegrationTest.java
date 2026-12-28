@@ -96,7 +96,8 @@ class CloudFormationSesTemplateIntegrationTest {
     }
 
     private static Map<String, String> tags(EmailTemplate template) {
-        return template.getTags().stream().collect(Collectors.toMap(Tag::key, Tag::value));
+        return template.getTags().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private static String template(String parts, String tags, String more) {

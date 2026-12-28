@@ -217,6 +217,10 @@ class CloudFormationCustomResourceAccessIntegrationTest extends AnotherAccountsF
 
         assertRefused(provider, "DELETE_FAILED");
         assertRequests("Create:1");
+
+        share(provider, true);
+        deleteStack(caller);
+        assertRequests("Create:1", "Delete:1");
     }
 
     @ParameterizedTest

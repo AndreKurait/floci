@@ -387,6 +387,131 @@ class RamServiceTest {
                 List.of(TGW_ARN), ACCEPTER, "us-east-1"));
     }
 
+    @Test
+    void anAccountAddedAgainUsesTheShareOnlyOnceItAcceptedItsNewInvitation() {
+        String share = service.createResourceShare("direct", List.of(ACCEPTER), List.of(TGW_ARN), true, "us-east-1",
+                OWNER).getResourceShareArn();
+        String first = onlyInvitation(ACCEPTER);
+        service.acceptResourceShareInvitation(first, ACCEPTER, "us-east-1");
+        assertUse(true);
+
+        service.disassociateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+        assertUse(false);
+        assertTrue(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1").isEmpty());
+
+        service.associateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+        String second = onlyInvitation(ACCEPTER);
+        assertNotEquals(first, second);
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
+        assertInvitationNotFound(first, ACCEPTER);
+
+        service.acceptResourceShareInvitation(second, ACCEPTER, "us-east-1");
+        assertUse(true);
+    }
+
+    @Test
+    void anAccountThatStaysOnTheShareKeepsItsInvitation() {
+        String share = service.createResourceShare("direct", List.of(ACCEPTER), List.of(TGW_ARN), true, "us-east-1",
+                OWNER).getResourceShareArn();
+        String accepted = onlyInvitation(ACCEPTER);
+        service.acceptResourceShareInvitation(accepted, ACCEPTER, "us-east-1");
+
+        service.associateResourceShare(share, List.of(), List.of(ACCEPTER, OUTSIDER), OWNER, "us-east-1");
+        String open = onlyInvitation(OUTSIDER);
+        service.disassociateResourceShare(share, List.of(TGW_ARN), List.of(), OWNER, "us-east-1");
+        service.associateResourceShare(share, List.of(TGW_ARN), List.of(OUTSIDER), OWNER, "us-east-1");
+        assertEquals(open, onlyInvitation(OUTSIDER));
+        service.disassociateResourceShare(share, List.of(), List.of(OUTSIDER), OWNER, "us-east-1");
+
+        assertEquals(accepted, onlyInvitation(ACCEPTER));
+        assertUse(true);
+    }
+
+    @Test
+    void anOpenInvitationEndsWhenItsAccountIsTakenOffTheShare() {
+        String share = service.createResourceShare("direct", List.of(ACCEPTER), List.of(TGW_ARN), true, "us-east-1",
+                OWNER).getResourceShareArn();
+        String another = service.createResourceShare("another", List.of(ACCEPTER), List.of(), true, "us-east-1",
+                OWNER).getResourceShareArn();
+        String open = service.getResourceShareInvitations(ACCEPTER, List.of(share), List.of(), "us-east-1").getFirst()
+                .resourceShareInvitationArn();
+
+        service.disassociateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+
+        assertInvitationNotFound(open, ACCEPTER);
+        assertEquals(List.of(another), service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .stream().map(ResourceShareInvitation::resourceShareArn).toList());
+        service.associateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+        assertInvitationNotFound(open, ACCEPTER);
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+    }
+
+    @Test
+    void anAcceptedInvitationStoredForAnAccountThatIsNoLongerOnTheShareDoesNotCountWhenItIsAdded() {
+        // As a store written before invitations ended with the principal holds it.
+        SharedStorageFactory storage = new SharedStorageFactory();
+        service = new RamService(storage, mock(OrganizationsService.class));
+        service.initializeStorage();
+        ResourceShare share = service.createResourceShare("direct", List.of(), List.of(TGW_ARN), true, "us-east-1",
+                OWNER);
+        String old = "arn:aws:ram:us-east-1:111111111111:resource-share-invitation/old";
+        AccountAwareStorageBackend<ResourceShareInvitation> invitations = storage.create("ram",
+                "ram-resource-share-invitations.json", new TypeReference<Map<String, ResourceShareInvitation>>() {});
+        ResourceShareInvitation accepted = new ResourceShareInvitation(old, share.getResourceShareArn(), "direct",
+                OWNER, ACCEPTER, Instant.now(), "ACCEPTED");
+        invitations.putForAccount(ACCEPTER, old, accepted);
+
+        service.associateResourceShare(share.getResourceShareArn(), List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        assertNotEquals(old, onlyInvitation(ACCEPTER));
+
+        service.disassociateResourceShare(share.getResourceShareArn(), List.of(), List.of(ACCEPTER), OWNER,
+                "us-east-1");
+        invitations.putForAccount(ACCEPTER, old, accepted);
+        service.restoreResourceShare(share.getResourceShareArn(), "direct", true, List.of(ACCEPTER), List.of(TGW_ARN),
+                OWNER, "us-east-1");
+
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        assertNotEquals(old, onlyInvitation(ACCEPTER));
+    }
+
+    @Test
+    void aRestoredShareEndsTheInvitationOfTheAccountTheChangeAddedAndInvitesTheOneItTookOffAnew() {
+        String share = service.createResourceShare("direct", List.of(ACCEPTER), List.of(TGW_ARN), true, "us-east-1",
+                OWNER).getResourceShareArn();
+        String first = onlyInvitation(ACCEPTER);
+        service.acceptResourceShareInvitation(first, ACCEPTER, "us-east-1");
+        service.associateResourceShare(share, List.of(), List.of(OUTSIDER), OWNER, "us-east-1");
+        service.disassociateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+        String added = onlyInvitation(OUTSIDER);
+
+        service.restoreResourceShare(share, "direct", true, List.of(ACCEPTER), List.of(TGW_ARN), OWNER, "us-east-1");
+
+        assertInvitationNotFound(added, OUTSIDER);
+        assertTrue(service.getResourceShareInvitations(OUTSIDER, List.of(), List.of(), "us-east-1").isEmpty());
+        assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
+        service.acceptResourceShareInvitation(onlyInvitation(ACCEPTER), ACCEPTER, "us-east-1");
+        assertUse(true);
+        // Nothing changed for an account that stays on the share.
+        service.restoreResourceShare(share, "direct", true, List.of(ACCEPTER), List.of(TGW_ARN), OWNER, "us-east-1");
+        assertUse(true);
+    }
+
+    private String onlyInvitation(String receiver) {
+        List<ResourceShareInvitation> invitations =
+                service.getResourceShareInvitations(receiver, List.of(), List.of(), "us-east-1");
+        assertEquals(1, invitations.size());
+        return invitations.getFirst().resourceShareInvitationArn();
+    }
+
+    private void assertInvitationNotFound(String invitation, String receiver) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.acceptResourceShareInvitation(invitation, receiver, "us-east-1"));
+        assertEquals("ResourceShareInvitationArnNotFoundException", error.getErrorCode());
+    }
+
     private void assertUse(boolean expected) {
         assertEquals(expected, service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
         assertEquals(expected, service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));

@@ -1,9 +1,6 @@
 package io.floci.aws.services.iam;
 
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -92,7 +89,6 @@ public final class ServiceLinkedRoles {
      */
     static final Pattern OPERATOR_PRINCIPAL = Pattern.compile(
             "(?=.{1,128}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+");
-    private static final ObjectMapper TRUST_POLICY_MAPPER = JacksonConfig.jsonMapper();
     private static final String RESOURCE_NAME = "iam/service-linked-roles.tsv";
     /** The policies column of a row with none. */
     private static final String NO_POLICIES = "-";
@@ -170,21 +166,6 @@ public final class ServiceLinkedRoles {
      */
     public static List<String> policies(String awsServiceName) {
         return find(awsServiceName).map(Entry::policies).orElse(List.of());
-    }
-
-    /**
-     * The trust policy of a principal's service-linked role: one statement letting the service, and only it, assume
-     * the role. Written by the JSON mapper rather than joined as text, so whatever the principal holds stays the
-     * value of {@code Principal.Service} and cannot close it and open another principal.
-     */
-    public static String trustPolicy(String principal) {
-        ObjectNode policy = TRUST_POLICY_MAPPER.createObjectNode();
-        policy.put("Version", "2012-10-17");
-        ObjectNode statement = policy.putArray("Statement").addObject();
-        statement.put("Effect", "Allow");
-        statement.putObject("Principal").put("Service", principal);
-        statement.put("Action", "sts:AssumeRole");
-        return TRUST_POLICY_MAPPER.writeValueAsString(policy);
     }
 
     /**

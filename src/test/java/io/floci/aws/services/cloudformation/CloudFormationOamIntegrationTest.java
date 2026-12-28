@@ -7,6 +7,7 @@ import io.floci.aws.services.oam.model.OamLink;
 import io.floci.aws.services.oam.model.OamSink;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -98,7 +99,7 @@ class CloudFormationOamIntegrationTest extends CloudFormationEnforcementFixture 
         OamSink sink = sink();
         assertEquals(sinkArn, sink.getArn());
         assertThat(sink.getPolicy(), containsString("\"Sid\":\"" + value + "\""));
-        assertEquals(Map.of("Owner", value), sink.getTags());
+        assertEquals(Map.of("Owner", value), StackTags.others(sink.getTags()));
         OamLink link = link();
         assertEquals(linkArn, link.getArn());
         assertEquals(account, link.getLabel());
@@ -106,7 +107,7 @@ class CloudFormationOamIntegrationTest extends CloudFormationEnforcementFixture 
         assertEquals("one".equals(value)
                 ? Map.of("MetricConfiguration", Map.of("Filter", "Namespace = 'AWS/EC2'")) : Map.of(),
                 link.getLinkConfiguration());
-        assertEquals(Map.of("Owner", value), link.getTags());
+        assertEquals(Map.of("Owner", value), StackTags.others(link.getTags()));
     }
 
     private OamSink sink() {

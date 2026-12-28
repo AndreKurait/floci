@@ -18,6 +18,8 @@ import software.amazon.awssdk.services.ram.model.ResourceOwner;
 import software.amazon.awssdk.services.ram.model.ResourceShare;
 import software.amazon.awssdk.services.ram.model.ResourceShareAssociation;
 import software.amazon.awssdk.services.ram.model.ResourceShareAssociationType;
+import software.amazon.awssdk.services.ram.model.ResourceShareInvitation;
+import software.amazon.awssdk.services.ram.model.ResourceShareInvitationStatus;
 
 import java.util.List;
 import java.util.Set;
@@ -29,6 +31,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** {@code AWS::RAM::ResourceShare} and the associations of a resource and of a principal with it. */
@@ -79,6 +82,32 @@ class CloudFormationRamIntegrationTest {
 
         stack.update(KEPT, "UPDATE_COMPLETE");
         assertEquals("DELETED", held(share).statusAsString());
+    }
+
+    @Test
+    void aRolledBackUpdateLeavesNoInvitationOfTheAccountItAddedAndInvitesTheOneItTookOffAnew() {
+        String account = "481516234202";
+        String another = "481516234203";
+        try (RamClient first = AwsTestClients.create(RamClient.builder(), account, Region.US_EAST_1);
+                RamClient second = AwsTestClients.create(RamClient.builder(), another, Region.US_EAST_1)) {
+            String share = output(stack.create(template("old", listed(account, "one"), ROLE + "old", "")), "Share");
+            String accepted = invitations(first, share).getFirst().resourceShareInvitationArn();
+            first.acceptResourceShareInvitation(r -> r.resourceShareInvitationArn(accepted));
+
+            stack.update(template("old", listed(another, "one"), ROLE + "old",
+                    CfnStackWaits.failingResourceAfter("Principal")), "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals(Set.of(account, ROLE + "old"), associated(share, ResourceShareAssociationType.PRINCIPAL));
+            assertEquals(List.of(), invitations(second, share));
+            List<ResourceShareInvitation> again = invitations(first, share);
+            assertEquals(List.of(ResourceShareInvitationStatus.PENDING),
+                    again.stream().map(ResourceShareInvitation::status).toList());
+            assertNotEquals(accepted, again.getFirst().resourceShareInvitationArn());
+        }
+    }
+
+    private static List<ResourceShareInvitation> invitations(RamClient receiver, String share) {
+        return receiver.getResourceShareInvitations(r -> r.resourceShareArns(share)).resourceShareInvitations();
     }
 
     @Test

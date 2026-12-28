@@ -12,6 +12,7 @@ import io.floci.aws.services.rolesanywhere.model.TrustAnchor;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.DmsTestCertificate;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.xml.XmlPath;
@@ -97,7 +98,7 @@ class CloudFormationRolesAnywhereIntegrationTest extends CloudFormationEnforceme
         assertEquals(List.of(), profile.getAttributeMappings());
         assertEquals("one", profile.getAliasName());
         assertEquals(900, profile.getDurationSeconds());
-        assertEquals(Map.of(), profile.getTags());
+        assertEquals(Map.of(), StackTags.others(profile.getTags()));
     }
 
     @Test
@@ -181,7 +182,7 @@ class CloudFormationRolesAnywhereIntegrationTest extends CloudFormationEnforceme
         assertEquals(true, anchor.isEnabled());
         assertEquals(Map.of("CA_CERTIFICATE_EXPIRY", "true 30 " + account,
                 "END_ENTITY_CERTIFICATE_EXPIRY", "true 45 rolesanywhere.amazonaws.com"), settings(anchor));
-        assertEquals(Map.of("Owner", "one"), anchor.getTags());
+        assertEquals(Map.of("Owner", "one"), StackTags.others(anchor.getTags()));
         assertEquals("profile one", profile.getName());
         assertEquals(List.of(role("first")), profile.getRoleArns());
         assertEquals(List.of("arn:aws:iam::aws:policy/ReadOnlyAccess"), profile.getManagedPolicyArns());
@@ -189,13 +190,13 @@ class CloudFormationRolesAnywhereIntegrationTest extends CloudFormationEnforceme
         assertEquals(900, profile.getDurationSeconds());
         assertEquals(true, profile.isEnabled());
         assertEquals(Map.of("x509Subject", List.of("CN"), "x509SAN", List.of("DNS", "URI")), mappings(profile));
-        assertEquals(Map.of("Owner", "one"), profile.getTags());
+        assertEquals(Map.of("Owner", "one"), StackTags.others(profile.getTags()));
         assertEquals("crl one", crl.getName());
         assertEquals(Base64.getEncoder().encodeToString(
                 CRL_PEM.replace("\\n", "\n").getBytes(StandardCharsets.UTF_8)), crl.getCrlData());
         assertEquals(anchor.getTrustAnchorArn(), crl.getTrustAnchorArn());
         assertEquals(false, crl.isEnabled());
-        assertEquals(Map.of("Owner", "one"), crl.getTags());
+        assertEquals(Map.of("Owner", "one"), StackTags.others(crl.getTags()));
     }
 
     private void assertSecond(TrustAnchor anchor, Profile profile, Crl crl) {
@@ -205,7 +206,7 @@ class CloudFormationRolesAnywhereIntegrationTest extends CloudFormationEnforceme
         assertEquals(false, anchor.isEnabled());
         assertEquals(Map.of("CA_CERTIFICATE_EXPIRY", "true 45 rolesanywhere.amazonaws.com",
                 "END_ENTITY_CERTIFICATE_EXPIRY", "true 10 " + account), settings(anchor));
-        assertEquals(Map.of("Owner", "two"), anchor.getTags());
+        assertEquals(Map.of("Owner", "two"), StackTags.others(anchor.getTags()));
         assertEquals("profile two", profile.getName());
         assertEquals(List.of(role("first"), role("third")), profile.getRoleArns());
         assertEquals(List.of("arn:aws:iam::aws:policy/SecurityAudit"), profile.getManagedPolicyArns());
@@ -213,11 +214,11 @@ class CloudFormationRolesAnywhereIntegrationTest extends CloudFormationEnforceme
         assertEquals(1800, profile.getDurationSeconds());
         assertEquals(false, profile.isEnabled());
         assertEquals(Map.of("x509Issuer", List.of("O"), "x509SAN", List.of("DNS")), mappings(profile));
-        assertEquals(Map.of("Owner", "two"), profile.getTags());
+        assertEquals(Map.of("Owner", "two"), StackTags.others(profile.getTags()));
         assertEquals("crl two", crl.getName());
         assertEquals("AAAA", crl.getCrlData());
         assertEquals(true, crl.isEnabled());
-        assertEquals(Map.of("Owner", "two"), crl.getTags());
+        assertEquals(Map.of("Owner", "two"), StackTags.others(crl.getTags()));
     }
 
     /** A copy, as the service may answer the very objects that an update changes. */

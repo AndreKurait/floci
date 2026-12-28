@@ -2,6 +2,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
+import io.floci.aws.services.cloudformation.CloudFormationService;
+import io.floci.aws.services.cloudformation.CloudFormationServiceFixture;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -10,10 +13,15 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -328,40 +336,49 @@ class LogsLogStreamCfnProvisionerTest {
     }
 
     @Test
-    void failedRollbackDeletionPreservesBothAddressesForStackDeletion() {
+    void aReplacementThatARollbackCannotDeleteIsLeftToTheStack() {
         StackResource resource = create("old-group", "events");
         update(resource, "new-group", "events");
         doThrow(new AwsException("ServiceUnavailableException", "retry", 500))
                 .when(logs).deleteLogStream("new-group", "events", REGION);
 
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
+        assertTrue(provisioner.rollbackUpdate(resource));
+        StackResource left = UndeletedReplacement.take(resource).orElseThrow();
+        assertTrue(UndeletedReplacement.take(resource).isEmpty());
         assertEquals("events", resource.getPhysicalId());
+        assertEquals("events", left.getPhysicalId());
+        assertEquals("retry", left.getStatusReason());
+        assertFalse(provisioner.isSameEntity(resource, left));
+        assertFalse(provisioner.hasReplacementUpdate(resource));
         doNothing().when(logs).deleteLogStream("new-group", "events", REGION);
         clearInvocations(logs);
 
-        provisioner.delete(resource, REGION);
-
+        provisioner.delete(left, REGION);
         verify(logs).deleteLogStream("new-group", "events", REGION);
+        verify(logs, never()).deleteLogStream("old-group", "events", REGION);
+
+        provisioner.delete(resource, REGION);
         verify(logs).deleteLogStream("old-group", "events", REGION);
     }
 
+    /** One that an earlier version left has its prior address already, and its record names the new stream. */
     @Test
-    void finishingFailedRollbackCleanupDoesNotForgetOwnershipOfThePriorStream() {
+    void aRollbackThatAnEarlierVersionCouldNotFinishDeletesTheNewStreamAlone() {
         StackResource resource = create("old-group", "events");
+        Map<String, String> before = Map.copyOf(resource.getAttributes());
         update(resource, "new-group", "events");
-        doThrow(new AwsException("ServiceUnavailableException", "retry", 500))
-                .when(logs).deleteLogStream("new-group", "events", REGION);
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
-        resource.setStatus("UPDATE_FAILED");
-        doNothing().when(logs).deleteLogStream("new-group", "events", REGION);
+        String record = resource.getAttributes().get("__FlociLogStreamUpdate");
+        resource.getAttributes().putAll(before);
+        resource.getAttributes().put("__FlociLogStreamUpdate", record);
+        resource.getAttributes().put("__FlociLogStreamCleanup", """
+                {"group": "new-group", "name": "events", "region": "%s", "retainable": false, "attempts": 0}"""
+                .formatted(REGION));
         clearInvocations(logs);
 
-        assertTrue(provisioner.completeUpdate(resource).complete());
-        provisioner.clearUpdate(resource);
+        assertTrue(provisioner.rollbackUpdate(resource));
 
-        provisioner.delete(resource, REGION);
         verify(logs).deleteLogStream("new-group", "events", REGION);
-        verify(logs).deleteLogStream("old-group", "events", REGION);
+        verify(logs, never()).deleteLogStream("old-group", "events", REGION);
     }
 
     @Test
@@ -399,6 +416,41 @@ class LogsLogStreamCfnProvisionerTest {
 
         verify(logs).deleteLogStream("new-group", "events", REGION);
         verify(logs).deleteLogStream("old-group", "events", REGION);
+    }
+
+    /** The stream is in the log group it was in before the update, which is what its delete is asked for with. */
+    @Test
+    void theStreamARollbackPutBackIsDeletedOnlyWithThePermissionForIt() throws Exception {
+        CloudFormationService service = CloudFormationServiceFixture.create(new CfnResourceDispatcher(MAPPER,
+                new CloudFormationResourceRegistry(List.of(provisioner)), mock(CfnDynamicReferences.class), null,
+                CfnResourceAccesses.enforcing(() -> """
+                        {"Statement": [{"Effect": "Allow", "Resource": "*", "Action": "*"},
+                                       {"Effect": "Deny", "Action": "logs:DeleteLogStream",
+                                        "Resource": "arn:aws:logs:*:*:log-group:old-group:log-stream:*"}]}""")));
+        doThrow(new AwsException("ServiceUnavailableException", "retry", 500))
+                .when(logs).createLogStream("new-group", "failing", REGION);
+        String stream = """
+                {"Type": "AWS::Logs::LogStream", "Properties": {"LogGroupName": "%s", "LogStreamName": "%s"}}""";
+        deploy(service, "CREATE", "{\"Resources\": {\"Stream\": " + stream.formatted("old-group", "events") + "}}");
+        deploy(service, "UPDATE", "{\"Resources\": {\"Stream\": " + stream.formatted("new-group", "events")
+                + ", \"Failing\": " + stream.formatted("new-group", "failing")
+                        .replace("\"Type\"", "\"DependsOn\": \"Stream\", \"Type\"") + "}}");
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", status(service));
+        verify(logs).deleteLogStream("new-group", "events", REGION);
+
+        Future<?> deletion = service.deleteStack("streams", REGION, ACCOUNT);
+        await().atMost(Duration.ofSeconds(30)).until(deletion::isDone);
+        assertEquals("DELETE_FAILED", status(service));
+        verify(logs, never()).deleteLogStream("old-group", "events", REGION);
+    }
+
+    private static void deploy(CloudFormationService service, String kind, String template) throws Exception {
+        service.createChangeSet("streams", kind, kind, template, null, Map.of(), List.of(), Map.of(), REGION);
+        service.executeChangeSet("streams", kind, REGION).get(30, TimeUnit.SECONDS);
+    }
+
+    private static String status(CloudFormationService service) {
+        return service.describeStacks("streams", REGION, ACCOUNT).getFirst().getStatus();
     }
 
     private StackResource create(String group, String name) {

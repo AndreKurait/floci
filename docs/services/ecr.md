@@ -38,7 +38,7 @@
 | `BatchGetRepositoryScanningConfiguration` | Report each repository's `scanOnPush` setting with a derived `scanFrequency` (`SCAN_ON_PUSH` or `MANUAL`); a missing repository fails the whole batch instead of appearing in `failures` |
 | `TagResource` / `UntagResource` / `ListTagsForResource` | Resource tagging |
 | `PutLifecyclePolicy` / `GetLifecyclePolicy` / `DeleteLifecyclePolicy` | Lifecycle policies, applied by a background sweep (see [Lifecycle policies](#lifecycle-policies)) |
-| `StartLifecyclePolicyPreview` / `GetLifecyclePolicyPreview` | Evaluate and page a stored image-expiry preview without deleting images |
+| `StartLifecyclePolicyPreview` / `GetLifecyclePolicyPreview` | Preview which images a lifecycle policy expires, without applying it (see [Lifecycle policy previews](#lifecycle-policy-previews)) |
 | `SetRepositoryPolicy` / `GetRepositoryPolicy` / `DeleteRepositoryPolicy` | Repository policy, evaluated with [IAM enforcement](#cross-account-repository-reads) on |
 | `PutRegistryPolicy` / `GetRegistryPolicy` / `DeleteRegistryPolicy` | Registry policy, evaluated with [IAM enforcement](#cross-account-repository-reads) on |
 | `PutReplicationConfiguration` / `DescribeRegistry` | Store the registry's replication rules and return them with the registry ID (stored, not acted on) |
@@ -169,6 +169,41 @@ Blobs of expired images stay on disk until garbage collection runs; see
 [Troubleshooting](#troubleshooting). Set `FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_ENABLED=false` to keep
 policies without applying them.
 
+## Lifecycle policy previews
+
+`StartLifecyclePolicyPreview` evaluates the policy text it is given, or the repository's own policy
+when it is given none, against the repository's images by the same rules the sweep applies, and
+changes neither the policy nor an image. The text is checked as `PutLifecyclePolicy` checks it. With
+no text and no policy on the repository it answers `LifecyclePolicyNotFoundException`. The preview
+needs the backing registry, as `DescribeImages` does. Like the sweep, it reads the images without
+holding up pushes; when a write lands while it reads, it reads them again, so a preview never mixes
+two states of the repository. An image whose push Floci did not record counts as pushed when Floci
+first saw it, and a tag that `PutImage` adds later does not change that time. A registry error fails
+the start with `ServerException` and leaves the preview before it in place.
+
+The evaluation finishes before `StartLifecyclePolicyPreview` answers. It answers `IN_PROGRESS`, as
+the AWS example does, and `GetLifecyclePolicyPreview` then answers `COMPLETE`, so the
+`LifecyclePolicyPreviewComplete` waiter returns on its first poll. While a start is still running,
+`GetLifecyclePolicyPreview` answers `IN_PROGRESS`, and a second start for the repository is refused
+with `LifecyclePolicyPreviewInProgressException`. A repository keeps its last preview until the next
+one or its deletion. It is stored with the repository, so it survives a restart as the
+[storage mode](../configuration/storage.md) keeps it; a repository created again under the same name
+has none. `GetLifecyclePolicyPreview` before any preview answers
+`LifecyclePolicyPreviewNotFoundException`, and never contacts or starts the registry.
+
+- `previewResults` lists the images a rule expires, by digest, each with its tags, push time,
+  `EXPIRE` action, `appliedRulePriority` and `STANDARD` storage class. An artifact the sweep removes
+  only because the image it names is gone is not listed, as no rule applies to it.
+- `filter.tagStatus` and `imageIds` narrow the results. `maxResults` and `nextToken` page them, and
+  cannot be combined with `imageIds`. A `nextToken` belongs to the preview it came from: once a new
+  preview replaces it, the token is refused as invalid.
+- `summary.expiringImageTotalCount` counts the whole preview, whatever the request narrows.
+
+Both actions take only the caller's own registry: a `registryId` of another account is refused with
+`InvalidParameterException`, and a repository policy grants no preview across accounts. With IAM
+enforcement on, they are checked on the repository's ARN with the current `aws:ResourceTag/` and
+`ecr:ResourceTag/` values, and a refused request leaves the stored repository as it is.
+
 ## Pull-time update exclusions
 
 Exclusions are stored per account and Region, with up to 100 registered IAM role or
@@ -182,60 +217,14 @@ changing image pull-time tracking.
 A stack registers one with [`AWS::ECR::PullTimeUpdateExclusion`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ecr-pulltimeupdateexclusion.html),
 which fails for a principal that is excluded already.
 
-## Lifecycle policy previews
+## Repositories created again under a name
 
-`StartLifecyclePolicyPreview` evaluates an explicit policy, or the repository's stored
-policy when omitted, against one captured inventory. It supports `expire` with
-`imageCountMoreThan` and `sinceImagePushed`, tagged prefix or pattern selections,
-untagged images, and a final `any` rule. Filters in a rule all have to match the
-image's tags. Earlier tagging matches protect images from later rules even when the
-earlier rule retains them. Count rules keep the newest images; age rules select
-images strictly older than the requested number of days.
-
-**Digest-only direct-Docker orphan manifests cannot be enumerated.** The registry
-inventory combines all live tags with digests recorded by native `PutImage` calls.
-Native digest-only images participate. Every known image must have a verified native
-first-push timestamp in the current repository lifetime. Legacy timestamps and
-pre-existing Docker images are refused because their first push time is unknown.
-Adding a native tag to an existing Docker digest does not establish that time.
-
-Preview reads verify manifest body digests and referenced blob presence and sizes;
-they do not validate image-config or layer contents or execute images. Registry
-errors, malformed or incomplete pages, changed namespaces, and known missing images
-fail the preview. Pagination bounds fail explicitly instead of truncating results.
-Manifest lists, indexes, reference artifacts, archive/transition actions, pull-age
-rules, and wildcard prefix entries are unsupported and refused. Ordinary prefixes
-and patterns with up to four `*` characters are supported.
-
-Successful starts return `COMPLETE` synchronously and preserve exact policy bytes in
-an immutable repository snapshot. They do not change the stored lifecycle policy or
-delete images. While a start is running, a concurrent Get for the same repository
-lifetime returns a transient `IN_PROGRESS` view; this is Floci's local concurrency
-policy. A failed start preserves the previous completed snapshot. Restart discards
-transient progress and retains completed snapshots according to the configured
-storage mode. Hybrid mode retains its asynchronous durability.
-
-`GetLifecyclePolicyPreview` reads the stored snapshot without contacting or starting
-the registry. It supports image selectors, tag-status filters, and pages of 1-100
-results. Its expiry count describes the whole snapshot before filtering. Local
-result ordering uses push time followed by digest; tokens bind the snapshot, caller,
-Region, repository, and filter. A new preview invalidates previous tokens.
-
-Both actions use the caller's repository ARN and current `aws:ResourceTag/` and
-`ecr:ResourceTag/` values during IAM evaluation. Preauthorization reads do not migrate
-legacy data, initialize generations, or refresh URIs. Foreign `registryId` values are
-explicitly unsupported for previews; repository policies do not grant cross-account
-preview access. IAM evaluation and a later mutation are not one atomic transaction
-against concurrent tag changes.
-
-Repository generations, detached atomic parent replacements, and shared physical
-manifest locks prevent queued native writers from attaching old metadata or previews
-to recreated repositories. Creation shares a gate with final-registry pruning. A
-successful authorized legacy migration is a separate write before preview publication.
-Image metadata cleanup and parent deletion are separate commits: a refused parent
-deletion can leave the old repository and preview after metadata cleanup. The proxy
-retains its existing namespace capture before acquiring the physical lock, so these
-controls do not promise that all queued proxy bytes are rejected after recreation.
+A write that waits while its repository is deleted and created again under the same name does not
+reach the new repository: neither its image metadata nor a preview of the old one is attached to it.
+A deletion removes the repository's image metadata before the repository itself, so a deletion that
+fails between the two leaves the repository and its preview without that metadata. A push through the
+registry endpoint picks its repository before it waits for the repository's write lock, so Floci does
+not promise to refuse every push that was waiting during the re-creation.
 
 ## Configuration
 

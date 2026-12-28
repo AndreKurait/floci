@@ -38,7 +38,7 @@ class SamGraphQlApiTest {
                 + "{'Fn::GetAtt':['ApiCloudWatchRole','Arn']}}}"), resources.at("/Api/Properties"));
         assertEquals("AWS::AppSync::GraphQLApi", resources.at("/Api/Type").asString());
         assertEquals("appsync.amazonaws.com", resources.at(
-                "/ApiCloudWatchRole/Properties/AssumeRolePolicyDocument/Statement/0/Principal/Service").asString());
+                "/ApiCloudWatchRole/Properties/AssumeRolePolicyDocument/Statement/0/Principal/Service/0").asString());
         assertEquals("arn:${AWS::Partition}:iam::aws:policy/service-role/AWSAppSyncPushToCloudWatchLogs",
                 resources.at("/ApiCloudWatchRole/Properties/ManagedPolicyArns/0/Fn::Sub").asString());
         assertEquals(json("{" + ID + ",'Definition':'type Query { ping: String }'}"),

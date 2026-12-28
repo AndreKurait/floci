@@ -52,6 +52,7 @@ import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.wit
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -448,6 +449,7 @@ class CloudFrontS3PresignedServingTest {
 
         for (String origin : List.of("s3", "lambda", "execute-api")) {
             for (Map.Entry<String, Integer> answer : Map.of("test", 200, "not-the-secret", 403).entrySet()) {
+                boolean served = answer.getValue() == 200;
                 given()
                     .headers(AwsRequestSigner.signedAs("test", answer.getKey(), origin)
                             .headersFor("GET", page, Map.of(), new byte[0]))
@@ -455,7 +457,8 @@ class CloudFrontS3PresignedServingTest {
                 .when()
                     .get("/page.html")
                 .then()
-                    .statusCode(answer.getValue());
+                    .statusCode(answer.getValue())
+                    .body(served ? equalTo("page") : not(equalTo("page")));
             }
         }
     }

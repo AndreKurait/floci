@@ -332,6 +332,9 @@ class AppConfigMonitoredDeploymentIntegrationTest {
                         .items().stream().noneMatch(item -> environment.equals(item.id()))));
             }
             if (profile != null) {
+                cleanup(failures, () -> config.listHostedConfigurationVersionsPaginator(request -> request.applicationId(application)
+                        .configurationProfileId(profile)).items().forEach(version -> config.deleteHostedConfigurationVersion(
+                        request -> request.applicationId(application).configurationProfileId(profile).versionNumber(version.versionNumber()))));
                 cleanup(failures, () -> config.deleteConfigurationProfile(request -> request.applicationId(application)
                         .configurationProfileId(profile)));
                 cleanup(failures, () -> assertTrue(config.listConfigurationProfiles(request ->

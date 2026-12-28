@@ -82,6 +82,12 @@ public interface DynamoDbTableAccess {
 
     TableDefinition enableStream(Scope scope, String tableName, String viewType);
 
+    /**
+     * Puts back the stream a table had before a stack update that is rolled back. When that is not possible, another
+     * stream with {@code viewType} takes its place, so the caller compares the ARN.
+     */
+    TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType);
+
     TableDefinition disableStream(Scope scope, String tableName);
 
     TableDefinition enableKinesisStreamingDestination(Scope scope, String tableName, String streamArn,
@@ -99,6 +105,10 @@ public interface DynamoDbTableAccess {
     /** A table's point-in-time recovery, as DescribeContinuousBackups reports it; the period is null while it is off. */
     PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName);
 
+    /**
+     * Turns point-in-time recovery on or off, as UpdateContinuousBackups does. A null
+     * {@code recoveryPeriodInDays} keeps the period of a table that already has recovery on.
+     */
     void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled, Integer recoveryPeriodInDays);
 
     /** The resource-based policy attached to the table, empty when it has none. */
@@ -140,6 +150,12 @@ public interface DynamoDbTableAccess {
     default List<String> storedReplicaRegions(String arn) {
         return List.of();
     }
+
+    /**
+     * The table {@code arn} names, in the account and Region the ARN names, read without changing anything; empty for
+     * an ARN naming no table held, an index's, or any other resource's.
+     */
+    Optional<TableDefinition> storedTable(String arn);
 
     TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                         List<String> removeRegions);

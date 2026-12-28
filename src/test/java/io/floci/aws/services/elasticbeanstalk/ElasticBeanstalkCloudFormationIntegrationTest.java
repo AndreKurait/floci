@@ -6,6 +6,7 @@ import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironment;
 import io.floci.aws.services.elasticbeanstalk.model.ConfigurationOptionSetting;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -192,7 +193,8 @@ class ElasticBeanstalkCloudFormationIntegrationTest {
         return new ArrayList<>(Arrays.asList(application.getDescription(),
                 application.getResourceLifecycle().maxCount().limit(), version.getDescription(),
                 template.description(), options(template.optionSettings()), environment.getDescription(),
-                options(environment.getOptionSettings()), environment.getOperationsRole(), environment.getTags()));
+                options(environment.getOptionSettings()), environment.getOperationsRole(),
+                StackTags.others(environment.getTags())));
     }
 
     private BeanstalkEnvironment environment(Stack created) {

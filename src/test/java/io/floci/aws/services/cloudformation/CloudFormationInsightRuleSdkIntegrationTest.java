@@ -381,6 +381,7 @@ class CloudFormationInsightRuleSdkIntegrationTest {
 
     private Map<String, String> tags(String name) {
         return cloudWatch.listTagsForResource(request -> request.resourceARN(arn(name))).tags().stream()
+                .filter(tag -> !tag.key().startsWith("aws:"))
                 .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 

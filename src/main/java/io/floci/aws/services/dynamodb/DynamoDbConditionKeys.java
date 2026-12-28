@@ -2,16 +2,15 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -67,6 +66,10 @@ public final class DynamoDbConditionKeys {
     /**
      * Condition keys for the separately routed 2011-12-05 JSON requests. The generated table reads the members of the
      * 2012-08-10 requests, so a 2011-12-05 request gives no request values.
+     *
+     * <p>Upstream (its change 12251) gives such a request none of the keys. This differs from it on purpose and has to
+     * survive a merge: without the keys a Deny on {@code dynamodb:LeadingKeys} or {@code dynamodb:Attributes} no longer
+     * holds for the older API, and a {@code ForAllValues} Allow with no {@code Null} guard holds for every partition.
      */
     public static Result extractLegacy(String action, JsonNode body, TableDefinition table) {
         if (body == null || !body.isObject()) {
@@ -130,7 +133,8 @@ public final class DynamoDbConditionKeys {
     /**
      * The table a request for {@code action} acts on: the one its statement names, where the generated table reads the
      * partitions it addresses from a statement, whatever else the request carries, as DynamoDB executes the statement;
-     * otherwise the one its {@code TableName} names. Null for none.
+     * otherwise the one named by the member the request-resources table fills each of its resources from. Null for
+     * none.
      */
     public static String requestTable(String action, JsonNode body) {
         if (body == null || !body.isObject()) {
@@ -141,7 +145,7 @@ public final class DynamoDbConditionKeys {
             String statement = textOrNull(body.get(JsonNodes.asText(rule.path("statement"))));
             return statement == null ? null : DynamoDbPartiQLParser.extractTable(statement);
         }
-        return named(body, "TableName");
+        return named(body, RequestResources.namingMember(action).orElse(null));
     }
 
     /**
@@ -149,7 +153,7 @@ public final class DynamoDbConditionKeys {
      * Functions task's request may hold, is the name it spells. Null for none, or a blank one.
      */
     private static String named(JsonNode body, String member) {
-        String name = body.has(member) ? JsonNodes.asText(body.get(member)).trim() : "";
+        String name = member == null ? "" : JsonNodes.asText(body.path(member), "").trim();
         return name.isEmpty() ? null : name;
     }
 
@@ -190,7 +194,7 @@ public final class DynamoDbConditionKeys {
 
     /** The value a key condition compares its partition key equal to: its expression's, else its legacy map's. */
     private static JsonNode keyConditionPartition(JsonNode condition, JsonNode body, TableDefinition table) {
-        String partition = partitionKeyName(table, named(body, "IndexName"));
+        String partition = partitionKeyName(table, named(body, JsonNodes.asText(condition.path("index"))));
         String expression = textOrNull(body.get(JsonNodes.asText(condition.path("expression"))));
         if (expression != null) {
             JsonNode arguments = condition.path("arguments");
@@ -198,7 +202,8 @@ public final class DynamoDbConditionKeys {
                     body.get(JsonNodes.asText(arguments.path(0))), body.get(JsonNodes.asText(arguments.path(1))),
                     partition);
         }
-        return legacyKeyConditionEquality(body.get(JsonNodes.asText(condition.path("legacy"))), partition);
+        return legacyKeyConditionEquality(body.get(JsonNodes.asText(condition.path("legacy"))), partition,
+                condition.path("comparison"));
     }
 
     /**
@@ -271,7 +276,7 @@ public final class DynamoDbConditionKeys {
         try {
             List<JsonNode> parameters = new ArrayList<>();
             body.path(parametersMember).forEach(parameter ->
-                    parameters.add(DynamoDbAttributeValueValidator.dropNullMembers(parameter.deepCopy())));
+                    parameters.add(DynamoDbAttributeValueValidator.dropUnknownMembers(parameter.deepCopy())));
             // A transaction's EXISTS is read too; DynamoDB refuses one outside a transaction whatever its keys.
             return DynamoDbPartiQLParser.parse(statement, parameters, true);
         } catch (RuntimeException ignored) {
@@ -303,14 +308,17 @@ public final class DynamoDbConditionKeys {
         return terms;
     }
 
-    /** A statement's value as the attribute value of a request; null for one of no scalar type. */
+    /** A statement's value as the attribute value the PartiQL handler converts it to; null for one it refuses. */
     private static JsonNode attributeValue(DynamoDbPartiQLParser.PVal value) {
-        return switch (value) {
-            case DynamoDbPartiQLParser.PVal.Str text -> JsonNodeFactory.instance.objectNode().put("S", text.v());
-            case DynamoDbPartiQLParser.PVal.Num number -> JsonNodeFactory.instance.objectNode().put("N", number.v());
-            case DynamoDbPartiQLParser.PVal.Av typed -> typed.node();
-            case null, default -> null;
-        };
+        if (value == null) {
+            return null;
+        }
+        try {
+            return DynamoDbPartiQLHandler.toTypedNode(value);
+        } catch (AwsException | IllegalStateException ignored) {
+            // The handler refuses a value it cannot convert, so the partition it would address stays unknown.
+            return null;
+        }
     }
 
     private static String effectiveSelect(String action, JsonNode body) {
@@ -377,28 +385,41 @@ public final class DynamoDbConditionKeys {
     }
 
     /**
-     * The request of each table a batch's {@code RequestItems} names, by its reference as written: the request with
-     * that table's entry alone, so each table's keys are read from its own entry. Empty for a request with no
-     * {@code RequestItems} object.
+     * The entries of a batch request for {@code action}, by the table reference each is under as written: the map the
+     * request-resources table names its tables by the keys of ({@code BatchGetItem}'s {@code RequestItems}). Null for
+     * a request with no such map.
      */
-    public static Map<String, ObjectNode> batchTableRequests(JsonNode body) {
+    public static JsonNode batchTables(String action, JsonNode body) {
+        String member = RequestResources.mapKeyedMember(action).orElse(null);
+        JsonNode tables = member == null || body == null || !body.isObject() ? null : body.get(member);
+        return tables != null && tables.isObject() ? tables : null;
+    }
+
+    /**
+     * The request of each table a batch request for {@code action} names ({@link #batchTables}), by its reference as
+     * written: the request with that table's entry alone, so each table's keys are read from its own entry. Empty for
+     * a request naming none.
+     */
+    public static Map<String, ObjectNode> batchTableRequests(String action, JsonNode body) {
         Map<String, ObjectNode> requests = new LinkedHashMap<>();
-        if (body == null || !body.isObject() || !body.path("RequestItems").isObject()) {
-            return requests;
+        JsonNode tables = batchTables(action, body);
+        if (tables != null) {
+            tables.properties().forEach(entry -> requests.put(entry.getKey(),
+                    batchTableRequest(action, body, entry.getKey())));
         }
-        body.path("RequestItems").properties().forEach(entry -> requests.put(entry.getKey(),
-                batchTableRequest(body, entry.getKey())));
         return requests;
     }
 
     /**
-     * The request of the table a batch's {@code RequestItems} names as {@code reference}: a shallow copy of the batch,
-     * sharing its other members, with that table's entry alone. The batch itself is left as it was.
+     * The request of the table a batch request for {@code action} names as {@code reference}: a shallow copy of the
+     * batch, sharing its other members, with that table's entry alone in its map of tables. The batch itself is left
+     * as it was.
      */
-    public static ObjectNode batchTableRequest(JsonNode body, String reference) {
+    public static ObjectNode batchTableRequest(String action, JsonNode body, String reference) {
+        String member = RequestResources.mapKeyedMember(action).orElseThrow();
         ObjectNode single = ((ObjectNode) body).objectNode();
         single.setAll((ObjectNode) body);
-        single.putObject("RequestItems").set(reference, body.path("RequestItems").get(reference));
+        single.putObject(member).set(reference, body.path(member).get(reference));
         return single;
     }
 
@@ -416,7 +437,7 @@ public final class DynamoDbConditionKeys {
                                                               Function<String, TableDefinition> tables,
                                                               String region) {
         JsonNode modeled = DynamoDbConditionKeyMembers.partMembers(enclosing, action, part);
-        TableDefinition table = partTable(action, modeled, tables, region);
+        TableDefinition table = partTable(action, enclosing, modeled, tables, region);
         Result own = extract(action, DynamoDbConditionKeyMembers.partAttributes(enclosing, action), modeled, table);
         Map<String, String> values = new LinkedHashMap<>(DynamoDbConditionKeyMembers.partValues(enclosing, action,
                 modeled, request));
@@ -427,12 +448,21 @@ public final class DynamoDbConditionKeys {
         return new Result(own.leadingKeys(), own.attributes(), null, values).conditionKeys();
     }
 
-    /** The table a part acts on: its statement's, or the one its {@code TableName} names in {@code region}. */
-    private static TableDefinition partTable(String action, JsonNode part, Function<String, TableDefinition> tables,
-                                             String region) {
-        String name = requestTable(action, part);
-        if (name == null || DynamoDbConditionKeyMembers.addressing(action).has("statement")) {
+    /**
+     * The table a part of a request for {@code enclosing} acts on: its statement's, or the one named in {@code region}
+     * by the member the request-resources table fills each resource the part is checked on from, within the part.
+     */
+    private static TableDefinition partTable(String action, String enclosing, JsonNode part,
+                                             Function<String, TableDefinition> tables, String region) {
+        if (DynamoDbConditionKeyMembers.addressing(action).has("statement")) {
+            String name = requestTable(action, part);
             return name == null ? null : tables.apply(name);
+        }
+        String operation = action.substring(0, action.indexOf(':') + 1) + enclosing;
+        String name = part == null || !part.isObject() ? null
+                : named(part, RequestResources.partNamingMember(operation, action).orElse(null));
+        if (name == null) {
+            return null;
         }
         try {
             return tables.apply(DynamoDbTableNames.resolveWithRegion(name, region).name());
@@ -476,7 +506,7 @@ public final class DynamoDbConditionKeys {
             return null;
         }
         return schema.stream()
-                .filter(key -> "HASH".equals(key.getKeyType()))
+                .filter(key -> DynamoDbConditionKeyMembers.partitionKeyType().equals(key.getKeyType()))
                 .map(KeySchemaElement::getAttributeName)
                 .findFirst()
                 .orElse(null);
@@ -515,10 +545,7 @@ public final class DynamoDbConditionKeys {
         if (attributeMap == null || !attributeMap.isObject()) {
             return;
         }
-        Iterator<String> names = attributeMap.propertyNames().iterator();
-        while (names.hasNext()) {
-            attributes.add(names.next());
-        }
+        attributeMap.propertyNames().forEach(attributes::add);
     }
 
     private static void addAttributesToGet(Set<String> attributes, JsonNode attributesToGet) {
@@ -681,16 +708,20 @@ public final class DynamoDbConditionKeys {
         }
     }
 
-    /** The EQ value a legacy {@code KeyConditions} map pins the partition key to, or {@code null}. */
-    private static JsonNode legacyKeyConditionEquality(JsonNode keyConditions, String pkName) {
+    /**
+     * The value a legacy key condition map pins the partition key to, read as the generated {@code comparison} reads an
+     * entry: the first of the entry's operands where it names the comparison comparing equal; null otherwise.
+     */
+    private static JsonNode legacyKeyConditionEquality(JsonNode keyConditions, String pkName, JsonNode comparison) {
         if (keyConditions == null || !keyConditions.isObject() || pkName == null) {
             return null;
         }
         JsonNode condition = keyConditions.get(pkName);
-        if (condition == null || !"EQ".equals(textOrNull(condition.get("ComparisonOperator")))) {
+        if (condition == null || !JsonNodes.asText(comparison.path("equal"))
+                .equals(textOrNull(condition.get(JsonNodes.asText(comparison.path("operator")))))) {
             return null;
         }
-        JsonNode list = condition.get("AttributeValueList");
+        JsonNode list = condition.get(JsonNodes.asText(comparison.path("operands")));
         if (list == null || !list.isArray() || list.isEmpty()) {
             return null;
         }

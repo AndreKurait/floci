@@ -240,6 +240,24 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
     }
 
     @Test
+    void ecsRoleDeniedExecuteCommand_isRefusedOnlyByATargetThatEnablesIt() {
+        EcsResources resources = ecsResources();
+        String role = role(events(null), allow("ecs:RunTask", "*") + ","
+                + allow("iam:PassRole", resources.taskRoleArn())
+                + ",{\"Effect\":\"Deny\",\"Action\":\"ecs:RunTask\",\"Resource\":\"*\",\"Condition\":{"
+                + "\"Bool\":{\"ecs:enable-execute-command\":\"true\"}}}");
+        Target enabled = ecsTarget(resources, role);
+        enabled.getEcsParameters().setEnableExecuteCommand(true);
+
+        assertRefused(enabled, "explicit deny");
+        assertEquals(0, startedTasks(resources));
+
+        invoker.invokeTarget(ecsTarget(resources, role), EVENT, REGION, RULE_ARN);
+
+        assertEquals(1, startedTasks(resources));
+    }
+
+    @Test
     void ecsRoleNotTrustingEventBridge_isRefused() {
         EcsResources resources = ecsResources();
         Target target = ecsTarget(resources, role(trust("ecs-tasks.amazonaws.com", null),

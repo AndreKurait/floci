@@ -1,5 +1,6 @@
 package io.floci.aws.services.account;
 
+import io.floci.aws.core.common.AccountEmails;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
@@ -10,12 +11,17 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
 import io.floci.aws.services.account.model.ContactInformation;
+import io.floci.aws.services.account.model.GovCloudAccount;
 import io.floci.aws.services.account.model.PhoneVerification;
 import io.floci.aws.services.account.model.PrimaryContact;
+import io.floci.aws.services.account.model.PrimaryEmailUpdate;
 import io.floci.aws.services.organizations.AccountPlacementListener;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
+import io.floci.aws.services.ses.SesService;
+import io.floci.aws.services.ses.model.EmailContent;
+import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -53,18 +59,29 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     // The spacing the contact's PhoneNumber pattern allows, which an SMS destination does not.
     private static final Pattern PHONE_NUMBER_SPACING = Pattern.compile("[\\s()-]");
 
+    private static final String PRIMARY_EMAIL_KEY = "primary-email";
+    // The user guide: the update can be finished within 24 hours from when the code was sent.
+    private static final Duration EMAIL_PASSCODE_LIFETIME = Duration.ofHours(24);
+    private static final String UPDATE_PENDING = "PENDING";
+    private static final String UPDATE_ACCEPTED = "ACCEPTED";
+    private static final String UPDATE_COMPLETED = "COMPLETED";
+    /** The address the user guide says the passcode for a new primary email comes from. */
+    private static final String PASSCODE_SENDER = "no-reply@verify.signin.aws"; // partition-literal: mail sender
+
     private final AccountAwareStorageBackend<AlternateContact> contacts;
     private final AccountAwareStorageBackend<ContactInformation> contactInformation;
     private final AccountAwareStorageBackend<PhoneVerification> phoneVerifications;
     private final AccountAwareStorageBackend<String> accountNames;
+    private final AccountAwareStorageBackend<PrimaryEmailUpdate> primaryEmailUpdates;
     private final OrganizationsService organizationsService;
+    private final SesService sesService;
     private final SnsService snsService;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
     public AccountService(StorageFactory storageFactory, OrganizationsService organizationsService,
-                          SnsService snsService, Clock clock) {
+                          SnsService snsService, SesService sesService, Clock clock) {
         this.contacts = storageFactory.create("account", "account-alternate-contacts.json",
                 new TypeReference<Map<String, AlternateContact>>() {});
         this.contactInformation = storageFactory.create("account", "account-contact-information.json",
@@ -73,6 +90,9 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                 new TypeReference<Map<String, PhoneVerification>>() {});
         this.accountNames = storageFactory.create("account", "account-names.json",
                 new TypeReference<Map<String, String>>() {});
+        this.primaryEmailUpdates = storageFactory.create("account", "account-primary-email-updates.json",
+                new TypeReference<Map<String, PrimaryEmailUpdate>>() {});
+        this.sesService = sesService;
         this.organizationsService = organizationsService;
         this.snsService = snsService;
         this.clock = clock;
@@ -281,24 +301,114 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
         return new AccountInformation(account.getId(), account.getName(), created, state);
     }
 
+    public String getPrimaryEmail(String callerAccountId, JsonNode request) {
+        AccountRequestShapes.check("GetPrimaryEmail", request);
+        return memberAccount(callerAccountId, request).getEmail();
+    }
+
+    /**
+     * Mails a six-digit passcode to the new address through SES, where {@code GET /_aws/ses} reads it back as the
+     * account whose email it is. A new update replaces a pending one.
+     */
+    public synchronized String startPrimaryEmailUpdate(String callerAccountId, JsonNode request, String region) {
+        AccountRequestShapes.check("StartPrimaryEmailUpdate", request);
+        String targetAccountId = memberAccount(callerAccountId, request).getId();
+        String email = text(request, "PrimaryEmail");
+        if (!AccountEmails.isValid(email)) {
+            throw validation("PrimaryEmail must be a valid email address.");
+        }
+        requireUnusedEmail(email);
+        String passcode = String.format("%06d", random.nextInt(1_000_000));
+        RequestScopes.runAs(targetAccountId, region, () -> sesService.sendServiceEmail(SendEmailRequest.builder()
+                .source(PASSCODE_SENDER)
+                .toAddresses(List.of(email))
+                .region(region)
+                .content(new EmailContent.Simple("Verify your new AWS account email address",
+                        "Your verification code is " + passcode, null, List.of()))
+                .build()));
+        primaryEmailUpdates.putForAccount(targetAccountId, PRIMARY_EMAIL_KEY,
+                new PrimaryEmailUpdate(email, passcode, UPDATE_PENDING, clock.instant()));
+        return UPDATE_PENDING;
+    }
+
+    /** Changes the email at once, so the update is COMPLETED by the time its status is asked for. */
+    public synchronized String acceptPrimaryEmailUpdate(String callerAccountId, JsonNode request) {
+        AccountRequestShapes.check("AcceptPrimaryEmailUpdate", request);
+        String targetAccountId = memberAccount(callerAccountId, request).getId();
+        PrimaryEmailUpdate update = primaryEmailUpdates.getForAccount(targetAccountId, PRIMARY_EMAIL_KEY)
+                .filter(pending -> UPDATE_PENDING.equals(pending.status()))
+                .orElseThrow(AccountService::primaryEmailUpdateNotFound);
+        if (!update.email().equals(text(request, "PrimaryEmail"))) {
+            throw validation("PrimaryEmail must match the address the update was started with.");
+        }
+        if (!clock.instant().isBefore(update.updatedAt().plus(EMAIL_PASSCODE_LIFETIME))
+                || !update.passcode().equals(text(request, "Otp"))) {
+            throw validation("The one-time passcode is incorrect or has expired.");
+        }
+        requireUnusedEmail(update.email());
+        if (!organizationsService.changeAccountEmail(targetAccountId, update.email())) {
+            throw accountNotFound();
+        }
+        primaryEmailUpdates.putForAccount(targetAccountId, PRIMARY_EMAIL_KEY,
+                new PrimaryEmailUpdate(update.email(), null, UPDATE_COMPLETED, clock.instant()));
+        return UPDATE_ACCEPTED;
+    }
+
+    public PrimaryEmailUpdate getPrimaryEmailUpdateStatus(String callerAccountId, JsonNode request) {
+        AccountRequestShapes.check("GetPrimaryEmailUpdateStatus", request);
+        return primaryEmailUpdates.getForAccount(resolveTargetAccount(callerAccountId, request), PRIMARY_EMAIL_KEY)
+                .orElseThrow(AccountService::primaryEmailUpdateNotFound);
+    }
+
+    private OrganizationAccount memberAccount(String callerAccountId, JsonNode request) {
+        return organizationsService.findAccount(resolveTargetAccount(callerAccountId, request))
+                .orElseThrow(AccountService::accountNotFound);
+    }
+
+    private static AwsException accountNotFound() {
+        return new AwsException("ResourceNotFoundException", "The account does not exist.", 404);
+    }
+
+    private void requireUnusedEmail(String email) {
+        if (organizationsService.isAccountEmailInUse(email)) {
+            throw new AwsException("ConflictException", "The email address is already in use by an AWS account.", 409);
+        }
+    }
+
+    /** The GovCloud account Organizations {@code CreateGovCloudAccount} made with the standard account. */
+    public GovCloudAccount getGovCloudAccountInformation(String callerAccountId, JsonNode request) {
+        AccountRequestShapes.check("GetGovCloudAccountInformation", request);
+        String standardAccountId = resolveTargetAccount(callerAccountId, text(request, "StandardAccountId"), false);
+        return organizationsService.findGovCloudAccountId(standardAccountId)
+                .map(govCloudAccountId -> new GovCloudAccount(govCloudAccountId, ACCOUNT_STATE_ACTIVE))
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "GovCloud Account ID not found for Standard Account - " + standardAccountId + ".", 404));
+    }
+
     String resolveTargetAccount(String callerAccountId, JsonNode request) {
-        return resolveTargetAccount(callerAccountId, request, false);
+        return resolveTargetAccount(callerAccountId, accountId(request), false);
     }
 
     String resolveRegionTargetAccount(String callerAccountId, JsonNode request) {
-        return resolveTargetAccount(callerAccountId, request, true);
+        return resolveTargetAccount(callerAccountId, accountId(request), true);
     }
 
-    private String resolveTargetAccount(String callerAccountId, JsonNode request, boolean regionOperation) {
-        JsonNode accountIdNode = request == null ? null : request.get("AccountId");
-        if (accountIdNode == null || accountIdNode.isNull()) {
-            return callerAccountId;
+    private static String accountId(JsonNode request) {
+        JsonNode accountId = request == null ? null : request.get("AccountId");
+        if (accountId == null || accountId.isNull()) {
+            return null;
         }
-        if (!accountIdNode.isTextual()) {
+        if (!accountId.isTextual()) {
             throw new AwsException("SerializationException",
                     "AccountId must be a string.", 400);
         }
-        String requestedAccountId = accountIdNode.textValue();
+        return accountId.textValue();
+    }
+
+    private String resolveTargetAccount(String callerAccountId, String requestedAccountId, boolean regionOperation) {
+        if (requestedAccountId == null) {
+            return callerAccountId;
+        }
         if (!ACCOUNT_ID.matcher(requestedAccountId).matches()) {
             throw validation("AccountId must be a 12 digit account ID.");
         }
@@ -379,6 +489,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
         contactInformation.clear();
         phoneVerifications.clear();
         accountNames.clear();
+        primaryEmailUpdates.clear();
     }
 
     /** The namespace of the resource types this service finds, as the request-resources table names it. */
@@ -427,6 +538,11 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
 
     private static AwsException invalidPasscode() {
         return validation("The one-time passcode is incorrect or has expired. Request a new one and try again.");
+    }
+
+    private static AwsException primaryEmailUpdateNotFound() {
+        return new AwsException("ResourceNotFoundException",
+                "There is no primary email update for the specified account.", 404);
     }
 
     private static AwsException contactInformationNotFound() {

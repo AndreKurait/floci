@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
@@ -94,8 +95,8 @@ class CloudFormationSnsFirehoseRoleIntegrationTest {
                 cfn.updateStack(request -> request.stackName(stackName).templateBody(attributeTemplate(topic, "")));
                 CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
                 assertEquals(arn, subscription(cfn, stackName));
-                assertEquals("", sns.getSubscriptionAttributes(
-                        request -> request.subscriptionArn(arn)).attributes().get("FilterPolicy"));
+                assertFalse(sns.getSubscriptionAttributes(
+                        request -> request.subscriptionArn(arn)).attributes().containsKey("FilterPolicy"));
                 assertEquals("false", sns.getSubscriptionAttributes(
                         request -> request.subscriptionArn(arn)).attributes().get("RawMessageDelivery"));
             } finally {

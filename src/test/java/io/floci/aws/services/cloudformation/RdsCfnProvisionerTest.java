@@ -1426,6 +1426,39 @@ class RdsCfnProvisionerTest {
         assertNull(provisioner.updateCleanupPhysicalId(r));
     }
 
+    /** The caller loses its rights, but for the delete where it {@code may}, once RDS has refused the parameters. */
+    @ParameterizedTest
+    @CsvSource({
+            "DBParameterGroup, false, false", "DBParameterGroup, false, true",
+            "DBParameterGroup, true, false", "DBParameterGroup, true, true",
+            "DBClusterParameterGroup, false, false", "DBClusterParameterGroup, false, true",
+            "DBClusterParameterGroup, true, false", "DBClusterParameterGroup, true, true"})
+    void aNewGroupWhoseParametersAreRefusedIsDeletedOnlyByWhoMay(String kind, boolean update, boolean may) {
+        String type = "AWS::RDS::" + kind;
+        Set<String> allowed = new HashSet<>(Set.of("rds:*"));
+        Answer<Object> refuse = call -> {
+            allowed.clear();
+            allowed.add(may ? "rds:Delete" + kind : "rds:Describe" + kind + "s");
+            throw new AwsException("InvalidDBParameterGroupState", "busy", 400);
+        };
+        when(rdsService.modifyDbParameterGroup(any(), anyMap(), any(), any())).thenAnswer(refuse);
+        when(rdsService.modifyDbClusterParameterGroup(any(), anyMap(), any(), any())).thenAnswer(refuse);
+        CfnResourceDispatcher dispatcher = dispatcherAllowing(allowed);
+        String json = """
+                {"%sName": "new-group", "Family": "postgres16", "Parameters": {"work_mem": "1"}}""".formatted(kind);
+
+        StackResource r = update
+                ? provisionReplacing(dispatcher, "Group", type, json, "us-east-1", "old-group", Map.of(), null)
+                : dispatcher.provision("Group", type, props(json), engine(), "us-east-1", "000000000000", "my-stack");
+
+        assertEquals("busy", r.getStatusReason());
+        verifyGroupDeleted(type, "new-group", "us-east-1", times(may ? 1 : 0));
+        verifyGroupDeleted(type, "old-group", "us-east-1", never());
+        assertEquals(update && !may ? "new-group" : null, provisioner.updateCleanupPhysicalId(r));
+        assertEquals(update ? "old-group" : may ? null : "new-group", r.getPhysicalId());
+        assertEquals(!update && !may, r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
     /**
      * Repro for issue #2937: a CDK cross-stack VPC exposes its subnet ids as one comma-joined
      * export, so the consuming stack passes {@code SubnetIds} as a list-valued intrinsic
@@ -4937,15 +4970,17 @@ class RdsCfnProvisionerTest {
 
     @Test
     void aReplacementWhoseDeleteFailsStillLeavesTheRecordWithTheOldInstance() {
-        // The resource names the old instance again before the delete is tried, so a rollback the
-        // stack later skips, rather than retries, must not leave the replacement's record behind.
+        // The resource names the old instance again before the delete is tried, so the rollback is
+        // done, and the next cleanup deletes the replacement.
         Created replaced = replaceEncryptedInstance();
+        String replacement = replaced.resource().getPhysicalId();
         doThrow(new AwsException("InvalidDBInstanceState", "DB instance is busy.", 400))
-                .when(rdsService).deleteDbInstance(replaced.resource().getPhysicalId(), "us-east-1");
+                .when(rdsService).deleteDbInstance(replacement, "us-east-1");
 
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(replaced.resource()));
+        assertTrue(provisioner.rollbackUpdate(replaced.resource()));
 
         assertEquals(replaced.id(), replaced.resource().getPhysicalId());
+        assertEquals(replacement, provisioner.updateCleanupPhysicalId(replaced.resource()));
         assertEquals("true", replaced.resource().getAttributes().get(ENCRYPTION_ATTR));
     }
 
@@ -5179,6 +5214,29 @@ class RdsCfnProvisionerTest {
         updateInstance(created, PROD_KEEPING_TEAM);
 
         assertEquals(Map.of("env", "prod", "team", "hand"), stored);
+    }
+
+    /** The previous properties are then those of the refused update, which never got to its tags. */
+    @Test
+    void theTagsOfARefusedUpdateAreSetByTheNextOne() {
+        Created created = createInstanceHolding(DEV_TAGS, DEV);
+
+        updateInstance(created.updatedBy(created.resource(), PROD_TAGS), PROD_TAGS);
+
+        assertEquals(PROD, stored);
+    }
+
+    /** What a failed update added stands beside the previous properties, and a value it changed does not. */
+    @Test
+    void theNextUpdatePutsBackTheTagsThatAFailedOneLeft() {
+        Created created = createInstanceHolding(DEV_TAGS, PROD);
+        StackResource left = created.resource();
+        left.getAttributes().put("__FlociHandlerUndoOwed", "true");
+
+        updateInstance(created.updatedBy(left, DEV_TAGS.replace("[", "[{\"Key\":\"owner\",\"Value\":\"b\"},")),
+                DEV_TAGS);
+
+        assertEquals(DEV, stored);
     }
 
     @Test

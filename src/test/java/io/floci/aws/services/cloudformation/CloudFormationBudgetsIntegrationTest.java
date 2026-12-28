@@ -111,7 +111,7 @@ class CloudFormationBudgetsIntegrationTest {
     private void assertTags(String stage, String resource) {
         assertEquals(List.of(Map.of("Key", "stage", "Value", stage)), post("ListTagsForResource",
                 "{\"ResourceARN\": \"arn:aws:budgets::" + ACCOUNT + ":budget/" + stack.name() + resource + "\"}")
-                .getList("ResourceTags"));
+                .getList("ResourceTags.findAll { !it.Key.startsWith('aws:') }"));
     }
 
     private String template(String stage, String more) {

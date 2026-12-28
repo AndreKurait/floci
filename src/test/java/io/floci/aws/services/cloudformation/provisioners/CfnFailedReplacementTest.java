@@ -14,7 +14,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -44,6 +46,8 @@ class CfnFailedReplacementTest {
     private static final String ACCOUNT = "000000000000";
     private static final String TOPIC = "AWS::SNS::Topic";
     private static final String SNAPSHOT = "__FlociTestSnapshot";
+    /** A resource that an update adds, and that fails once the other one is done. */
+    private static final String LATER = ", \"Later\": {\"Type\": \"%s\", \"DependsOn\": \"One\"}".formatted(TOPIC);
     private static final String ALL = allow("*", "*");
     private static final String NONE = allow("none:None", "*");
     /** The types whose handler has no permissions of its own for a delete. */
@@ -57,6 +61,9 @@ class CfnFailedReplacementTest {
     private String made;
     /** Whether an update finds the resource gone. */
     private boolean gone;
+    /** Whether a resource can not be deleted at the moment. */
+    private boolean busy;
+    private boolean withoutRollback;
     private final CloudFormationService service = CloudFormationServiceFixture.create(new CfnResourceDispatcher(mapper,
             new CloudFormationResourceRegistry(List.of(new Replacing())), mock(CfnDynamicReferences.class), null,
             CfnResourceAccesses.enforcing(() -> policy)));
@@ -66,6 +73,8 @@ class CfnFailedReplacementTest {
         policy = ALL;
         afterTheWrite = null;
         gone = false;
+        busy = false;
+        withoutRollback = false;
         deleted.clear();
     }
 
@@ -94,6 +103,58 @@ class CfnFailedReplacementTest {
         run(stack, "UPDATE", type, "four");
         assertEquals("UPDATE_COMPLETE", stack(stack).getStatus());
         assertEquals(Set.of("one", "two", "three"), Set.copyOf(deleted));
+    }
+
+    /** CloudFormation deletes a new resource once the stack is rolled back, so one that stays does not undo that. */
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void oneThatCannotBeDeletedGoesWithTheNextUpdateOrTheStack(boolean laterFails, boolean withTheStack)
+            throws Exception {
+        String stack = "busy-" + laterFails + "-" + withTheStack;
+        run(stack, "CREATE", TOPIC, "one");
+
+        busy = true;
+        afterTheWrite = laterFails ? null : ALL;
+        run(stack, "UPDATE", TOPIC, "two", laterFails ? LATER : "");
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+        assertEquals("one", stack(stack).getResources().get("One").getPhysicalId());
+        assertEquals(List.of("It is in use."), reasonsOfKept(stack, "two"));
+        assertEquals(List.of(), deleted);
+
+        busy = false;
+        afterTheWrite = null;
+        if (withTheStack) {
+            service.deleteStack(stack, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        } else {
+            run(stack, "UPDATE", TOPIC, "three");
+            assertEquals("UPDATE_COMPLETE", stack(stack).getStatus());
+        }
+        assertEquals(Set.of("one", "two"), Set.copyOf(deleted));
+        assertEquals(2, deleted.size());
+    }
+
+    /** The replaced one is the only one with the stack's data, until an update gets through. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anUpdateThatIsLeftFailedDeletesNothingItReplaced(boolean withTheStack) throws Exception {
+        String stack = "left-" + withTheStack;
+        run(stack, "CREATE", TOPIC, "one");
+        withoutRollback = true;
+        run(stack, "UPDATE", TOPIC, "two", LATER);
+        assertEquals("UPDATE_FAILED", stack(stack).getStatus());
+        run(stack, "UPDATE", TOPIC, "three", LATER);
+        assertEquals("UPDATE_FAILED", stack(stack).getStatus());
+        assertEquals("three", stack(stack).getResources().get("One").getPhysicalId());
+        assertEquals(List.of(), deleted);
+
+        if (withTheStack) {
+            service.deleteStack(stack, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+            assertEquals(Set.of("one", "two", "three"), Set.copyOf(deleted));
+        } else {
+            run(stack, "UPDATE", TOPIC, "four");
+            assertEquals("UPDATE_COMPLETE", stack(stack).getStatus());
+            assertEquals(Set.of("one", "two", "three"), Set.copyOf(deleted));
+        }
     }
 
     @Test
@@ -156,8 +217,7 @@ class CfnFailedReplacementTest {
         run("again", "CREATE", TOPIC, "one");
         gone = true;
         afterTheWrite = allow("sns:SetTopicAttributes", "*");
-        run("again", "UPDATE", TOPIC, "two",
-                ", \"Later\": {\"Type\": \"%s\", \"DependsOn\": \"One\"}".formatted(TOPIC));
+        run("again", "UPDATE", TOPIC, "two", LATER);
         assertEquals("UPDATE_ROLLBACK_FAILED", stack("again").getStatus());
         assertThat(stack("again").getResources().get("One").getStatusReason(),
                 containsString("is not authorized to perform: sns:DeleteTopic"));
@@ -195,7 +255,7 @@ class CfnFailedReplacementTest {
                 {"Resources": {"One": {"Type": "%s", "Properties": {"Any": "%s"}}%s}}"""
                 .formatted(type, name, later);
         service.createChangeSet(stack, name, kind, template, null, Map.of(), List.of(), Map.of(), REGION);
-        service.executeChangeSet(stack, name, REGION).get(30, TimeUnit.SECONDS);
+        service.executeChangeSetForRequest(stack, name, REGION, withoutRollback, null).get(30, TimeUnit.SECONDS);
     }
 
     private Stack stack(String name) {
@@ -219,18 +279,18 @@ class CfnFailedReplacementTest {
 
         @Override
         public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+            if ("Later".equals(resource.getLogicalId())) {
+                policy = afterTheWrite == null ? policy : afterTheWrite;
+                throw new AwsException("InternalFailure", "Later", 500);
+            }
             if (gone) {
-                if ("Later".equals(resource.getLogicalId())) {
-                    policy = afterTheWrite;
-                    throw new AwsException("InternalFailure", "Later", 500);
-                }
                 resource.setPhysicalId(made);
                 CfnRollback.recordCreatedByUpdate(resource, ctx, SNAPSHOT);
                 return;
             }
             Map<String, String> before = new HashMap<>(resource.getAttributes());
             resource.setPhysicalId(made);
-            CfnRollback.guarded(resource, ctx, true, () -> deleted.add(made), () -> { }, () -> {
+            CfnRollback.guarded(resource, ctx, true, () -> delete(TOPIC, made, REGION), () -> { }, () -> {
                 if (afterTheWrite != null) {
                     policy = afterTheWrite;
                     throw new AwsException("InternalFailure", "Half way", 500);
@@ -250,6 +310,9 @@ class CfnFailedReplacementTest {
 
         @Override
         public void delete(String resourceType, String physicalId, String region) {
+            if (busy) {
+                throw new AwsException("ResourceInUse", "It is in use.", 400);
+            }
             deleted.add(physicalId);
         }
     }

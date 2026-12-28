@@ -12,6 +12,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrock.BedrockClient;
 import software.amazon.awssdk.services.bedrock.model.ResourceNotFoundException;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -52,7 +53,7 @@ class CloudFormationBedrockGuardrailIntegrationTest extends CloudFormationEnforc
 
         deploy("UpdateStack", caller, template("two", "team"), "UPDATE_COMPLETE");
         assertEquals("two", bedrock.getGuardrail(request -> request.guardrailIdentifier(arn)).blockedInputMessaging());
-        assertEquals("team", bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags().getFirst().key());
+        assertEquals(List.of("team"), tagKeys(arn));
 
         deleteStack(caller);
         assertThrows(ResourceNotFoundException.class,
@@ -80,7 +81,12 @@ class CloudFormationBedrockGuardrailIntegrationTest extends CloudFormationEnforc
 
     private void assertHolds(String arn) {
         assertEquals("one", bedrock.getGuardrail(request -> request.guardrailIdentifier(arn)).blockedInputMessaging());
-        assertEquals("stage", bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags().getFirst().key());
+        assertEquals(List.of("stage"), tagKeys(arn));
+    }
+
+    private List<String> tagKeys(String arn) {
+        return bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags().stream()
+                .map(tag -> tag.key()).filter(key -> !key.startsWith("aws:")).toList();
     }
 
     private String template(String message, String tag) {

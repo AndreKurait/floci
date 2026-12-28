@@ -2,11 +2,12 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html",
-      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables_MA_security.html"
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables_MA_security.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gt_IAM.html"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_global_tables_permissions.py",
-    "retrieved": "2026-12-25",
-    "note": "Each sentence of the pages' section on IAM that names an action as code or ends a paragraph a list of actions follows, with the heading it is under, the names it sets as code and the actions of that list, and each example policy of the section with the paragraph before it, copied as they stand."
+    "retrieved": "2026-12-28",
+    "note": "Each sentence of the pages' section on IAM that names an action as code or ends a paragraph a list of actions follows, with the heading it is under, the names it sets as code and the actions of that list, with, for one ending a paragraph, the paragraph's sentences before it (`lead`), and each example policy of the section with the paragraph before it, copied as they stand."
   },
   "pages": [
     {
@@ -18,6 +19,9 @@
           "code": [],
           "actions": [
             "iam:CreateServiceLinkedRole"
+          ],
+          "lead": [
+            "Global tables require cross-Region replication, which DynamoDB manages through the AWSServiceRoleForDynamoDBReplication service-linked role (SLR)."
           ]
         },
         {
@@ -385,6 +389,9 @@
           "code": [],
           "actions": [
             "dynamodb:AssociateTableReplica"
+          ],
+          "lead": [
+            "When a new replica is added to a regional table to form a multi-account global table or to an existing multi-account global table, the IAM principal performing the action must be authorized by all existing members."
           ]
         },
         {
@@ -679,6 +686,115 @@
                     ]
                   }
                 }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gt_IAM.html",
+      "requirements": [
+        {
+          "section": "Using IAM with global tables",
+          "text": "To create and maintain global tables in DynamoDB, you must have the dynamodb:CreateGlobalTable permission to access each of the following:",
+          "code": [
+            "dynamodb:CreateGlobalTable"
+          ],
+          "actions": []
+        },
+        {
+          "section": "Using IAM with global tables",
+          "text": "To update the settings (UpdateGlobalTableSettings) for a global table in DynamoDB, you must have the dynamodb:UpdateGlobalTable, dynamodb:DescribeLimits, application-autoscaling:DeleteScalingPolicy, and application-autoscaling:DeregisterScalableTarget permissions.",
+          "code": [
+            "UpdateGlobalTableSettings",
+            "dynamodb:UpdateGlobalTable",
+            "dynamodb:DescribeLimits",
+            "application-autoscaling:DeleteScalingPolicy",
+            "application-autoscaling:DeregisterScalableTarget"
+          ],
+          "actions": []
+        },
+        {
+          "section": "Using IAM with global tables",
+          "text": "The application-autoscaling:DeleteScalingPolicy and application-autoscaling:DeregisterScalableTarget permissions are required when updating an existing scaling policy.",
+          "code": [
+            "application-autoscaling:DeleteScalingPolicy",
+            "application-autoscaling:DeregisterScalableTarget"
+          ],
+          "actions": []
+        },
+        {
+          "section": "Example: Allow the CreateGlobalTable action",
+          "text": "Before you can add a replica to a global table, you must have the dynamodb:CreateGlobalTable permission for the global table and for each of its replica tables.",
+          "code": [
+            "dynamodb:CreateGlobalTable"
+          ],
+          "actions": []
+        },
+        {
+          "section": "Example: Allow the UpdateGlobalTable, DescribeLimits, application-autoscaling:DeleteScalingPolicy, and application-autoscaling:DeregisterScalableTarget actions",
+          "text": "To update the settings (UpdateGlobalTableSettings) for a global table in DynamoDB, you must have the dynamodb:UpdateGlobalTable, dynamodb:DescribeLimits, application-autoscaling:DeleteScalingPolicy, and application-autoscaling:DeregisterScalableTarget permissions.",
+          "code": [
+            "UpdateGlobalTableSettings",
+            "dynamodb:UpdateGlobalTable",
+            "dynamodb:DescribeLimits",
+            "application-autoscaling:DeleteScalingPolicy",
+            "application-autoscaling:DeregisterScalableTarget"
+          ],
+          "actions": []
+        }
+      ],
+      "policies": [
+        {
+          "section": "Example: Allow the CreateGlobalTable action",
+          "text": "The following IAM policy grants permissions to allow the CreateGlobalTable action on all tables.",
+          "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": [
+                  "dynamodb:CreateGlobalTable"
+                ],
+                "Resource": "*"
+              }
+            ]
+          }
+        },
+        {
+          "section": "Example: Allow the UpdateGlobalTable, DescribeLimits, application-autoscaling:DeleteScalingPolicy, and application-autoscaling:DeregisterScalableTarget actions",
+          "text": "The following IAM policy grants permissions to allow the UpdateGlobalTableSettings action on all tables.",
+          "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": [
+                  "dynamodb:UpdateGlobalTable",
+                  "dynamodb:DescribeLimits",
+                  "application-autoscaling:DeleteScalingPolicy",
+                  "application-autoscaling:DeregisterScalableTarget"
+                ],
+                "Resource": "*"
+              }
+            ]
+          }
+        },
+        {
+          "section": "Example: Allow the CreateGlobalTable action for a specific global table name with replicas allowed in certain regions only",
+          "text": "The following IAM policy grants permissions to allow the CreateGlobalTable action to create a global table named Customers with replicas in two Regions.",
+          "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": "dynamodb:CreateGlobalTable",
+                "Resource": [
+                  "arn:aws:dynamodb::123456789012:global-table/Customers",
+                  "arn:aws:dynamodb:us-east-1:123456789012:table/Customers",
+                  "arn:aws:dynamodb:us-west-1:123456789012:table/Customers"
+                ]
               }
             ]
           }

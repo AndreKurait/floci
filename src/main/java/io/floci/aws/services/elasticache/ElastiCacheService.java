@@ -2746,6 +2746,19 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         }
     }
 
+    /**
+     * Gives a cache cluster exactly the security groups {@code groupIds}, as ModifyCacheCluster does, or none of its
+     * own.
+     */
+    public void setCacheClusterSecurityGroups(String clusterId, List<String> groupIds) {
+        synchronized (lockFor("cc:" + clusterId)) {
+            CacheCluster cluster = findCacheClusters(clusterId).stream().findFirst().orElseThrow(() ->
+                    new AwsException("CacheClusterNotFound", "Cache cluster " + clusterId + " not found.", 404));
+            cluster.setSecurityGroupIds(new ArrayList<>(groupIds));
+            putRuntimeCluster(cluster);
+        }
+    }
+
     CacheCluster getServerlessBacking(String id, String accountId) {
         return cacheClusters.getForAccount(accountId, id)
                 .filter(cluster -> cluster.getServerlessCacheName() != null)

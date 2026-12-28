@@ -2,6 +2,7 @@ package io.floci.aws.services.kinesisvideo;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kinesisvideo.model.KinesisVideoStream;
@@ -145,7 +146,7 @@ public class KinesisVideoService implements Resettable {
         KinesisVideoStream stream = describeStream(region, accountId, streamName, streamArn);
         Map<String, String> merged = new LinkedHashMap<>(stream.tags());
         merged.putAll(tags);
-        if (merged.size() > MAX_TAGS) {
+        if (SystemTags.counted(merged) > MAX_TAGS) {
             throw new AwsException("TagsPerResourceExceededLimitException",
                     "A stream can have at most " + MAX_TAGS + " tags.", 400);
         }

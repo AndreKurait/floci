@@ -13,6 +13,10 @@ services.account.AccountRegionService	storage only
 services.account.AccountService	storage only
 services.acmpca.AcmPcaService	storage only
 services.amazonmq.AmazonMqConfigurationService	storage only
+services.amplify.AmplifyDeploymentService	storage only
+services.amplifyuibuilder.AmplifyUiBuilderService	storage only
+services.amplifyuibuilder.AmplifyUiCodegenService	storage only
+services.amplifyuibuilder.AmplifyUiTokenService	storage only
 services.appconfig.AppConfigLambdaValidator	to do: running validator invocations
 services.appconfig.AppConfigService	to do: list page tokens and monitor failures
 services.applicationautoscaling.ApplicationAutoScalingScheduledActionScheduler	no account state: a sweep over stored records
@@ -60,9 +64,11 @@ services.kinesisvideo.KinesisVideoService	storage only
 services.kms.KmsCustomKeyStoreService	to do: key store connection attempts in flight
 services.macie2.MacieService	storage only
 services.marketplace.MarketplaceAgreementService	storage only
+services.marketplace.MarketplaceDataSubscriptionService	storage only
 services.marketplace.MarketplaceDeploymentService	storage only
 services.marketplace.MarketplaceDiscoveryService	storage only
 services.marketplace.MarketplaceEntitlementService	storage only
+services.marketplace.MarketplaceIntegrationCalls	storage only
 services.marketplace.MarketplaceMeteringService	storage only
 services.marketplace.MarketplaceService	storage only
 services.memorydb.MemoryDbParameterGroupService	storage only
@@ -79,6 +85,7 @@ services.redshift.RedshiftScheduledActionService	storage only
 services.redshift.RedshiftSnapshotCopyScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftSnapshotScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftTableRestoreService	storage only
+services.redshift.RedshiftUsageLimitService	storage only
 services.redshift.spectrum.ExternalCatalogRegistry	storage only
 services.redshift.spectrum.ExternalFunctionRegistry	storage only
 services.redshift.spectrum.FederatedSchemaRegistry	storage only
@@ -103,9 +110,13 @@ services.resourcegroups.ResourceGroupsService	to do: list page tokens
 services.resourcegroupstagging.ResourceGroupsTaggingService	storage only
 services.rolesanywhere.RolesAnywhereService	storage only
 services.s3.S3AccessLogs	to do: access log records waiting for delivery
+services.s3vectors.S3VectorsAccessLogs	to do: access log records waiting for delivery
+services.sagemaker.SageMakerAsyncInference	to do: inferences waiting in a queue
 services.securityhub.SecurityHubFindingsService	storage only
 services.securityhub.SecurityHubResources	storage only
 services.securityhub.SecurityHubService	storage only
+services.servicequotas.QuotaMonitoringService	storage only
+services.servicequotas.ServiceQuotaTemplates	storage only
 services.ses.SesExportJobService	to do: running export jobs
 services.ses.SesImportJobService	to do: running import jobs
 services.signer.SignerService	storage only

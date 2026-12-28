@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -102,7 +103,7 @@ class CloudFormationResourceGroupIntegrationTest {
         Group group = groups.getGroup(request -> request.group(stack)).group();
         assertEquals(arn, group.groupArn());
         assertEquals(step, group.description());
-        assertEquals(Map.of("step", step), groups.getTags(request -> request.arn(arn)).tags());
+        assertEquals(Map.of("step", step), StackTags.others(groups.getTags(request -> request.arn(arn)).tags()));
         assertEquals(List.of(types), members(stack).stream().map(ResourceIdentifier::resourceType).toList());
     }
 

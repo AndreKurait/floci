@@ -1550,7 +1550,11 @@ class CloudFormationRoute53RecordSetIntegrationTest {
         try {
             String zone = parameterValue("/r53-record-rb/" + suffix + "/zone");
 
-            updateStack(stackName, recordRollbackTemplate(suffix, "60", foreign));
+            // With the validation on, the taken name is refused before the record is changed.
+            given().header("Authorization", CFN_AUTH).formParam("Action", "UpdateStack")
+                    .formParam("StackName", stackName).formParam("DisableValidation", "true")
+                    .formParam("TemplateBody", recordRollbackTemplate(suffix, "60", foreign))
+                    .when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
 
             String records = given().header("Authorization", ROUTE53_AUTH)

@@ -14,22 +14,24 @@ Floci supports groups defined by a query for tags or for a CloudFormation stack,
 | `CreateGroup` | Create a group defined by a query or a capacity reservation pool, with stored tags |
 | `ListGroups` | List the groups of the account and Region, with filters and pagination |
 | `GetGroupQuery` | Read the resource query of a group |
-| `GetGroupConfiguration` | Read the configuration of a capacity pool |
-| `UpdateGroup` | Change the description of a group |
-| `UpdateGroupQuery` | Change the resource query of a group |
-| `PutGroupConfiguration` | Set the configuration of a capacity pool |
-| `GetTags` | Read the tags of a group |
-| `Tag` | Add tags to a group, or change them |
-| `Untag` | Take tags off a group |
 | `GetGroup` | Read a group by name or ARN |
 | `DeleteGroup` | Delete the group and membership, preserving its reservations |
 | `GroupResources` | Add verified active reservations to a capacity pool |
-| `UngroupResources` | Take reservations out of a capacity pool |
-| `SearchResources` | Read the resources a query matches without a group |
+| `SearchResources` | List the resources a tag query matches, with pagination |
 | `ListGroupResources` | Read a pool's stored membership or the resources a query matches, with scoped pagination |
+| `UpdateGroup` | Replace the group's description |
+| `UpdateGroupQuery` | Replace the resource query of a tag-query group |
+| `GetGroupConfiguration` | Read a capacity pool's service configuration |
+| `PutGroupConfiguration` | Attach the capacity-pool configuration to a pool |
+| `UngroupResources` | Remove members from a capacity pool |
+| `GetTags` | Read the group's tags |
+| `Tag` | Add tags to the group |
+| `Untag` | Remove tags from the group by key |
+| `GetAccountSettings` | Report group lifecycle events as off |
+| `UpdateAccountSettings` | Keep group lifecycle events off; turning them on is refused |
 <!-- floci:actions:end -->
 
-The standard REST routes are `POST /groups`, `/groups-list`, `/get-group`, `/get-group-query`, `/get-group-configuration`, `/update-group`, `/update-group-query`, `/put-group-configuration`, `/delete-group`, `/group-resources`, `/ungroup-resources`, `/list-group-resources` and `/resources/search`, and `GET`, `PUT` and `PATCH /resources/{arn}/tags`. Get, get-query, update, update-query, delete and list-resources also accept the deprecated `GroupName` selector. Supplying both `Group` and `GroupName` is rejected.
+The standard REST routes are `POST /groups`, `/groups-list`, `/get-group`, `/get-group-query`, `/delete-group`, `/group-resources`, `/list-group-resources`, `/update-group`, `/update-group-query`, `/get-group-configuration`, `/put-group-configuration`, `/ungroup-resources`, `/resources/search`, `/get-account-settings` and `/update-account-settings`. Group tags are read, added and removed with `GET`, `PUT` and `PATCH` on `/resources/{Arn}/tags`. Get, get-query, update, update-query, delete and list-resources also accept the deprecated `GroupName` selector. Supplying both `Group` and `GroupName` is rejected.
 
 With IAM enforcement enabled, signed management operations are checked against their `resource-groups:` actions and the selected group ARN. `ListGroups` and `SearchResources` require an account-wide grant on `*`; group selectors in their bodies cannot change that scope. `ListGroupResources` and `SearchResources` answer a query with the caller's own permissions, so a tag query also needs `tag:GetResources` on `*`, and a stack query `cloudformation:DescribeStacks` and `cloudformation:ListStackResources` on the stack, which the AWS API reference lists among their minimum permissions; a capacity pool's stored members need the group's action alone. Signed S3 requests to buckets with the same names, and to objects named `tags` in a bucket named `resources`, retain S3 routing.
 
@@ -50,7 +52,7 @@ The query is stored as sent and returned by `CreateGroup` and `GetGroupQuery`. A
 
 `ListGroups` returns the groups of the caller's account and Region in name order, as both `GroupIdentifiers` and the deprecated `Groups`. `maxResults` (one to fifty) and `nextToken` travel in the query string, as in the AWS model. A token is bound to the account, the Region and the filters it was issued for; using it from another account or Region, or with other filters, returns `BadRequestException`. A `MaxResults` or `NextToken` in the body is not read. The `resource-type` filter matches tag-query groups whose `ResourceTypeFilters` include a value, and `configuration-type` matches groups carrying that configuration type. The `owner`, `display-name` and `criticality` filters are accepted and match nothing, because no stored group carries those properties.
 
-`UpdateGroupQuery` replaces the query of a group, also with one of the other kind, and ends the page tokens issued for the one before. `GroupResources`, `UngroupResources`, `PutGroupConfiguration` and `GetGroupConfiguration` on a group with a query, and `GetGroupQuery` and `UpdateGroupQuery` on a capacity pool, answer `BadRequestException`.
+`UpdateGroupQuery` replaces the query of a group, also with one of the other kind, so the next listing answers the new one, and ends the page tokens issued for the one before. `GroupResources`, `UngroupResources`, `GetGroupConfiguration` and `PutGroupConfiguration` on a group with a query, and `GetGroupQuery` and `UpdateGroupQuery` on a capacity pool, answer `BadRequestException`.
 
 ## Stack-query groups
 
@@ -63,11 +65,7 @@ aws resource-groups create-group --name app --endpoint-url http://localhost:4566
 
 `ListGroupResources` returns the resources the stack has when it is called, of the types the user guide lists for groups based on a stack. A resource whose type Floci only records and does not make is left out, as is one whose ARN neither its ID nor its attributes tell. When the stack does not exist, or belongs to another account or Region, the answer is empty with `CLOUDFORMATION_STACK_NOT_EXISTING` in `QueryErrors`; for a deleted stack the error is `CLOUDFORMATION_STACK_INACTIVE`.
 
-`SearchResources` answers either kind of query without a group, in pages of one to fifty entries.
-
-## Tags
-
-`Tag` adds tags to a group and leaves those it does not name, `Untag` removes keys, and `GetTags` reads what is there. A group holds at most fifty tags.
+`SearchResources` answers either kind of query without a group, with the same rules and in pages of one to fifty entries. Its `QueryErrors` is an empty list when there is no error; for a tag query it always is, because AWS defines its codes for CloudFormation stack queries.
 
 ## Capacity pools
 
@@ -87,11 +85,21 @@ Create a group with this public AWS service configuration:
 
 Groups use the caller's account and region. Their ARNs use the region's AWS partition. Names, descriptions, configuration, creation tags and membership are stored through the normal Floci storage backend.
 
-`GroupResources` accepts one to ten resource ARNs. Each successful member must be an actual active EC2 capacity reservation in the same account, region and partition. RAM-shared reservations are not accepted; reservations must be owned by the group account. Missing, foreign and inactive reservations appear in `Failed`; they are never inserted. `UngroupResources` takes members out; a resource that is not a member appears in `Failed`. Repeated adds preserve one membership. Unexpected EC2 lookup errors remain errors and do not partially change membership.
+`GroupResources` accepts one to ten resource ARNs. Each successful member must be an actual active EC2 capacity reservation in the same account, region and partition. RAM-shared reservations are not accepted; reservations must be owned by the group account. Missing, foreign and inactive reservations appear in `Failed`; they are never inserted. Repeated adds preserve one membership. Unexpected EC2 lookup errors remain errors and do not partially change membership.
 
 `ListGroupResources` returns both `Resources.Identifier` and the deprecated `ResourceIdentifiers` representation. It supports the capacity-reservation `resource-type` filter and pages of one to fifty entries. Tokens bind the group generation and filter to an ordered membership snapshot, so later additions do not change an existing traversal. Tokens expire after fifteen minutes without a successful scoped read; the instance retains at most 256 tokens and evicts the least recently used token at capacity. Tokens remain retryable until expiry, eviction, group deletion or emulator restart/reset. Invalid tokens return `BadRequestException`.
 
+`UngroupResources` removes members at once. A resource that is not a member appears in `Failed`; AWS does not document what it returns for one.
+
+`PutGroupConfiguration` accepts the capacity-pool configuration above and keeps the group's members. `GetGroupConfiguration` reports it with the status `UPDATE_COMPLETE`, because the change is immediate.
+
 Deleting a group removes its membership and tokens. It does not cancel or delete the EC2 reservations.
+
+## Descriptions, tags and account settings
+
+`UpdateGroup` replaces a group's description; a request without one changes nothing. `Tag` adds tags to a group, replacing the value of a key it already has, `Untag` removes them by key, and `GetTags` reads what is there. A group holds at most fifty tags.
+
+Group lifecycle events are off. `GetAccountSettings` reports `INACTIVE`, and `UpdateAccountSettings` refuses `ACTIVE` with `BadRequestException`: AWS closed the feature to accounts that had not used it. AWS does not document the error it returns.
 
 ## CloudFormation
 
@@ -103,7 +111,7 @@ With IAM enforcement enabled, each change needs the right of the request that ma
 
 ## Scope
 
-Only the operations, the two kinds of query and the capacity-pool configuration above are implemented. Other service configurations, account settings, grouping statuses and tag-sync tasks are not supported. Unsupported queries and configurations are rejected. Membership does not allocate physical capacity. EC2 launches that target the group consume matching available member reservations; the launch preference controls On-Demand fallback. No asynchronous membership transition is simulated: accepted additions complete synchronously and `Pending` is empty.
+Tag-sync tasks and `ListGroupingStatuses` are not implemented: they work on application groups, which Floci does not have. Service configurations other than the capacity pool's are not supported. Unsupported queries and configurations are rejected. Membership does not allocate physical capacity. EC2 launches that target the group consume matching available member reservations; the launch preference controls On-Demand fallback. No asynchronous membership transition is simulated: accepted additions complete synchronously and `Pending` is empty.
 
 Group state follows the configured Floci storage mode. Pagination tokens are in memory and are intentionally invalidated by restart/reset.
 

@@ -7,6 +7,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.DmsTestCertificate;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -85,12 +86,12 @@ class DmsCloudFormationIntegrationTest {
                 .put("StartReplicationTaskType", "start-replication"), REGION);
 
         stack.update(task("two", "orders"), "UPDATE_COMPLETE");
-        assertEquals(Map.of("Step", "two"), dms.storedTags(arn));
+        assertEquals(Map.of("Step", "two"), StackTags.others(dms.storedTags(arn)));
         assertEquals("running", attributes(created, "Task").path("Status").asString());
 
         stack.update(task("three", "customers"), "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString("Stop it first"));
-        assertEquals(Map.of("Step", "two"), dms.storedTags(arn));
+        assertEquals(Map.of("Step", "two"), StackTags.others(dms.storedTags(arn)));
         assertThat(attributes(created, "Task").path("TableMappings").asString(), containsString("orders"));
 
         dms.stopReplicationTask(mapper.createObjectNode().put("ReplicationTaskArn", arn), REGION);
@@ -142,10 +143,10 @@ class DmsCloudFormationIntegrationTest {
                 mapper.readTree(config.path("TableMappings").asString()));
 
         for (String type : List.of("Instance", "Source", "Task", "Config")) {
-            assertEquals(Map.of("Step", step), dms.storedTags(output(created, type)));
+            assertEquals(Map.of("Step", step), StackTags.others(dms.storedTags(output(created, type))));
         }
-        assertEquals(Map.of("Step", step), dms.storedTags("arn:aws:dms:us-east-1:000000000000:subgrp:"
-                + output(created, "Group")));
+        assertEquals(Map.of("Step", step), StackTags.others(dms.storedTags("arn:aws:dms:us-east-1:000000000000:subgrp:"
+                + output(created, "Group"))));
     }
 
     private JsonNode attributes(Stack created, String output) {

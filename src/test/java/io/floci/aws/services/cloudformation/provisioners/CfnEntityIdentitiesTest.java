@@ -4,10 +4,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
+import io.floci.aws.services.configservice.AwsConfigService;
+import io.floci.aws.services.configservice.model.ConfigRule;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -46,7 +50,8 @@ class CfnEntityIdentitiesTest {
 
     private final Services services = new Services(mock(S3Service.class), mock(SqsService.class),
             mock(SnsService.class), mock(DynamoDbTableAccess.class), mock(CloudWatchLogsService.class),
-            mock(KinesisService.class), mock(CfnIam.class));
+            mock(KinesisService.class), mock(CfnIam.class), mock(AwsConfigService.class),
+            mock(EventBridgeService.class));
     private final CfnEntityIdentities identities = identitiesOver(services);
 
     @ParameterizedTest
@@ -197,7 +202,7 @@ class CfnEntityIdentitiesTest {
         DynamoDbFacade dynamoDb = mock(DynamoDbFacade.class);
         when(dynamoDb.tables()).thenReturn(services.tables());
         return new CfnEntityIdentities(services.s3(), services.sqs(), services.sns(), dynamoDb, services.logs(),
-                services.kinesis(), services.iam());
+                services.kinesis(), services.iam(), services.config(), services.eventBridge());
     }
 
     private static StackResource failedDelete(String type, String physicalId) {
@@ -210,7 +215,8 @@ class CfnEntityIdentitiesTest {
     }
 
     private record Services(S3Service s3, SqsService sqs, SnsService sns, DynamoDbTableAccess tables,
-                            CloudWatchLogsService logs, KinesisService kinesis, CfnIam iam) { }
+                            CloudWatchLogsService logs, KinesisService kinesis, CfnIam iam, AwsConfigService config,
+                            EventBridgeService eventBridge) { }
 
     /** A type whose physical id is only a name, with what it takes to make its entity exist, as the n-th one made. */
     private enum Kind {
@@ -388,6 +394,46 @@ class CfnEntityIdentitiesTest {
             void unreadable(Services s) {
                 when(s.iam().getPolicy(physicalId))
                         .thenThrow(new AwsException("ServiceFailure", "Store unavailable", 500));
+            }
+        },
+        CONFIG_RULE("AWS::Config::ConfigRule", "the-rule") {
+            @Override
+            void exists(Services s, int generation, String name) {
+                ConfigRule rule = new ConfigRule(name, null, "config-rule-" + generation, null, null, null, null, null,
+                        "ACTIVE", null, List.of());
+                when(s.config().describeConfigRules(REGION, List.of(name))).thenReturn(List.of(rule));
+            }
+
+            @Override
+            void gone(Services s) {
+                when(s.config().describeConfigRules(REGION, List.of(physicalId)))
+                        .thenThrow(new AwsException("NoSuchConfigRuleException", "No such rule", 400));
+            }
+
+            @Override
+            void unreadable(Services s) {
+                when(s.config().describeConfigRules(REGION, List.of(physicalId)))
+                        .thenThrow(new IllegalStateException("store unavailable"));
+            }
+        },
+        EVENTS_RULE("AWS::Events::Rule", "the-bus|the-rule") {
+            @Override
+            void exists(Services s, int generation, String name) {
+                Rule rule = new Rule();
+                rule.setCreatedAt(Instant.EPOCH.plusSeconds(generation));
+                when(s.eventBridge().describeRule("the-rule", "the-bus", REGION)).thenReturn(rule);
+            }
+
+            @Override
+            void gone(Services s) {
+                when(s.eventBridge().describeRule("the-rule", "the-bus", REGION))
+                        .thenThrow(new AwsException("ResourceNotFoundException", "Rule not found", 400));
+            }
+
+            @Override
+            void unreadable(Services s) {
+                when(s.eventBridge().describeRule("the-rule", "the-bus", REGION))
+                        .thenThrow(new AwsException("InternalException", "Store unavailable", 500));
             }
         };
 

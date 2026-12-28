@@ -9,11 +9,11 @@ import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
 import io.floci.aws.services.appconfig.model.DeploymentStrategy;
 import io.floci.aws.services.appconfig.model.Environment;
+import io.floci.aws.services.appconfig.model.Validator;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -42,7 +42,7 @@ import java.util.Set;
  *
  * <p>A profile's {@code KmsKeyIdentifier} is kept as written and returned by the profile's API; no key is
  * looked up or used, and hosted content is not encrypted with it. The
- * {@code DeletionProtectionCheck} of an environment or profile is not kept by Floci's create operations.
+ * {@code DeletionProtectionCheck} of an environment or profile is accepted and not stored.
  */
 @ApplicationScoped
 public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
@@ -58,11 +58,13 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
     private static final int PROFILE_NAME_MAX_LENGTH = 128;
     private static final int DESCRIPTION_MAX_LENGTH = 1024;
     private static final int LOCATION_URI_MAX_LENGTH = 2048;
+    private static final int MAX_VALIDATORS = 2;
     /** The range AppConfig takes for a strategy's duration and final bake time, in minutes. */
     private static final int MAX_MINUTES = 1440;
     /** The registry schemas' enums. */
     private static final List<String> DELETION_PROTECTION_CHECKS = List.of("ACCOUNT_DEFAULT", "APPLY", "BYPASS");
     private static final List<String> GROWTH_TYPES = List.of("EXPONENTIAL", "LINEAR");
+    private static final List<String> VALIDATOR_TYPES = List.of(Validator.JSON_SCHEMA, Validator.LAMBDA);
     private static final List<String> REPLICATE_TO = List.of("NONE", "SSM_DOCUMENT");
 
     /**
@@ -154,7 +156,8 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
 
     private void updateProfile(StackResource r, ProvisionContext ctx, ConfigurationProfile current,
                                Map<String, Object> request, Map<String, String> tags) {
-        update(r, ctx, () -> service.updateConfigurationProfile(current.getApplicationId(), current.getId(), request),
+        update(r, ctx, () -> putKmsKeyArn(r, service.replaceConfigurationProfile(current.getApplicationId(),
+                        current.getId(), request)),
                 () -> service.setResourceTags(AppConfigResourceType.CONFIGURATION_PROFILE.kind(),
                         current.getApplicationId(), current.getId(), tags));
     }
@@ -182,7 +185,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         request.put("Description", description);
         request.put("Monitors", monitors);
         request.put("Tags", tags);
-        ctx.requireCreate(r, props);
+        ctx.requireCreate(r, props, updating);
         Environment env = service.createEnvironment(applicationId, request);
         r.setPhysicalId(env.getId());
         r.getAttributes().put("EnvironmentId", env.getId());
@@ -198,7 +201,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         String description = optionalText(PROFILE, props, "Description", DESCRIPTION_MAX_LENGTH, ctx);
         String retrievalRoleArn = optionalText(PROFILE, props, "RetrievalRoleArn", 2048, ctx);
         String kmsKeyIdentifier = optionalText(PROFILE, props, "KmsKeyIdentifier", 2048, ctx);
-        Object validators = jsonValue(resolved(props, "Validators", ctx));
+        Object validators = validators(props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         allowed(PROFILE, "DeletionProtectionCheck", text(props, "DeletionProtectionCheck", ctx),
                 DELETION_PROTECTION_CHECKS);
@@ -206,6 +209,13 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                 .put("ApplicationId", applicationId)
                 .put("LocationUri", locationUri)
                 .put("Type", type);
+
+        Map<String, Object> request = new HashMap<>();
+        request.put("Name", name);
+        request.put("Description", description);
+        request.put("RetrievalRoleArn", retrievalRoleArn);
+        request.put("KmsKeyIdentifier", kmsKeyIdentifier);
+        request.put("Validators", validators);
         // The engine's change decides: ApplicationId and LocationUri are create-only in the registry.
         // A Type change is accepted and not applied: UpdateConfigurationProfile has no Type member.
         if (updating && !ctx.changes(PROFILE, props).requiresReplacement()) {
@@ -213,23 +223,11 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                             "Configuration profile not found", 404));
             snapshotBeforeUpdate(r, current);
-            Map<String, Object> update = new HashMap<>();
-            update.put("Name", name);
-            update.put("Description", description);
-            update.put("RetrievalRoleArn", retrievalRoleArn);
-            update.put("KmsKeyIdentifier", kmsKeyIdentifier);
-            update.put("Validators", validators);
-            updateProfile(r, ctx, current, update, tags);
+            updateProfile(r, ctx, current, request, tags);
             return;
         }
-        Map<String, Object> request = new HashMap<>();
-        request.put("Name", name);
-        request.put("Description", description);
         request.put("LocationUri", locationUri);
         request.put("Type", type);
-        request.put("RetrievalRoleArn", retrievalRoleArn);
-        request.put("KmsKeyIdentifier", kmsKeyIdentifier);
-        request.put("Validators", validators);
         request.put("Tags", tags);
         if (updating && madeFrom(r, createOnly)) {
             ConfigurationProfile current = service.findConfigurationProfile(ctx.priorPhysicalId())
@@ -243,6 +241,29 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(profile.getId());
         r.getAttributes().put("ConfigurationProfileId", profile.getId());
         r.getAttributes().put(APPLICATION_ATTR, profile.getApplicationId());
+        putKmsKeyArn(r, profile);
+    }
+
+    private static void putKmsKeyArn(StackResource r, ConfigurationProfile profile) {
+        r.getAttributes().remove("KmsKeyArn");
+        if (profile.getKmsKeyArn() != null) {
+            r.getAttributes().put("KmsKeyArn", profile.getKmsKeyArn());
+        }
+    }
+
+    private static Object validators(JsonNode props, ProvisionContext ctx) {
+        JsonNode validators = resolved(props, "Validators", ctx);
+        if (validators == null) {
+            return null;
+        }
+        if (validators.size() > MAX_VALIDATORS) {
+            throw new AwsException("ValidationError",
+                    PROFILE + " takes at most " + MAX_VALIDATORS + " Validators", 400);
+        }
+        for (JsonNode validator : validators) {
+            allowed(PROFILE, "Validators Type", JsonNodes.asText(validator.path("Type"), null), VALIDATOR_TYPES);
+        }
+        return jsonValue(validators);
     }
 
     /**
@@ -282,7 +303,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         request.put("GrowthType", effectiveGrowthType);
         request.put("ReplicateTo", replicateTo);
         request.put("Tags", tags);
-        ctx.requireCreate(r, props);
+        ctx.requireCreate(r, props, updating);
         DeploymentStrategy strategy = service.createDeploymentStrategy(request);
         r.setPhysicalId(strategy.getId());
         r.getAttributes().put("Id", strategy.getId());
@@ -533,7 +554,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         try {
-            restore(resource.getResourceType(), snapshot);
+            restore(resource, snapshot);
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the AppConfig update snapshot for "
                     + resource.getLogicalId(), e);
@@ -541,8 +562,8 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR);
     }
 
-    private void restore(String resourceType, JsonNode snapshot) {
-        switch (resourceType) {
+    private void restore(StackResource resource, JsonNode snapshot) {
+        switch (resource.getResourceType()) {
             case APPLICATION -> {
                 Application prior = MAPPER.treeToValue(snapshot, Application.class);
                 service.updateApplication(prior.getId(), prior.getName(), prior.getDescription());
@@ -556,8 +577,14 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             }
             case PROFILE -> {
                 ConfigurationProfile prior = MAPPER.treeToValue(snapshot, ConfigurationProfile.class);
-                service.updateConfigurationProfile(prior.getApplicationId(), prior.getId(),
-                        MAPPER.convertValue(snapshot, new TypeReference<>() {}));
+                Map<String, Object> properties = new HashMap<>();
+                properties.put("Name", prior.getName());
+                properties.put("Description", prior.getDescription());
+                properties.put("RetrievalRoleArn", prior.getRetrievalRoleArn());
+                properties.put("KmsKeyIdentifier", prior.getKmsKeyIdentifier());
+                properties.put("Validators", jsonValue(snapshot.get("Validators")));
+                putKmsKeyArn(resource,
+                        service.replaceConfigurationProfile(prior.getApplicationId(), prior.getId(), properties));
                 service.setResourceTags(AppConfigResourceType.CONFIGURATION_PROFILE.kind(), prior.getApplicationId(), prior.getId(), prior.getTags());
             }
             case STRATEGY -> {
@@ -567,7 +594,8 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                         prior.getGrowthFactor(), prior.getGrowthType());
                 service.setResourceTags(AppConfigResourceType.DEPLOYMENT_STRATEGY.kind(), null, prior.getId(), prior.getTags());
             }
-            default -> throw new IllegalArgumentException("Unsupported AppConfig resource type " + resourceType);
+            default -> throw new IllegalArgumentException(
+                    "Unsupported AppConfig resource type " + resource.getResourceType());
         }
     }
 }

@@ -3,9 +3,12 @@ package io.floci.aws.services.applicationautoscaling;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.applicationautoscaling.model.PredefinedMetricSpecification;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.StepAdjustment;
 import io.floci.aws.services.applicationautoscaling.model.StepScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
+import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -13,17 +16,17 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
- * Reads the two scaling-policy configuration blocks out of JSON.
+ * Reads the three scaling-policy configuration blocks out of JSON.
  *
  * <p>Shared by {@link ApplicationAutoScalingJsonHandler} and the CloudFormation provisioner,
  * because {@code AWS::ApplicationAutoScaling::ScalingPolicy} spells
- * {@code TargetTrackingScalingPolicyConfiguration} and {@code StepScalingPolicyConfiguration}
- * with the same member names {@code PutScalingPolicy} does. One parser means a template and an
- * API call cannot disagree about what a policy means.
+ * {@code TargetTrackingScalingPolicyConfiguration}, {@code StepScalingPolicyConfiguration}
+ * and {@code PredictiveScalingPolicyConfiguration} with the same member names
+ * {@code PutScalingPolicy} does. One parser means a template and an API call cannot disagree
+ * about what a policy means.
  */
 public final class ScalingConfigurationParser {
 
@@ -31,6 +34,8 @@ public final class ScalingConfigurationParser {
     private static final Set<String> PREDICTIVE_BREACH_BEHAVIORS = Set.of("HonorMaxCapacity", "IncreaseMaxCapacity");
     private static final int MAX_SCHEDULING_BUFFER_SECONDS = 3600;
     private static final int MAX_CAPACITY_BUFFER_PERCENT = 100;
+
+    private static final Logger LOG = Logger.getLogger(ScalingConfigurationParser.class);
 
     private ScalingConfigurationParser() {
     }
@@ -104,7 +109,7 @@ public final class ScalingConfigurationParser {
      * {@code MaxCapacityBreachBehavior} take the values the API names; {@code MaxCapacityBuffer}
      * is a percentage that {@code IncreaseMaxCapacity} requires and nothing else accepts.
      */
-    public static Map<String, Object> parsePredictiveScaling(JsonNode node, ObjectMapper mapper) {
+    public static PredictiveScalingConfiguration parsePredictiveScaling(JsonNode node, ObjectMapper mapper) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return null;
         }
@@ -152,7 +157,13 @@ public final class ScalingConfigurationParser {
             throw validation("PredictiveScalingPolicyConfiguration.MaxCapacityBuffer is required when "
                     + "MaxCapacityBreachBehavior is IncreaseMaxCapacity, and cannot be used otherwise.");
         }
-        return mapper.convertValue(normalized, new TypeReference<>() {});
+        try {
+            return mapper.convertValue(normalized, PredictiveScalingConfiguration.class);
+        } catch (IllegalArgumentException | JacksonException e) {
+            LOG.debugv(e, "Unreadable predictive scaling configuration");
+            throw new AwsException("SerializationException",
+                    "PredictiveScalingPolicyConfiguration has a value of the wrong type.", 400);
+        }
     }
 
     private static String requireOneOf(JsonNode node, String field, Set<String> allowed) {

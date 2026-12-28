@@ -43,7 +43,8 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
                 .<Object>flatMap(cluster -> Stream.of(cluster.deletionProtection(), cluster.backupRetentionPeriod()))
                 .toList();
         Supplier<List<String>> tags = () -> docDb.listTagsForResource(request -> request.resourceName(arn)).tagList()
-                .stream().map(tag -> tag.key() + "=" + tag.value()).sorted().toList();
+                .stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .map(tag -> tag.key() + "=" + tag.value()).sorted().toList();
 
         String backedUp = template.replace("\"BackupRetentionPeriod\":7", "\"BackupRetentionPeriod\":9");
         deploy("UpdateStack", caller(STACKS_ONLY, allow("rds:ModifyDBCluster")), backedUp, "UPDATE_COMPLETE");
@@ -74,7 +75,8 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
                 .<Object>flatMap(cluster -> Stream.of(cluster.deletionProtection(), cluster.backupRetentionPeriod(),
                         cluster.associatedRoles().size())).toList();
         Supplier<List<String>> tags = () -> neptune.listTagsForResource(request -> request.resourceName(arn)).tagList()
-                .stream().map(tag -> tag.key() + "=" + tag.value()).sorted().toList();
+                .stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .map(tag -> tag.key() + "=" + tag.value()).sorted().toList();
 
         String backedUp = template.replace("\"BackupRetentionPeriod\":7", "\"BackupRetentionPeriod\":9");
         deploy("UpdateStack", caller(STACKS_AND_ROLES, allow("rds:ModifyDBCluster")), backedUp, "UPDATE_COMPLETE");

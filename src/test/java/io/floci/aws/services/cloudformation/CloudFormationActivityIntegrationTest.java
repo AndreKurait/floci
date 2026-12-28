@@ -209,7 +209,8 @@ class CloudFormationActivityIntegrationTest {
 
     private static Map<String, String> tags(SfnClient sfn, String activity) {
         return sfn.listTagsForResource(request -> request.resourceArn(activity)).tags()
-                .stream().collect(Collectors.toMap(Tag::key, Tag::value));
+                .stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private static void assertMissing(SfnClient sfn, String arn) {

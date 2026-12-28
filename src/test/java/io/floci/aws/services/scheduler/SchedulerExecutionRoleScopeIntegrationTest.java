@@ -62,9 +62,9 @@ class SchedulerExecutionRoleScopeIntegrationTest {
         schedule.setArn("arn:aws:scheduler:us-east-1:111122223333:schedule/default/nightly");
         schedule.setTarget(target);
 
-        executionRole.refusal(schedule, "redshift-data:ExecuteStatement", mapper.readTree("""
+        executionRole.refusal(schedule, "redshift-data:ExecuteStatement", SentRequest.json(mapper.readTree("""
                 {"WorkgroupName":"wg-1","Database":"dev","Sql":"select 1"}
-                """), "eu-west-1");
+                """)), "eu-west-1");
 
         assertEquals(List.of("111122223333/eu-west-1"), seen);
     }

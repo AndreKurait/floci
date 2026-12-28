@@ -96,6 +96,10 @@ class CloudFormationAsgLaunchTemplateIntegrationTest {
             .extract().body().asString();
     }
 
+    private static String group(String described) {
+        return described.substring(described.indexOf("<AutoScalingGroups>"), described.indexOf("</AutoScalingGroups>"));
+    }
+
     private String describeAutoScalingGroup(String asgName) {
         return given()
             .contentType("application/x-www-form-urlencoded")
@@ -569,7 +573,8 @@ class CloudFormationAsgLaunchTemplateIntegrationTest {
 
         createStack(stackName, template1);
         assertStackCreated(stackName);
-        assertThat(describeAutoScalingGroup(asgName), containsString("<Version>1</Version>"));
+        String before = describeAutoScalingGroup(asgName);
+        assertThat(before, containsString("<Version>1</Version>"));
 
         updateStack(stackName, template2);
         CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
@@ -578,9 +583,10 @@ class CloudFormationAsgLaunchTemplateIntegrationTest {
         // ASG must have rolled back to Version 1
         String asg = describeAutoScalingGroup(asgName);
         assertThat(asg, containsString("<Version>1</Version>"));
-        assertThat(asg, containsString("<DesiredCapacityType>units</DesiredCapacityType>"));
-        assertThat(asg, containsString("<CapacityRebalance>false</CapacityRebalance>"));
-        assertThat(asg, containsString("<MaxInstanceLifetime>0</MaxInstanceLifetime>"));
+        // The first template sets none of these, so the rollback leaves the group without them again.
+        assertThat(asg, not(containsString("<DesiredCapacityType>")));
+        assertThat(asg, not(containsString("<MaxInstanceLifetime>")));
         assertThat(asg, not(containsString("<DefaultInstanceWarmup>")));
+        assertEquals(group(before), group(asg));
     }
 }

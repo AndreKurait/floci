@@ -26,6 +26,7 @@ import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.TestInvokeMethodResult;
 import io.floci.aws.services.apigateway.model.UsagePlan;
 import io.floci.aws.services.apigateway.model.UsagePlanKey;
+import io.floci.aws.services.apigatewayv2.ApiGatewayV2JsonHandler;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2OpenApiImporter;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
@@ -1687,6 +1688,16 @@ public class ApiGatewayController {
         return Response.noContent().build();
     }
 
+    @DELETE
+    @Path("/v2/apis/{apiId}/routes/{routeId}/requestparameters/{requestParameterKey}")
+    public Response deleteRouteRequestParameter(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                                @PathParam("routeId") String routeId,
+                                                @PathParam("requestParameterKey") String requestParameterKey) {
+        v2Service.deleteRouteRequestParameter(regionResolver.resolveRegion(headers), apiId, routeId,
+                requestParameterKey);
+        return Response.noContent().build();
+    }
+
     @PATCH
     @Path("/v2/apis/{apiId}/routes/{routeId}")
     public Response updateRoute(@Context HttpHeaders headers,
@@ -2262,6 +2273,33 @@ public class ApiGatewayController {
         String region = regionResolver.resolveRegion(headers);
         v2Service.deleteStage(region, apiId, stageName);
         return Response.noContent().build();
+    }
+
+    @DELETE
+    @Path("/v2/apis/{apiId}/stages/{stageName}/accesslogsettings")
+    public Response deleteAccessLogSettings(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                            @PathParam("stageName") String stageName) {
+        v2Service.deleteAccessLogSettings(regionResolver.resolveRegion(headers), apiId, stageName);
+        return Response.noContent().build();
+    }
+
+    // A route key, "GET /pets", holds a slash, which a client sends encoded.
+    @DELETE
+    @Path("/v2/apis/{apiId}/stages/{stageName}/routesettings/{routeKey: .+}")
+    public Response deleteRouteSettings(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                        @PathParam("stageName") String stageName,
+                                        @PathParam("routeKey") String routeKey) {
+        v2Service.deleteRouteSettings(regionResolver.resolveRegion(headers), apiId, stageName, routeKey);
+        return Response.noContent().build();
+    }
+
+    // The model gives 204, and API Gateway answers 200 with an empty object.
+    @DELETE
+    @Path("/v2/apis/{apiId}/stages/{stageName}/cache/authorizers")
+    public Response resetAuthorizersCache(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                          @PathParam("stageName") String stageName) {
+        v2Service.resetAuthorizersCache(regionResolver.resolveRegion(headers), apiId, stageName);
+        return Response.ok("{}").type(MediaType.APPLICATION_JSON).build();
     }
 
     @PATCH
@@ -3102,15 +3140,7 @@ public class ApiGatewayController {
         if (r.getRequestModels() != null) {
             r.getRequestModels().forEach(node.putObject("requestModels")::put);
         }
-        if (r.getRequestParameters() != null) {
-            ObjectNode parameters = node.putObject("requestParameters");
-            r.getRequestParameters().forEach((name, constraints) -> {
-                ObjectNode parameter = parameters.putObject(name);
-                if (constraints.required() != null) {
-                    parameter.put("required", constraints.required());
-                }
-            });
-        }
+        ApiGatewayV2JsonHandler.putRequestParameters(node, "requestParameters", "required", r);
         return node;
     }
 

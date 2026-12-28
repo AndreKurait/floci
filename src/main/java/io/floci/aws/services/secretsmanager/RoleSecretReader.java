@@ -5,8 +5,9 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
-import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -14,6 +15,9 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -75,6 +79,9 @@ public class RoleSecretReader {
 
     /** The error Secrets Manager answers a caller that may not read a secret with. */
     private static final String ACCESS_DENIED = "AccessDeniedException";
+
+    /** The key of the external ID an assume request carries. */
+    private static final String EXTERNAL_ID = "sts:ExternalId";
 
     private final SecretsManagerService secretsManager;
     private final ServiceRoleRequestAuthorizer authorizer;
@@ -161,6 +168,31 @@ public class RoleSecretReader {
     }
 
     /**
+     * As {@link #read(String, String, String, String, String)}, for a service whose call says more of itself: the
+     * several principals it may call as, the one naming its Region, and the external ID its assume request carries. The
+     * read is allowed once the role trusts the service as any one of them.
+     *
+     * @throws SecretReadException as above; also with {@link Failure#ACCESS_DENIED} when the call names a source
+     *         account other than {@code accountId} or a request key other than the external ID, which the check of a
+     *         role here does not take
+     */
+    public RoleSecret read(String roleArn, String accountId, ServiceCaller caller, String secretId,
+                           String fallbackRegion) {
+        SecretReadException refused = null;
+        for (ServiceRole role : assumedAs(roleArn, accountId, caller)) {
+            try {
+                return read(role, secretId, fallbackRegion);
+            } catch (SecretReadException e) {
+                if (e.failure() != Failure.ACCESS_DENIED) {
+                    throw e;
+                }
+                refused = refused == null ? e : refused;
+            }
+        }
+        throw refused;
+    }
+
+    /**
      * Reads {@code secretId}, whose value is a JSON object, as {@code role}, in the Region its ARN names, else
      * {@code fallbackRegion}.
      *
@@ -192,5 +224,36 @@ public class RoleSecretReader {
                     "Secret '" + secretArn + "' is not a JSON object");
         }
         return new RoleSecret(secretArn, value);
+    }
+
+    /**
+     * The roles a role's check here knows {@code caller} as: one for each principal it may call as, then the one
+     * naming its Region, each with the source of the call and its external ID.
+     */
+    private static List<ServiceRole> assumedAs(String roleArn, String accountId, ServiceCaller caller) {
+        if (caller.sourceAccount() != null && !caller.sourceAccount().equals(accountId)) {
+            throw new SecretReadException(Failure.ACCESS_DENIED, "The role " + roleArn
+                    + " cannot be checked for a call that comes from the account " + caller.sourceAccount()
+                    + " for the account " + accountId + ".");
+        }
+        Map<String, List<String>> keys = caller.requestKeys();
+        List<String> externalIds = keys.getOrDefault(EXTERNAL_ID, List.of());
+        if (keys.size() > (externalIds.isEmpty() ? 0 : 1) || externalIds.size() > 1) {
+            throw new SecretReadException(Failure.ACCESS_DENIED, "The role " + roleArn
+                    + " cannot be checked for a call whose assume request carries " + keys.keySet() + ".");
+        }
+        String externalId = externalIds.isEmpty() ? null : externalIds.getFirst();
+        List<ServiceRole> roles = new ArrayList<>();
+        for (String principal : caller.principals()) {
+            roles.add(new ServiceRole(roleArn, accountId, principal, caller.sourceArn(), externalId));
+        }
+        if (caller.regionalPrincipal() != null) {
+            roles.add(new ServiceRole(roleArn, accountId, caller.regionalPrincipal(), caller.sourceArn(), externalId));
+        }
+        if (roles.isEmpty()) {
+            throw new SecretReadException(Failure.ACCESS_DENIED, "The role " + roleArn
+                    + " cannot be checked for a call that names no service.");
+        }
+        return roles;
     }
 }

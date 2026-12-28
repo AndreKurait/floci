@@ -11,7 +11,6 @@ import jakarta.inject.Inject;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.TreeMap;
 
 /**
  * Decides whether a customer's service role may be assumed by an AWS service to perform actions on
@@ -58,6 +57,11 @@ public class ServiceRoleAuthorizer {
         this.roleAccess = roleAccess;
     }
 
+    /** Whether roles are checked at all: IAM enforcement is on. */
+    public boolean enforces() {
+        return config.services().iam().enforcementEnabled();
+    }
+
     /**
      * Returns why {@code roleArn} may not be used by {@code servicePrincipal}, or empty when it may.
      *
@@ -75,7 +79,7 @@ public class ServiceRoleAuthorizer {
     /** As above, with the source account independent of the account that owns the service role. */
     public Optional<String> refusal(String roleArn, String accountId, String servicePrincipal,
                                     String sourceArn, String sourceAccountId, List<Permission> permissions) {
-        return refusal(roleArn, accountId, servicePrincipal, sourceArn, sourceAccountId, Map.of(), permissions);
+        return refusal(roleArn, accountId, ServiceCaller.of(servicePrincipal, sourceArn, sourceAccountId), permissions);
     }
 
     /**
@@ -87,13 +91,14 @@ public class ServiceRoleAuthorizer {
                                                    String sourceArn, String sourceAccountId,
                                                    Map<String, List<String>> requestKeys,
                                                    List<Permission> permissions) {
-        return refusal(roleArn, accountId, servicePrincipal, sourceArn, sourceAccountId, requestKeys, permissions);
+        return refusal(roleArn, accountId, new ServiceCaller(List.of(servicePrincipal), null, sourceArn,
+                sourceAccountId, requestKeys == null ? Map.of() : requestKeys), permissions);
     }
 
-    private Optional<String> refusal(String roleArn, String accountId, String servicePrincipal,
-                                     String sourceArn, String sourceAccountId, Map<String, List<String>> requestKeys,
-                                     List<Permission> permissions) {
-        if (!config.services().iam().enforcementEnabled()) {
+    /** As {@link #refusal(String, String, String, String, List)}, for a service whose call says more of itself. */
+    public Optional<String> refusal(String roleArn, String accountId, ServiceCaller caller,
+                                    List<Permission> permissions) {
+        if (!enforces()) {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed;
@@ -114,12 +119,12 @@ public class ServiceRoleAuthorizer {
         if (role.isEmpty()) {
             return Optional.of("The role " + roleArn + " does not exist.");
         }
-        if (!trusts(role.get(), servicePrincipal, sourceArn, sourceAccountId, requestKeys)) {
-            return Optional.of("The role " + roleArn + " does not trust " + servicePrincipal + ".");
+        if (!trusts(role.get(), caller)) {
+            return Optional.of("The role " + roleArn + " does not trust " + caller.description() + ".");
         }
         for (Permission permission : permissions) {
             String region = permission.region() != null ? permission.region()
-                    : AwsArnUtils.regionOrDefault(sourceArn, null);
+                    : AwsArnUtils.regionOrDefault(caller.sourceArn(), null);
             if (roleAccess.serviceCallRefusal(roleArn, permission.action(), permission.resourceArn(), region,
                     permission.requestKeys()).isPresent()) {
                 return Optional.of("The role " + roleArn + " is not authorized to perform "
@@ -130,29 +135,18 @@ public class ServiceRoleAuthorizer {
     }
 
     /**
-     * Whether the trust policy of {@code role} lets the service assume it, given the role tags and request keys. An
-     * assume that passes session tags needs {@code sts:TagSession} too: "For roles without this permission in the trust
-     * policy, the AssumeRole operation fails" (https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html).
+     * Whether the trust policy of {@code role} lets the service assume it, given the role's tags and the request's keys.
+     * An assume that passes session tags needs {@code sts:TagSession} too: "For roles without this permission in the
+     * trust policy, the AssumeRole operation fails"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html).
      */
-    private boolean trusts(IamRole role, String servicePrincipal, String sourceArn, String sourceAccountId,
-                           Map<String, List<String>> requestKeys) {
-        if (requestKeys == null || requestKeys.isEmpty()) {
-            return trustEvaluator.allowsService(role, servicePrincipal, sourceArn, sourceAccountId);
-        }
-        Map<String, List<String>> keys = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        Map<String, List<String>> tags = IamConditionContextResolver.resourceTagKeys(role.getArn(), role.getTags());
-        if (tags != null) {
-            keys.putAll(tags);
-        }
-        keys.putAll(requestKeys);
-        String trust = role.getAssumeRolePolicyDocument();
-        if (!trustEvaluator.allowsService(trust, servicePrincipal, sourceArn, sourceAccountId, keys, null)) {
+    private boolean trusts(IamRole role, ServiceCaller caller) {
+        if (!trustEvaluator.allowsService(role, caller)) {
             return false;
         }
-        boolean passesTags = requestKeys.keySet().stream()
+        boolean passesTags = caller.requestKeys().keySet().stream()
                 .anyMatch(key -> key.startsWith(RoleResourceAccessAuthorizer.REQUEST_TAG));
         return !passesTags || IamConditionContextResolver.taggingActions("sts:AssumeRole").stream()
-                .allMatch(action -> trustEvaluator.allowsServiceCompanion(action, trust, servicePrincipal, sourceArn,
-                        sourceAccountId, keys));
+                .allMatch(action -> trustEvaluator.allowsServiceCompanion(action, role, caller));
     }
 }

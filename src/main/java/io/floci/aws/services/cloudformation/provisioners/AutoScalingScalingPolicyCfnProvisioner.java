@@ -71,7 +71,7 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
         String policyName = replaces ? null : priorAttribute(r, ctx, "PolicyName");
         if (policyName == null) {
             policyName = ctx.generatePhysicalName(r.getLogicalId(), POLICY_NAME_MAX, false);
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, replaces);
         }
 
         if (asgName != null) {

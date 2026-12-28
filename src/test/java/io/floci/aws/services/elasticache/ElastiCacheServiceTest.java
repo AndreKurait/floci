@@ -3762,6 +3762,21 @@ class ElastiCacheServiceTest {
         assertEquals(VpcResource.UNKNOWN, ofGroup.vpc());
     }
 
+    // Catches: groups added to those the cluster has, or a cluster that was never made taken for one without groups.
+    @Test
+    void aCacheClusterHasExactlyTheSecurityGroupsItIsGiven() {
+        service.createCacheCluster(new ElastiCacheService.CreateCacheClusterRequest("sng-cc", "redis", null, null, 1,
+                7001, AuthMode.NO_AUTH, null, null, null, null, null, null, null, List.of("sg-cluster"), null, null,
+                null, "us-east-1", Map.of()));
+
+        service.setCacheClusterSecurityGroups("sng-cc", List.of("sg-changed"));
+        assertEquals(List.of("sg-changed"), service.findCacheClusters("sng-cc").getFirst().getSecurityGroupIds());
+        service.setCacheClusterSecurityGroups("sng-cc", List.of());
+        assertEquals(List.of(), service.findCacheClusters("sng-cc").getFirst().getSecurityGroupIds());
+        assertEquals("CacheClusterNotFound", assertThrows(AwsException.class,
+                () -> service.setCacheClusterSecurityGroups("never-made", List.of())).getErrorCode());
+    }
+
     private static ElastiCacheService.CreateCacheClusterRequest clusterIn(String subnetGroup) {
         return new ElastiCacheService.CreateCacheClusterRequest("sng-cc", "redis", null, null, 1, null,
                 AuthMode.NO_AUTH, null, null, subnetGroup, null, null, null, null, null, null, null, null,

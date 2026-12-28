@@ -40,9 +40,7 @@ import java.util.stream.Stream;
  *
  * <p>Tags are reconciled to the template's {@code Tags} the way {@link Ec2Tags} does for the
  * instance and security-group provisioners: a key the last deployment wrote that the template
- * dropped is deleted, and a tag added outside the stack is kept, as on AWS. Stack-level
- * tags and the {@code aws:cloudformation:*} system tags are not applied here, matching every other
- * EC2 provisioner in this package.
+ * dropped is deleted, and a tag added outside the stack is kept, as on AWS.
  *
  * <p>A replacement leaves the displaced VPC to the {@link ReplacementCleanup} record: it is deleted
  * once the update commits, or the resource is pointed back at it when a later resource fails the
@@ -114,7 +112,8 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         String priorTagKeys = r.getAttributes().get(TAG_KEYS_ATTR);
         Set<String> ownedTags = reused ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
         if (!reused) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, ctx.isUpdate()
+                    && !ec2Service.describeVpcs(region, List.of(ctx.priorPhysicalId()), Map.of()).isEmpty());
         }
         Vpc vpc = reused ? reconciled : ofPool.ofPool() ? ipams.createVpc(region, ofPool, NO_IPV6_BLOCK, false,
                 desiredTenancy, desiredTags.entrySet().stream().map(tag -> new Tag(tag.getKey(), tag.getValue())).toList())

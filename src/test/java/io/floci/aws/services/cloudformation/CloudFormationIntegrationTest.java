@@ -38,6 +38,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.describeStackResourceMissingStackMessage;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stackResourcesMissingStackMessage;
 import static io.floci.aws.testing.CfnStackWaits.awaitStackDeleted;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -1131,7 +1133,7 @@ class CloudFormationIntegrationTest {
             .get("/2017-03-31/tags/" + functionArn)
         .then()
             .statusCode(200)
-            .body("Tags.size()", equalTo(2))
+            .body("Tags.findAll { !it.key.startsWith('aws:') }.size()", equalTo(2))
             .body("Tags.a", equalTo("1"))
             .body("Tags.b", equalTo("2"));
 
@@ -1175,7 +1177,7 @@ class CloudFormationIntegrationTest {
             .get("/2017-03-31/tags/" + functionArn)
         .then()
             .statusCode(200)
-            .body("Tags.size()", equalTo(3))
+            .body("Tags.findAll { !it.key.startsWith('aws:') }.size()", equalTo(3))
             .body("Tags.a", equalTo("1"))
             .body("Tags.c", equalTo("3"))
             .body("Tags.oob", equalTo("x"));
@@ -2376,8 +2378,12 @@ class CloudFormationIntegrationTest {
         clock.advance(Duration.ofSeconds(31));
 
         for (String action : resourceActions) {
-            readStackResources(action, stackArn).statusCode(400).body(containsString("ValidationError"))
-                    .body(containsString("Stack with id " + stackArn + " does not exist"));
+            String expected = "DescribeStackResource".equals(action)
+                    ? describeStackResourceMissingStackMessage(stackArn)
+                    : stackResourcesMissingStackMessage(stackArn);
+            readStackResources(action, stackArn).statusCode(400)
+                    .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                    .body("ErrorResponse.Error.Message", equalTo(expected));
         }
 
         given()
@@ -9967,7 +9973,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("tags.size()", equalTo(2))
+            .body("tags.findAll { !it.key.startsWith('aws:') }.size()", equalTo(2))
             .body("tags.find { it.key == 'retained' }.value", equalTo("v2"))
             .body("tags.find { it.key == 'added' }.value", equalTo("new"))
             .body("tags.find { it.key == 'removed' }", nullValue());
@@ -9992,7 +9998,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("tags.size()", equalTo(0));
+            .body("tags.findAll { !it.key.startsWith('aws:') }.size()", equalTo(0));
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -10080,9 +10086,8 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("tags.size()", equalTo(1))
-            .body("tags[0].key", equalTo("stage"))
-            .body("tags[0].value", equalTo("two"));
+            .body("tags.findAll { !it.key.startsWith('aws:') }.size()", equalTo(1))
+            .body("tags.find { it.key == 'stage' }.value", equalTo("two"));
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -10230,7 +10235,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("tags[0].value", equalTo("one"));
+            .body("tags.find { it.key == 'stage' }.value", equalTo("one"));
 
         given()
             .contentType("application/x-www-form-urlencoded")

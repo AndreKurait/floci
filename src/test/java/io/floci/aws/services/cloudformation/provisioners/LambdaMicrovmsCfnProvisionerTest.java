@@ -4,6 +4,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
+import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.RuntimeSettings;
+import io.floci.aws.services.lambdamicrovms.LifecycleHooks;
+import io.floci.aws.services.lambdamicrovms.LifecycleHooks.ImageHooks;
+import io.floci.aws.services.lambdamicrovms.LifecycleHooks.MicrovmHooks;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -18,7 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -118,16 +124,17 @@ class LambdaMicrovmsCfnProvisionerTest {
 
     private void stubImageCreateAndUpdate() {
         when(service.createImage(anyString(), anyString(), anyString(), any(), any(), any(), any(), any(), any(),
-                any()))
+                any(), any()))
                 .thenAnswer(inv -> image(inv.getArgument(2), "1.0"));
-        when(service.updateImage(anyString(), anyString(), any(), any(), any(), any()))
+        when(service.updateImage(anyString(), anyString(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> image(inv.getArgument(1), "2.0"));
     }
 
     @Test
     void imageRefIsTheImageArnAndTheGetAttAttributesAreSet() {
         when(service.createImage(eq(REGION), eq("000000000000"), eq("img"), eq(BASE_IMAGE),
-                eq(BUILD_ROLE), eq(CODE_URI), eq("an image"), any(), any(), eq(Map.of())))
+                eq(BUILD_ROLE), eq(CODE_URI), eq("an image"), isNull(), eq(RuntimeSettings.defaults()), eq(Map.of()),
+                isNull()))
                 .thenReturn(image("img", "1.0"));
         StackResource r = resource(IMAGE_TYPE);
 
@@ -155,8 +162,9 @@ class LambdaMicrovmsCfnProvisionerTest {
         assertEquals("2.0", updated.getAttributes().get("LatestActiveImageVersion"));
         assertFalse(provisioner.hasReplacementUpdate(updated));
         verify(service, times(1)).createImage(anyString(), anyString(), anyString(), any(), any(), any(), any(), any(), any(),
-                any());
-        verify(service).updateImage(REGION, generatedName, BASE_IMAGE, BUILD_ROLE, CODE_URI, "an image");
+                any(), any());
+        verify(service).updateImage(REGION, generatedName, BASE_IMAGE, BUILD_ROLE, CODE_URI, "an image", null,
+                RuntimeSettings.defaults(), null);
     }
 
     @Test
@@ -169,7 +177,7 @@ class LambdaMicrovmsCfnProvisionerTest {
         provisioner.provision(updated, imageProps("renamed"), ctx(created.getPhysicalId()));
 
         assertEquals(imageArn("renamed"), updated.getPhysicalId());
-        verify(service, never()).updateImage(anyString(), anyString(), any(), any(), any(), any());
+        verify(service, never()).updateImage(anyString(), anyString(), any(), any(), any(), any(), any(), any(), any());
         assertTrue(provisioner.hasReplacementUpdate(updated));
         assertEquals(imageArn("old-name"), provisioner.updateCleanupPhysicalId(updated));
 
@@ -190,9 +198,68 @@ class LambdaMicrovmsCfnProvisionerTest {
 
         assertEquals(imageArn("img"), updated.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(updated), "the reused image must not be marked displaced");
-        verify(service).updateImage(REGION, "img", BASE_IMAGE, BUILD_ROLE, CODE_URI, "an image");
+        verify(service).updateImage(REGION, "img", BASE_IMAGE, BUILD_ROLE, CODE_URI, "an image", null,
+                RuntimeSettings.defaults(), null);
         verify(service, never()).createImage(anyString(), anyString(), anyString(), any(), any(), any(), any(), any(), any(),
-                any());
+                any(), any());
+    }
+
+    @Test
+    void everySettingOfAnImageReachesTheCreateAndTheUpdate() {
+        stubImageCreateAndUpdate();
+        ObjectNode props = imageProps("img");
+        props.put("BaseImageVersion", "3").put("KmsKeyIdentifier", "alias/images");
+        props.putObject("Logging").put("Disabled", "false").putObject("CloudWatch")
+                .put("LogGroup", "/images").put("LogStream", "builds");
+        props.putArray("EgressNetworkConnectors").add("arn:aws:lambda:us-east-1:000000000000:network-connector:nc-1");
+        props.putArray("CpuConfigurations").addObject().put("Architecture", "X86_64");
+        props.putArray("Resources").addObject().put("MinimumMemoryInMiB", "512");
+        props.putArray("AdditionalOsCapabilities").add("ALL");
+        ObjectNode hooks = props.putObject("Hooks").put("Port", "9000");
+        hooks.putObject("MicrovmHooks").put("Run", "ENABLED").put("RunTimeoutInSeconds", 30);
+        hooks.putObject("MicrovmImageHooks").put("Validate", "DISABLED");
+        props.putArray("EnvironmentVariables").addObject().put("Key", "STAGE").put("Value", 1);
+        RuntimeSettings settings = new RuntimeSettings(
+                List.of("arn:aws:lambda:us-east-1:000000000000:network-connector:nc-1"), "/images", false,
+                Map.of("STAGE", "1"), List.of("ALL"), List.of("X86_64"), "builds", 512,
+                new LifecycleHooks(9000, new MicrovmHooks("ENABLED", 30, null, null, null, null, null, null),
+                        new ImageHooks(null, null, "DISABLED", null)));
+
+        StackResource created = resource(IMAGE_TYPE);
+        provisioner.provision(created, props, ctx(null));
+        provisioner.provision(updateOf(created), props, ctx(created.getPhysicalId()));
+
+        verify(service).createImage(REGION, "000000000000", "img", BASE_IMAGE, BUILD_ROLE, CODE_URI, "an image", "3",
+                settings, Map.of(), "alias/images");
+        verify(service).updateImage(REGION, "img", BASE_IMAGE, BUILD_ROLE, CODE_URI, "an image", "3", settings,
+                "alias/images");
+    }
+
+    @Test
+    void anImageWithoutLoggingIsBuiltWithItTurnedOff() {
+        stubImageCreateAndUpdate();
+        ObjectNode props = imageProps("img");
+        props.putObject("Logging").put("Disabled", true);
+
+        provisioner.provision(resource(IMAGE_TYPE), props, ctx(null));
+
+        verify(service).createImage(any(), any(), any(), any(), any(), any(), any(), any(),
+                argThat(settings -> settings.loggingDisabled() && settings.logGroup() == null), any(), any());
+    }
+
+    @Test
+    void anUpdateTheApiWouldRefuseLeavesTheImageAsItIs() {
+        stubImageCreateAndUpdate();
+        StackResource created = resource(IMAGE_TYPE);
+        provisioner.provision(created, imageProps("img"), ctx(null));
+        ObjectNode props = imageProps("img");
+        props.putArray("CpuConfigurations").addObject().put("Architecture", "RISC_V");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(updateOf(created), props, ctx(created.getPhysicalId())));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        verify(service, never()).updateImage(anyString(), anyString(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

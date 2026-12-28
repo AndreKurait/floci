@@ -37,10 +37,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
@@ -536,6 +539,20 @@ class SnsServiceTest {
                 .containsKey("FilterPolicyScope"), "A cleared filter policy hides the stored scope");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"FilterPolicy", "DeliveryPolicy", "RedrivePolicy"})
+    void setSubscriptionAttribute_anEmptyPolicyTakesItAway(String policy) {
+        Topic topic = snsService.createTopic("cleared-topic", null, null, REGION);
+        Subscription sub = snsService.subscribe(topic.getTopicArn(), "sqs",
+                "arn:aws:sqs:us-east-1:000000000000:my-queue", REGION, Map.of(policy, "{}"));
+        Map<String, String> held = snsService.getSubscriptionAttributes(sub.getSubscriptionArn(), REGION);
+        assertEquals("{}", held.get(policy));
+
+        snsService.setSubscriptionAttribute(sub.getSubscriptionArn(), policy, "", REGION);
+
+        assertFalse(snsService.getSubscriptionAttributes(sub.getSubscriptionArn(), REGION).containsKey(policy));
+    }
+
     @Test
     void getSubscriptionAttributes_reportsAScopeSetBeforeThePolicyOnceThePolicyIsSet() {
         Topic topic = snsService.createTopic("scope-first-topic", null, null, REGION);
@@ -749,6 +766,26 @@ class SnsServiceTest {
         snsService.tagResource(topic.getTopicArn(), Map.of("env", "test"), REGION);
         Map<String, String> tags = snsService.listTagsForResource(topic.getTopicArn(), REGION);
         assertEquals("test", tags.get("env"));
+    }
+
+    @Test
+    void aTopicHoldsAtMostFiftyTags() {
+        Map<String, String> fifty = IntStream.range(0, 50).boxed()
+                .collect(Collectors.toMap(i -> "key" + i, i -> "value"));
+        Map<String, String> tooMany = new HashMap<>(fifty);
+        tooMany.put("one-more", "value");
+        AwsException refusedCreate = assertThrows(AwsException.class,
+                () -> snsService.createTopic("too-many-tags", null, tooMany, REGION));
+        assertEquals("TagLimitExceeded", refusedCreate.getErrorCode());
+        assertTrue(snsService.listTopics(REGION).isEmpty());
+
+        String arn = snsService.createTopic("fifty-tags", null, fifty, REGION).getTopicArn();
+        snsService.tagResource(arn, Map.of("key0", "changed"), REGION);
+        AwsException refusedTag = assertThrows(AwsException.class,
+                () -> snsService.tagResource(arn, Map.of("one-more", "value"), REGION));
+        assertEquals("TagLimitExceeded", refusedTag.getErrorCode());
+        assertEquals(50, snsService.listTagsForResource(arn, REGION).size());
+        assertEquals("changed", snsService.listTagsForResource(arn, REGION).get("key0"));
     }
 
     @Test

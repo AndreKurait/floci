@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognitoidentity;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.PersistentStorage;
@@ -11,6 +12,7 @@ import io.floci.aws.services.cognitoidentity.model.IdentityPool;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -74,7 +76,8 @@ class CognitoIdentityStateTest {
         first.developerIdentity(pool.getIdentityPoolId(), linked.identityId(), Map.of(PROVIDER, "bob"), REGION);
         assertThrows(AwsException.class, () -> CognitoIdentityService.requireGuest(pool, linked));
         CognitoIdentityService restarted = service(ACCOUNT);
-        CognitoIdentity restored = restarted.describeIdentity(linked.identityId(), REGION);
+        CognitoIdentity restored = restarted.publicIdentity(linked.identityId(), REGION);
+        assertEquals(restored.described(), restarted.describeIdentity(linked.identityId(), REGION));
         assertEquals(guest.creationDate(), restored.creationDate());
         assertEquals(List.of("alice", "bob"), restored.developerUserIdentifiers());
         CognitoIdentityService.DeveloperLookup page = restarted.lookupDeveloper(pool.getIdentityPoolId(),
@@ -85,7 +88,8 @@ class CognitoIdentityStateTest {
         restarted.unlinkDeveloper(pool.getIdentityPoolId(), restored.identityId(), PROVIDER, "alice", REGION);
         restarted.unlinkDeveloper(pool.getIdentityPoolId(), restored.identityId(), PROVIDER, "bob", REGION);
         CognitoIdentityService afterUnlink = service(ACCOUNT);
-        CognitoIdentity disabled = afterUnlink.describeIdentity(restored.identityId(), REGION);
+        CognitoIdentity disabled = afterUnlink.publicIdentity(restored.identityId(), REGION);
+        assertEquals(List.of(), afterUnlink.describeIdentity(restored.identityId(), REGION).logins());
         assertFalse(disabled.active());
         assertTrue(disabled.authenticated(), "Last unlink must never turn an authenticated identity into a guest");
         assertTrue(afterUnlink.listIdentities(pool.getIdentityPoolId(), 60, null, true, REGION).identities().isEmpty());
@@ -107,8 +111,12 @@ class CognitoIdentityStateTest {
                 Map.of(PROVIDER, "alice"), REGION));
         assertThrows(AwsException.class, () -> owner.developerIdentity(other.getIdentityPoolId(), alice.identityId(),
                 Map.of(PROVIDER, "alice"), REGION));
-        assertThrows(AwsException.class, () -> owner.deleteIdentities(List.of(alice.identityId(), "invalid"), REGION));
-        assertEquals(alice, owner.describeIdentity(alice.identityId(), REGION));
+        ObjectNode delete = JacksonConfig.jsonMapper().createObjectNode();
+        delete.putArray("IdentityIdsToDelete").add(alice.identityId()).add("invalid");
+        assertThrows(AwsException.class, () -> new CognitoIdentityJsonHandler(owner, JacksonConfig.jsonMapper())
+                .handle("DeleteIdentities", delete, REGION));
+        assertEquals(alice, owner.publicIdentity(alice.identityId(), REGION));
+        assertEquals(alice.described(), owner.describeIdentity(alice.identityId(), REGION));
         CognitoIdentityService foreign = service("999999999999");
         assertThrows(AwsException.class, () -> foreign.describeIdentity(alice.identityId(), REGION));
         assertThrows(AwsException.class, () -> foreign.lookupDeveloper(pool.getIdentityPoolId(), null, "alice",

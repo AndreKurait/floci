@@ -5,6 +5,7 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.kms.model.KmsGrant;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -29,8 +30,6 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
     private final KmsService service;
 
     private static final String NAMESPACE = "kms:";
-    private static final String RETIRE_GRANT = "kms:RetireGrant";
-    /** The grant operations a grant's policy leaves to the grant itself ({@link #grantPolicy}). */
     private static final Set<String> GRANT_DECIDED_OPERATIONS = Set.of("creategrant", "retiregrant");
     /** The policy language version without policy variables, in which a grant constraint's values stay literal. */
     private static final String LITERAL_POLICY_VERSION = "2008-10-17";
@@ -196,8 +195,9 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
             return List.of();
         }
         JsonNode body = request == null ? null : request.get();
-        if (RETIRE_GRANT.equalsIgnoreCase(action)) {
-            return retiredGrant(resourceArn, context, body).map(KmsGrantAuthorization::retirers).orElse(List.of());
+        if (ResourcePolicyRequirements.givenByGrant(action)) {
+            return retiredGrant(resourceArn, context, body)
+                    .map(grant -> KmsGrantAuthorization.retirers(grant, action)).orElse(List.of());
         }
         return service.findKeyGrants(resourceArn).stream()
                 .filter(grant -> KmsGrantAuthorization.allows(grant, action, context, body))

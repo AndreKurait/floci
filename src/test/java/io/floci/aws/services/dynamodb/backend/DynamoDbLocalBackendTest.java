@@ -10,6 +10,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.PointInTimeRecovery;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.TimeToLive;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
@@ -66,6 +67,7 @@ class DynamoDbLocalBackendTest {
     private static final String PUBLIC = "arn:aws:dynamodb:eu-west-1:123456789012:";
     private static final String ORDERS_ARN = PUBLIC + "table/orders";
     private static final String STREAM_RESOURCE = "table/orders/stream/2026-09-27T00:03:07.048";
+    private static final String NEXT_STREAM_RESOURCE = "table/orders/stream/2026-09-27T00:05:00.000";
     private static final String REPLICAS_UNSUPPORTED = "Replicas are not supported by the DynamoDB Local backend";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
@@ -803,6 +805,20 @@ class DynamoDbLocalBackendTest {
                 + "\"LatestStreamArn\":\"" + LOCAL + STREAM_RESOURCE + "\"}}");
     }
 
+    private void answerStreamUpdate(String viewType) throws Exception {
+        answer("UpdateTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\","
+                + "\"StreamSpecification\":{\"StreamEnabled\":true,\"StreamViewType\":\"" + viewType + "\"},"
+                + "\"LatestStreamArn\":\"" + LOCAL + NEXT_STREAM_RESOURCE + "\"}}");
+    }
+
+    private void assertStreamRestartedAs(String viewType) throws Exception {
+        assertEquals(List.of(
+                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":false}}"),
+                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":true,"
+                        + "\"StreamViewType\":\"" + viewType + "\"}}")),
+                sentBodies(Api.DYNAMODB, "UpdateTable"));
+    }
+
     @Test
     void enableStreamIdempotent() throws Exception {
         answerStreamingOrdersTable("NEW_AND_OLD_IMAGES");
@@ -818,18 +834,26 @@ class DynamoDbLocalBackendTest {
     @Test
     void enableStreamWithNewViewTypeRestartsStream() throws Exception {
         answerStreamingOrdersTable("NEW_AND_OLD_IMAGES");
-        answer("UpdateTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\","
-                + "\"StreamSpecification\":{\"StreamEnabled\":true,\"StreamViewType\":\"KEYS_ONLY\"},"
-                + "\"LatestStreamArn\":\"" + LOCAL + STREAM_RESOURCE + "\"}}");
+        answerStreamUpdate("KEYS_ONLY");
 
         TableDefinition table = backend.enableStream(SCOPE, "orders", "KEYS_ONLY");
 
-        assertEquals(List.of(
-                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":false}}"),
-                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":true,"
-                        + "\"StreamViewType\":\"KEYS_ONLY\"}}")),
-                sentBodies(Api.DYNAMODB, "UpdateTable"));
+        assertStreamRestartedAs("KEYS_ONLY");
+        assertEquals(PUBLIC + NEXT_STREAM_RESOURCE, table.getStreamArn());
         assertEquals("KEYS_ONLY", table.getStreamViewType());
+    }
+
+    @Test
+    void restoreStreamStartsAnotherStreamAsLocalCannotTurnOneBackOn() throws Exception {
+        answerStreamingOrdersTable("KEYS_ONLY");
+        answerStreamUpdate("NEW_IMAGE");
+
+        String earlier = PUBLIC + "table/orders/stream/2026-09-27T00:01:00.000";
+        TableDefinition table = backend.restoreStream(SCOPE, "orders", earlier, "NEW_IMAGE");
+
+        assertStreamRestartedAs("NEW_IMAGE");
+        assertEquals(PUBLIC + NEXT_STREAM_RESOURCE, table.getStreamArn());
+        assertEquals("NEW_IMAGE", table.getStreamViewType());
     }
 
     @Test
@@ -859,6 +883,15 @@ class DynamoDbLocalBackendTest {
         answer("DescribeTimeToLive", 200, "{\"TimeToLiveDescription\":{\"TimeToLiveStatus\":\"DISABLED\"}}");
 
         assertEquals(new TimeToLive(false, null), backend.timeToLive(SCOPE, "orders"));
+    }
+
+    @Test
+    void pointInTimeRecoveryStaysOffWithoutACall() throws Exception {
+        backend.updatePointInTimeRecovery(SCOPE, "orders", true, 7);
+
+        assertEquals(new PointInTimeRecovery(false, null), backend.pointInTimeRecovery(SCOPE, "orders"));
+        neverSent("UpdateContinuousBackups");
+        neverSent("DescribeContinuousBackups");
     }
 
     @Test

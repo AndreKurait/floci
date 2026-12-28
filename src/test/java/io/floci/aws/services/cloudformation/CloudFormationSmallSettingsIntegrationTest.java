@@ -9,6 +9,7 @@ import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -155,7 +156,7 @@ class CloudFormationSmallSettingsIntegrationTest {
         BackupVault held = callIn(() -> backup.describeBackupVault(stack, REGION));
         assertEquals(7, held.getMinRetentionDays());
         assertEquals(30, held.getMaxRetentionDays());
-        assertEquals(Map.of("Step", step), held.getTags());
+        assertEquals(Map.of("Step", step), StackTags.others(held.getTags()));
         assertThat(callIn(() -> backup.getBackupVaultAccessPolicy(stack, REGION)), containsString(action));
         assertEquals(TOPIC, callIn(() -> backup.getBackupVaultNotifications(stack, REGION)).getSnsTopicArn());
     }

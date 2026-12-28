@@ -31,13 +31,13 @@ import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.services.opensearch.model.VpcOptions;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -68,6 +68,13 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
 
     private static final String DEFAULT_ENGINE_VERSION = OpenSearchVersions.DEFAULT_VERSION;
 
+    /**
+     * How long shutdown waits for a create whose caller is waiting to end its start, which is when it has written what
+     * became of its domain. It is longer than the five seconds Docker is given for one container to stop, so a stop at
+     * that limit cannot outlast the wait and leave the write for a closed store.
+     */
+    private static final Duration INTERRUPTED_CREATE_DRAIN = Duration.ofSeconds(15);
+
     private final AccountAwareStorageBackend<Domain> domainStore;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
@@ -92,6 +99,15 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     private final StripedLocks storedDomainLocks = new StripedLocks(256);
     // What starts or removes a domain's container is inside, so that a reset or a purge can wait for it.
     ResetGate gate = new ResetGate("OpenSearch");
+
+    /** What {@link #awaitInterruptedCreates()} parks on while a create whose caller waits ends its start. */
+    private final Object callerWaits = new Object();
+    /**
+     * The creates whose caller waits for its container, guarded by {@link #callerWaits}. A create is counted from
+     * before it stores its record to after its start is through and its cleanup has written what became of its domain,
+     * so a create no longer counted has made every write the storage shutdown must precede.
+     */
+    private int callerWaitedStarts;
 
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
@@ -119,7 +135,12 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         }
     }
 
-    @PreDestroy
+    /**
+     * Stops OpenSearch's background work, its domains' SigV4 fronts and their containers.
+     * {@link OpenSearchShutdownHook} runs it among the emulator's shutdown steps rather than from a {@code PreDestroy}:
+     * a create that shutdown interrupts writes what became of its domain, and the lifecycle's storage step closes the
+     * store that write needs before bean destruction runs. Stopping a domain's container stores nothing of its own.
+     */
     public void shutdown() {
         poller.shutdownNow();
         if (config.services().opensearch().mock()) {
@@ -127,12 +148,65 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         }
         // First, so a restore still starting containers stops, and a start it overtakes removes its own.
         domainManager.markShuttingDown();
+        awaitInterruptedCreates();
         domainManager.stopSecurityFronts();
         if (!config.services().opensearch().keepRunningOnShutdown()) {
             List<Domain> domains = new ArrayList<>(allDomains());
             domains.addAll(domainManager.unrecordedDomains(domains));
             ContainerTeardowns.stopContainers(domains, domainManager::stopDomain,
                     "Could not stop every OpenSearch domain");
+        }
+    }
+
+    /**
+     * Waits, bounded, for the creates whose caller waits for its container to end theirs. A create refused by shutdown
+     * clears its record, and one whose container Docker keeps leaves a record marked deleted. Both are writes, so they
+     * belong before the storage shutdown, and each is through by the time the create leaves {@link #endCallerWait()},
+     * which is what wakes this wait. A create Docker still holds once the wait is through keeps its record for the next
+     * start, as a container Docker would not give up does. A startup restore is not waited for: shutdown refuses no
+     * caller whose retry depends on what it writes, so a write of its left outstanding lands in its own worker's
+     * failure rather than in a client's response.
+     */
+    private void awaitInterruptedCreates() {
+        long deadline = System.nanoTime() + INTERRUPTED_CREATE_DRAIN.toNanos();
+        synchronized (callerWaits) {
+            while (callerWaitedStarts > 0) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    LOG.warnv("{0} OpenSearch create(s) still ending after {1}s: their cleanup may reach a closed"
+                            + " store", callerWaitedStarts, INTERRUPTED_CREATE_DRAIN.toSeconds());
+                    return;
+                }
+                try {
+                    TimeUnit.NANOSECONDS.timedWait(callerWaits, remaining);
+                } catch (InterruptedException e) {
+                    // EmulatorLifecycle keeps its shutdown steps on an un-interrupted thread on purpose, so the writes
+                    // still to come are not refused for it; the wait ends and the remaining steps run.
+                    LOG.debugv("Shutdown stopped waiting for {0} OpenSearch create(s) to finish their cleanup",
+                            callerWaitedStarts);
+                    return;
+                }
+            }
+        }
+    }
+
+    /** Counts a create whose caller waits for its container, before it stores the record shutdown must beat. */
+    private void beginCallerWait() {
+        synchronized (callerWaits) {
+            callerWaitedStarts++;
+        }
+    }
+
+    /**
+     * Ends a counted create and wakes {@link #awaitInterruptedCreates()} once none is left. Runs after the create's
+     * last write, so a create no longer counted cannot be the one that writes to a closed store.
+     */
+    private void endCallerWait() {
+        synchronized (callerWaits) {
+            callerWaitedStarts--;
+            if (callerWaitedStarts == 0) {
+                callerWaits.notifyAll();
+            }
         }
     }
 
@@ -251,16 +325,64 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
      * Stores the domain as processing, then starts its container while the caller waits, so a read or a retry meanwhile
      * finds the domain, as it does on AWS. It ends as a start after an image download does: a delete meanwhile finishes
      * once the start is through, and a container that does not start leaves no domain, the failure reaching the caller.
+     * Shutdown differs: the caller is refused the create with no domain of its own to retry on, so
+     * {@link #forgetInterruptedCreate} frees the name it was refused under. The create is counted while its caller
+     * waits, from before that first write to after the last one, so {@link #awaitInterruptedCreates()} hands the
+     * storage shutdown to a create that has written everything it was going to.
      */
     private void startWhileCallerWaits(Domain domain, String accountId, String key) {
-        RestoringDomain starting = storeStarting(domain, accountId, key);
-        try (ResetGate.Pass pass = starting.pass()) {
-            pass.call(() -> {
-                restoreDomain(starting);
-                return null;
-            });
+        beginCallerWait();
+        try {
+            RestoringDomain starting = storeStarting(domain, accountId, key);
+            try (ResetGate.Pass pass = starting.pass()) {
+                pass.call(() -> {
+                    try {
+                        restoreDomain(starting);
+                    } catch (OpenSearchDomainManager.ShuttingDownException e) {
+                        forgetInterruptedCreate(starting);
+                        throw e;
+                    }
+                    return null;
+                });
+            } finally {
+                endRestore(starting);
+            }
         } finally {
-            endRestore(starting);
+            endCallerWait();
+        }
+    }
+
+    /**
+     * Clears what a create that shutdown overtook leaves behind. The caller is refused the create, so a record kept
+     * under its name would read as a domain coming up for a client that has none, and come back as one when Floci
+     * starts again. The record is marked deleted before its container goes, as a container Docker would not start is,
+     * so a process that exits mid-removal leaves a {@code Deleted} record, naming the container and its data for the
+     * next start to finish off. A create whose record went, or whose name was taken again meanwhile, has no name of
+     * its own to clear.
+     */
+    private void forgetInterruptedCreate(RestoringDomain starting) {
+        Domain domain = starting.domain();
+        boolean ours;
+        synchronized (storedDomainLock(starting.accountId(), starting.key())) {
+            ours = storedDeleted(starting) != null;
+            if (ours) {
+                domain.setDeleted(true);
+                domainStore.putForAccount(starting.accountId(), starting.key(), domain);
+            }
+        }
+        if (!ours) {
+            // Its record went, or another domain took its name: only the container this create can prove is its own
+            // goes, by its ID, leaving the name and what answers to it to whoever has them now.
+            domainManager.stopDomain(domain);
+            return;
+        }
+        try {
+            finishDelete(starting);
+        } catch (RuntimeException e) {
+            // The record stays Deleted, naming whatever is outstanding for the next start to finish off, and the
+            // caller learns the create was refused by shutdown rather than by a cleanup that could not finish.
+            LOG.warnv(e, "Could not finish the create of OpenSearch domain {0} that shutdown interrupted",
+                    domain.getDomainName());
         }
     }
 
@@ -945,17 +1067,22 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     }
 
     public Domain upgradeDomain(String domainName, String targetVersion, String region) {
+        return underStoredDomainLock(requireUpgradable(domainName, targetVersion, region), stored -> {
+            stored.setEngineVersion(targetVersion);
+            putDomain(stored);
+            return stored;
+        });
+    }
+
+    /** The domain, once {@code targetVersion} is known to be a version it can be upgraded to; nothing is changed. */
+    public Domain requireUpgradable(String domainName, String targetVersion, String region) {
         Domain domain = describeDomain(domainName, region);
         if (targetVersion == null || targetVersion.isBlank()) {
             throw new AwsException("ValidationException",
                     "TargetVersion is required for UpgradeDomain.", 400);
         }
         OpenSearchVersions.validateUpgrade(domain.getEngineVersion(), targetVersion);
-        return underStoredDomainLock(domain, stored -> {
-            stored.setEngineVersion(targetVersion);
-            putDomain(stored);
-            return stored;
-        });
+        return domain;
     }
 
     /**

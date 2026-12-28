@@ -105,7 +105,6 @@ class DenyStatementsTest {
     void aTrustPolicyRefusesEveryActionByANotActionThatNamesNone(String notAction) {
         String service = notAction("Service", "lambda.amazonaws.com", "sts:AssumeRole", notAction);
         AssumeRolePolicyEvaluator services = new AssumeRolePolicyEvaluator(MAPPER, evaluator);
-        assertFalse(services.allowsService(service, "lambda.amazonaws.com"));
         assertFalse(services.allowsService(service, "lambda.amazonaws.com", null, null));
         assertEquals(TrustDecision.EXPLICIT_DENY, services.decide(
                 notAction("AWS", CALLER, "sts:AssumeRole", notAction), new IamService.CallerArns(CALLER, CALLER),
@@ -126,7 +125,6 @@ class DenyStatementsTest {
     void aTrustPolicyRefusesTheServiceOrProviderOfSuchADeny() {
         String service = federated("Service", "lambda.amazonaws.com", "sts:AssumeRole");
         AssumeRolePolicyEvaluator services = new AssumeRolePolicyEvaluator(MAPPER, evaluator);
-        assertFalse(services.allowsService(service, "lambda.amazonaws.com"));
         assertFalse(services.allowsService(service, "lambda.amazonaws.com", null, null));
 
         String oidc = "arn:aws:iam::111122223333:oidc-provider/idp.example.com";
@@ -142,7 +140,8 @@ class DenyStatementsTest {
     @Test
     void theSameTrustPolicyWithoutTheDenyAllows() {
         String allow = federated("Service", "lambda.amazonaws.com", "sts:AssumeRole").replace("\"Deny\"", "\"Allow\"");
-        assertTrue(new AssumeRolePolicyEvaluator(MAPPER, evaluator).allowsService(allow, "lambda.amazonaws.com"));
+        assertTrue(new AssumeRolePolicyEvaluator(MAPPER, evaluator).allowsService(allow, "lambda.amazonaws.com",
+                null, null));
     }
 
     private static String notAction(String type, String name, String action, String notAction) {

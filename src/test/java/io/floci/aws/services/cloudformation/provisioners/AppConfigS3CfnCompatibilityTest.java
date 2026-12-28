@@ -89,7 +89,7 @@ class AppConfigS3CfnCompatibilityTest {
         update(resource, location, ROLE_B);
         JsonNode updated = profile(id);
         AwsException refusal = new AwsException("InternalServerException", "owned restore refusal", 500);
-        doThrow(refusal).doCallRealMethod().when(service).updateConfigurationProfile(anyString(), anyString(), anyMap());
+        doThrow(refusal).doCallRealMethod().when(service).replaceConfigurationProfile(anyString(), anyString(), anyMap());
 
         assertSame(refusal, assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource)));
         assertEquals(updated, profile(id));

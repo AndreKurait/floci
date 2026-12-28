@@ -9,6 +9,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTagKeys;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.ses.address.SesAddressLength;
 import io.floci.aws.services.ses.address.SesAddressSyntax;
 import io.floci.aws.services.ses.mime.SesContentScan;
@@ -140,6 +141,9 @@ public class SesService {
     // the tenant record; the facade keeps the associations, the delete cascade, the send-time tenant
     // gate and the tenant-scoped suppression routing.
     private final SesTenantService tenantService;
+    // Multi-region endpoints live in SesMultiRegionEndpointService, which the v2 controllers call directly; the
+    // facade only reaches it for the ARN-dispatched tagging.
+    private final SesMultiRegionEndpointService multiRegionEndpointService;
     // S/MIME certificate associations live in SesIdentityCertificateService, which the v2 controller
     // calls directly; the facade only reaches it for the identity delete-guard.
     private final SesIdentityCertificateService certificateService;
@@ -162,6 +166,7 @@ public class SesService {
                        SesSuppressionService suppressionService, SesDedicatedIpService dedicatedIpService,
                        SesTemplateService templateService, SesSentEmailService sentEmailService,
                        SesTenantService tenantService, SesConfigurationSetService configSetService,
+                       SesMultiRegionEndpointService multiRegionEndpointService,
                        SesIdentityCertificateService certificateService, SesAccountService accountService,
                        SmtpRelay smtpRelay, SesEventPublisher eventPublisher, EmulatorConfig config,
                        RegionResolver regionResolver) {
@@ -175,6 +180,7 @@ public class SesService {
         this.policyService = policyService;
         this.cvetService = cvetService;
         this.tenantService = tenantService;
+        this.multiRegionEndpointService = multiRegionEndpointService;
         this.certificateService = certificateService;
         this.accountService = accountService;
         this.smtpRelay = smtpRelay;
@@ -195,6 +201,7 @@ public class SesService {
                SesPolicyService policyService,
                SesCvetService cvetService,
                SesTenantService tenantService,
+               SesMultiRegionEndpointService multiRegionEndpointService,
                SesIdentityCertificateService certificateService,
                SesAccountService accountService,
                SmtpRelay smtpRelay) {
@@ -208,6 +215,7 @@ public class SesService {
         this.policyService = policyService;
         this.cvetService = cvetService;
         this.tenantService = tenantService;
+        this.multiRegionEndpointService = multiRegionEndpointService;
         this.certificateService = certificateService;
         this.accountService = accountService;
         this.smtpRelay = smtpRelay;
@@ -226,7 +234,8 @@ public class SesService {
                 SesResourceType.CONTACT_LIST.stem(), contactService,
                 SesResourceType.CUSTOM_VERIFICATION_EMAIL_TEMPLATE.stem(), cvetService,
                 SesResourceType.DEDICATED_IP_POOL.stem(), dedicatedIpService,
-                SesResourceType.TENANT.stem(), tenantService);
+                SesResourceType.TENANT.stem(), tenantService,
+                SesResourceType.MULTI_REGION_ENDPOINT.stem(), multiRegionEndpointService);
     }
 
     private String callerAccountId() {
@@ -1337,9 +1346,11 @@ public class SesService {
     }
 
     public void updateConfigurationSet(String configSetName, MessageSecurityOptions messageSecurityOptions,
-                                       ContactListOptions contactListOptions, String region) {
+                                       ContactListOptions contactListOptions, TrackingOptions trackingOptions,
+                                       String region) {
         contactService.withContactListsLocked(() -> {
-            configSetService.update(configSetName, messageSecurityOptions, contactListOptions, region,
+            configSetService.update(configSetName, messageSecurityOptions, contactListOptions, trackingOptions, region,
+                    domain -> isVerifiedDomainIdentity(domain, region),
                     options -> contactService.requireUsableByConfigurationSet(options, region));
             return null;
         });
@@ -1648,9 +1659,9 @@ public class SesService {
 
     /**
      * The tags of the identity, configuration set, template, contact list, custom verification email template,
-     * dedicated IP pool or tenant the ARN names, in the account and Region it names, as {@code ListTagsForResource}
-     * reads them; empty for an ARN of another account or with no Region, of a kind SES does not tag, or naming no
-     * resource it holds. Read in place, as each domain's {@code storedTags} reads it: the lookup the tag operations
+     * dedicated IP pool, tenant or multi-region endpoint the ARN names, in the account and Region it names, as
+     * {@code ListTagsForResource} reads them; empty for an ARN of another account or with no Region, of a kind SES
+     * does not tag, or naming no resource it holds. Read in place, as each domain's {@code storedTags} reads it: the lookup the tag operations
      * make moves a pre-multi-account entry into the caller's account, which a read made before the request is allowed
      * must not do. Every tag change stores a new list, so the copy each domain hands back is of one whole set.
      */
@@ -1710,7 +1721,7 @@ public class SesService {
         for (Tag tag : added) {
             result.put(tag.key(), tag.value());
         }
-        SesTags.validateMergedCount(result.size());
+        SesTags.validateMergedCount(SystemTags.counted(result));
     }
 
     public void untagResource(String arn, String region, List<String> tagKeys) {
@@ -1731,7 +1742,7 @@ public class SesService {
             throw new AwsException("BadRequestException", "Failed to untag resource", 400);
         }
         // A key of AWS's own is not the caller's to remove, as it is not the caller's to set.
-        if (tagKeys.stream().anyMatch(ReservedTagKeys::isReserved)) {
+        if (tagKeys.stream().anyMatch(key -> ReservedTagKeys.isReserved(key) && !SystemTags.given(key))) {
             throw new AwsException("BadRequestException", "Failed to untag resource", 400);
         }
         domain.untag(ref.name(), region, tagKeys);

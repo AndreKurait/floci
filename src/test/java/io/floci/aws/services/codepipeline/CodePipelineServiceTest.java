@@ -41,6 +41,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
@@ -560,43 +561,7 @@ class CodePipelineServiceTest {
                 new CodePipelineEventPublisher(null, null, allowing(CodePipelineRoleAccess.class), mapper),
                 CodePipelineService.DEFAULT_SOURCE_POLL_INTERVAL_MS, 100L,
                 CodePipelineService.DEFAULT_RUN_FINISH_WAIT_NANOS, () -> { }, time.scheduler());
-        String pipelineRequest = """
-                {
-                    "pipeline": {
-                        "name": "polling-pipeline",
-                        "roleArn": "arn:aws:iam::000000000000:role/codepipeline-role",
-                        "artifactStore": {"type": "S3", "location": "codepipeline-artifacts"},
-                        "stages": [{
-                            "name": "Source",
-                            "actions": [{
-                                "name": "SourceObject",
-                                "actionTypeId": {
-                                    "category": "Source",
-                                    "owner": "AWS",
-                                    "provider": "S3",
-                                    "version": "1"
-                                },
-                                "configuration": {
-                                    "S3Bucket": "source-bucket",
-                                    "S3ObjectKey": "source.zip"
-                                },
-                                "outputArtifacts": [{"name": "SourceOutput"}]
-                            }]
-                        }, {
-                            "name": "Approve",
-                            "actions": [{
-                                "name": "ManualApproval",
-                                "actionTypeId": {
-                                    "category": "Approval",
-                                    "owner": "AWS",
-                                    "provider": "Manual",
-                                    "version": "1"
-                                }
-                            }]
-                        }]
-                    }
-                }
-                """;
+        String pipelineRequest = pollingPipeline("source.zip");
         JsonNode request = mapper.readTree(pipelineRequest);
 
         try {
@@ -626,6 +591,119 @@ class CodePipelineServiceTest {
             releasePoll.countDown();
             pollingService.shutdown();
         }
+    }
+
+    /** A poll that already has the pipeline when it gets another source compares the revision of the former one. */
+    @Test
+    void anUpdateToAnotherSourceStartsNothing() throws Exception {
+        S3Service s3Service = mock(S3Service.class);
+        for (String key : List.of("first.zip", "second.zip")) {
+            S3Object source = new S3Object();
+            source.setETag("\"" + key + "\"");
+            when(s3Service.headObject("source-bucket", key)).thenReturn(source);
+        }
+        CountDownLatch pollHasThePipeline = new CountDownLatch(1);
+        CountDownLatch releasePoll = new CountDownLatch(1);
+        AtomicReference<Thread> poller = new AtomicReference<>();
+        InMemoryStorage<String, CodePipelinePipeline> stored = new InMemoryStorage<>() {
+            @Override
+            public Optional<CodePipelinePipeline> get(String key) {
+                Optional<CodePipelinePipeline> pipeline = super.get(key);
+                if (Thread.currentThread() == poller.get() && pollHasThePipeline.getCount() > 0) {
+                    pollHasThePipeline.countDown();
+                    try {
+                        assertTrue(releasePoll.await(20, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+                return pipeline;
+            }
+        };
+        StorageFactory factory = new StorageFactory(null, null) {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                                                             TypeReference<Map<String, V>> typeReference) {
+                return "codepipeline-pipelines.json".equals(fileName)
+                        ? (AccountAwareStorageBackend<V>) new AccountAwareStorageBackend<>(stored, null, ACCOUNT)
+                        : AccountAwareStorageBackend.inMemory(ACCOUNT);
+            }
+        };
+        TestTime time = TestTime.create();
+        CodePipelineService pollingService = new CodePipelineService(factory, mapper, mock(CodeBuildService.class),
+                mock(CodeDeployService.class), mock(LambdaService.class), s3Service,
+                allowing(CodePipelineRoleAccess.class),
+                new CodePipelineEventPublisher(null, null, allowing(CodePipelineRoleAccess.class), mapper),
+                CodePipelineService.DEFAULT_SOURCE_POLL_INTERVAL_MS, 100L,
+                CodePipelineService.DEFAULT_RUN_FINISH_WAIT_NANOS, () -> { }, time.scheduler());
+        try {
+            handle(pollingService, "CreatePipeline", pollingPipeline("first.zip"));
+            pollingService.resumePersistedExecutions();
+            Duration interval = Duration.ofMillis(CodePipelineService.DEFAULT_SOURCE_POLL_INTERVAL_MS);
+            Thread polling = Thread.ofPlatform().name("source-poll").unstarted(() -> time.advance(interval));
+            poller.set(polling);
+            polling.start();
+            assertTrue(pollHasThePipeline.await(10, TimeUnit.SECONDS));
+
+            JsonNode request = mapper.readTree(pollingPipeline("second.zip"));
+            AtomicReference<Thread> updater = new AtomicReference<>();
+            CompletableFuture<JsonNode> update = CompletableFuture.supplyAsync(() -> {
+                updater.set(Thread.currentThread());
+                return pollingService.handle("UpdatePipeline", request, REGION, ACCOUNT);
+            });
+            LockWaits.awaitBlockedBehind(updater, poller, update);
+            releasePoll.countDown();
+
+            assertEquals(2, update.get(10, TimeUnit.SECONDS).at("/pipeline/version").asInt());
+            assertTrue(polling.join(Duration.ofSeconds(10)));
+            time.advance(interval);
+            assertEquals("[]", handle(pollingService, "ListPipelineExecutions",
+                    "{\"pipelineName\": \"polling-pipeline\"}").path("pipelineExecutionSummaries").toString());
+        } finally {
+            releasePoll.countDown();
+            pollingService.shutdown();
+        }
+    }
+
+    private static String pollingPipeline(String objectKey) {
+        return """
+                {
+                    "pipeline": {
+                        "name": "polling-pipeline",
+                        "roleArn": "arn:aws:iam::000000000000:role/codepipeline-role",
+                        "artifactStore": {"type": "S3", "location": "codepipeline-artifacts"},
+                        "stages": [{
+                            "name": "Source",
+                            "actions": [{
+                                "name": "SourceObject",
+                                "actionTypeId": {
+                                    "category": "Source",
+                                    "owner": "AWS",
+                                    "provider": "S3",
+                                    "version": "1"
+                                },
+                                "configuration": {
+                                    "S3Bucket": "source-bucket",
+                                    "S3ObjectKey": "%s"
+                                },
+                                "outputArtifacts": [{"name": "SourceOutput"}]
+                            }]
+                        }, {
+                            "name": "Approve",
+                            "actions": [{
+                                "name": "ManualApproval",
+                                "actionTypeId": {
+                                    "category": "Approval",
+                                    "owner": "AWS",
+                                    "provider": "Manual",
+                                    "version": "1"
+                                }
+                            }]
+                        }]
+                    }
+                }
+                """.formatted(objectKey);
     }
 
     @Test

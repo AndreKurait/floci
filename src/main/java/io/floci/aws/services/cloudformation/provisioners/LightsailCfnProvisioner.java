@@ -358,7 +358,7 @@ public class LightsailCfnProvisioner extends InPlaceCfnLifecycle {
         r.getAttributes().put("AttachmentState", text(disk, "attachmentState"));
         r.getAttributes().put("IsAttached", text(disk, "isAttached"));
         r.getAttributes().put("Iops", text(disk, "iops"));
-        r.getAttributes().put("Path", text(disk, "path"));
+        r.getAttributes().put("Path", JsonNodes.asText(disk.path("path"), ""));
         r.getAttributes().put("AttachedTo", JsonNodes.asText(disk.path("attachedTo"), ""));
         r.getAttributes().put("Location.AvailabilityZone", text(disk.path("location"), "availabilityZone"));
         r.getAttributes().put("Location.RegionName", text(disk.path("location"), "regionName"));

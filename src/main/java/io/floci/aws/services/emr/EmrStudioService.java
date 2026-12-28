@@ -205,6 +205,13 @@ public class EmrStudioService {
         return copy(studio);
     }
 
+    /** Takes the description away, for the undo of an update that added it. UpdateStudio can only replace one. */
+    public synchronized void clearDescription(String studioId) {
+        EmrStudio studio = requireStudio(studioId);
+        studio.setDescription(null);
+        store.put(studioId, studio);
+    }
+
     /**
      * Adds tags to a Studio, a tag call's {@code ResourceId} being "a cluster identifier or an Amazon EMR Studio ID".
      */

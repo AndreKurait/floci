@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -53,7 +54,7 @@ import java.util.regex.Pattern;
 public class AssumeRolePolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(AssumeRolePolicyEvaluator.class);
-    private static final String ASSUME_ROLE_ACTION = "sts:AssumeRole";
+    private static final String ASSUME_ROLE_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRole");
     private static final Pattern ACCOUNT_ROOT_ARN =
             Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):"
                     + IamResourceType.ROOT.prefix() + "$");
@@ -336,39 +337,6 @@ public class AssumeRolePolicyEvaluator {
     }
 
     /**
-     * Returns true if the trust policy allows the named AWS service principal to assume the role.
-     */
-    public boolean allowsService(String trustPolicyDocument, String servicePrincipal) {
-        if (trustPolicyDocument == null || trustPolicyDocument.isBlank()) {
-            return false;
-        }
-        JsonNode statements;
-        try {
-            statements = objectMapper.readTree(trustPolicyDocument).path("Statement");
-        } catch (Exception e) {
-            LOG.warnv("Failed to parse trust policy: {0}", e.getMessage());
-            return false;
-        }
-        if (!TrustPolicyStatements.wellFormed(statements)) {
-            return false;
-        }
-        statements = DenyStatements.readableTrust(statements);
-        boolean allow = false;
-        if (statements.isArray()) {
-            for (JsonNode statement : statements) {
-                switch (evaluateServiceStatement(statement, servicePrincipal)) {
-                    case DENY -> { return false; }
-                    case ALLOW -> allow = true;
-                    case NO_MATCH -> { }
-                }
-            }
-        } else if (statements.isObject()) {
-            return evaluateServiceStatement(statements, servicePrincipal) == Match.ALLOW;
-        }
-        return allow;
-    }
-
-    /**
      * Checks a service trust policy against the context of a call the service makes: its principal
      * keys, and aws:SourceArn and aws:SourceAccount when it names them, and that the service sent the
      * call over TLS ({@link IamConditionContextResolver#putServiceCallTransport}). A condition on any
@@ -377,7 +345,8 @@ public class AssumeRolePolicyEvaluator {
      */
     public boolean allowsService(String trustPolicyDocument, String servicePrincipal,
                                  String sourceArn, String sourceAccount) {
-        return allowsService(trustPolicyDocument, servicePrincipal, sourceArn, sourceAccount, null);
+        return allowsService(ASSUME_ROLE_ACTION, trustPolicyDocument,
+                ServiceCaller.of(servicePrincipal, sourceArn, sourceAccount), null, null);
     }
 
     /** Evaluates service-role trust at the same server time as the target call. */
@@ -386,42 +355,56 @@ public class AssumeRolePolicyEvaluator {
         return allowsService(trustPolicyDocument, servicePrincipal, sourceArn, sourceAccount, Map.of(), requestTime);
     }
 
-    /** Evaluates service-role trust with the role's resource tags. */
+    /**
+     * As {@link #allowsService(String, String, String, String, Instant)}, with {@code requestKeys} the call also
+     * carries: a key the service puts in its assume request, such as Firehose's {@code sts:ExternalId}.
+     */
+    public boolean allowsService(String trustPolicyDocument, String servicePrincipal, String sourceArn,
+                                 String sourceAccount, Map<String, List<String>> requestKeys, Instant requestTime) {
+        return allowsService(ASSUME_ROLE_ACTION, trustPolicyDocument, new ServiceCaller(List.of(servicePrincipal), null,
+                sourceArn, sourceAccount, requestKeys), null, requestTime);
+    }
+
+    /**
+     * As {@link #allowsService(String, String, String, String)}, for the role the service assumes: its trust policy,
+     * read with the role's tags under the keys the generated table gives its type ({@code aws:ResourceTag/<key>},
+     * {@code iam:ResourceTag/<key>}), as every assume of the role reads them, the role being the resource
+     * {@code sts:AssumeRole} acts on.
+     */
     public boolean allowsService(IamRole role, String servicePrincipal, String sourceArn, String sourceAccount) {
         return allowsService(role, servicePrincipal, sourceArn, sourceAccount, null);
     }
 
+    /** As {@link #allowsService(IamRole, String, String, String)}, at the same server time as the target call. */
     public boolean allowsService(IamRole role, String servicePrincipal, String sourceArn, String sourceAccount,
                                  Instant requestTime) {
-        return allowsService(role.getAssumeRolePolicyDocument(), servicePrincipal, sourceArn, sourceAccount,
-                IamConditionContextResolver.resourceTagKeys(role.getArn(), role.getTags()), requestTime);
+        return allowsService(ASSUME_ROLE_ACTION, role, ServiceCaller.of(servicePrincipal, sourceArn, sourceAccount),
+                requestTime);
     }
 
     /**
-     * As {@link #allowsService(String, String, String, String, Instant)}, with {@code requestKeys} the call also
-     * carries: the role's tags, or a key the service puts in its assume request, such as Firehose's
-     * {@code sts:ExternalId}.
+     * As {@link #allowsService(IamRole, String, String, String)}, for a service that may call as more than one principal
+     * or whose request carries keys of its own: the policy has to allow one of its principals and deny none.
      */
-    public boolean allowsService(String trustPolicyDocument, String servicePrincipal, String sourceArn,
-                                 String sourceAccount, Map<String, List<String>> requestKeys, Instant requestTime) {
-        return allowsServiceWith(ASSUME_ROLE_ACTION, trustPolicyDocument, servicePrincipal, sourceArn, sourceAccount,
-                requestKeys, requestTime);
+    public boolean allowsService(IamRole role, ServiceCaller caller) {
+        return allowsService(ASSUME_ROLE_ACTION, role, caller, null);
     }
 
     /**
      * Whether the trust policy lets the service perform {@code action} beside the assume, on the same document with
-     * the same principal and keys: {@code sts:TagSession} for an assume that passes session tags.
+     * the same principals and keys: {@code sts:TagSession} for an assume that passes session tags.
      */
-    public boolean allowsServiceCompanion(String action, String trustPolicyDocument, String servicePrincipal,
-                                          String sourceArn, String sourceAccount,
-                                          Map<String, List<String>> requestKeys) {
-        return allowsServiceWith(action, trustPolicyDocument, servicePrincipal, sourceArn, sourceAccount, requestKeys,
-                null);
+    public boolean allowsServiceCompanion(String action, IamRole role, ServiceCaller caller) {
+        return allowsService(action, role, caller, null);
     }
 
-    private boolean allowsServiceWith(String action, String trustPolicyDocument, String servicePrincipal,
-                                      String sourceArn, String sourceAccount, Map<String, List<String>> roleTags,
-                                      Instant requestTime) {
+    private boolean allowsService(String action, IamRole role, ServiceCaller caller, Instant requestTime) {
+        return allowsService(action, role.getAssumeRolePolicyDocument(), caller,
+                IamConditionContextResolver.resourceTagKeys(role.getArn(), role.getTags()), requestTime);
+    }
+
+    private boolean allowsService(String action, String trustPolicyDocument, ServiceCaller caller,
+                                  Map<String, List<String>> roleTags, Instant requestTime) {
         if (trustPolicyDocument == null || trustPolicyDocument.isBlank()) {
             return false;
         }
@@ -438,26 +421,27 @@ public class AssumeRolePolicyEvaluator {
         }
         statements = DenyStatements.readableTrust(statements);
         String version = JsonNodes.asText(root.path("Version"), null);
-        Map<String, List<String>> context = IamConditionContextResolver.withResourceTags(
-                IamConditionContextResolver.serviceCallContext(servicePrincipal, null, null, sourceArn, sourceAccount),
-                roleTags);
-        // The service assumes the role itself, over TLS, so the trust policy reads the key as set.
-        IamConditionContextResolver.putServiceCallTransport(context);
-        if (requestTime != null) {
-            context.put("aws:CurrentTime", List.of(requestTime.toString()));
-            context.put("aws:EpochTime", List.of(Long.toString(requestTime.getEpochSecond())));
-        }
+        Iterable<JsonNode> statementList = statements.isArray() ? statements : List.of(statements);
         boolean allow = false;
-        if (statements.isArray()) {
-            for (JsonNode statement : statements) {
-                switch (evaluateServiceStatement(statement, action, servicePrincipal, context, version)) {
+        for (String principal : caller.principals()) {
+            Map<String, List<String>> context = IamConditionContextResolver.withResourceTags(
+                    IamConditionContextResolver.withResourceTags(IamConditionContextResolver.serviceCallContext(
+                            principal, null, null, caller.sourceArn(), caller.sourceAccount()), roleTags),
+                    caller.requestKeys());
+            // The service assumes the role itself, over TLS, so the trust policy reads the key as set.
+            IamConditionContextResolver.putServiceCallTransport(context);
+            if (requestTime != null) {
+                context.put("aws:CurrentTime", List.of(requestTime.toString()));
+                context.put("aws:EpochTime", List.of(Long.toString(requestTime.getEpochSecond())));
+            }
+            for (JsonNode statement : statementList) {
+                switch (evaluateServiceStatement(statement, action, principal, caller.regionalPrincipal(), context,
+                        version)) {
                     case DENY -> { return false; }
                     case ALLOW -> allow = true;
                     case NO_MATCH -> { }
                 }
             }
-        } else if (statements.isObject()) {
-            return evaluateServiceStatement(statements, action, servicePrincipal, context, version) == Match.ALLOW;
         }
         return allow;
     }
@@ -513,18 +497,11 @@ public class AssumeRolePolicyEvaluator {
         });
     }
 
-    private Match evaluateServiceStatement(JsonNode stmt, String servicePrincipal) {
-        if (!actionApplies(stmt, ASSUME_ROLE_ACTION)
-                || !matchesServicePrincipal(stmt.get("Principal"), servicePrincipal)) {
-            return Match.NO_MATCH;
-        }
-        return effectOf(stmt);
-    }
-
     private Match evaluateServiceStatement(JsonNode stmt, String action, String servicePrincipal,
+                                           String regionalPrincipal,
                                            Map<String, List<String>> context, String policyVersion) {
         if (!actionApplies(stmt, action)
-                || !matchesServicePrincipal(stmt.get("Principal"), servicePrincipal)) {
+                || !matchesServicePrincipal(stmt.get("Principal"), servicePrincipal, regionalPrincipal)) {
             return Match.NO_MATCH;
         }
         if (!policyEvaluator.conditionMatches(stmt, context, policyVersion)) {
@@ -541,7 +518,8 @@ public class AssumeRolePolicyEvaluator {
         };
     }
 
-    private boolean matchesServicePrincipal(JsonNode principalNode, String servicePrincipal) {
+    private boolean matchesServicePrincipal(JsonNode principalNode, String servicePrincipal,
+                                            String regionalPrincipal) {
         if (principalNode == null || servicePrincipal == null) {
             return false;
         }
@@ -557,7 +535,14 @@ public class AssumeRolePolicyEvaluator {
         // one so either matches, still exactly and case-sensitively.
         String wanted = ServicePrincipals.canonical(servicePrincipal);
         return anyEntry(principalNode.get("AWS"), "*"::equals)
-                || anyEntry(principalNode.get("Service"), name -> ServicePrincipals.canonical(name).equals(wanted));
+                || anyEntry(principalNode.get("Service"), name -> ServicePrincipals.canonical(name).equals(wanted)
+                        && namesRegionOf(name, regionalPrincipal));
+    }
+
+    /** False only when {@code name} names a Region other than the one a service told apart by Region calls from. */
+    private static boolean namesRegionOf(String name, String regionalPrincipal) {
+        Optional<String> named = ServicePrincipals.region(name);
+        return regionalPrincipal == null || named.isEmpty() || named.equals(ServicePrincipals.region(regionalPrincipal));
     }
 
     /** True if {@code node}, a string or an array of them, holds one that {@code matches} accepts. */

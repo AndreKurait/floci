@@ -615,43 +615,30 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             requirePolicyAccess(existing, ctx, props, name, written, policy != null,
                     writesDocument ? openApiDocument : null);
         }
+
+        Settings declared = declaredSettings(props, ctx);
         // The declared Name and Description; null clears an undeclared Description.
         List<Map<String, String>> nameAndDescription = List.of(
                 replacePatchOp("/name", name), replacePatchOp("/description", description));
         // The other top-level settings. An update that drops one leaves the API as it is, as the property
-        // pages say nothing of a drop, except MinimumCompressionSize, where a null value turns compression off.
-        String apiKeySource = ctx.resolveOptionalWritten(props, "ApiKeySourceType");
-        Integer minimumCompressionSize = ctx.resolveOptionalInt(props, "MinimumCompressionSize");
-        boolean dropsCompression = existing != null && minimumCompressionSize == null
-                && ctx.previouslyDeclared("MinimumCompressionSize");
+        // pages say nothing of a drop.
         String version = ctx.resolveOptional(props, "Version");
         Boolean disableExecuteApiEndpoint = ctx.resolveOptionalBoolean(props, "DisableExecuteApiEndpoint");
         String securityPolicy = ctx.resolveOptionalWritten(props, "SecurityPolicy");
         String endpointAccessMode = ctx.resolveOptionalWritten(props, "EndpointAccessMode");
-        List<String> binaryMediaTypes = ctx.resolveStringList(props, "BinaryMediaTypes");
-        // A literal empty list empties the API's types; a value that resolved to nothing declares none.
-        boolean declaresBinaryMediaTypes = !binaryMediaTypes.isEmpty()
-                || (props != null && props.path("BinaryMediaTypes").isArray());
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        List<Map<String, String>> settings = new ArrayList<>();
-        if (apiKeySource != null) {
-            settings.add(replacePatchOp("/apiKeySource", apiKeySource));
-        }
-        if (minimumCompressionSize != null || dropsCompression) {
-            settings.add(replacePatchOp("/minimumCompressionSize",
-                    minimumCompressionSize == null ? null : minimumCompressionSize.toString()));
-        }
+        List<Map<String, String>> otherSettings = new ArrayList<>();
         if (version != null) {
-            settings.add(replacePatchOp("/version", version));
+            otherSettings.add(replacePatchOp("/version", version));
         }
         if (disableExecuteApiEndpoint != null) {
-            settings.add(replacePatchOp("/disableExecuteApiEndpoint", disableExecuteApiEndpoint.toString()));
+            otherSettings.add(replacePatchOp("/disableExecuteApiEndpoint", disableExecuteApiEndpoint.toString()));
         }
         if (securityPolicy != null) {
-            settings.add(replacePatchOp("/securityPolicy", securityPolicy));
+            otherSettings.add(replacePatchOp("/securityPolicy", securityPolicy));
         }
         if (endpointAccessMode != null) {
-            settings.add(replacePatchOp("/endpointAccessMode", endpointAccessMode));
+            otherSettings.add(replacePatchOp("/endpointAccessMode", endpointAccessMode));
         }
 
         boolean tagsAlone = existing != null && ctx.changesTagsAlone(r);
@@ -660,25 +647,26 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (existing != null) {
             snapshotBeforeUpdate(r, existing, region);
             List<Map<String, String>> operations = new ArrayList<>(nameAndDescription);
-            operations.addAll(settings);
-            if (declaresBinaryMediaTypes) {
-                operations.addAll(binaryMediaTypePatchOps(existing.getBinaryMediaTypes(), binaryMediaTypes));
-            }
             if (endpoint != null) {
                 operations.addAll(endpointPatchOps(existing.getEndpointConfiguration(),
                         endpointTypes.isEmpty() ? null : endpointTypes.getFirst(),
                         vpcEndpointIds));
             }
+            operations.addAll(settingPatchOps(existing, withDefaultsForDropped(declared, ctx)));
+            operations.addAll(otherSettings);
             api = tagsAlone ? existing : apiGatewayService.updateRestApi(region, existing.getId(), operations);
         } else {
             Map<String, Object> req = new HashMap<>();
             req.put("name", name);
             req.put("description", description);
-            if (apiKeySource != null) {
-                req.put("apiKeySource", apiKeySource);
+            if (declared.binaryMediaTypes() != null) {
+                req.put("binaryMediaTypes", declared.binaryMediaTypes());
             }
-            if (minimumCompressionSize != null) {
-                req.put("minimumCompressionSize", minimumCompressionSize);
+            if (declared.apiKeySource() != null) {
+                req.put("apiKeySource", declared.apiKeySource());
+            }
+            if (declared.minimumCompressionSize() != null) {
+                req.put("minimumCompressionSize", Integer.valueOf(declared.minimumCompressionSize()));
             }
             if (version != null) {
                 req.put("version", version);
@@ -691,9 +679,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             }
             if (endpointAccessMode != null) {
                 req.put("endpointAccessMode", endpointAccessMode);
-            }
-            if (declaresBinaryMediaTypes) {
-                req.put("binaryMediaTypes", binaryMediaTypes);
             }
             if (!tags.isEmpty()) {
                 req.put("tags", tags);
@@ -750,20 +735,21 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                         apiGatewayService.putRestApi(region, api.getId(), mode,
                                 openApiDocument.toString(), Boolean.TRUE.equals(failOnWarnings), importParameters);
                         markDocumentApplied(r);
-                        // putRestApi overwrites Name and Description from the document's info, and the
-                        // settings its extensions name, so the declared ones are applied again.
-                        List<Map<String, String>> declared = new ArrayList<>(nameAndDescription);
-                        declared.addAll(settings);
-                        if (declaresBinaryMediaTypes) {
-                            declared.addAll(binaryMediaTypePatchOps(
-                                    apiGatewayService.getRestApi(region, api.getId()).getBinaryMediaTypes(),
-                                    binaryMediaTypes));
+                        // putRestApi overwrites Name and Description from the document's info, and the settings its
+                        // extensions name, so the declared ones are applied again. Its API key source and compression
+                        // size take precedence over the declared ones, while its binary types join them.
+                        List<Map<String, String>> afterDocument = new ArrayList<>(nameAndDescription);
+                        RestApi imported = apiGatewayService.getRestApi(region, api.getId());
+                        if (declared.binaryMediaTypes() != null) {
+                            afterDocument.addAll(binaryMediaTypeOps("add", declared.binaryMediaTypes(),
+                                    imported.getBinaryMediaTypes()));
                         }
+                        afterDocument.addAll(otherSettings);
                         if (!vpcEndpointIds.isEmpty()) {
-                            declared.addAll(endpointPatchOps(apiGatewayService.getRestApi(region, api.getId())
-                                    .getEndpointConfiguration(), null, vpcEndpointIds));
+                            afterDocument.addAll(endpointPatchOps(imported.getEndpointConfiguration(), null,
+                                    vpcEndpointIds));
                         }
-                        apiGatewayService.updateRestApi(region, api.getId(), declared);
+                        apiGatewayService.updateRestApi(region, api.getId(), afterDocument);
                     }
                     if (writesPolicy) {
                         apiGatewayService.updateRestApi(region, api.getId(), List.of(replacePatchOp("/policy", policy)));
@@ -882,6 +868,71 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         return operations;
     }
 
+    /**
+     * The binary media types, API key source and minimum compression size to give an API. A null
+     * member leaves the API's own; a blank compression size turns compression off.
+     */
+    private record Settings(List<String> binaryMediaTypes, String apiKeySource, String minimumCompressionSize) {
+
+        static Settings of(RestApi api) {
+            Integer size = api.getMinimumCompressionSize();
+            return new Settings(api.getBinaryMediaTypes(), api.getApiKeySource(), size == null ? "" : size.toString());
+        }
+    }
+
+    private static Settings declaredSettings(JsonNode props, ProvisionContext ctx) {
+        List<String> binaryMediaTypes = ctx.resolveStringList(props, "BinaryMediaTypes").stream().distinct().toList();
+        // A literal empty list empties the API's types; a value that resolved to nothing declares none.
+        boolean declaresBinaryMediaTypes = !binaryMediaTypes.isEmpty()
+                || props != null && props.path("BinaryMediaTypes").isArray();
+        Integer size = ctx.resolveOptionalInt(props, "MinimumCompressionSize");
+        return new Settings(declaresBinaryMediaTypes ? binaryMediaTypes : null,
+                ctx.resolveOptionalWritten(props, "ApiKeySourceType"),
+                size == null ? null : size.toString());
+    }
+
+    /**
+     * {@code declared}, with AWS's default for each setting the previous template declared and this one
+     * drops. A setting neither declares stays null, so a value set outside the stack is kept.
+     */
+    private static Settings withDefaultsForDropped(Settings declared, ProvisionContext ctx) {
+        Settings defaults = Settings.of(new RestApi());
+        return new Settings(
+                declared.binaryMediaTypes() == null && ctx.previouslyDeclared("BinaryMediaTypes")
+                        ? defaults.binaryMediaTypes() : declared.binaryMediaTypes(),
+                declared.apiKeySource() == null && ctx.previouslyDeclared("ApiKeySourceType")
+                        ? defaults.apiKeySource() : declared.apiKeySource(),
+                declared.minimumCompressionSize() == null && ctx.previouslyDeclared("MinimumCompressionSize")
+                        ? defaults.minimumCompressionSize() : declared.minimumCompressionSize());
+    }
+
+    /** The patch operations that take {@code api} to {@code desired}, none for what it already has. */
+    private List<Map<String, String>> settingPatchOps(RestApi api, Settings desired) {
+        Settings current = Settings.of(api);
+        List<Map<String, String>> operations = new ArrayList<>();
+        if (desired.binaryMediaTypes() != null) {
+            operations.addAll(binaryMediaTypeOps("remove", current.binaryMediaTypes(), desired.binaryMediaTypes()));
+            operations.addAll(binaryMediaTypeOps("add", desired.binaryMediaTypes(), current.binaryMediaTypes()));
+        }
+        if (desired.apiKeySource() != null && !desired.apiKeySource().equals(current.apiKeySource())) {
+            operations.add(replacePatchOp("/apiKeySource", desired.apiKeySource()));
+        }
+        if (desired.minimumCompressionSize() != null
+                && !desired.minimumCompressionSize().equals(current.minimumCompressionSize())) {
+            operations.add(replacePatchOp("/minimumCompressionSize", desired.minimumCompressionSize()));
+        }
+        return operations;
+    }
+
+    /** One {@code operation} per type of {@code types} that is not in {@code except}, named in its path. */
+    private static List<Map<String, String>> binaryMediaTypeOps(String operation, List<String> types,
+                                                                List<String> except) {
+        return types.stream().filter(type -> !except.contains(type))
+                .map(type -> Map.of("op", operation, "path",
+                        "/binaryMediaTypes/" + ApiGatewayService.escapeJsonPointer(type)))
+                .toList();
+    }
+
     /** The API's endpoint type; one stored without an endpoint configuration is REGIONAL. */
     private static String endpointType(EndpointConfiguration endpoint) {
         return endpoint == null || endpoint.getTypes().isEmpty()
@@ -891,10 +942,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Keeps what an in-place update is about to patch, the name, description, endpoint
-     * configuration and resource policy the API has now, so {@link #rollbackUpdate} can put them
-     * back. Its {@code body} flag starts false and is set by {@link #markDocumentApplied} once the
-     * update's OpenAPI document has replaced the API's definition; its {@code policyApplied} flag is
-     * set by {@link #markPolicyApplied} once the update has written its declared policy.
+     * configuration, {@link Settings}, other top-level settings, tags and resource policy the API has now,
+     * so {@link #rollbackUpdate} can put them back. Its {@code body} flag starts false and is set by
+     * {@link #markDocumentApplied} once the update's OpenAPI document has replaced the API's definition; its
+     * {@code policyApplied} flag is set by {@link #markPolicyApplied} once the update has written its declared policy.
      */
     private void snapshotBeforeUpdate(StackResource r, RestApi existing, String region) {
         ObjectNode snapshot = objectMapper.createObjectNode();
@@ -906,17 +957,16 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (existing.getEndpointConfiguration() != null) {
             existing.getEndpointConfiguration().getVpcEndpointIds().forEach(vpcEndpointIds::add);
         }
+        Settings settings = Settings.of(existing);
+        ArrayNode binaryMediaTypes = snapshot.putArray("binaryMediaTypes");
+        settings.binaryMediaTypes().forEach(binaryMediaTypes::add);
+        snapshot.put("apiKeySource", settings.apiKeySource());
+        snapshot.put("minimumCompressionSize", settings.minimumCompressionSize());
         snapshot.put("policy", existing.getPolicy());
-        snapshot.put("apiKeySource", existing.getApiKeySource());
-        if (existing.getMinimumCompressionSize() != null) {
-            snapshot.put("minimumCompressionSize", existing.getMinimumCompressionSize());
-        }
         snapshot.put("version", existing.getVersion());
         snapshot.put("disableExecuteApiEndpoint", existing.isDisableExecuteApiEndpoint());
         snapshot.put("securityPolicy", existing.getSecurityPolicy());
         snapshot.put("endpointAccessMode", existing.getEndpointAccessMode());
-        ArrayNode binaryMediaTypes = snapshot.putArray("binaryMediaTypes");
-        existing.getBinaryMediaTypes().forEach(binaryMediaTypes::add);
         ObjectNode tags = snapshot.putObject("tags");
         existing.getTags().forEach(tags::put);
         snapshot.put("policyApplied", false);
@@ -960,12 +1010,13 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Patches the API back to the name, description and endpoint configuration {@code snapshot}
-     * holds, and to its resource policy when the update wrote or cleared one, or applied an OpenAPI document that
-     * changed it (an empty value clears it). Each part is recorded on the resource's snapshot once it is
-     * back, so a later attempt (a retried rollback after the first could not finish) leaves it alone: the
-     * API may have been changed again by hand since, and putting the old settings back over that would
-     * undo it. A part whose restore threw is not recorded and is tried again.
+     * Patches the API back to the name, description, endpoint configuration and settings {@code snapshot}
+     * holds (one taken before the settings were kept has none), and to its resource policy when the update
+     * wrote or cleared one, or applied an OpenAPI document that changed it (an empty value clears it). Each
+     * part is recorded on the resource's snapshot once it is back, so a later attempt (a retried rollback
+     * after the first could not finish) leaves it alone: the API may have been changed again by hand since,
+     * and putting the old settings back over that would undo it. A part whose restore threw is not recorded
+     * and is tried again.
      */
     private void restore(StackResource r, String apiId, JsonNode snapshot) {
         boolean patchPending = !JsonNodes.asBoolean(snapshot.path(PATCH_RESTORED_KEY), false);
@@ -984,6 +1035,14 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                     replacePatchOp("/description", JsonNodes.asText(snapshot.path("description"), null))));
             operations.addAll(endpointPatchOps(current.getEndpointConfiguration(),
                     JsonNodes.asText(snapshot.path("endpointType")), vpcEndpointIds));
+            if (snapshot.has("binaryMediaTypes")) {
+                List<String> binaryMediaTypes = new ArrayList<>();
+                snapshot.path("binaryMediaTypes").forEach(type -> binaryMediaTypes.add(JsonNodes.asText(type)));
+                operations.addAll(settingPatchOps(current, new Settings(binaryMediaTypes,
+                        JsonNodes.asText(snapshot.path("apiKeySource")),
+                        JsonNodes.asText(snapshot.path("minimumCompressionSize"), ""))));
+            }
+            operations.addAll(otherSettingRestoreOps(snapshot, current));
             // The policy the API had comes back when the update wrote or cleared one, and when its OpenAPI document
             // was applied and changed the policy, as the document sets the one it holds whatever the stack declared.
             String before = snapshot.path("policy").isString() ? JsonNodes.asText(snapshot.path("policy")) : "";
@@ -991,9 +1050,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             if (JsonNodes.asBoolean(snapshot.path("policyApplied"), false)
                     || documentApplied && !before.equals(Objects.toString(current.getPolicy(), ""))) {
                 operations.add(replacePatchOp("/policy", before));
-            }
-            if (snapshot.has("apiKeySource")) {
-                operations.addAll(settingRestoreOps(snapshot, current));
             }
             apiGatewayService.updateRestApi(region, apiId, operations);
             markRestored(r, PATCH_RESTORED_KEY);
@@ -1014,28 +1070,24 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The patch operations that put each top-level setting {@code snapshot} holds back on {@code current},
-     * one for each the update changed.
+     * The patch operations that put each top-level setting beside {@link Settings} back on {@code current}, one for
+     * each the update changed. A snapshot an earlier release took may lack one, which then stays as it is.
      */
-    private static List<Map<String, String>> settingRestoreOps(JsonNode snapshot, RestApi current) {
+    private static List<Map<String, String>> otherSettingRestoreOps(JsonNode snapshot, RestApi current) {
         List<Map<String, String>> operations = new ArrayList<>();
-        String apiKeySource = JsonNodes.asText(snapshot.path("apiKeySource"));
-        if (!Objects.equals(apiKeySource, current.getApiKeySource())) {
-            operations.add(replacePatchOp("/apiKeySource", apiKeySource));
+        if (snapshot.has("version")) {
+            String version = JsonNodes.asText(snapshot.path("version"), null);
+            if (!Objects.equals(version, current.getVersion())) {
+                operations.add(replacePatchOp("/version", version));
+            }
         }
-        Integer compression = snapshot.has("minimumCompressionSize") ? snapshot.path("minimumCompressionSize").asInt() : null;
-        if (!Objects.equals(compression, current.getMinimumCompressionSize())) {
-            operations.add(replacePatchOp("/minimumCompressionSize", compression == null ? null : compression.toString()));
+        if (snapshot.has("disableExecuteApiEndpoint")) {
+            boolean disabled = JsonNodes.asBoolean(snapshot.path("disableExecuteApiEndpoint"), false);
+            if (disabled != current.isDisableExecuteApiEndpoint()) {
+                operations.add(replacePatchOp("/disableExecuteApiEndpoint", Boolean.toString(disabled)));
+            }
         }
-        String version = JsonNodes.asText(snapshot.path("version"), null);
-        if (!Objects.equals(version, current.getVersion())) {
-            operations.add(replacePatchOp("/version", version));
-        }
-        boolean disabled = JsonNodes.asBoolean(snapshot.path("disableExecuteApiEndpoint"), false);
-        if (disabled != current.isDisableExecuteApiEndpoint()) {
-            operations.add(replacePatchOp("/disableExecuteApiEndpoint", Boolean.toString(disabled)));
-        }
-        // A snapshot an earlier release took has neither; an API that had none gets it cleared again.
+        // An API that had none gets it cleared again.
         if (snapshot.has("securityPolicy")) {
             String securityPolicy = JsonNodes.asText(snapshot.path("securityPolicy"), null);
             if (!Objects.equals(securityPolicy, current.getSecurityPolicy())) {
@@ -1048,34 +1100,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 operations.add(replacePatchOp("/endpointAccessMode", endpointAccessMode));
             }
         }
-        List<String> binaryMediaTypes = new ArrayList<>();
-        snapshot.path("binaryMediaTypes").forEach(type -> binaryMediaTypes.add(JsonNodes.asText(type)));
-        operations.addAll(binaryMediaTypePatchOps(current.getBinaryMediaTypes(), binaryMediaTypes));
         return operations;
-    }
-
-    /**
-     * The patch operations that make the API's binary media types {@code desired}: one {@code add} for each
-     * type it lacks, one {@code remove} for each it has that {@code desired} leaves out, the type written
-     * as a JSON pointer segment as UpdateRestApi reads it.
-     */
-    private static List<Map<String, String>> binaryMediaTypePatchOps(List<String> current, List<String> desired) {
-        List<Map<String, String>> operations = new ArrayList<>();
-        for (String type : desired) {
-            if (!current.contains(type)) {
-                operations.add(Map.of("op", "add", "path", binaryMediaTypePath(type)));
-            }
-        }
-        for (String type : current) {
-            if (!desired.contains(type)) {
-                operations.add(Map.of("op", "remove", "path", binaryMediaTypePath(type)));
-            }
-        }
-        return operations;
-    }
-
-    private static String binaryMediaTypePath(String type) {
-        return "/binaryMediaTypes/" + type.replace("~", "~0").replace("/", "~1");
     }
 
     /**
@@ -1130,7 +1155,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 || !Objects.equals(res.getPathPart(), pathPart)) {
             Map<String, Object> req = new HashMap<>();
             req.put("pathPart", pathPart);
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, res != null);
             res = apiGatewayService.createResource(region, apiId, parentId, req);
         }
         r.setPhysicalId(res.getId());
@@ -1679,14 +1704,19 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String apiId = ctx.resolveOptional(props, "RestApiId");
         Map<String, Object> req = new HashMap<>();
         req.put("description", ctx.resolveOptional(props, "Description"));
+        // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
+        // stage pointing at this deployment, with no separate AWS::ApiGateway::Stage resource.
+        // Its variables are read first, as a deployment is not deleted when they are refused.
+        String stageName = ctx.resolveOptional(props, "StageName");
+        boolean createsStage = stageName != null && !stageName.isBlank();
+        JsonNode stageDescription = props != null ? props.get("StageDescription") : null;
+        Map<String, String> variables = createsStage ? stageVariables(stageDescription, ctx) : Map.of();
 
         // A canary release deployment goes onto a stage that exists, which keeps its own deployment;
         // the service refuses one for a stage that does not exist before it makes the deployment.
         // Without a StageName there is no stage for a canary to join, so the settings have no effect.
-        String stageName = ctx.resolveOptional(props, "StageName");
-        boolean staged = stageName != null && !stageName.isBlank();
         Map<String, Object> canary = canarySetting(props, "DeploymentCanarySettings", ctx.engine());
-        boolean canaryRelease = staged && canary != null;
+        boolean canaryRelease = createsStage && canary != null;
         if (canaryRelease) {
             req.put("stageName", stageName);
             req.put("canarySettings", canary);
@@ -1698,32 +1728,33 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         recordLocation(r, ctx, new Location(apiId, deployment.id(), DEPLOYMENT_KIND));
         ReplacementCleanup.record(r, ctx, attributesBefore);
 
-        // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
-        // stage pointing at this deployment, with no separate AWS::ApiGateway::Stage resource.
-        if (staged && !canaryRelease) {
+        if (createsStage && !canaryRelease) {
             Map<String, Object> stageReq = new HashMap<>();
             stageReq.put("stageName", stageName);
             stageReq.put("deploymentId", deployment.id());
-            JsonNode stageDescription = props != null ? props.get("StageDescription") : null;
             if (stageDescription != null && stageDescription.has("Description")) {
                 stageReq.put("description", ctx.resolveOptional(stageDescription, "Description"));
             }
-            // CreateDeployment moves a stage the API has already, and leaves its settings.
+            // CreateDeployment moves a stage the API has already, and leaves the settings it is not given.
             Stage live = findPrior("API stage", stageName,
                     () -> apiGatewayService.getStage(region, apiId, stageName));
             if (live != null) {
-                // A stage the name already has keeps its own settings, so a rollback has only to point it back.
+                // Such a stage keeps its other settings, so a rollback has only to point it back.
                 Map<String, String> changes = new HashMap<>();
                 changes.put("/deploymentId", deployment.id());
                 if (stageReq.containsKey("description")) {
                     changes.put("/description", (String) stageReq.get("description"));
                 }
+                variables.forEach((variable, value) -> changes.put(STAGE_VARIABLE_PATH + variable, value));
                 Map<String, String> before =
                         apiGatewayService.updateStageForStack(region, apiId, stageName, changes, Map.of());
                 if (ctx.isUpdate()) {
                     recordInlineStage(r, region, apiId, stageName, deployment.id(), before);
                 }
             } else {
+                if (!variables.isEmpty()) {
+                    stageReq.put("variables", variables);
+                }
                 apiGatewayService.createStage(region, apiId, stageReq);
                 if (ctx.isUpdate()) {
                     recordInlineStage(r, region, apiId, stageName, deployment.id(), null);
@@ -1788,6 +1819,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (!logs.isEmpty()) {
             req.put("accessLogSettings", logs);
         }
+        Map<String, String> variables = stageVariables(props, ctx);
+        if (!variables.isEmpty()) {
+            req.put("variables", variables);
+        }
         Map<String, MethodSetting> methods = new HashMap<>();
         methodSettingEntries(props, ctx.engine()).forEach((key, entry) -> methods.put(key,
                 objectMapper.convertValue(methodSettingFields(entry, ctx.engine()), MethodSetting.class)));
@@ -1797,10 +1832,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         Boolean tracing = ctx.resolveOptionalBoolean(props, "TracingEnabled");
         if (tracing != null) {
             req.put("tracingEnabled", tracing);
-        }
-        Map<String, String> variables = stageVariables(props, ctx.engine());
-        if (!variables.isEmpty()) {
-            req.put("variables", variables);
         }
         Boolean cacheClusterEnabled = ctx.resolveOptionalBoolean(props, "CacheClusterEnabled");
         if (cacheClusterEnabled != null) {
@@ -1866,7 +1897,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 });
             }
         }
-        stageVariables(props, ctx.engine()).forEach((name, value) -> changes.put(STAGE_VARIABLE_PATH + name, value));
+        stageVariables(props, ctx).forEach((name, value) -> changes.put(STAGE_VARIABLE_PATH + name, value));
         // A variable the prior template declared and this one does not is removed, one declared elsewhere stays.
         stageVariableNames(ctx.priorProperties(), ctx.priorEngine())
                 .forEach(name -> changes.putIfAbsent(STAGE_VARIABLE_PATH + name, null));
@@ -1913,11 +1944,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (value != null) {
             target.put(key, value);
         }
-    }
-
-    /** The stage variables a template declares, name to value; {@code AWS::NoValue} members are left out. */
-    private static Map<String, String> stageVariables(JsonNode props, CloudFormationTemplateEngine engine) {
-        return stringMembers("Variables", declared(props == null ? null : props.get("Variables"), engine), engine);
     }
 
     /** The names of the stage variables a template declares, read without resolving their values. */
@@ -2061,19 +2087,23 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         return fields;
     }
 
+    /** The variables a stage declares, refusing the names and values API Gateway does not allow. */
+    private static Map<String, String> stageVariables(JsonNode owner, ProvisionContext ctx) {
+        Map<String, String> variables = stringMembers("Variables",
+                declared(owner == null ? null : owner.get("Variables"), ctx.engine()), ctx.engine());
+        variables.forEach(ApiGatewayService::requireValidStageVariable);
+        return variables;
+    }
+
     private static Map<String, String> accessLogSettings(JsonNode props, ProvisionContext ctx) {
         JsonNode node = ctx.engine().resolvePropertyShape(props == null ? null : props.get("AccessLogSetting"));
         Map<String, String> fields = new HashMap<>();
         if (node != null && !node.isNull() && !node.isMissingNode()) {
             CfnPropertyTypes.requireType("AccessLogSetting", node, JsonNodeType.OBJECT);
             ACCESS_LOG_FIELDS.forEach((property, field) -> {
-                JsonNode value = ctx.engine().resolveNodeOmittingNoValue(node.get(property));
-                if (value != null && !value.isNull() && !value.isMissingNode()) {
-                    if (value.isContainer()) {
-                        throw CfnPropertyTypes.templateMismatch("AccessLogSetting." + property, "String",
-                                value.isArray() ? "JSONArray" : "JSONObject");
-                    }
-                    fields.put(field, JsonNodes.asText(value));
+                String text = scalarText("AccessLogSetting." + property, node.get(property), ctx.engine());
+                if (text != null) {
+                    fields.put(field, text);
                 }
             });
         }

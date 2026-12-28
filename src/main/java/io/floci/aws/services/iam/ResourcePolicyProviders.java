@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ResourcePolicyRequirements;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import jakarta.enterprise.inject.Instance;
 import tools.jackson.databind.JsonNode;
@@ -181,7 +182,9 @@ public final class ResourcePolicyProviders {
      * names its grantee as a policy names a principal, so the caller is matched against the grantees as a policy's
      * {@code Principal} would match it: a grant naming the caller is {@link ResourcePolicyDecision#GRANT}, one naming
      * the caller's session itself {@link ResourcePolicyDecision#GRANT_TO_SESSION}, and one naming only the caller's
-     * account delegates to the account's IAM policies, as such a policy does. An explicit
+     * account delegates to the account's IAM policies, as such a policy does. A grantee
+     * written as a service principal is matched as a policy's {@code Service} principal, so a grant names a service
+     * calling on its own behalf, as AMP's on a workspace's key names {@code aps.region.amazonaws.com}. An explicit
      * Deny in the resource's policy is left as it is, which no grant overrides. So is a policy naming an IAM user of
      * the resource's own account, which allows it past its permissions boundary, as a grant does not. A setting a
      * provider keeps on the resource that refuses the caller's account ({@link ResourcePolicyProvider#refuses}) is an
@@ -269,7 +272,7 @@ public final class ResourcePolicyProviders {
                 .filter(document -> document != null && !document.isBlank()).toList();
         ResourcePolicyDecision decision = withGrants(providers, evaluator, IamPolicyEvaluator.withRequirement(
                 evaluator.evaluateResourcePolicyFor(documents.isEmpty() ? null : documents, principal, action,
-                        resourceArn, context), !documents.isEmpty(), resourceArn),
+                        resourceArn, context), !documents.isEmpty(), action, resourceArn),
                 principal, action, resourceArn, context, null);
         return decision == ResourcePolicyDecision.NEUTRAL
                 && policies.stream().anyMatch(ResourcePolicyProvider.ResourcePolicy::grantRequired)
@@ -299,7 +302,18 @@ public final class ResourcePolicyProviders {
     private static String granteesAllowed(List<String> grantees, String action, String resourceArn) {
         ObjectNode statement = MAPPER.createObjectNode();
         statement.put("Effect", "Allow");
-        grantees.forEach(statement.putObject("Principal").putArray("AWS")::add);
+        // A grantee written as a service principal is matched as a policy's Service principal, as a call the service
+        // makes on its own behalf is.
+        List<String> services = grantees.stream().filter(ServicePrincipals::isServicePrincipal).toList();
+        List<String> others = grantees.stream().filter(grantee -> !ServicePrincipals.isServicePrincipal(grantee))
+                .toList();
+        ObjectNode principal = statement.putObject("Principal");
+        if (!others.isEmpty()) {
+            others.forEach(principal.putArray("AWS")::add);
+        }
+        if (!services.isEmpty()) {
+            services.forEach(principal.putArray("Service")::add);
+        }
         statement.put("Action", action);
         statement.put("Resource", resourceArn);
         ObjectNode policy = MAPPER.createObjectNode();

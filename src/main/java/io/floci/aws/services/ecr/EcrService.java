@@ -146,6 +146,8 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     // What each repository's manifests say about manifest lists and subjects, by digest: a manifest's content never
     // changes, so the sweep reads only the manifests it has not read before.
     private final Map<String, Map<String, ManifestReferences>> manifestReferences = new ConcurrentHashMap<>();
+    // How many times a preview reads the images before it reads them holding the write lock; see stableLifecycleImages.
+    private static final int PREVIEW_OPTIMISTIC_READS = 3;
 
     /** The closed accounts whose images are gone, so that trying the purge again does not start the registry again. */
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
@@ -2400,11 +2402,20 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     public Repository getLifecyclePolicy(String repoName, String registryId, String region) {
         Repository repo = requireRepo(repoName, registryId, region);
         if (repo.getLifecyclePolicyText() == null) {
-            throw new AwsException("LifecyclePolicyNotFoundException",
-                    "Lifecycle policy does not exist for the repository with name '" + repoName
-                            + "' in the registry with id '" + repo.getRegistryId() + "'", 400);
+            throw lifecyclePolicyNotFound(repo);
         }
         return repo;
+    }
+
+    static AwsException lifecyclePolicyNotFound(Repository repo) {
+        return new AwsException("LifecyclePolicyNotFoundException",
+                "Lifecycle policy does not exist for the repository with name '" + repo.getRepositoryName()
+                        + "' in the registry with id '" + repo.getRegistryId() + "'", 400);
+    }
+
+    static AwsException invalidPreviewNextToken() {
+        return new AwsException("InvalidParameterException",
+                "Invalid parameter at 'NextToken' failed to satisfy constraint: 'Invalid next token provided'", 400);
     }
 
     /** The policy a repository held when it was deleted, with the time Floci last applied it, null if never. */
@@ -2578,6 +2589,76 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     private Map<String, String> imagesToExpire(String account, String region, String name, String internal,
                                                EcrLifecyclePolicy policy, Instant now)
             throws IOException, InterruptedException {
+        LifecycleImages read = lifecycleImages(account, region, name, internal, now);
+        Map<String, String> expired = new LinkedHashMap<>();
+        for (EcrLifecycleEvaluator.Expiry expiry : EcrLifecycleEvaluator.expiries(policy, read.images(), now)) {
+            expired.put(expiry.digest(), "rule " + expiry.rulePriority());
+        }
+        boolean added = true;
+        while (added) {
+            added = false;
+            for (Map.Entry<String, String> referrer : read.subjects().entrySet()) {
+                String subject = referrer.getValue();
+                if (!expired.containsKey(referrer.getKey())
+                        && (!read.held().contains(subject) || expired.containsKey(subject))) {
+                    expired.put(referrer.getKey(), "an artifact of image " + subject + ", which is gone");
+                    added = true;
+                }
+            }
+        }
+        return expired;
+    }
+
+    /**
+     * The repository's images as one state of it held them, for a preview, which unlike the sweep keeps what it reads.
+     * The images are read without the write lock, as the sweep reads them, and read again when a write ended or was
+     * under way meanwhile: a push between the tag listing and the manifest listing would otherwise show its tagged
+     * image as untagged, and a delete after the manifest listing would fail the read of the manifest it took. A read
+     * that failed with no write to explain it is not repeated. After {@link #PREVIEW_OPTIMISTIC_READS} reads that
+     * each overlapped a write, the images are read holding the write lock, so writes that never pause still let a
+     * preview finish. Taking the lock only to look at the write count is not a write, so it does not count as one and
+     * the sweep's own check is undisturbed.
+     */
+    private LifecycleImages stableLifecycleImages(String account, String region, String name, String internal,
+                                                  Instant now) throws IOException, InterruptedException {
+        for (int read = 0; read < PREVIEW_OPTIMISTIC_READS; read++) {
+            long writes = repositoryWriteCount(internal);
+            LifecycleImages images = null;
+            IOException failure = null;
+            try {
+                images = lifecycleImages(account, region, name, internal, now);
+            } catch (IOException e) {
+                failure = e;
+            }
+            lockRepositoryWrites(internal);
+            try {
+                if (repositoryWriteCount(internal) == writes) {
+                    if (failure != null) {
+                        throw failure;
+                    }
+                    return images;
+                }
+            } finally {
+                repositoryWriteLocks.release(internal);
+            }
+        }
+        lockRepositoryWrites(internal);
+        try {
+            return lifecycleImages(account, region, name, internal, now);
+        } finally {
+            repositoryWriteLocks.release(internal);
+        }
+    }
+
+    /**
+     * The repository's images as the lifecycle rules see them: every manifest the registry holds, with the digests
+     * that name another as their {@code subject}, which no rule selects while that image is held.
+     */
+    private record LifecycleImages(Set<String> held, Map<String, String> subjects,
+                                   List<EcrLifecycleEvaluator.Image> images) {}
+
+    private LifecycleImages lifecycleImages(String account, String region, String name, String internal, Instant now)
+            throws IOException, InterruptedException {
         RegistryHttpClient http = registryManager.httpClient();
         Map<String, List<String>> tagsByDigest = new LinkedHashMap<>();
         for (String tag : http.listTagsStrict(internal)) {
@@ -2617,23 +2698,7 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
                         pushedAt != null ? pushedAt : now, listed.contains(digest)));
             }
         }
-        Map<String, String> expired = new LinkedHashMap<>();
-        for (EcrLifecycleEvaluator.Expiry expiry : EcrLifecycleEvaluator.expiries(policy, images, now)) {
-            expired.put(expiry.digest(), "rule " + expiry.rulePriority());
-        }
-        boolean added = true;
-        while (added) {
-            added = false;
-            for (Map.Entry<String, String> referrer : subjects.entrySet()) {
-                String subject = referrer.getValue();
-                if (!expired.containsKey(referrer.getKey())
-                        && (!tagsByDigest.containsKey(subject) || expired.containsKey(subject))) {
-                    expired.put(referrer.getKey(), "an artifact of image " + subject + ", which is gone");
-                    added = true;
-                }
-            }
-        }
-        return expired;
+        return new LifecycleImages(tagsByDigest.keySet(), subjects, images);
     }
 
     private static ManifestReferences readReferences(RegistryHttpClient http, String internal, String digest)
@@ -2824,47 +2889,34 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
         return repoStore.keys().stream().anyMatch(k -> k.endsWith(suffix) && !k.equals(captured.key()));
     }
 
-    List<EcrLifecyclePreviewInventory.Metadata> previewMetadata(PreviewRepository captured) {
-        List<EcrLifecyclePreviewInventory.Metadata> result = new ArrayList<>();
-        String prefix = captured.key() + "::";
-        if (imageMetaStore instanceof AccountAwareStorageBackend<ImageMetadata> aware) {
-            Map<String, ImageMetadata> selected = new HashMap<>();
-            for (String logical : aware.keysForAccount(captured.outerAccount())) {
-                if (logical.startsWith(prefix)) {
-                    aware.getForAccount(captured.outerAccount(), logical).ifPresent(value -> selected.put(logical, value));
-                }
+    /**
+     * What the policy expires among the images the registry holds for the repository, evaluated as the lifecycle sweep
+     * evaluates it, in the order the rules mark them. Nothing the repository holds changes. Only the images a rule
+     * marks are listed: an artifact the sweep removes because the image it names is gone is not, as no rule applies
+     * to it.
+     */
+    List<LifecyclePolicyPreview.Result> previewResults(PreviewRepository captured, EcrLifecyclePolicy policy,
+                                                       Instant now) {
+        requireRegistry();
+        LifecycleImages read = callRegistry(() -> {
+            String physical = previewPhysical(captured, registryManager.httpClient().catalogStrict());
+            revalidatePreview(captured);
+            LifecycleImages images = stableLifecycleImages(captured.outerAccount(), captured.region(),
+                    captured.repository().getRepositoryName(), physical, now);
+            if (!physical.equals(previewPhysical(captured, registryManager.httpClient().catalogStrict()))) {
+                throw new AwsException("ServerException", "Registry namespace changed during preview", 500);
             }
-            for (String raw : aware.scanAllAccountsWithRawKeys().keySet()) {
-                if (raw.startsWith(prefix) && !selected.containsKey(raw)) {
-                    aware.getLegacyForAccount(captured.outerAccount(), raw).ifPresent(value -> selected.put(raw, value));
-                }
-            }
-            selected.forEach((logical, value) -> addPreviewMetadata(result, prefix, logical, value));
-        } else {
-            for (String logical : imageMetaStore.keys()) {
-                if (logical.startsWith(prefix)) {
-                    imageMetaStore.get(logical).ifPresent(value -> addPreviewMetadata(result, prefix, logical, value));
-                }
-            }
-        }
-        return result;
-    }
-
-    private static void addPreviewMetadata(List<EcrLifecyclePreviewInventory.Metadata> result,
-                                            String prefix, String logical, ImageMetadata value) {
-        if (!logical.equals(prefix + value.getDigest())) {
-            throw new AwsException("ServerException", "Image metadata key does not match its digest", 500);
-        }
-        result.add(new EcrLifecyclePreviewInventory.Metadata(value.getDigest(), value.getPushedAt(),
-                value.getRepositoryGeneration(), value.isNativeFirstPush()));
-    }
-
-    EcrLifecyclePreviewInventory previewInventory() {
-        RegistryHttpClient client = registryManager.httpClient();
-        if (client == null) {
-            throw new AwsException("ServerException", "The backing registry is unavailable", 500);
-        }
-        return new EcrLifecyclePreviewInventory(client.baseUrl());
+            return images;
+        }, EcrService::registryUnavailable);
+        Map<String, EcrLifecycleEvaluator.Image> byDigest = new HashMap<>();
+        read.images().forEach(image -> byDigest.put(image.digest(), image));
+        return EcrLifecycleEvaluator.expiries(policy, read.images(), now).stream()
+                .map(expiry -> {
+                    EcrLifecycleEvaluator.Image image = byDigest.get(expiry.digest());
+                    return new LifecyclePolicyPreview.Result(image.digest(), image.pushedAt(), image.tags(),
+                            expiry.rulePriority());
+                })
+                .toList();
     }
 
     LifecyclePolicyPreview completePreview(PreviewRepository captured, String policy, Instant evaluatedAt,
@@ -2891,7 +2943,12 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
 
     public EcrLifecyclePreviews.View startLifecyclePolicyPreview(String name, String registryId,
                                                                  String policy, String region) {
-        return previews.start(name, registryId, policy, region);
+        return startLifecyclePolicyPreview(name, registryId, policy, region, Instant.now());
+    }
+
+    EcrLifecyclePreviews.View startLifecyclePolicyPreview(String name, String registryId, String policy,
+                                                          String region, Instant now) {
+        return previews.start(name, registryId, policy, region, now);
     }
 
     public EcrLifecyclePreviews.View getLifecyclePolicyPreview(String name, String registryId,

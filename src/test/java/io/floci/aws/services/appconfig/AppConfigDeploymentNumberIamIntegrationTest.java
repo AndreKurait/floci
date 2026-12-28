@@ -76,6 +76,9 @@ class AppConfigDeploymentNumberIamIntegrationTest {
                         .deploymentNumber(number)).stateAsString());
             } finally {
                 for (ConfigurationProfileSummary profile : admin.listConfigurationProfiles(r -> r.applicationId(app)).items()) {
+                    admin.listHostedConfigurationVersionsPaginator(r -> r.applicationId(app)
+                            .configurationProfileId(profile.id())).items().forEach(version -> admin.deleteHostedConfigurationVersion(
+                            r -> r.applicationId(app).configurationProfileId(profile.id()).versionNumber(version.versionNumber())));
                     admin.deleteConfigurationProfile(r -> r.applicationId(app).configurationProfileId(profile.id()));
                 }
                 for (Environment env : admin.listEnvironments(r -> r.applicationId(app)).items()) {

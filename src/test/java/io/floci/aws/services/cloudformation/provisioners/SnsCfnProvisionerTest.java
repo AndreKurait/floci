@@ -164,8 +164,37 @@ class SnsCfnProvisionerTest {
         assertEquals(TOPIC_ARN, r.getPhysicalId());
         // TopicArn is the attribute aws-sns-topic.json declares; Arn is kept for templates written
         // against earlier releases.
-        assertEquals(Map.of("TopicArn", TOPIC_ARN, "Arn", TOPIC_ARN, "TopicName", "events"),
-                r.getAttributes());
+        assertEquals(Map.of("TopicArn", TOPIC_ARN, "Arn", TOPIC_ARN, "TopicName", "events",
+                SnsCfnProvisioner.TAG_KEYS_ATTR, "[]"), r.getAttributes());
+    }
+
+    @Test
+    void anUpdateWritesOnlyTheTagKeysTheStackOwns() {
+        when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
+        Topic live = topic(TOPIC_ARN);
+        live.setTags(Map.of("team", "core", "env", "dev", "owner", "ops"));
+        when(sns.createTopicWithStatus(eq("events"), anyMap(), anyMap(), eq(REGION)))
+                .thenReturn(new SnsService.TopicCreation(live, false));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource r = new StackResource();
+        r.setLogicalId("Topic");
+        r.setResourceType("AWS::SNS::Topic");
+        r.setPhysicalId(TOPIC_ARN);
+        r.setAttributes(new HashMap<>(Map.of("TopicName", "events",
+                SnsCfnProvisioner.TAG_KEYS_ATTR, "[\"team\",\"env\"]")));
+
+        provisioner.provision(r, props("""
+                {"TopicName": "events", "Tags": [{"Key": "team", "Value": "platform"}]}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+
+        verify(sns).untagResource(TOPIC_ARN, List.of("env"), REGION);
+        verify(sns).tagResource(TOPIC_ARN, Map.of("team", "platform"), REGION);
+        assertEquals("[\"team\"]", r.getAttributes().get(SnsCfnProvisioner.TAG_KEYS_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(sns).tagResource(TOPIC_ARN, Map.of("team", "core", "env", "dev"), REGION);
+        assertEquals("[\"team\",\"env\"]", r.getAttributes().get(SnsCfnProvisioner.TAG_KEYS_ATTR));
     }
 
     @Test
@@ -491,7 +520,9 @@ class SnsCfnProvisionerTest {
 
     @Test
     void anUpdateThatDropsAPropertyResetsItToItsDefault() {
-        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        Topic topic = topic(TOPIC_ARN);
+        topic.setAttributes(Map.of("FifoThroughputScope", "MessageGroup", "ContentBasedDeduplication", "true"));
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic);
 
         // The template dropped both properties, so both go back to their create-time values.
         provisionUpdate("""
@@ -500,6 +531,18 @@ class SnsCfnProvisionerTest {
 
         verify(sns).setTopicAttributes(TOPIC_ARN, "FifoThroughputScope", "Topic", REGION);
         verify(sns).setTopicAttributes(TOPIC_ARN, "ContentBasedDeduplication", "false", REGION);
+    }
+
+    @Test
+    void anUpdateWritesNoThroughputScopeOnATopicWithoutOne() {
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate("""
+                {"TopicName": "events.fifo", "FifoTopic": true, "DisplayName": "events"}
+                """);
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "DisplayName", "events", REGION);
+        verify(sns, never()).setTopicAttributes(eq(TOPIC_ARN), eq("FifoThroughputScope"), any(), any());
     }
 
     @Test
@@ -587,6 +630,36 @@ class SnsCfnProvisionerTest {
     }
 
     @Test
+    void signatureVersionAndTracingConfigAreForwardedOnlyWhenSet() {
+        ArgumentCaptor<Map<String, String>> attrs = ArgumentCaptor.forClass(Map.class);
+        when(sns.createTopic(anyString(), attrs.capture(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
+
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events", "SignatureVersion": "2", "TracingConfig": "Active"}
+                """);
+        assertEquals(Map.of("SignatureVersion", "2", "TracingConfig", "Active"), attrs.getValue());
+
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events", "SignatureVersion": {"Ref": "AWS::NoValue"}}
+                """);
+        assertEquals(Map.of(), attrs.getValue());
+    }
+
+    @Test
+    void anUpdateThatDropsSignatureVersionAndTracingConfigWritesTheirDefaults() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate("""
+                {"TopicName": "events", "SignatureVersion": "2", "TracingConfig": "Active"}
+                """, """
+                {"TopicName": "events"}
+                """);
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "SignatureVersion", "1", REGION);
+        verify(sns).setTopicAttributes(TOPIC_ARN, "TracingConfig", "PassThrough", REGION);
+    }
+
+    @Test
     void displayNameOverOneHundredCharactersIsRejectedBeforeAnythingIsCreated() {
         String atLimit = "x".repeat(100);
         when(sns.createTopic(anyString(), anyMap(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
@@ -618,7 +691,7 @@ class SnsCfnProvisionerTest {
                 {"TopicName": "events", "Tags": [{"Key": "env", "Value": "prod"}]}
                 """);
 
-        verify(sns).tagResource(TOPIC_ARN, Map.of("env", "prod"), REGION);
+        verify(sns).createTopicWithStatus(eq("events"), anyMap(), eq(Map.of("env", "prod")), eq(REGION));
         verify(sns, never()).untagResource(anyString(), anyList(), anyString());
     }
 
@@ -698,7 +771,7 @@ class SnsCfnProvisionerTest {
     }
 
     @Test
-    void anUpdateThatDropsTracingConfigAndSignatureVersionRemovesThem() {
+    void anUpdateThatDropsTracingConfigAndSignatureVersionSetsTheirDefaults() {
         when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
 
         provisionUpdate("""
@@ -707,8 +780,8 @@ class SnsCfnProvisionerTest {
                 {"TopicName": "events"}
                 """);
 
-        verify(sns).removeTopicAttribute(TOPIC_ARN, "TracingConfig", REGION);
-        verify(sns).removeTopicAttribute(TOPIC_ARN, "SignatureVersion", REGION);
+        verify(sns).setTopicAttributes(TOPIC_ARN, "TracingConfig", "PassThrough", REGION);
+        verify(sns).setTopicAttributes(TOPIC_ARN, "SignatureVersion", "1", REGION);
     }
 
     @Test
@@ -933,9 +1006,10 @@ class SnsCfnProvisionerTest {
     void rollingBackAnUpdateRestoresTheTagsAndTracingItChanged() {
         Topic live = topic(TOPIC_ARN);
         live.getAttributes().put("TracingConfig", "PassThrough");
+        live.setTags(Map.of("env", "dev"));
         when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
         when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
-        Map<String, String> tags = new HashMap<>(Map.of("env", "dev"));
+        Map<String, String> tags = new HashMap<>(live.getTags());
         when(sns.listTagsForResource(TOPIC_ARN, REGION)).thenAnswer(i -> new HashMap<>(tags));
         doAnswer(i -> {
             Map<String, String> added = i.getArgument(1);
@@ -982,6 +1056,28 @@ class SnsCfnProvisionerTest {
         provisioner.provision(r, resolved,
                 new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", TOPIC_ARN, null, prior));
         return r;
+    }
+
+    /** Every topic of a stack has the tags CloudFormation gives it, which tell nothing about whose name it is. */
+    @Test
+    void theUndoOfADisplayNameLeavesATopicMadeAgainAlone() {
+        Topic live = topic(TOPIC_ARN);
+        live.setTags(Map.of("cost", "1"));
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        when(sns.listTagsForResource(TOPIC_ARN, REGION)).thenReturn(Map.of("cost", "1"));
+        StackResource resource = provisionUpdate("{\"TopicName\": \"events\", \"DisplayName\": \"one\"}", """
+                {"TopicName": "events", "DisplayName": "two", "Tags": [{"Key": "cost", "Value": "1"}]}""");
+        SnsService.DriftTopic updated = sns.readTopicForDrift(TOPIC_ARN, REGION, "000000000000");
+        when(sns.readTopicForDrift(TOPIC_ARN, REGION, "000000000000")).thenReturn(new SnsService.DriftTopic(TOPIC_ARN,
+                "events", Instant.EPOCH.plusSeconds(1), Map.of("DisplayName", "theirs"), Map.of(), false));
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+        verify(sns, never()).setTopicAttributes(TOPIC_ARN, "DisplayName", "one", REGION);
+
+        when(sns.readTopicForDrift(TOPIC_ARN, REGION, "000000000000")).thenReturn(updated);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(sns).setTopicAttributes(TOPIC_ARN, "DisplayName", "one", REGION);
     }
 
     @Test

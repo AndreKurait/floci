@@ -5,8 +5,9 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
-import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.floci.aws.services.secretsmanager.RoleSecretReader.Failure;
 import io.floci.aws.services.secretsmanager.RoleSecretReader.RoleSecret;
 import io.floci.aws.services.secretsmanager.RoleSecretReader.SecretReadException;
@@ -16,6 +17,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.JsonNodeFactory;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -162,5 +166,64 @@ class RoleSecretReaderTest {
         when(authorizer.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.of("not authorized"));
         assertEquals("AccessDeniedException", assertThrows(AwsException.class,
                 () -> reader.readVersion(role, "db", null, null, REGION)).getErrorCode());
+    }
+
+    @Test
+    void aServiceThatCallsAsSeveralPrincipalsIsAllowedOnceTheRoleTrustsAnyOne() {
+        secret("db", REGION, "{\"username\":\"svc\",\"password\":\"pw\"}");
+        ServiceCaller caller = new ServiceCaller(List.of("redshift-serverless.amazonaws.com", PRINCIPAL),
+                "redshift.us-east-1.amazonaws.com", null, ACCOUNT, Map.of());
+        when(authorizer.refusal(eq(new ServiceRole(ROLE, ACCOUNT, "redshift-serverless.amazonaws.com", null)),
+                any(), any(), any(), any())).thenReturn(Optional.of("not trusted"));
+
+        assertEquals(SECRET, reader.read(ROLE, ACCOUNT, caller, "db", REGION).arn());
+
+        verify(authorizer).refusal(eq(new ServiceRole(ROLE, ACCOUNT, PRINCIPAL, null)), any(), any(), any(), any());
+        verify(authorizer, never()).refusal(eq(new ServiceRole(ROLE, ACCOUNT, "redshift.us-east-1.amazonaws.com",
+                null)), any(), any(), any(), any());
+    }
+
+    @Test
+    void aServiceTheRoleDoesNotTrustAsAnyOfItsPrincipalsIsDeniedWithTheFirstReason() {
+        secret("db", REGION, "{}");
+        ServiceCaller caller = new ServiceCaller(List.of(PRINCIPAL, "redshift.amazonaws.com"),
+                "redshift.us-east-1.amazonaws.com", null, ACCOUNT, Map.of());
+        when(authorizer.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.of("not trusted"));
+
+        SecretReadException refused = assertThrows(SecretReadException.class,
+                () -> reader.read(ROLE, ACCOUNT, caller, "db", REGION));
+
+        assertEquals(Failure.ACCESS_DENIED, refused.failure());
+        assertEquals("not trusted", refused.getMessage());
+        verify(keys, never()).getSecretValue(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void theExternalIdAServiceSendsIsCarriedToTheRolesCheck() {
+        secret("db", REGION, "{}");
+        ServiceCaller caller = new ServiceCaller(List.of(PRINCIPAL), null, null, ACCOUNT,
+                Map.of("sts:ExternalId", List.of("id-1")));
+
+        reader.read(ROLE, ACCOUNT, caller, "db", REGION);
+
+        verify(authorizer).refusal(eq(new ServiceRole(ROLE, ACCOUNT, PRINCIPAL, null, "id-1")), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    void aCallThatSaysMoreThanTheRolesCheckTakesIsDeniedWithoutAskingIt() {
+        secret("db", REGION, "{}");
+        ServiceCaller otherAccount = new ServiceCaller(List.of(PRINCIPAL), null, null, "111111111111", Map.of());
+        ServiceCaller otherKey = new ServiceCaller(List.of(PRINCIPAL), null, null, ACCOUNT,
+                Map.of("aws:RequestTag/team", List.of("a")));
+        ServiceCaller noService = new ServiceCaller(List.of(), null, null, ACCOUNT, Map.of());
+
+        for (ServiceCaller caller : List.of(otherAccount, otherKey, noService)) {
+            assertEquals(Failure.ACCESS_DENIED, assertThrows(SecretReadException.class,
+                    () -> reader.read(ROLE, ACCOUNT, caller, "db", REGION)).failure());
+        }
+
+        verify(authorizer, never()).refusal(any(), any(), any(), any(), any());
+        verify(keys, never()).getSecretValue(any(), any(), any(), any(), any());
     }
 }

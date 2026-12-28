@@ -12,10 +12,10 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.iam.DenyStatements;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.identitystore.IdentityStoreResourceType;
 import io.floci.aws.services.identitystore.IdentityStoreService;
@@ -71,7 +71,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -383,6 +382,36 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
     }
 
     /**
+     * The instances whose identity stores the account may at least read ({@link #identityStoreAccess}): its own, and
+     * its organization's.
+     */
+    public List<SsoInstance> instancesWithReadableIdentityStore(String callerAccountId) {
+        List<SsoInstance> readable = new ArrayList<>(listInstances(callerAccountId));
+        organizationsService.findManagementAccountForResource(callerAccountId)
+                .filter(management -> !management.equals(callerAccountId))
+                .flatMap(management -> {
+                    if (management.equals(defaultAccountId)) {
+                        ensureBootstrapInstance(defaultAccountId, defaultRegion);
+                    }
+                    return AccountAwareStorageBackend.getInAccount(instances, management, management);
+                })
+                .filter(instance -> !instance.accountInstance())
+                .ifPresent(readable::add);
+        return readable;
+    }
+
+    /**
+     * The ARN of the identity store in the account whose instance holds it, or in {@code callerAccountId} and the
+     * partition of {@code region} for a store no instance holds.
+     */
+    public String identityStoreArn(String identityStoreId, String callerAccountId, String region) {
+        return instanceHoldingIdentityStore(identityStoreId, callerAccountId)
+                .map(instance -> identityStoreArn(instance, callerAccountId))
+                .orElseGet(() -> globalArn("identitystore", region, callerAccountId,
+                        "identitystore/" + identityStoreId));
+    }
+
+    /**
      * The instance holding the identity store, read where its account keeps its one instance: the caller's, the
      * default account's, or the one last found holding it ({@code identityStoreOwners}). Only a store none of those
      * holds is looked for among every account's instances, which records each instance's store for the next request,
@@ -475,7 +504,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
                 .findFirst();
     }
 
-    private static String identityStoreArn(SsoInstance instance, String accountId) {
+    public static String identityStoreArn(SsoInstance instance, String accountId) {
         String ownerAccountId = instance.ownerAccountId() == null ? accountId : instance.ownerAccountId();
         String partition = AwsArnUtils.partitionOrDefault(
                 instance.instanceArn(), AwsRegions.partitionFor(instance.primaryRegion()));
@@ -627,7 +656,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         Map<String, String> updated = new LinkedHashMap<>(resourceTagOverrides.get(resourceArn)
                 .orElseGet(resource::tags));
         updated.putAll(requestedTags);
-        if (updated.size() > 75) {
+        if (SystemTags.counted(updated) > 75) {
             throw quota("A resource can have at most 75 tags.");
         }
         resourceTagOverrides.put(resourceArn, updated);
@@ -1125,91 +1154,19 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
                 .toList();
     }
 
-    public boolean iamActorPolicyAllows(String applicationArn, String callerAccountId) {
+    /**
+     * The policy of the application's IAM authentication method ({@code ActorPolicy}), as a document; empty when it
+     * has none, or one of another version than the user guide requires ("The policy must include a Version element set
+     * to "2012-10-17"").
+     */
+    public Optional<String> iamActorPolicy(String applicationArn) {
         validateApplicationArn(applicationArn);
         getApplication(applicationArn);
-        ApplicationAuthenticationMethod method = applicationAuthenticationMethods.get(
-                        applicationAuthenticationMethodKey(applicationArn, "IAM"))
-                .orElse(null);
-        if (method == null || method.authenticationMethod() == null) {
-            return false;
-        }
-        JsonNode policy = method.authenticationMethod().path("Iam").path("ActorPolicy");
-        if (!policy.isObject() || !"2012-10-17".equals(JsonNodes.asText(policy.path("Version")))) {
-            return false;
-        }
-        JsonNode statements = policy.get("Statement");
-        if (statements == null) {
-            return false;
-        }
-        statements = DenyStatements.readable(statements);
-        List<JsonNode> statementList = new ArrayList<>();
-        if (statements.isArray()) {
-            statements.forEach(statementList::add);
-        } else if (statements.isObject()) {
-            statementList.add(statements);
-        } else {
-            return false;
-        }
-        boolean allowed = false;
-        for (JsonNode statement : statementList) {
-            if (!statement.isObject() || !policyActionMatches(statement.get("Action"))
-                    || !policyResourceMatches(statement.get("Resource"))
-                    || !policyPrincipalMatches(statement.get("Principal"), callerAccountId)) {
-                continue;
-            }
-            if ("Deny".equals(JsonNodes.asText(statement.path("Effect")))) {
-                return false;
-            }
-            if ("Allow".equals(JsonNodes.asText(statement.path("Effect")))) {
-                allowed = true;
-            }
-        }
-        return allowed;
-    }
-
-    private static boolean policyActionMatches(JsonNode action) {
-        return policyStringOrArrayMatches(action, value -> "*".equals(value)
-                || "sso-oauth:*".equalsIgnoreCase(value)
-                || "sso-oauth:CreateTokenWithIAM".equalsIgnoreCase(value));
-    }
-
-    private static boolean policyResourceMatches(JsonNode resource) {
-        return policyStringOrArrayMatches(resource, "*"::equals);
-    }
-
-    private static boolean policyPrincipalMatches(JsonNode principal, String accountId) {
-        if (principal == null || accountId == null) {
-            return false;
-        }
-        if (principal.isString()) {
-            return "*".equals(principal.stringValue(null));
-        }
-        if (!principal.isObject()) {
-            return false;
-        }
-        JsonNode aws = principal.get("AWS");
-        Pattern rootArn = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::" + accountId + ":"
-                + IamResourceType.ROOT.prefix());
-        return policyStringOrArrayMatches(aws, value -> "*".equals(value)
-                || accountId.equals(value) || rootArn.matcher(value).matches());
-    }
-
-    private static boolean policyStringOrArrayMatches(JsonNode node, Predicate<String> predicate) {
-        if (node == null) {
-            return false;
-        }
-        if (node.isString()) {
-            return predicate.test(node.stringValue(null));
-        }
-        if (node.isArray()) {
-            for (JsonNode value : node) {
-                if (value.isString() && predicate.test(value.stringValue(null))) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return applicationAuthenticationMethods.get(applicationAuthenticationMethodKey(applicationArn, "IAM"))
+                .map(ApplicationAuthenticationMethod::authenticationMethod)
+                .map(method -> method.path("Iam").path("ActorPolicy"))
+                .filter(policy -> policy.isObject() && "2012-10-17".equals(JsonNodes.asText(policy.path("Version"))))
+                .map(JsonNode::toString);
     }
 
     public PaginatedResult<ApplicationAccessScope> listApplicationAccessScopes(JsonNode request) {
@@ -2786,7 +2743,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         if (node == null || node.isNull()) {
             return tags;
         }
-        if (!node.isArray() || node.size() > 75) {
+        if (!node.isArray() || SystemTags.counted(node) > 75) {
             throw validation("Tags must contain at most 75 entries.");
         }
         for (JsonNode tag : node) {
@@ -2798,7 +2755,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
             String value = valueNode != null && valueNode.isString() ? valueNode.stringValue(null) : null;
             if (key.length() > 128 || !TAG_VALUE.matcher(key).matches()
                     || value == null || value.length() > 256 || !TAG_VALUE.matcher(value).matches()
-                    || key.regionMatches(true, 0, "aws:", 0, 4)) {
+                    || key.regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(key)) {
                 throw validation("Tag key or value is invalid.");
             }
             if (tags.putIfAbsent(key, value) != null) {

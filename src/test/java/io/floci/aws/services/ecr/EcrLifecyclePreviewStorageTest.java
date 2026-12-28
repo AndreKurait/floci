@@ -72,6 +72,8 @@ class EcrLifecyclePreviewStorageTest {
             rows.delete(ACCOUNT + "/" + KEY);
             Set<String> before = Set.copyOf(rows.keys());
             Map<String, ImageMetadata> imageRows = fixture.metadata.scanAllAccountsWithRawKeys();
+            when(fixture.manager.heldManifestDigests(PHYSICAL))
+                    .thenThrow(new IllegalStateException("Injected manifest listing failure"));
             assertEquals("ServerException", assertThrows(AwsException.class,
                     () -> fixture.start(countPolicy())).getErrorCode());
             assertEquals(before, rows.keys());

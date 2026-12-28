@@ -72,7 +72,7 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
                     updateInterface(r, held, props, ctx);
                 } else {
                     if (held != null) {
-                        ctx.requireCreate(r, props);
+                        ctx.requireCreate(r, props, true);
                     }
                     createInterface(r, props, ctx);
                 }

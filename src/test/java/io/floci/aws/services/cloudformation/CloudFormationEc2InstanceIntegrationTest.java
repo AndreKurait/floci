@@ -5,6 +5,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -180,8 +181,7 @@ class CloudFormationEc2InstanceIntegrationTest {
                     .when().post("/").then().statusCode(200)
                     .body(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>")).extract().asString();
             List<String> ids = List.of(output(stack, "InstanceId"), output(stack, "SubnetId"));
-            Map<String, String> managed = Map.of("aws:autoscaling:groupName", "attached-group",
-                    "aws:cloudformation:stack-id", stackName, "AWS:service", "owner");
+            Map<String, String> managed = Map.of("aws:autoscaling:groupName", "attached-group", "AWS:service", "owner");
             ec2.createSystemTags(region, ids, managed.entrySet().stream()
                     .map(entry -> new Tag(entry.getKey(), entry.getValue())).toList());
 
@@ -207,7 +207,8 @@ class CloudFormationEc2InstanceIntegrationTest {
                     Map<String, String> observed = new HashMap<>();
                     ec2.describeTags(region, Map.of("resource-id", List.of(id)))
                             .forEach(tag -> observed.put(tag.get("key"), tag.get("value")));
-                    assertEquals(expected, observed);
+                    String logicalId = id.equals(ids.getFirst()) ? "Server" : "Subnet";
+                    assertEquals(expected, StackTags.besideOwn(stackName, logicalId, observed));
                 }
             }
         } finally {

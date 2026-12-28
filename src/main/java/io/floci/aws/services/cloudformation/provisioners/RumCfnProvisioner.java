@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.rum.RumDataService;
 import io.floci.aws.services.rum.RumService;
 import io.floci.aws.services.rum.model.AppMonitor;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,12 +23,16 @@ import java.util.Set;
 public class RumCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final String TYPE = "AWS::RUM::AppMonitor";
+    /** The IDs of the app monitors the resource made, by their names. */
+    private static final String MADE_ATTR = "__FlociAppMonitorIds";
 
     private final RumService rum;
+    private final RumDataService data;
 
     @Inject
-    public RumCfnProvisioner(RumService rum) {
+    public RumCfnProvisioner(RumService rum, RumDataService data) {
         this.rum = rum;
+        this.data = data;
     }
 
     @Override
@@ -52,7 +58,7 @@ public class RumCfnProvisioner extends InPlaceCfnLifecycle {
         ObjectNode settings = take(values, "Domain", "DomainList", "CwLogEnabled", "AppMonitorConfiguration",
                 "CustomEvents", "DeobfuscationConfiguration");
         if (settings.has("AppMonitorConfiguration")) {
-            // A request of its own sets the destinations, PutRumMetricsDestination, which Floci does not have.
+            // A request of its own sets the destinations, PutRumMetricsDestination, which is not made here.
             settings.set("AppMonitorConfiguration", structure(settings, "AppMonitorConfiguration")
                     .without("MetricDestinations"));
         }
@@ -64,7 +70,11 @@ public class RumCfnProvisioner extends InPlaceCfnLifecycle {
         } else {
             change(r, name, tags, ctx, () -> rum.updateAppMonitor(region, name, settings));
         }
-        r.getAttributes().put("Id", rum.getAppMonitor(region, name).getId());
+        String id = rum.getAppMonitor(region, name).getId();
+        if (creates) {
+            recordMade(r, stub ? null : ctx.priorPhysicalId(), name, id);
+        }
+        r.getAttributes().put("Id", id);
         settle(r, tags, digest);
     }
 
@@ -104,9 +114,37 @@ public class RumCfnProvisioner extends InPlaceCfnLifecycle {
         rum.replaceAppMonitor(region, monitor);
     }
 
+    /** Adds the monitor just made to those the resource had, among them {@code prior}, which it has until now. */
+    private static void recordMade(StackResource r, String prior, String name, String id) {
+        ObjectNode made = made(r);
+        String priorId = r.getAttributes().get("Id");
+        if (prior != null && priorId != null && !made.has(prior)) {
+            made.put(prior, priorId);
+        }
+        r.getAttributes().put(MADE_ATTR, made.put(name, id).toString());
+    }
+
+    private static ObjectNode made(StackResource r) {
+        String recorded = r.getAttributes().get(MADE_ATTR);
+        return recorded == null ? MAPPER.createObjectNode() : (ObjectNode) MAPPER.readTree(recorded);
+    }
+
+    /** Deletes the monitor with its events, its resource policy and its metrics destinations. */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        CfnDeletes.safeDelete(resourceType, physicalId, () -> rum.deleteAppMonitor(region, physicalId),
+        CfnDeletes.safeDelete(resourceType, physicalId, () -> data.deleteAppMonitor(region, physicalId),
+                "ResourceNotFoundException");
+    }
+
+    /** Leaves an app monitor alone that somebody made under the name of the one the stack had made, which is gone. */
+    @Override
+    void deleteOwned(StackResource owner, String resourceType, String name, String region) {
+        String id = JsonNodes.asText(made(owner).path(name), null);
+        if (id == null) {
+            delete(resourceType, name, region);
+            return;
+        }
+        CfnDeletes.safeDelete(resourceType, name, () -> data.deleteAppMonitor(region, name, id),
                 "ResourceNotFoundException");
     }
 

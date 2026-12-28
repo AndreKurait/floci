@@ -6,7 +6,9 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -61,13 +63,13 @@ class RequestConstraintCheckViolationsTest {
             """;
 
     private static final RequestConstraintCheck CHECK =
-            check(new RequestConstraintCheck.ViolationOrder(true, true), null, null);
+            check(new RequestConstraintCheck.ViolationOrder(true, true, true), null, null);
     private static final RequestConstraintCheck STANDARD =
             check(RequestConstraintCheck.ViolationOrder.STANDARD, null, null);
     private static final RequestConstraintCheck PATTERN_FIRST =
-            check(new RequestConstraintCheck.ViolationOrder(true, false), null, null);
+            check(new RequestConstraintCheck.ViolationOrder(true, false, true), null, null);
     private static final RequestConstraintCheck HASH_ORDER =
-            check(new RequestConstraintCheck.ViolationOrder(false, true), null, null);
+            check(new RequestConstraintCheck.ViolationOrder(false, true, true), null, null);
     private static final RequestConstraintCheck QUOTED =
             check(RequestConstraintCheck.ViolationOrder.STANDARD, (shapeName, value) -> shapeName + value, null);
     private static final RequestConstraintCheck WITHOUT_VALUES =
@@ -198,6 +200,21 @@ class RequestConstraintCheckViolationsTest {
         assertEquals(List.of(
                 "Value 'C' at 'kind' failed to satisfy constraint: Member must satisfy enum value set: [B, A]"),
                 CHECK.violations("Put", json("{" + REQUIRED_OK + ", \"Kind\": \"C\"}")));
+    }
+
+    @Test
+    void nullRuleOfAnElementIsNamedOnlyForANullOneWhereTheServiceSaysSo() {
+        RequestConstraintCheck check =
+                check(new RequestConstraintCheck.ViolationOrder(true, false, false), null, null);
+        String rules = "Member must satisfy constraint: [Member must have length less than or equal to 5, "
+                + "Member must have length greater than or equal to 2, "
+                + "Member must satisfy regular expression pattern: [a-z]+";
+
+        assertEquals(List.of("Value '[A1]' at 'names' failed to satisfy constraint: " + rules + "]"),
+                check.violations("Put", json("{" + REQUIRED_OK + ", \"Names\": [\"A1\"]}")));
+        assertEquals(List.of("Value '[ab, null]' at 'names' failed to satisfy constraint: " + rules
+                + ", Member must not be null]"),
+                check.violations("Put", json("{" + REQUIRED_OK + ", \"Names\": [\"ab\", null]}")));
     }
 
     @Test
@@ -752,5 +769,69 @@ class RequestConstraintCheckViolationsTest {
 
         assertEquals(List.of(), pick(standard, "{\"Plain\": {}}"));
         assertEquals(List.of(), pick(standard, "{\"Plain\": {\"Text\": \"a\", \"Number\": 1}}"));
+    }
+
+    @Test
+    void aTagCloudFormationGivesBreaksNoRuleOfAKeyAndIsNotCounted() {
+        RequestConstraintCheck tags = RequestConstraintCheck.of(json("""
+                {"operations": {"Tag": "TagInput"},
+                 "shapes": {
+                   "TagInput": {"type": "structure", "members": {"Tags": "TagList", "Map": "TagMap"}},
+                   "TagList": {"type": "list", "max": 1, "member": "Tag"},
+                   "Tag": {"type": "structure", "members": {"Key": "TagKey"}},
+                   "TagMap": {"type": "map", "max": 1, "key": "TagKey", "value": "TagValue"},
+                   "TagKey": {"type": "string", "pattern": "(?!aws:).*"},
+                   "TagValue": {"type": "string"}
+                 }}
+                """), RequestConstraintCheck.standardMessages("InvalidInputException"));
+        String key = "aws:cloudformation:stack-name";
+        JsonNode list = json("{\"Tags\": [{\"Key\": \"a\"}, {\"Key\": \"" + key + "\"}]}");
+        JsonNode map = json("{\"Map\": {\"a\": \"b\", \"" + key + "\": \"s\"}}");
+        JsonNode two = json("{\"Tags\": [{\"Key\": \"a\"}, {\"Key\": \"b\"}, {\"Key\": \"" + key + "\"}]}");
+
+        SystemTags.during(Set.of(key), () -> {
+            for (JsonNode request : List.of(list, map)) {
+                assertDoesNotThrow(() -> tags.check("Tag", request));
+                assertEquals(List.of(), tags.violations("Tag", request));
+            }
+            assertThrows(AwsException.class, () -> tags.check("Tag", two));
+            assertEquals(1, tags.violations("Tag", two).size());
+        });
+        for (JsonNode request : List.of(list, map)) {
+            assertThrows(AwsException.class, () -> tags.check("Tag", request));
+            assertEquals(2, tags.violations("Tag", request).size());
+        }
+    }
+
+    @Test
+    void aTagCloudFormationGivesIsEnoughWhereOneIsNeeded() {
+        RequestConstraintCheck tags = RequestConstraintCheck.of(json("""
+                {"operations": {"Tag": "TagInput"},
+                 "shapes": {
+                   "TagInput": {"type": "structure", "members": {
+                     "Tags": "TagList", "Map": "TagMap", "Keys": "KeyList"}},
+                   "TagList": {"type": "list", "min": 1, "max": 1, "member": "Tag"},
+                   "Tag": {"type": "structure", "members": {"Key": "TagKey"}},
+                   "TagMap": {"type": "map", "min": 1, "max": 1, "key": "TagKey", "value": "TagKey"},
+                   "KeyList": {"type": "list", "min": 1, "member": "TagKey"},
+                   "TagKey": {"type": "string"}
+                 }}
+                """), RequestConstraintCheck.standardMessages("InvalidInputException"));
+        String name = "aws:cloudformation:stack-name";
+        String id = "aws:cloudformation:stack-id";
+        JsonNode list = json("{\"Tags\": [{\"Key\": \"" + name + "\"}, {\"Key\": \"" + id + "\"}]}");
+        JsonNode map = json("{\"Map\": {\"" + name + "\": \"s\", \"" + id + "\": \"i\"}}");
+        JsonNode mixed = json("{\"Tags\": [{\"Key\": \"a\"}, {\"Key\": \"" + name + "\"}]}");
+
+        SystemTags.during(Set.of(name, id), () -> {
+            for (JsonNode request : List.of(list, map, mixed)) {
+                assertDoesNotThrow(() -> tags.check("Tag", request));
+                assertEquals(List.of(), tags.violations("Tag", request));
+            }
+            for (String none : List.of("{\"Tags\": []}", "{\"Map\": {}}", "{\"Keys\": []}")) {
+                assertThrows(AwsException.class, () -> tags.check("Tag", json(none)));
+                assertEquals(1, tags.violations("Tag", json(none)).size());
+            }
+        });
     }
 }

@@ -378,6 +378,24 @@ class BackupVaultCfnProvisionerTest {
     }
 
     @Test
+    void aNewVaultThatCannotBeRemovedAgainStaysWithTheResource() {
+        when(backup.createBackupVault(eq("my-vault"), isNull(), anyString(), anyMap(), eq(REGION)))
+                .thenReturn(vault("my-vault", null, Map.of()));
+        doThrow(new AwsException("InvalidParameterValueException", "bad lock", 400))
+                .when(backup).putBackupVaultLockConfiguration(eq("my-vault"), eq(REGION), anyLong(), anyLong(), isNull());
+        doThrow(new AwsException("ServiceUnavailableException", "busy", 500))
+                .when(backup).deleteBackupVault("my-vault", REGION);
+        StackResource r = resource(null);
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, withSettings(props("my-vault", null, null)), ctx()));
+
+        assertEquals("bad lock", e.getMessage());
+        assertEquals("my-vault", r.getPhysicalId());
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    @Test
     void aSettingTheServiceRefusesOnUpdateLeavesTheVaultAndItsPolicyAsTheyAre() {
         when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", null, Map.of()));
         doThrow(new AwsException("InvalidParameterValueException", "bad lock", 400))

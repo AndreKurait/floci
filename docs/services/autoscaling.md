@@ -237,7 +237,8 @@ to `InService`. Both operations validate the entire batch and the resulting mini
 and maximum capacity bounds before changing group state.
 
 Standby members remain in the group without health checks or automatic replacement.
-Their health status remains the same while on standby. A stopped or terminated
+Their health status remains the same while on standby. An instance marked `Unhealthy`
+there, whatever the grace period, is replaced after it returns to service. A stopped or terminated
 instance is checked when it exits standby and replaced; a stopped instance is
 terminated before its membership is removed. Transitions and their activities
 survive storage reloads. Registration failures are retried, while references to
@@ -300,6 +301,26 @@ account and Region isolation. A separate native EC2 test checks container absenc
 when the termination message is received. The event shapes follow the
 [AWS Auto Scaling event reference](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-event-reference.html)
 and [EventBridge integration guide](https://docs.aws.amazon.com/autoscaling/ec2/userguide/automating-ec2-auto-scaling-with-eventbridge.html).
+
+### Replacing Unhealthy Instances
+
+Auto Scaling replaces an `InService` instance that
+[a custom health check](https://docs.aws.amazon.com/autoscaling/ec2/userguide/set-up-a-custom-health-check.html)
+marked `Unhealthy`: it deregisters the instance from the group's load balancers, terminates it, records
+a `Terminating EC2 instance` activity with AWS's cause, `At <time> an instance was taken out of service
+in response to a user health-check.`, and launches a replacement. Scale-in protection makes no
+difference, as on AWS. The instance leaves the group the way a scaled-in one does, so it waits for Classic
+connection draining and a termination EC2 refuses is retried.
+
+- The grace period starts when the instance enters `InService`: after its launch, after `AttachInstances`
+  and after a return from standby. An instance saved by an older Floci version has no recorded time and
+  counts as past its grace period.
+- With `ReplaceUnhealthy` or `Terminate` suspended, the group goes on listing the instance as `Unhealthy`
+  and replaces it when neither is suspended any more. With `Launch` suspended, the instance is terminated
+  and its replacement waits. Marks set with `SetInstanceHealth` count while `HealthCheck` is suspended.
+- A mark on an instance the group is still launching is lost: it enters service as `Healthy`.
+
+Floci does not mark instances `Unhealthy` from EC2 status checks or load balancer health checks.
 
 ### Instance Refresh
 
@@ -563,6 +584,8 @@ reconciliation check.
 New owned refresh replacements also pause for `InstanceRefresh`, `Launch`, or
 `Terminate`, as described above. Explicitly requested termination and stale-instance
 cleanup continue independently.
+Suspending `ReplaceUnhealthy` or `Terminate` pauses
+[replacing unhealthy instances](#replacing-unhealthy-instances).
 Other suspended process names are stored and returned but do not pause their
 associated activities.
 

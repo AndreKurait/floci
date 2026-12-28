@@ -6,7 +6,9 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.ecr.model.ImageIdentifier;
 import io.floci.aws.services.ecr.model.ImageMetadata;
+import io.floci.aws.services.ecr.model.LifecyclePolicyPreview;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
@@ -40,6 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -61,6 +64,9 @@ class EcrLifecycleSweepTest {
     private static final String OLDER_THAN_FIVE_DAYS = policy("{\"rulePriority\":1,\"selection\":{"
             + "\"tagStatus\":\"any\",\"countType\":\"sinceImagePushed\",\"countUnit\":\"days\",\"countNumber\":5},"
             + "\"action\":{\"type\":\"expire\"}}");
+
+    private static final String INVALID_NEXT_TOKEN =
+            "Invalid parameter at 'NextToken' failed to satisfy constraint: 'Invalid next token provided'";
 
     private FakeRegistry registry;
     private EcrRegistryManager registryManager;
@@ -491,6 +497,300 @@ class EcrLifecycleSweepTest {
         assertNull(service.lifecyclePolicyEvaluatedAt(again, REGION));
     }
 
+    /** A preview lists what the sweep would expire, by the rule that marks it, and changes nothing. */
+    @Test
+    void aPreviewListsWhatTheSweepExpiresAndChangesNothing() {
+        when(registryManager.tryEnsureStarted()).thenReturn(true);
+        Repository repo = repository(REPO, null);
+        String v1 = push(REGION, REPO, "v1", image("v1"), 4);
+        String v2 = push(REGION, REPO, "v2", image("v2"), 3);
+        String v3 = push(REGION, REPO, "v3", image("v3"), 2);
+        String v4 = push(REGION, REPO, "v4", image("v4"), 1);
+
+        EcrLifecyclePreviews.View preview = service.startLifecyclePolicyPreview(REPO, null, KEEP_TWO, REGION, NOW);
+
+        assertEquals(KEEP_TWO, preview.policy());
+        assertEquals(List.of(
+                        new LifecyclePolicyPreview.Result(v2, NOW.minus(Duration.ofDays(3)), List.of("v2"), 1),
+                        new LifecyclePolicyPreview.Result(v1, NOW.minus(Duration.ofDays(4)), List.of("v1"), 1)),
+                preview.results());
+        assertEquals(Set.of(v1, v2, v3, v4), registry.digests(internal(REGION, REPO)));
+        assertNull(service.describeRepositories(List.of(REPO), null, REGION).get(0).getLifecyclePolicyText());
+        assertNull(service.lifecyclePolicyEvaluatedAt(repo, REGION));
+
+        service.putLifecyclePolicy(REPO, null, KEEP_TWO, REGION);
+        service.applyLifecyclePolicies(NOW);
+
+        assertEquals(Set.of(v1, v2), Set.copyOf(registry.deleted));
+    }
+
+    /** With no policy text, the repository's own policy is previewed; with neither, there is nothing to preview. */
+    @Test
+    void aPreviewWithoutTextPreviewsTheRepositorysPolicy() {
+        when(registryManager.tryEnsureStarted()).thenReturn(true);
+        repository(REPO, null);
+        AwsException none = assertThrows(AwsException.class,
+                () -> service.startLifecyclePolicyPreview(REPO, null, null, REGION, NOW));
+        assertEquals("LifecyclePolicyNotFoundException", none.getErrorCode());
+
+        service.putLifecyclePolicy(REPO, null, OLDER_THAN_FIVE_DAYS, REGION);
+        String old = push(REGION, REPO, "v1", image("v1"), 6);
+        push(REGION, REPO, "v2", image("v2"), 4);
+
+        EcrLifecyclePreviews.View preview = service.startLifecyclePolicyPreview(REPO, null, null, REGION, NOW);
+
+        assertEquals(OLDER_THAN_FIVE_DAYS, preview.policy());
+        assertEquals(List.of(old), preview.results().stream()
+                .map(LifecyclePolicyPreview.Result::imageDigest).toList());
+    }
+
+    /** A policy PutLifecyclePolicy refuses is refused for a preview too, before the registry is read. */
+    @Test
+    void aPreviewChecksThePolicyAsPutLifecyclePolicyDoes() {
+        repository(REPO, null);
+        String unknownAction = policy("{\"rulePriority\":1,\"selection\":{\"tagStatus\":\"any\","
+                + "\"countType\":\"imageCountMoreThan\",\"countNumber\":2},\"action\":{\"type\":\"delete\"}}");
+        int before = registry.requests.get();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.startLifecyclePolicyPreview(REPO, null, unknownAction, REGION, NOW));
+
+        assertEquals(assertThrows(AwsException.class,
+                () -> service.putLifecyclePolicy(REPO, null, unknownAction, REGION)).getMessage(), refused.getMessage());
+        assertEquals(before, registry.requests.get());
+    }
+
+    /** Get reads the last preview: filtered by tag status or by image ID, a page at a time, counted whole. */
+    @Test
+    void getFiltersAndPagesTheLastPreview() {
+        when(registryManager.tryEnsureStarted()).thenReturn(true);
+        repository(REPO, null);
+        AwsException notStarted = assertThrows(AwsException.class, () -> service.getLifecyclePolicyPreview(
+                REPO, null, List.of(), null, null, null, REGION));
+        assertEquals("LifecyclePolicyPreviewNotFoundException", notStarted.getErrorCode());
+        String tagged = push(REGION, REPO, "v1", image("v1"), 9);
+        String untagged = push(REGION, REPO, null, image("u1"), 8);
+        push(REGION, REPO, "v2", image("v2"), 1);
+        service.startLifecyclePolicyPreview(REPO, null, OLDER_THAN_FIVE_DAYS, REGION, NOW);
+
+        assertEquals(List.of(untagged), digests(service.getLifecyclePolicyPreview(
+                REPO, null, List.of(), "UNTAGGED", null, null, REGION)));
+        assertEquals(List.of(tagged), digests(service.getLifecyclePolicyPreview(
+                REPO, null, List.of(new ImageIdentifier("v1", null)), null, null, null, REGION)));
+        assertEquals(List.of(), digests(service.getLifecyclePolicyPreview(
+                REPO, null, List.of(new ImageIdentifier("v2", null)), null, null, null, REGION)));
+
+        EcrLifecyclePreviews.View first = service.getLifecyclePolicyPreview(
+                REPO, null, List.of(), null, 1, null, REGION);
+        EcrLifecyclePreviews.View second = service.getLifecyclePolicyPreview(
+                REPO, null, List.of(), null, 1, first.nextToken(), REGION);
+        assertEquals(Set.of(tagged, untagged), Set.of(digests(first).get(0), digests(second).get(0)));
+        assertNull(second.nextToken());
+        assertEquals(2, second.expiringCount());
+
+        AwsException both = assertThrows(AwsException.class, () -> service.getLifecyclePolicyPreview(
+                REPO, null, List.of(new ImageIdentifier("v1", null)), null, 1, null, REGION));
+        assertEquals("InvalidParameterException", both.getErrorCode());
+        assertEquals("Invalid parameter at 'MaxResults' failed to satisfy constraint: 'Cannot provide MaxResults if "
+                + "providing ImageIds'", both.getMessage());
+        AwsException namedWithToken = assertThrows(AwsException.class, () -> service.getLifecyclePolicyPreview(
+                REPO, null, List.of(new ImageIdentifier("v1", null)), null, null, first.nextToken(), REGION));
+        assertEquals(INVALID_NEXT_TOKEN, namedWithToken.getMessage());
+        AwsException otherFilter = assertThrows(AwsException.class, () -> service.getLifecyclePolicyPreview(
+                REPO, null, List.of(), "TAGGED", 1, first.nextToken(), REGION));
+        assertEquals(INVALID_NEXT_TOKEN, otherFilter.getMessage());
+    }
+
+    /** A page token names the preview it came from, so a newer preview refuses it rather than page its results. */
+    @Test
+    void aNewPreviewRefusesTheTokensOfTheOneItReplaced() {
+        when(registryManager.tryEnsureStarted()).thenReturn(true);
+        repository(REPO, null);
+        push(REGION, REPO, "v1", image("v1"), 9);
+        push(REGION, REPO, "v2", image("v2"), 8);
+        service.startLifecyclePolicyPreview(REPO, null, OLDER_THAN_FIVE_DAYS, REGION, NOW);
+        EcrLifecyclePreviews.View first = service.getLifecyclePolicyPreview(
+                REPO, null, List.of(), null, 1, null, REGION);
+
+        service.startLifecyclePolicyPreview(REPO, null, OLDER_THAN_FIVE_DAYS, REGION, NOW);
+
+        AwsException stale = assertThrows(AwsException.class, () -> service.getLifecyclePolicyPreview(
+                REPO, null, List.of(), null, 1, first.nextToken(), REGION));
+        assertEquals("InvalidParameterException", stale.getErrorCode());
+        assertEquals(INVALID_NEXT_TOKEN, stale.getMessage());
+    }
+
+    /** A bad token is refused before the preview is looked up, so it reads the same with no preview at all. */
+    @Test
+    void aBadTokenIsRefusedBeforeThePreviewIsLookedUp() {
+        repository(REPO, null);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.getLifecyclePolicyPreview(
+                REPO, null, List.of(), null, null, "bm90LWEtdG9rZW4", REGION));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals(INVALID_NEXT_TOKEN, refused.getMessage());
+        AwsException none = assertThrows(AwsException.class, () -> service.getLifecyclePolicyPreview(
+                REPO, null, List.of(), null, null, null, REGION));
+        assertEquals("Lifecycle policy preview does not exist for the repository with name 'app' in the registry "
+                + "with id '" + ACCOUNT + "'", none.getMessage());
+    }
+
+    /**
+     * A push that lands between the tag listing and the manifest listing would show its tagged image as untagged, so a
+     * preview whose read overlapped a write reads the images again.
+     */
+    @Test
+    void aPreviewReadsAgainWhenAWriteLandsWhileItReads() {
+        when(registryManager.tryEnsureStarted()).thenReturn(true);
+        repository(REPO, null);
+        String untagged = push(REGION, REPO, null, image("u1"), 9);
+        AtomicInteger manifestListings = new AtomicInteger();
+        String[] pushed = new String[1];
+        when(registryManager.heldManifestDigests(anyString())).thenAnswer(inv -> {
+            if (manifestListings.incrementAndGet() == 1) {
+                service.lockRepositoryWrites(internal(REGION, REPO));
+                try {
+                    pushed[0] = push(REGION, REPO, "v1", image("v1"), 9);
+                } finally {
+                    service.unlockRepositoryWrites(internal(REGION, REPO));
+                }
+            }
+            return registry.digests(inv.getArgument(0));
+        });
+
+        EcrLifecyclePreviews.View preview = service.startLifecyclePolicyPreview(REPO, null, policy(
+                "{\"rulePriority\":1,\"selection\":{\"tagStatus\":\"untagged\",\"countType\":\"sinceImagePushed\","
+                        + "\"countUnit\":\"days\",\"countNumber\":5},\"action\":{\"type\":\"expire\"}}"), REGION, NOW);
+
+        assertEquals(List.of(untagged), preview.results().stream()
+                .map(LifecyclePolicyPreview.Result::imageDigest).toList(),
+                "the image pushed as " + pushed[0] + " is tagged, so the untagged rule leaves it");
+        assertEquals(2, manifestListings.get());
+    }
+
+    /**
+     * A delete that lands between the manifest listing and the manifest reads leaves the registry without a manifest
+     * it listed. That read overlapped a write, so the preview reads the images again rather than fail.
+     */
+    @Test
+    void aPreviewReadsAgainWhenADeleteTakesAManifestItListed() {
+        when(registryManager.tryEnsureStarted()).thenReturn(true);
+        repository(REPO, null);
+        String kept = push(REGION, REPO, "v1", image("v1"), 9);
+        String doomed = push(REGION, REPO, null, image("u1"), 9);
+        AtomicInteger manifestListings = new AtomicInteger();
+        when(registryManager.heldManifestDigests(anyString())).thenAnswer(inv -> {
+            Set<String> listed = registry.digests(inv.getArgument(0));
+            if (manifestListings.incrementAndGet() == 1) {
+                service.lockRepositoryWrites(internal(REGION, REPO));
+                try {
+                    registry.manifests.get(internal(REGION, REPO)).remove(doomed);
+                } finally {
+                    service.unlockRepositoryWrites(internal(REGION, REPO));
+                }
+            }
+            return listed;
+        });
+
+        EcrLifecyclePreviews.View preview = service.startLifecyclePolicyPreview(REPO, null,
+                OLDER_THAN_FIVE_DAYS, REGION, NOW);
+
+        assertEquals(List.of(kept), preview.results().stream()
+                .map(LifecyclePolicyPreview.Result::imageDigest).toList());
+        assertEquals(2, manifestListings.get());
+    }
+
+    /** A registry failure that no write overlapped is reported at once, and leaves the write lock free. */
+    @Test
+    void aPreviewReportsAReadFailureThatNoWriteOverlapped() {
+        when(registryManager.tryEnsureStarted()).thenReturn(true);
+        repository(REPO, null);
+        AtomicInteger manifestListings = new AtomicInteger();
+        when(registryManager.heldManifestDigests(anyString())).thenAnswer(inv -> {
+            manifestListings.incrementAndGet();
+            return Set.of(digest(image("missing")));
+        });
+
+        AwsException failed = assertThrows(AwsException.class, () -> service.startLifecyclePolicyPreview(REPO, null,
+                OLDER_THAN_FIVE_DAYS, REGION, NOW));
+
+        assertEquals("ServerException", failed.getErrorCode());
+        assertEquals(1, manifestListings.get());
+        assertTrue(service.tryLockRepositoryWrites(internal(REGION, REPO)), "the preview released the write lock");
+        service.unlockRepositoryWrites(internal(REGION, REPO));
+    }
+
+    /** A preview is never taken from half an answer, and one that fails leaves the preview before it in place. */
+    @Test
+    void aPreviewFailsWhenTheTagsCannotBeListedAndKeepsTheOneBefore() {
+        when(registryManager.tryEnsureStarted()).thenReturn(true);
+        repository(REPO, null);
+        String old = push(REGION, REPO, "v1", image("v1"), 9);
+        service.startLifecyclePolicyPreview(REPO, null, OLDER_THAN_FIVE_DAYS, REGION, NOW);
+
+        registry.tagAnswers.put(internal(REGION, REPO), "{\"name\":\"" + internal(REGION, REPO) + "\",\"tags\":{}}");
+        AwsException malformed = assertThrows(AwsException.class, () -> service.startLifecyclePolicyPreview(REPO, null,
+                KEEP_TWO, REGION, NOW));
+        assertEquals("ServerException", malformed.getErrorCode());
+        registry.failing.add(internal(REGION, REPO));
+        AwsException refused = assertThrows(AwsException.class, () -> service.startLifecyclePolicyPreview(REPO, null,
+                KEEP_TWO, REGION, NOW));
+        assertEquals("ServerException", refused.getErrorCode());
+
+        EcrLifecyclePreviews.View kept = service.getLifecyclePolicyPreview(
+                REPO, null, List.of(), null, null, null, REGION);
+        assertEquals(OLDER_THAN_FIVE_DAYS, kept.policy());
+        assertEquals(List.of(old), digests(kept));
+    }
+
+    /** Writes that never pause still let a preview finish: its last read holds the write lock. */
+    @Test
+    void aPreviewUnderConstantWritesReadsHoldingTheWriteLock() {
+        when(registryManager.tryEnsureStarted()).thenReturn(true);
+        repository(REPO, null);
+        String old = push(REGION, REPO, "v1", image("v1"), 30);
+        AtomicInteger manifestListings = new AtomicInteger();
+        when(registryManager.heldManifestDigests(anyString())).thenAnswer(inv -> {
+            if (manifestListings.incrementAndGet() <= 3) {
+                service.lockRepositoryWrites(internal(REGION, REPO));
+                service.unlockRepositoryWrites(internal(REGION, REPO));
+            } else {
+                assertFalse(service.tryLockRepositoryWrites(internal(REGION, REPO)),
+                        "the last read holds the write lock");
+            }
+            return registry.digests(inv.getArgument(0));
+        });
+
+        EcrLifecyclePreviews.View preview = service.startLifecyclePolicyPreview(REPO, null,
+                OLDER_THAN_FIVE_DAYS, REGION, NOW);
+
+        assertEquals(4, manifestListings.get());
+        assertEquals(List.of(old), preview.results().stream()
+                .map(LifecyclePolicyPreview.Result::imageDigest).toList());
+        assertTrue(service.tryLockRepositoryWrites(internal(REGION, REPO)), "the preview released the write lock");
+        service.unlockRepositoryWrites(internal(REGION, REPO));
+    }
+
+    /** A repository created again under the same name has no preview. */
+    @Test
+    void aDeletedRepositoryTakesItsPreviewWithIt() {
+        when(registryManager.tryEnsureStarted()).thenReturn(true);
+        repository(REPO, KEEP_TWO);
+        service.startLifecyclePolicyPreview(REPO, null, null, REGION, NOW);
+
+        service.deleteRepository(REPO, null, true, REGION);
+        repository(REPO, KEEP_TWO);
+
+        AwsException gone = assertThrows(AwsException.class, () -> service.getLifecyclePolicyPreview(
+                REPO, null, List.of(), null, null, null, REGION));
+        assertEquals("LifecyclePolicyPreviewNotFoundException", gone.getErrorCode());
+    }
+
+    private static List<String> digests(EcrLifecyclePreviews.View page) {
+        return page.results().stream().map(LifecyclePolicyPreview.Result::imageDigest).toList();
+    }
+
     private Repository repository(String name, String policy) {
         return repository(REGION, name, policy);
     }
@@ -546,6 +846,7 @@ class EcrLifecycleSweepTest {
         private final Map<String, Map<String, String>> manifests = new ConcurrentHashMap<>();
         private final Map<String, Map<String, String>> tags = new ConcurrentHashMap<>();
         private final Set<String> failing = ConcurrentHashMap.newKeySet();
+        private final Map<String, String> tagAnswers = new ConcurrentHashMap<>();
         private final List<String> deleted = new ArrayList<>();
         private final AtomicInteger requests = new AtomicInteger();
         private final AtomicInteger tagListings = new AtomicInteger();
@@ -617,6 +918,10 @@ class EcrLifecycleSweepTest {
                 String repo = path.substring(0, path.length() - "/tags/list".length());
                 if (failing.contains(repo)) {
                     send(exchange, 500, "{}", "application/json");
+                    return;
+                }
+                if (tagAnswers.containsKey(repo)) {
+                    send(exchange, 200, tagAnswers.get(repo), "application/json");
                     return;
                 }
                 send(exchange, 200, "{\"name\":\"" + repo + "\",\"tags\":[" + (tags.get(repo).isEmpty() ? ""

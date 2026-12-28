@@ -11,6 +11,7 @@ import io.floci.aws.core.common.kafka.KafkaTopicNotFoundException;
 import io.floci.aws.core.common.kafka.KafkaTopicPartition;
 import io.floci.aws.core.common.kafka.KarapaceManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.msk.MskService;
@@ -55,7 +56,6 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -101,7 +101,7 @@ class MskStreamingViewsTest {
         restClient = mock(KafkaRestClient.class);
         when(restClient.createConsumer(eq(REST), anyString(), anyString())).thenReturn(CONSUMER);
         authorizer = mock(ServiceRoleAuthorizer.class);
-        when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList())).thenReturn(Optional.empty());
+        when(authorizer.refusal(anyString(), anyString(), any(ServiceCaller.class), anyList())).thenReturn(Optional.empty());
         backend = mock(BackendSql.class);
         views = new MskStreamingViews(registry, msk, karapace, restClient, authorizer,
                 Clock.fixed(NOW, ZoneOffset.UTC));
@@ -252,7 +252,7 @@ class MskStreamingViewsTest {
                 () -> views.create(new ExternalStatement.CreateStreamingView(null, "other_mv", false, SELECT), "orders",
                         schema, SESSION, backend));
         SpectrumSqlException refreshed = assertThrows(SpectrumSqlException.class,
-                () -> views.refresh(view, schema, backend));
+                () -> views.refresh(view, schema, SESSION.roleCaller(), backend));
 
         assertThat(created.sqlState(), equalTo("58030"));
         assertThat(created.getMessage(), containsString("AUTHENTICATION " + authentication.toLowerCase(Locale.ROOT)));
@@ -306,7 +306,7 @@ class MskStreamingViewsTest {
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(
                 List.of(record(0, 0, "a"), record(0, 1, "b"), record(1, 0, "c")), List.of());
 
-        long loaded = views.refresh(stored(), SCHEMA, backend);
+        long loaded = views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend);
 
         assertThat(loaded, equalTo(3L));
         verify(restClient).assign(CONSUMER, List.of(new KafkaTopicPartition("orders", 0),
@@ -325,7 +325,7 @@ class MskStreamingViewsTest {
         partitionEnds(1);
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record(0, 0, "a")), List.of());
 
-        views.refresh(stored(), SCHEMA, backend);
+        views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend);
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(backend, times(2)).execute(sql.capture());
@@ -343,11 +343,11 @@ class MskStreamingViewsTest {
         partitionEnds(2, 1);
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(
                 List.of(record(0, 0, "a"), record(0, 1, "b"), record(1, 0, "c")), List.of());
-        views.refresh(stored(), SCHEMA, backend);
+        views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend);
         partitionEnds(4, 1);
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record(0, 2, "d"), record(0, 3, "e")), List.of());
 
-        long loaded = views.refresh(stored(), SCHEMA, backend);
+        long loaded = views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend);
 
         assertThat(loaded, equalTo(2L));
         verify(restClient).seek(CONSUMER, List.of(new KafkaOffsetDto("orders", 0, 2)));
@@ -359,10 +359,10 @@ class MskStreamingViewsTest {
         createView();
         partitionEnds(1);
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record(0, 0, "a")), List.of());
-        views.refresh(stored(), SCHEMA, backend);
+        views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend);
         clearInvocations(restClient, backend);
 
-        long loaded = views.refresh(stored(), SCHEMA, backend);
+        long loaded = views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend);
 
         assertThat(loaded, equalTo(0L));
         verify(restClient, never()).createConsumer(any(), anyString(), anyString());
@@ -374,9 +374,9 @@ class MskStreamingViewsTest {
         createView();
         partitionEnds(1);
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record(0, 0, "a")), List.of());
-        views.refresh(stored(), SCHEMA, backend);
+        views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend);
 
-        assertThat(views.refresh(stored(), SCHEMA, backend), equalTo(0L));
+        assertThat(views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend), equalTo(0L));
         assertThat(stored().checkpoints(), equalTo(Map.of("0", 0L)));
     }
 
@@ -386,7 +386,7 @@ class MskStreamingViewsTest {
         when(restClient.listPartitions(REST, "orders")).thenThrow(new UncheckedIOException(new IOException("refused")));
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
-                () -> views.refresh(stored(), SCHEMA, backend));
+                () -> views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend));
 
         assertThat(error.sqlState(), equalTo("58030"));
         assertThat(error.getMessage(), containsString(CLUSTER_ARN));
@@ -402,7 +402,7 @@ class MskStreamingViewsTest {
                 new KafkaRestClientException("GET", "records", 500, "{\"error_code\":50002}"));
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
-                () -> views.refresh(stored(), SCHEMA, backend));
+                () -> views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend));
 
         assertThat(error.sqlState(), equalTo("58030"));
         assertThat(stored().checkpoints().isEmpty(), is(true));
@@ -417,7 +417,7 @@ class MskStreamingViewsTest {
         doThrow(new SpectrumReadException("42703", "column does not exist")).when(backend)
                 .execute(argThat(sql -> sql.startsWith("INSERT INTO")));
 
-        assertThrows(SpectrumReadException.class, () -> views.refresh(stored(), SCHEMA, backend));
+        assertThrows(SpectrumReadException.class, () -> views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend));
 
         assertThat(stored().checkpoints().isEmpty(), is(true));
         verify(restClient).close(CONSUMER);
@@ -430,7 +430,7 @@ class MskStreamingViewsTest {
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record(0, 0, "a")), List.of());
         doThrow(new UncheckedIOException(new IOException("gone"))).when(restClient).close(CONSUMER);
 
-        assertThat(views.refresh(stored(), SCHEMA, backend), equalTo(1L));
+        assertThat(views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend), equalTo(1L));
     }
 
     @Test
@@ -439,7 +439,7 @@ class MskStreamingViewsTest {
         partitionEnds(5);
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record(0, 0, "a")), List.of());
 
-        assertThat(views.refresh(stored(), SCHEMA, backend), equalTo(1L));
+        assertThat(views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend), equalTo(1L));
 
         verify(restClient, times(1 + MskStreamingViews.MAX_IDLE_POLLS)).poll(eq(CONSUMER), any());
         assertThat(stored().checkpoints(), equalTo(Map.of("0", 0L)));
@@ -451,11 +451,11 @@ class MskStreamingViewsTest {
         partitionEnds(2);
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(
                 List.of(record(0, 0, "a"), record(7, 0, "stray"), record(0, 1, "b")), List.of());
-        views.refresh(stored(), SCHEMA, backend);
+        views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend);
         partitionEnds(3);
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record(0, 1, "again"), record(0, 2, "c")), List.of());
 
-        assertThat(views.refresh(stored(), SCHEMA, backend), equalTo(1L));
+        assertThat(views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend), equalTo(1L));
         assertThat(stored().checkpoints(), equalTo(Map.of("0", 2L)));
     }
 
@@ -470,7 +470,7 @@ class MskStreamingViewsTest {
         }
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(polled, List.of());
 
-        assertThat(views.refresh(stored(), SCHEMA, backend), equalTo(3L));
+        assertThat(views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend), equalTo(3L));
 
         verify(backend, times(4)).execute(anyString());
         assertThat(stored().checkpoints(), equalTo(Map.of("0", 2L)));
@@ -484,7 +484,7 @@ class MskStreamingViewsTest {
                 "v".getBytes(StandardCharsets.UTF_8), List.of(new KafkaHeaderDto("trace", null)));
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record), List.of());
 
-        views.refresh(stored(), SCHEMA, backend);
+        views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend);
 
         verify(backend).execute(argThat(sql -> sql.contains("VALUES (0, 0, E'U', NULL::timestamp, "
                 + "NULL::pg_catalog.varbyte, decode('76', 'hex')::pg_catalog.varbyte, "
@@ -516,7 +516,7 @@ class MskStreamingViewsTest {
         assertThat(MskStreamingViews.groupOf(first), equalTo(group));
         partitionEnds(1);
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record(0, 0, "a")), List.of());
-        views.refresh(first, SCHEMA, backend);
+        views.refresh(first, SCHEMA, SESSION.roleCaller(), backend);
         verify(restClient).createConsumer(REST, group, "earliest");
     }
 
@@ -527,7 +527,7 @@ class MskStreamingViewsTest {
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(
                 List.of(record(0, 0, "a"), record(0, 1, "b"), record(0, 2, "late"), record(0, 3, "later")), List.of());
 
-        assertThat(views.refresh(stored(), SCHEMA, backend), equalTo(2L));
+        assertThat(views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend), equalTo(2L));
 
         assertThat(stored().checkpoints(), equalTo(Map.of("0", 1L)));
         verify(backend, never()).execute(argThat(sql -> sql.contains("decode('6c61746572'")));
@@ -542,7 +542,7 @@ class MskStreamingViewsTest {
         clearInvocations(restClient, karapace, backend);
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
-                () -> views.refresh(captured, SCHEMA, backend));
+                () -> views.refresh(captured, SCHEMA, SESSION.roleCaller(), backend));
 
         assertThat(error.sqlState(), equalTo("42P01"));
         assertThat(error.getMessage(), containsString("replaced by a view over another topic"));
@@ -556,13 +556,13 @@ class MskStreamingViewsTest {
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(
                 List.of(record(0, 0, "a"), record(0, 1, "b"), record(0, 2, "c"), record(0, 3, "d"), record(0, 4, "e")),
                 List.of());
-        views.refresh(stored(), SCHEMA, backend);
+        views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend);
         clearInvocations(restClient);
         partitionEnds(2);
         when(restClient.createConsumer(eq(REST), anyString(), anyString())).thenReturn(CONSUMER);
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record(0, 0, "x"), record(0, 1, "y")), List.of());
 
-        assertThat(views.refresh(stored(), SCHEMA, backend), equalTo(2L));
+        assertThat(views.refresh(stored(), SCHEMA, SESSION.roleCaller(), backend), equalTo(2L));
 
         verify(restClient).seekToBeginning(CONSUMER, List.of(new KafkaTopicPartition("orders", 0)));
         assertThat(stored().checkpoints(), equalTo(Map.of("0", 1L)));
@@ -570,7 +570,7 @@ class MskStreamingViewsTest {
 
     @Test
     void aRefusedRoleCannotCreateAViewOrTellWhetherTheTopicExists() {
-        when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList()))
+        when(authorizer.refusal(anyString(), anyString(), any(ServiceCaller.class), anyList()))
                 .thenReturn(Optional.of("role is not authorized to kafka-cluster:DescribeTopic"));
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
@@ -640,17 +640,16 @@ class MskStreamingViewsTest {
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record(0, 0, "a")), List.of());
         clearInvocations(authorizer);
 
-        views.refresh(view, SCHEMA, backend);
+        views.refresh(view, SCHEMA, SESSION.roleCaller(), backend);
 
         String group = MskStreamingViews.groupOf(view);
         String topicArn = "arn:aws:kafka:us-east-1:000000000000:topic/orders/abc-123/orders";
         String groupArn = "arn:aws:kafka:us-east-1:000000000000:group/orders/abc-123/" + group;
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Permission>> permissions = ArgumentCaptor.forClass(List.class);
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("redshift.amazonaws.com"), isNull(),
+        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq(ServiceCaller.of("redshift.amazonaws.com", null, ACCOUNT)),
                 permissions.capture());
-        assertThat(permissions.getValue(), hasSize(6));
-        assertThat(permissions.getValue(), hasItem(new Permission("kafka:GetBootstrapBrokers", CLUSTER_ARN)));
+        assertThat(permissions.getValue(), hasSize(5));
         assertThat(permissions.getValue(), hasItem(new Permission("kafka-cluster:Connect", CLUSTER_ARN)));
         assertThat(permissions.getValue(), hasItem(new Permission("kafka-cluster:DescribeTopic", topicArn)));
         assertThat(permissions.getValue(), hasItem(new Permission("kafka-cluster:ReadData", topicArn)));
@@ -659,31 +658,28 @@ class MskStreamingViewsTest {
     }
 
     @Test
-    void unauthenticatedAccessChecksOnlyTheBootstrapBrokersAction() {
-        MskSchemaBinding open = new MskSchemaBinding(ACCOUNT, SESSION.clusterKey(), "dev", "msk", ROLE, "NONE",
+    void unauthenticatedAccessNeedsNoRole() {
+        MskSchemaBinding open = new MskSchemaBinding(ACCOUNT, SESSION.clusterKey(), "dev", "msk", null, "NONE",
                 CLUSTER_ARN);
         MskViewBinding view = createView();
         partitionEnds(1);
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(record(0, 0, "a")), List.of());
         clearInvocations(authorizer);
 
-        views.refresh(view, open, backend);
+        views.refresh(view, open, SESSION.roleCaller(), backend);
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<Permission>> permissions = ArgumentCaptor.forClass(List.class);
-        verify(authorizer).refusal(anyString(), anyString(), anyString(), any(), permissions.capture());
-        assertThat(permissions.getValue(), equalTo(List.of(new Permission("kafka:GetBootstrapBrokers", CLUSTER_ARN))));
+        verifyNoInteractions(authorizer);
     }
 
     @Test
     void aRefusedRoleFailsTheRefreshBeforeAnyBrokerOrBackendCall() {
         MskViewBinding view = createView();
         clearInvocations(backend, restClient, karapace);
-        when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList()))
+        when(authorizer.refusal(anyString(), anyString(), any(ServiceCaller.class), anyList()))
                 .thenReturn(Optional.of("role is not authorized to kafka-cluster:ReadData"));
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
-                () -> views.refresh(view, SCHEMA, backend));
+                () -> views.refresh(view, SCHEMA, SESSION.roleCaller(), backend));
 
         assertThat(error.sqlState(), equalTo("42501"));
         verifyNoInteractions(backend, restClient, karapace);
@@ -695,7 +691,7 @@ class MskStreamingViewsTest {
         views.unbind(view);
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
-                () -> views.refresh(view, SCHEMA, backend));
+                () -> views.refresh(view, SCHEMA, SESSION.roleCaller(), backend));
 
         assertThat(error.sqlState(), equalTo("42P01"));
     }

@@ -119,6 +119,8 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
         try {
             requireNotPurged(endpoint);
             ModelResource model = service.modelForEndpoint(endpoint);
+            endpoint.hostedVariant = service.firstVariant(endpoint).orElse(null);
+            endpoint.hostedRoleArn = model.executionRoleArn;
             Map<String, Object> c = model.primaryContainer;
             String image = string(c.get("Image"));
             if (image == null) {
@@ -145,9 +147,8 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
             requireNotPurged(endpoint);
             String modelDataUrl = string(c.get("ModelDataUrl"));
             if (modelDataUrl != null && !modelDataUrl.isBlank()) {
-                ServiceRole role = new ServiceRole(model.executionRoleArn, endpoint.accountId,
-                        ServicePrincipals.of("sagemaker"), roleSourceArn(endpoint));
-                copyModelData(containerId, role, endpoint.region, modelDataUrl, backoffMillis);
+                copyModelData(containerId, executionRole(endpoint, model.executionRoleArn), endpoint.region,
+                        modelDataUrl, backoffMillis);
             }
             ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
             EndpointInfo ep = info.getEndpoint(PORT);
@@ -196,6 +197,12 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
         return imagePulls.pull(endpoint.accountId, model.executionRoleArn, roleSourceArn(endpoint), spec.image(),
                 credentials -> credentials == null ? lifecycleManager.create(spec)
                         : lifecycleManager.createWithCredentials(spec, null, credentials));
+    }
+
+    /** {@code roleArn} as SageMaker assumes it to act for {@code endpoint}. */
+    static ServiceRole executionRole(EndpointResource endpoint, String roleArn) {
+        return new ServiceRole(roleArn, endpoint.accountId, ServicePrincipals.of("sagemaker"),
+                roleSourceArn(endpoint));
     }
 
     /**

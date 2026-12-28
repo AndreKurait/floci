@@ -18,6 +18,9 @@ import static org.hamcrest.Matchers.equalTo;
 @QuarkusTest
 class CloudFormationListIntrinsicsIntegrationTest {
 
+    /** The tags of the template, without those CloudFormation gives a resource itself. */
+    private static final String OTHER_TAGS = "Tags.findAll { !it.Key.startsWith('aws:') }";
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -86,19 +89,19 @@ class CloudFormationListIntrinsicsIntegrationTest {
                     .header("X-Amz-Target", "Kinesis_20131202.ListTagsForStream")
                     .body(Map.of("StreamName", name))
                 .when().post("/")
-                .then().statusCode(200).body("Tags", equalTo(expected));
+                .then().statusCode(200).body(OTHER_TAGS, equalTo(expected));
 
                 given()
                     .contentType("application/x-amz-json-1.0")
                     .header("X-Amz-Target", "DynamoDB_20120810.ListTagsOfResource")
                     .body(Map.of("ResourceArn", "arn:aws:dynamodb:us-east-1:000000000000:table/" + name))
                 .when().post("/")
-                .then().statusCode(200).body("Tags", equalTo(expected));
+                .then().statusCode(200).body(OTHER_TAGS, equalTo(expected));
 
                 given().urlEncodingEnabled(false)
                 .when().get("/tags/" + URLEncoder.encode(
                         "arn:aws:scheduler:us-east-1:000000000000:schedule-group/" + name, StandardCharsets.UTF_8))
-                .then().statusCode(200).body("Tags", equalTo(expected));
+                .then().statusCode(200).body(OTHER_TAGS, equalTo(expected));
             }
         } finally {
             given()

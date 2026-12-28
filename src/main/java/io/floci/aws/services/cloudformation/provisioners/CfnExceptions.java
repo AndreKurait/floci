@@ -10,7 +10,15 @@ import java.util.List;
  */
 public final class CfnExceptions {
 
+    /** Why an update with {@code DisableRollback} fails a resource that it would have to replace. */
+    public static final String REPLACEMENT_REFUSED =
+            "Replacement type updates not supported on stack with disable-rollback.";
+
     private CfnExceptions() {
+    }
+
+    public static AwsException replacementRefused() {
+        return new AwsException("ValidationError", REPLACEMENT_REFUSED, 400);
     }
 
     /**
@@ -29,6 +37,15 @@ public final class CfnExceptions {
     public static AwsException alreadyExists(String resourceType, String identifier) {
         return new AwsException("AlreadyExists", "Resource of type '" + resourceType + "' with identifier '"
                 + identifier + "' already exists.", 400);
+    }
+
+    /**
+     * Thrown when the service does not find what a resource handler asked it for. {@code identifier} is null when the
+     * resource has none yet, which AWS then writes out.
+     */
+    public static AwsException notFound(String resourceType, String identifier) {
+        return new AwsException("NotFound", "Resource of type '" + resourceType + "' with identifier '"
+                + identifier + "' was not found.", 404);
     }
 
     /**

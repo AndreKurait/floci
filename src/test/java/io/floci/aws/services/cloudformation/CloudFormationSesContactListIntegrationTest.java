@@ -76,7 +76,8 @@ class CloudFormationSesContactListIntegrationTest {
         // SES names a topic's description even when it has none.
         topic.put("Description", null);
         assertEquals(List.of(topic), list.getList("Topics"));
-        assertEquals(List.of(Map.of("Key", "stage", "Value", stage)), list.getList("Tags"));
+        assertEquals(List.of(Map.of("Key", "stage", "Value", stage)),
+                list.getList("Tags.findAll { !it.Key.startsWith('aws:') }"));
     }
 
     private static String bare(String name, String more) {

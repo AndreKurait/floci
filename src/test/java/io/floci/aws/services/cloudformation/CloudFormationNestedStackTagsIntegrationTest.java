@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.floci.aws.testing.CfnRequests.tags;
@@ -113,6 +115,46 @@ class CloudFormationNestedStackTagsIntegrationTest {
                 testFailure.addSuppressed(cleanupFailure);
             }
         }
+    }
+
+    @Test
+    void aNestedStackIsRefusedTheTagsAStackIsRefused() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "cfn-nested-refused-" + suffix;
+        String stackName = "cfn-nested-refused-" + suffix;
+        given().when().put("/" + bucket).then().statusCode(200);
+        try {
+            uploadTemplate(bucket, "child.json", "{\"Description\":\"child\",\"Resources\":{}}");
+            withTags(cfn("CreateStack", stackName).formParam("TemplateBody", parentTemplate(bucket)), "blue", "a")
+                    .when().post("/").then().statusCode(200);
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            String child = nestedStackId(stackName, "ChildStack");
+
+            String reserved = "{\"Key\":\"AWS:cloudformation:stack-name\",\"Value\":\"other\"}";
+            assertEquals("aws: prefixed tag key names are not allowed for external use.",
+                    refusedUpdate(stackName, child, bucket, reserved));
+            // With the two of the parent, 51.
+            String many = IntStream.range(0, 49).mapToObj("{\"Key\":\"k%d\",\"Value\":\"v\"}"::formatted)
+                    .collect(Collectors.joining(","));
+            assertEquals("Tags must have length less than or equal to 50",
+                    refusedUpdate(stackName, child, bucket, many));
+        } finally {
+            cfn("DeleteStack", stackName).when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStackDeleted(stackName);
+            given().when().delete("/" + bucket + "/child.json").then().statusCode(204);
+            given().when().delete("/" + bucket).then().statusCode(204);
+        }
+    }
+
+    /** Why an update that gives the nested stack {@code tags} fails, which leaves {@code child} as it was. */
+    private static String refusedUpdate(String stackName, String child, String bucket, String tags) {
+        cfn("UpdateStack", stackName).formParam("TemplateBody", parentTemplate(bucket)
+                        .replace("\"TemplateURL\":", "\"Tags\":[" + tags + "],\"TemplateURL\":"))
+                .when().post("/").then().statusCode(200);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+        assertEquals(child, nestedStackId(stackName, "ChildStack"));
+        assertEquals(Map.of("team", "blue", "owner", "a"), tags(child));
+        return CfnStackWaits.failedResourceReason(stackName);
     }
 
     private static String childTemplate(String description, String bucket) {

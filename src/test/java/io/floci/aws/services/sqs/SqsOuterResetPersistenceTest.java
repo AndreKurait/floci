@@ -98,7 +98,7 @@ class SqsOuterResetPersistenceTest {
         try {
             boolean fifo = phase.startsWith("fifo");
             String name = fifo ? "outer-reset.fifo" : "outer-reset";
-            Queue queue = service.createQueue(name, null, REGION);
+            Queue queue = service.createQueue(name, fifo ? Map.of("FifoQueue", "true") : null, REGION);
             parked.parkNextWrite();
             write = executor.submit(() -> {
                 if ("create".equals(phase)) {
@@ -141,7 +141,7 @@ class SqsOuterResetPersistenceTest {
                 assertTrue(reopened.create("sqs", "messages.json", MESSAGES).keys().isEmpty());
                 assertTrue(reopened.create("sqs", "dedup.json", DEDUP).keys().isEmpty());
                 assertTrue(reopened.create("sqs", "identities.json", IDENTITIES).keys().isEmpty());
-                Queue replacement = restored.createQueue(name, null, REGION);
+                Queue replacement = restored.createQueue(name, fifo ? Map.of("FifoQueue", "true") : null, REGION);
                 assertTrue(restored.receiveMessage(replacement.getQueueUrl(), 10, 30, 0, REGION).isEmpty());
                 restored.sendMessage(replacement.getQueueUrl(), "new", null,
                         fifo ? "group" : null, fifo ? "dedup" : null, REGION);
@@ -241,12 +241,12 @@ class SqsOuterResetPersistenceTest {
         try {
             service.afterReset();
             String name = fifo ? "normal.fifo" : "normal";
-            Queue queue = service.createQueue(name, null, REGION);
+            Queue queue = service.createQueue(name, fifo ? Map.of("FifoQueue", "true") : null, REGION);
             service.sendMessage(queue.getQueueUrl(), "old", null, fifo ? "group" : null,
                     fifo ? "dedup" : null, REGION);
             reset(controller(factory, service));
             service.afterReset();
-            Queue fresh = service.createQueue(name, null, REGION);
+            Queue fresh = service.createQueue(name, fifo ? Map.of("FifoQueue", "true") : null, REGION);
             service.sendMessage(fresh.getQueueUrl(), "new", null, fifo ? "group" : null,
                     fifo ? "dedup" : null, REGION);
             assertEquals(List.of("new"), service.receiveMessage(fresh.getQueueUrl(), 10, 30, 0, REGION)
@@ -344,7 +344,7 @@ class SqsOuterResetPersistenceTest {
         IllegalStateException wipeFailure = new IllegalStateException("partial wipe failed");
         IllegalStateException readFailure = new IllegalStateException("retained store unavailable");
         try {
-            Queue queue = service.createQueue("retained.fifo", null, REGION);
+            Queue queue = service.createQueue("retained.fifo", Map.of("FifoQueue", "true"), REGION);
             Message original = service.sendMessage(queue.getQueueUrl(), "retained", null, "group", "original", REGION);
             sibling.put("unrelated", queue);
             doAnswer(call -> {

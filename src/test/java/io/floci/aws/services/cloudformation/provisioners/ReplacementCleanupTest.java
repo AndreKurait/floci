@@ -6,11 +6,14 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.Bucket;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -22,13 +25,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 /** The cleanup record's orphan handling in isolation: what a provisioner records and what the engine's merge carries. */
 class ReplacementCleanupTest {
+
+    private final S3Service s3 = mock(S3Service.class);
+    private final CfnEntityIdentities identities =
+            new CfnEntityIdentities(s3, null, null, null, null, null, null, null, null);
 
     private static StackResource resource(String physicalId) {
         StackResource r = new StackResource();
@@ -104,14 +113,109 @@ class ReplacementCleanupTest {
     // Catches: an entity of another type with the same name, which this resource never made, taken over as its own.
     @Test
     void onlyAnEntityOfItsOwnTypeIsTheResourcesToTakeBack() {
-        StackResource r = resource("orders");
-        assertFalse(ReplacementCleanup.owes(r, "orders-2"::equals));
+        StackResource r = bucket("orders");
         ReplacementCleanup.recordOrphan(r, "orders-2", r.getResourceType(), "us-east-1");
-        ReplacementCleanup.recordOrphan(r, "orders-3", "AWS::S3::Bucket", "us-east-1");
+        assertFalse(ReplacementCleanup.owes(r, "orders-2"::equals), "nothing tells it from a later one");
+        buckets(Map.of("orders-2", 1));
+        ReplacementCleanup.keepIdentities(r, "000000000000", identities);
 
         assertTrue(ReplacementCleanup.owes(r, "orders-2"::equals));
-        assertFalse(ReplacementCleanup.owes(r, "orders-3"::equals));
         assertFalse(ReplacementCleanup.owes(r, "orders"::equals));
+        r.setResourceType("AWS::DynamoDB::Table");
+        assertFalse(ReplacementCleanup.owes(r, "orders-2"::equals));
+    }
+
+    // Catches: what somebody made under the name of an entity they removed, deleted by the stack that owed it.
+    @Test
+    void anEntityMadeAgainUnderItsNameIsLeftInPlace() {
+        StackResource r = bucket("new");
+        ReplacementCleanup.recordOrphan(r, "old", r.getResourceType(), "us-east-1");
+        ReplacementCleanup.recordOrphan(r, "older", r.getResourceType(), "us-east-1");
+        buckets(Map.of("old", 1, "older", 1));
+        ReplacementCleanup.keepIdentities(r, "000000000000", identities);
+
+        buckets(Map.of("old", 2, "older", 1));
+
+        assertEquals(Map.of("old",
+                "AWS::S3::Bucket old is no longer the one this stack created, so it is left in place"),
+                ReplacementCleanup.leaveRemade(r, identities));
+        assertFalse(ReplacementCleanup.owes(r, "old"::equals));
+        assertTrue(ReplacementCleanup.owes(r, "older"::equals));
+        List<String> deleted = new ArrayList<>();
+        assertTrue(ReplacementCleanup.complete(r, (type, id, region) -> deleted.add(id)).complete());
+        assertEquals(List.of("older"), deleted);
+    }
+
+    @Test
+    void anEntityThatCannotBeReadIsNeitherDeletedNorTakenBack() {
+        StackResource r = bucket("new");
+        ReplacementCleanup.recordOrphan(r, "old", r.getResourceType(), "us-east-1");
+        buckets(Map.of("old", 1));
+        ReplacementCleanup.keepIdentities(r, "000000000000", identities);
+        when(s3.listBuckets()).thenThrow(new IllegalStateException("store unavailable"));
+
+        assertEquals(Map.of(), ReplacementCleanup.leaveRemade(r, identities));
+
+        assertFalse(ReplacementCleanup.owes(r, "old"::equals));
+        UpdateCleanupResult result = ReplacementCleanup.complete(r, (type, id, region) -> fail("deleted " + id));
+        assertFalse(result.complete());
+        assertEquals(3, result.attempts());
+        assertTrue(result.failureReason().contains("could not be read"), result.failureReason());
+    }
+
+    /** The owed bucket is gone, and an update of the resource makes one of that name: the stack's own again. */
+    @Test
+    void aReplacementUnderTheIdOfAnEntityThatIsGoneIsTheResourcesOwn() {
+        StackResource r = bucket("new");
+        ReplacementCleanup.recordOrphan(r, "old", r.getResourceType(), "us-east-1");
+        buckets(Map.of("new", 1, "old", 1));
+        ReplacementCleanup.keepIdentities(r, "000000000000", identities);
+        buckets(Map.of("new", 1, "old", 2));
+        r.setPhysicalId("old");
+        ReplacementCleanup.record(r, update("new"), Map.of());
+        ReplacementCleanup.keepIdentities(r, "000000000000", identities);
+
+        assertEquals(Optional.empty(), ReplacementCleanup.remade(r, "old", identities));
+        assertThrows(IllegalStateException.class, () -> ReplacementCleanup.rollback(r, (type, id, region) -> {
+            throw new IllegalStateException("BucketNotEmpty");
+        }));
+
+        assertEquals("new", r.getPhysicalId());
+        assertEquals(Map.of(), ReplacementCleanup.leaveRemade(r, identities));
+        buckets(Map.of("new", 1, "old", 3));
+        assertTrue(ReplacementCleanup.remade(r, "old", identities).isPresent());
+    }
+
+    @Test
+    void mergingTakesWhatTellsTheEntityTheAttemptLeft() {
+        StackResource previous = bucket("new");
+        ReplacementCleanup.recordOrphan(previous, "old", previous.getResourceType(), "us-east-1");
+        buckets(Map.of("old", 1));
+        ReplacementCleanup.keepIdentities(previous, "000000000000", identities);
+        StackResource attempted = bucket("new");
+        ReplacementCleanup.recordOrphan(attempted, "old", attempted.getResourceType(), "us-east-1");
+        buckets(Map.of("old", 2));
+        ReplacementCleanup.keepIdentities(attempted, "000000000000", identities);
+
+        ReplacementCleanup.mergeDisplaced(previous, attempted);
+
+        assertEquals(Map.of(), ReplacementCleanup.leaveRemade(previous, identities));
+        assertEquals("old", ReplacementCleanup.cleanupPhysicalId(previous));
+    }
+
+    private static StackResource bucket(String name) {
+        StackResource r = resource(name);
+        r.setResourceType("AWS::S3::Bucket");
+        return r;
+    }
+
+    /** The buckets there are, each with the second it was made at. */
+    private void buckets(Map<String, Integer> created) {
+        when(s3.listBuckets()).thenReturn(created.entrySet().stream().map(entry -> {
+            Bucket bucket = new Bucket(entry.getKey());
+            bucket.setCreationDate(Instant.EPOCH.plusSeconds(entry.getValue()));
+            return bucket;
+        }).toList());
     }
 
     @Test
@@ -306,26 +410,6 @@ class ReplacementCleanupTest {
         ReplacementCleanup.complete(previous, (type, id, region) -> owed.add(id));
         assertEquals(List.of("subnet-old-orphan", "subnet-replacement"), owed);
         assertFalse(ReplacementCleanup.hasReplacement(previous));
-    }
-
-    /** The failed update never got as far as recording what it replaced, so nothing else names the replacement. */
-    @Test
-    void mergingHasTheContinuedRollbackDeleteTheReplacementOfTheFailedUpdate() {
-        StackResource attempted = resource("subnet-2");
-        ReplacementCleanup.recordOrphan(attempted, "subnet-2", "AWS::EC2::Subnet", "us-east-1",
-                Map.of("VpcId", "vpc-new"));
-        ReplacementCleanup.retryOrphan(attempted, "subnet-2");
-        StackResource previous = resource("subnet-1");
-
-        ReplacementCleanup.mergeDisplaced(previous, attempted);
-
-        assertEquals("subnet-2", ReplacementCleanup.rollbackDeletes(previous));
-        assertEquals(Map.of("VpcId", "vpc-new"), ReplacementCleanup.owedAttributes(previous, "subnet-2"));
-        List<String> deleted = new ArrayList<>();
-        assertTrue(ReplacementCleanup.rollback(previous, (type, id, region) -> deleted.add(id)));
-        assertEquals(List.of("subnet-2"), deleted);
-        assertEquals("subnet-1", previous.getPhysicalId());
-        assertFalse(ReplacementCleanup.retriesDelete(previous));
     }
 
     @Test

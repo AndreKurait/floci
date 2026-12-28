@@ -6,6 +6,8 @@ import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.route53.Route53DnsRecordSource;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.core.dns.DnsPackets;
+import io.floci.core.dns.DnsRecord;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
@@ -352,9 +354,9 @@ class ApiGatewayAliasDnsIntegrationTest {
     private static byte[] address(byte[] answer, int ttlSeconds) {
         ByteBuffer packet = ByteBuffer.wrap(answer);
         packet.position(12);
-        EmbeddedDnsServer.readName(packet, answer);
+        DnsPackets.readName(packet, answer);
         packet.getInt();
-        EmbeddedDnsServer.readName(packet, answer);
+        DnsPackets.readName(packet, answer);
         assertEquals(1, packet.getShort());
         packet.getShort();
         assertEquals(ttlSeconds, packet.getInt());
@@ -368,9 +370,9 @@ class ApiGatewayAliasDnsIntegrationTest {
         assertEquals(0, rcode(answer));
         assertEquals(1, packet.getShort(6));
         packet.position(12);
-        EmbeddedDnsServer.readName(packet, answer);
+        DnsPackets.readName(packet, answer);
         packet.getInt();
-        EmbeddedDnsServer.readName(packet, answer);
+        DnsPackets.readName(packet, answer);
         assertEquals(1, packet.getShort());
         assertEquals(1, packet.getShort());
         packet.getInt();

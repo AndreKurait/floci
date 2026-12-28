@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.DynamoDbEnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -235,7 +236,8 @@ class CloudFormationRecordAccessIntegrationTest extends CloudFormationEnforcemen
             deleteStack(root);
             assertEquals(Set.of(), replicas(dynamoDb, table));
             deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", update, arn),
-                    addsReplica(arn.replace("us-east-1", "us-west-2"))), west, "CREATE_COMPLETE");
+                    addsReplica(arn.replace("us-east-1", "us-west-2")), makesReplicationRole()), west,
+                    "CREATE_COMPLETE");
 
             assertUpdateRefused(replica(table, "eu-west-1"), update, allow("dynamodb:UpdateItem"));
             assertEquals(Set.of("us-west-2"), replicas(dynamoDb, table));
@@ -273,6 +275,12 @@ class CloudFormationRecordAccessIntegrationTest extends CloudFormationEnforcemen
         return Stream.of("CreateTableReplica", "CreateTable", "Query", "Scan", "UpdateItem", "PutItem", "GetItem",
                 "DeleteItem", "BatchWriteItem").map(action -> statement("Allow", "dynamodb:" + action, arn))
                 .collect(Collectors.joining(","));
+    }
+
+    /** What an account's first replica needs beside that: DynamoDB creates the role that replicates its tables. */
+    private String makesReplicationRole() {
+        return statement("Allow", "iam:CreateServiceLinkedRole", "arn:aws:iam::" + account + ":role/aws-service-role/"
+                + DynamoDbEnforcementFixtures.REPLICATION + "/" + DynamoDbEnforcementFixtures.REPLICATION_ROLE);
     }
 
     /** The Regions of the table's replicas beside its own. */

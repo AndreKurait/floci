@@ -89,19 +89,27 @@ class ElbClassicCfnProvisionerTest {
     }
 
     @Test
-    void failedCompensationKeepsOwnedReplacementForRetry() {
+    void aReplacementThatCannotBeDeletedIsLeftToTheNextCleanup() {
         RuntimeException failure = new AwsException("ValidationError", "bad attributes", 400);
         RuntimeException cleanup = new AwsException("InternalFailure", "cleanup refused", 500);
         resource.setPhysicalId("old");
         doThrow(failure).when(service).modifyLoadBalancerAttributes(eq(REGION), eq("web"), any());
-        doThrow(cleanup).when(service).deleteLoadBalancer(REGION, "web");
+        doThrow(cleanup).doNothing().when(service).deleteLoadBalancer(REGION, "web");
 
         assertSame(failure, assertThrows(AwsException.class,
                 () -> provisioner.provision(resource, properties(), context("old", properties()))));
 
         assertEquals(List.of(cleanup), List.of(failure.getSuppressed()));
-        assertEquals("true", resource.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
-        assertTrue(resource.getAttributes().get(CfnRollback.REPLACEMENT_CLEANUP_ATTR).contains("web"));
+        // The rollback is not to delete it, nor to fail for it: the resource is the old load balancer again.
+        assertNull(resource.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertNull(resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        StackResource restored = new StackResource();
+        restored.setLogicalId("Web");
+        restored.setResourceType("AWS::ElasticLoadBalancing::LoadBalancer");
+        restored.setPhysicalId("old");
+        ReplacementCleanup.mergeDisplaced(restored, resource);
+        assertTrue(provisioner.completeUpdate(restored).complete());
+        verify(service, times(2)).deleteLoadBalancer(REGION, "web");
         verify(service, never()).deleteLoadBalancer(REGION, "old");
     }
 

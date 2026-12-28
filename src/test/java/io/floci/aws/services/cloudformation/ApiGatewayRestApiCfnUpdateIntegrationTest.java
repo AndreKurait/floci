@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.ApiGatewayRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -217,6 +218,68 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
         }
     }
 
+    @Test
+    void theDeclaredSettingsAreTheApisUntilTheTemplateDropsThem() {
+        String stack = "apigw-cfn-restapi-settings-" + System.nanoTime();
+        try {
+            stackAction(stack, "CreateStack", API_AND_ITEMS_TEMPLATE.formatted(
+                    declaredSettings("[\"image/png\",\"image/gif\"]", "AUTHORIZER", 1024), ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+            assertSettings(apiId, List.of("image/png", "image/gif"), "AUTHORIZER", 1024);
+
+            for (String failing : List.of("", declaredSettings("[\"image/webp\"]", "HEADER", 0))) {
+                stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(failing, FAILING_RESOURCE));
+                outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_COMPLETE");
+                assertSettings(apiId, List.of("image/png", "image/gif"), "AUTHORIZER", 1024);
+            }
+
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(
+                    declaredSettings("[\"image/png\",\"*/*\"]", "HEADER", 0), ""));
+            outputsOnceStatusIs(stack, "UPDATE_COMPLETE");
+            assertSettings(apiId, List.of("image/png", "*/*"), "HEADER", 0);
+
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted("", ""));
+            outputsOnceStatusIs(stack, "UPDATE_COMPLETE");
+            ApiGatewayRequests.getRestApi(apiId)
+                    .body("binaryMediaTypes", nullValue())
+                    .body("apiKeySource", equalTo("HEADER"))
+                    .body("minimumCompressionSize", nullValue());
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    @Test
+    void theDocumentsSettingsTakePrecedenceAndItsBinaryTypesJoinTheDeclaredOnes() {
+        String stack = "apigw-cfn-restapi-body-settings-" + System.nanoTime();
+        String document = """
+                ,"Body":{"openapi":"3.0.1","info":{"title":"cfn-restapi-items","version":"1"},"paths":{},
+                  "x-amazon-apigateway-binary-media-types":["image/gif"],
+                  "x-amazon-apigateway-api-key-source":"HEADER"}""";
+        try {
+            stackAction(stack, "CreateStack", API_AND_ITEMS_TEMPLATE.formatted(
+                    document + declaredSettings("[\"image/png\"]", "AUTHORIZER", 1024), ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+            assertSettings(apiId, List.of("image/gif", "image/png"), "HEADER", 1024);
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    private static String declaredSettings(String binaryMediaTypes, String apiKeySource, int minimumCompressionSize) {
+        return """
+                ,"BinaryMediaTypes":%s,"ApiKeySourceType":"%s","MinimumCompressionSize":%d"""
+                .formatted(binaryMediaTypes, apiKeySource, minimumCompressionSize);
+    }
+
+    private static void assertSettings(String apiId, List<String> binaryMediaTypes, String apiKeySource,
+                                       int minimumCompressionSize) {
+        ApiGatewayRequests.getRestApi(apiId)
+                .body("binaryMediaTypes", containsInAnyOrder(binaryMediaTypes.toArray()))
+                .body("apiKeySource", equalTo(apiKeySource))
+                .body("minimumCompressionSize", equalTo(minimumCompressionSize));
+    }
+
     private static String describedAs(String description, String endpointType) {
         return ",\"Description\":\"" + description
                 + "\",\"EndpointConfiguration\":{\"Types\":[\"" + endpointType + "\"]}";
@@ -294,8 +357,8 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
                     .body("tags.team", equalTo("core"))
                     .body("tags", not(hasKey("stage")));
 
-            // The properties the template no longer declares stay as they are, except the compression size,
-            // which API Gateway turns off when it has no value.
+            // The version, security policy and endpoint access mode the template no longer declares stay as they are.
+            // The binary types, API key source and compression size go back to their defaults.
             stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted("", ""));
             assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_COMPLETE").get("ApiId"));
             given().when().get("/restapis/" + apiId).then().statusCode(200)
@@ -303,7 +366,8 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
                     .body("version", equalTo("2024-02"))
                     .body("securityPolicy", equalTo("SecurityPolicy_TLS13_1_3_2025_09"))
                     .body("endpointAccessMode", equalTo("STRICT"))
-                    .body("binaryMediaTypes", containsInAnyOrder("image/jpeg", "application/octet-stream"));
+                    .body("apiKeySource", equalTo("HEADER"))
+                    .body("binaryMediaTypes", nullValue());
         } finally {
             deleteStack(stack);
         }

@@ -1,13 +1,18 @@
 package io.floci.aws.services.securityhub;
 
+import io.floci.aws.testing.ClassFixturePort;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 
+import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
@@ -20,6 +25,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SecurityHubAutomationRulesIntegrationTest {
 
     private static final String REGION = "eu-west-3";
@@ -27,12 +33,24 @@ class SecurityHubAutomationRulesIntegrationTest {
     private static final String APPLIED = "555566668154";
     private static final String ONE = "[{\"Comparison\": \"EQUALS\", \"Value\": \"one\"}]";
 
+    /** RestAssured's port before {@link ClassFixturePort#pin}, put back once the class is done. */
+    private int previousPort;
+
+    @TestHTTPResource("/")
+    URI baseUri;
+
     @BeforeAll
-    static void enableSecurityHub() {
+    void enableSecurityHub() {
+        previousPort = ClassFixturePort.pin(baseUri);
         RestAssuredJsonUtils.configureAwsContentTypes();
         for (String account : List.of(KEPT, APPLIED)) {
             as(account).body("{\"EnableDefaultStandards\": false}").post("/accounts").then().statusCode(200);
         }
+    }
+
+    @AfterAll
+    void restoreThePort() {
+        ClassFixturePort.restore(previousPort);
     }
 
     @Test

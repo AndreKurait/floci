@@ -41,6 +41,9 @@ public final class CfnRollback {
      */
     public static final String ROLLBACK_OWNED_ATTR = "__FlociRollbackOwned";
 
+    /** Marks a new resource that failed and is deleted already, so that the rollback only reports it. */
+    public static final String ROLLBACK_DELETED_ATTR = "__FlociRollbackDeleted";
+
     /**
      * Marks a resource whose prior physical entity is still intact after a failed update, so the
      * rollback must not try to restore it. Set by a provisioner that creates the replacement before
@@ -296,6 +299,18 @@ public final class CfnRollback {
 
     public static final String APIGW_VALIDATOR_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayValidatorUpdateSnapshot";
 
+    /**
+     * The Amplify app, branch, domain or webhook as it was stored before an in-place update, so a failed stack update
+     * can put it back. Written and spent by {@code AmplifyCfnProvisioner}.
+     */
+    public static final String AMPLIFY_UPDATE_SNAPSHOT_ATTR = "__FlociAmplifyUpdateSnapshot";
+
+    /**
+     * The Amplify UI Builder component, form or theme as it was stored before an in-place update, so a failed stack
+     * update can put it back. Written and spent by {@code AmplifyUiBuilderCfnProvisioner}.
+     */
+    public static final String AMPLIFY_UI_BUILDER_UPDATE_SNAPSHOT_ATTR = "__FlociAmplifyUiBuilderUpdateSnapshot";
+
     public static final String STACK_SET_UPDATE_SNAPSHOT_ATTR = "__FlociStackSetUpdateSnapshot";
 
     /**
@@ -421,6 +436,9 @@ public final class CfnRollback {
      * {@code rollbackUpdate}, retained across a failed put back.
      */
     public static final String MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociManagedPolicyUpdateSnapshot";
+
+    /** On a {@code DELETE_FAILED} resource that a failed update added: only its delete is left to do. */
+    public static final String UNDELETED_CREATE_ATTR = "__FlociUndeletedCreate";
 
     /**
      * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
@@ -620,10 +638,11 @@ public final class CfnRollback {
     public static final String USES_ATTR_PREFIX = "__FlociUses";
 
     /**
-     * Holds the tags, stream setting and time-to-live setting a DynamoDB table carried before an
-     * in-place update changed them, with the account and region that address it, so a failed
-     * stack update can put all three back. Written by {@code DynamoDbCfnProvisioner} before its
-     * first mutating call and spent by its {@code rollbackUpdate}.
+     * Holds the settings a DynamoDB table or global table carried before an in-place update
+     * changed them, including its replica regions for a global table, with the account and region
+     * that address it, so a failed stack update can put them back. Written by
+     * {@code DynamoDbCfnProvisioner} before its first mutating call and spent by its
+     * {@code rollbackUpdate}.
      */
     public static final String DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR = "__FlociDynamoDbTableUpdateSnapshot";
 
@@ -884,10 +903,10 @@ public final class CfnRollback {
     /**
      * Has {@code delete} take away {@code physicalId}, which this provision made before it failed with {@code failure},
      * once it has asked for what that takes. A create that is refused it leaves the entity to the rollback of the stack,
-     * which asks again. For an update it stays then, reported {@code DELETE_FAILED} and owed to the next cleanup, and
-     * the resource is the one before it again, so that the rollback does not fail, as in
+     * which asks again. For an update one that is refused, or that fails, is reported {@code DELETE_FAILED} and owed to
+     * the next cleanup, and the resource is the one before it again, so that the rollback does not fail, as in
      * {@link CfnResourceDispatcher#rollbackUpdate(StackResource, String, Consumer)}. An entity under the physical ID of
-     * that one is what the resource has, and it does fail the rollback when it stays, as a delete that fails does.
+     * that one is what the resource has, and it does fail the rollback when it stays.
      */
     static void removeCreated(StackResource r, ProvisionContext ctx, String physicalId, RuntimeException failure,
                               Runnable delete) {
@@ -898,6 +917,9 @@ public final class CfnRollback {
             if (refusal.isEmpty()) {
                 delete.run();
                 r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
+                if (!ctx.isUpdate()) {
+                    r.getAttributes().put(ROLLBACK_DELETED_ATTR, "true");
+                }
                 return;
             }
             undone = new CfnRequestRefusedException(refusal.get());
@@ -920,15 +942,18 @@ public final class CfnRollback {
         // The engine restores the previous resource and keeps only what the cleanup record carries, so the
         // replacement is listed there for the next cleanup.
         ReplacementCleanup.recordOrphan(r, physicalId, r.getResourceType(), ctx.region(), known);
-        if (undone instanceof CfnRequestRefusedException && !physicalId.equals(ctx.priorPhysicalId())) {
-            r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
-            ProvisionContext.report(ctx.progress(), physicalId, "DELETE_FAILED", undone.getMessage());
-        } else {
+        if (physicalId.equals(ctx.priorPhysicalId())) {
             r.getAttributes().put(UPDATE_ROLLBACK_FAILURE_ATTR, reason);
-            if (!physicalId.equals(ctx.priorPhysicalId())) {
-                ReplacementCleanup.retryOrphan(r, physicalId);
-            }
+        } else {
+            r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
+            reportLeftover(ctx, physicalId, undone);
         }
+    }
+
+    /** Reports what an update made and could not take away again, which the next cleanup deletes. */
+    static void reportLeftover(ProvisionContext ctx, String physicalId, Throwable reason) {
+        ProvisionContext.report(ctx.progress(), physicalId, "DELETE_FAILED",
+                Objects.requireNonNullElse(reason.getMessage(), reason.getClass().getSimpleName()));
     }
 
     /**
@@ -1010,8 +1035,8 @@ public final class CfnRollback {
 
     /**
      * The values {@code current} holds for {@code keys}, in the keys' order: the one filter the tag
-     * snapshots and the IAM Role provisioner's failure cleanup all restore from, which keeps a
-     * key's null value as no value rather than the text "null".
+     * snapshots all restore from, which keeps a key's null value as no value rather than the text
+     * "null".
      */
     public static Map<String, String> valuesOf(Map<String, String> current, Collection<String> keys) {
         Map<String, String> values = new LinkedHashMap<>();

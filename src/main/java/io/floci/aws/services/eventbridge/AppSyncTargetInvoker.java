@@ -20,6 +20,7 @@ import io.floci.aws.services.appsync.graphql.auth.IdentityBuilder;
 import io.floci.aws.services.appsync.model.AuthenticationType;
 import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -105,7 +106,8 @@ public class AppSyncTargetInvoker {
             try {
                 Map<String, Object> result = execution.executeServiceMutation(apiId, operation, variables, auth,
                         field -> authorizer.refusal(
-                        target.getRoleArn(), accountId, EVENTS, ruleArn, List.of(new Permission("appsync:GraphQL",
+                        target.getRoleArn(), accountId, EVENTS, ruleArn, List.of(new Permission(
+                                IamAuthorizedActions.graphqlAction(),
                                 IamAuthValidator.fieldArn(endpoint.region(), accountId, apiId,
                                         field.typeName(), field.fieldName())))).isEmpty());
                 // GraphQL request errors omit data; execution results include it even when null

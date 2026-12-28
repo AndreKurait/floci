@@ -4,7 +4,7 @@
 
 **Endpoint:** `http://localhost:4566`
 
-Floci supports alternate contacts, primary contact information with phone number verification, account information and Account Region opt-in management over the AWS REST JSON protocol.
+Floci supports alternate contacts, primary contact information with phone number verification, account information, Regions and primary email updates over the AWS REST JSON protocol.
 
 ## Supported Actions
 
@@ -16,14 +16,19 @@ Floci supports alternate contacts, primary contact information with phone number
 | `DeleteAlternateContact` | - |
 | `PutContactInformation` | Creates or replaces the primary contact information of an account (`POST /putContactInformation`) |
 | `GetContactInformation` | Returns the primary contact information of an account and its phone verification status (`POST /getContactInformation`) |
-| `ListRegions` | - |
+| `ListRegions` | Lists the Regions of the partition and their opt-in status for an account (`POST /listRegions`) |
 | `SendPhoneNumberVerification` | Texts a one-time passcode to the phone number of the primary contact (`POST /sendPhoneNumberVerification`) |
 | `VerifyPhoneNumber` | Verifies the phone number of the primary contact with that passcode (`POST /verifyPhoneNumber`) |
 | `GetAccountInformation` | Returns the ID, name, creation date and state of an account (`POST /getAccountInformation`) |
 | `PutAccountName` | Renames an account (`POST /putAccountName`) |
-| `GetRegionOptStatus` | - |
-| `EnableRegion` | - |
-| `DisableRegion` | - |
+| `GetRegionOptStatus` | Returns the opt-in status of a Region (`POST /getRegionOptStatus`) |
+| `EnableRegion` | Enables an opt-in Region (`POST /enableRegion`) |
+| `DisableRegion` | Disables an opt-in Region (`POST /disableRegion`) |
+| `GetPrimaryEmail` | Returns the primary email of a member account (`POST /getPrimaryEmail`) |
+| `StartPrimaryEmailUpdate` | Mails a one-time passcode to the new primary email of a member account (`POST /startPrimaryEmailUpdate`) |
+| `AcceptPrimaryEmailUpdate` | Changes the primary email with that passcode (`POST /acceptPrimaryEmailUpdate`) |
+| `GetPrimaryEmailUpdateStatus` | Returns the status of the last primary email update (`POST /getPrimaryEmailUpdateStatus`) |
+| `GetGovCloudAccountInformation` | Returns the AWS GovCloud (US) account linked to a standard account (`POST /getGovCloudAccountInformation`) |
 <!-- floci:actions:end -->
 
 Alternate contacts and primary contact information are isolated by caller account and stored through `StorageFactory`.
@@ -38,9 +43,21 @@ An account in an organization takes its name, creation date and state from its O
 
 Account Management also keeps a name for each account through `StorageFactory`: the one `PutAccountName` last set, or else the name the account had in Organizations when it was created in or invited into an organization. An account that leaves its organization answers that name. The management account keeps one only if `PutAccountName` gave it one, so it has none after `DeleteOrganization` otherwise. An account in no organization is `ACTIVE`. It has no creation date, and no name until it is given one, because Floci has no sign-up to take them from.
 
+## Regions
+
+A Region that needs no opt-in is `ENABLED_BY_DEFAULT`, and enabling or disabling it fails with `ValidationException`. An opt-in Region is `DISABLED` until `EnableRegion`, and EC2 `DescribeRegions` then lists it as `opted-in` for that account. AWS takes minutes to hours to change a Region. In Floci it takes half a second, in which the status is `ENABLING` or `DISABLING` and the opposite change fails with `ConflictException`. The two `Region Opt-In Status Change` events, one for the start and one for the end, go to the default event bus of the calling account in `us-east-1` (or the matching Region of another partition). The second is not sent when Floci stops in between.
+
+Floci does not refuse requests to a disabled Region.
+
+## Primary email
+
+`StartPrimaryEmailUpdate` mails a six-digit passcode to the new address and answers `PENDING`. The mail goes through SES and is kept for the member account, so a test reads it back from `GET /_aws/ses` signed as that account (`Your verification code is 123456`). `AcceptPrimaryEmailUpdate` with that passcode as its `Otp` and the same `PrimaryEmail` answers `ACCEPTED` and changes the email in the account's Organizations record at once, after which `GetPrimaryEmailUpdateStatus` reports `COMPLETED`. An address another account of an organization has fails with `ConflictException`. The passcode is valid for 24 hours, or until a new update replaces it.
+
+`GetGovCloudAccountInformation` answers the account that Organizations `CreateGovCloudAccount` made along with the standard one, always `ACTIVE`.
+
 ## AWS-compatible failures
 
-Requests of all nine operations are checked by `RequestConstraintCheck` against the member types, required members, lengths, patterns and enum values generated from botocore's Account model, such as the `AlternateContactType` values (`BILLING`, `OPERATIONS`, `SECURITY`), the `PhoneNumber` pattern of `PutContactInformation` (a `+` followed by digits, spaces, parentheses, or hyphens), the six letters or digits of the `Otp` of `VerifyPhoneNumber`, and the `AccountName` of `PutAccountName` (1 to 50 printable ASCII characters other than `<` and `>`). `tools/aws/regen_account_shapes.py` vendors them; `make aws-data-sync` regenerates them and `make aws-data-check` checks for drift. A member of the wrong JSON type fails with `SerializationException` and any other violation with `ValidationException`. `PutContactInformation` also requires `StateOrRegion` for the countries the API reference documents as requiring it (`US`, `CA`, `GB`, `DE`, `JP`, `IN`, `BR`), a rule the model does not carry. `GetAlternateContact` and `DeleteAlternateContact` return `ResourceNotFoundException` when the requested contact has not been configured, and `GetContactInformation`, `SendPhoneNumberVerification` and `VerifyPhoneNumber` when no contact information has been stored.
+Requests of all eighteen operations are checked by `RequestConstraintCheck` against the member types, required members, lengths, patterns and enum values generated from botocore's Account model, such as the `AlternateContactType` values (`BILLING`, `OPERATIONS`, `SECURITY`), the `PhoneNumber` pattern of `PutContactInformation` (a `+` followed by digits, spaces, parentheses, or hyphens), the six letters or digits of the `Otp` of `VerifyPhoneNumber`, and the `AccountName` of `PutAccountName` (1 to 50 printable ASCII characters other than `<` and `>`). `tools/aws/regen_account_shapes.py` vendors them; `make aws-data-sync` regenerates them and `make aws-data-check` checks for drift. A member of the wrong JSON type fails with `SerializationException` and any other violation with `ValidationException`. `PutContactInformation` also requires `StateOrRegion` for the countries the API reference documents as requiring it (`US`, `CA`, `GB`, `DE`, `JP`, `IN`, `BR`), a rule the model does not carry. `GetAlternateContact` and `DeleteAlternateContact` return `ResourceNotFoundException` when the requested contact has not been configured, and `GetContactInformation`, `SendPhoneNumberVerification` and `VerifyPhoneNumber` when no contact information has been stored.
 
 A request that names an `AccountId` runs in the organizations context: the caller must be the organization's management account or its delegated administrator for Account Management, the organization must have all features and trusted access for Account Management enabled, and the `AccountId` must name a member account of that organization other than the management account. Any other request that names an `AccountId` returns `AccessDeniedException`, including the management account naming itself, whose own contacts and account information are reached by leaving `AccountId` out.
 
@@ -62,16 +79,15 @@ The four operations authorize the account or actual organization-member ARN. Ena
 status reads support `account:TargetRegion`; list requests do not invent that condition.
 
 Transition intents and deadlines use the existing Account storage configuration. Floci settles a transition
-after a local 500 ms schedule, including after restart, without a background worker. AWS completion may take
-much longer. Opposing requests during a transition conflict; repeated requests toward the same state are
+after a local 500 ms schedule, including after restart. AWS completion may take much longer. Opposing requests during a transition conflict; repeated requests toward the same state are
 local no-ops. Reset drains admitted writes before clearing state.
 
 Lists filter before paging, with `MaxResults` from 1 to 50 (local default 50). Local opaque tokens bind the
 account, partition, filters, page size and state generation. State changes, settlement, restart or reset can
 invalidate a token. Sorted output and this token lifetime are local implementation choices.
 
-This control plane does not propagate enablement into EC2, IAM regional access or other regional services.
-It does not emit transition events or enforce AWS Region-request quotas and rates.
+EC2 `DescribeRegions` reads this state. IAM regional access and the other regional services don't, and AWS
+Region-request quotas and rates are not enforced.
 
 ## Configuration
 

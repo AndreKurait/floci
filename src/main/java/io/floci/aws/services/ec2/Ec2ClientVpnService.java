@@ -275,7 +275,7 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
             throw Ec2Service.dryRunOperation();
         }
         endpoints.delete(key(region, id));
-        ec2.deleteTags(region, List.of(id), List.of());
+        ec2.removeTags(region, id);
     }
 
     /** {@code pending-associate} until a target network is associated, then {@code available}. */

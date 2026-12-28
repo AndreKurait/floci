@@ -325,7 +325,7 @@ class RequestChecksMemberConditionsTest {
                         assertEquals(expected, context.get(key));
                     }
                     return Optional.empty();
-                });
+                }, held -> Optional.empty());
         assertEquals(Optional.empty(), refusal);
         assertTrue(observed.get() > 0);
     }

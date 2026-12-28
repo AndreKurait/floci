@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,7 +51,7 @@ class AppSyncDomainCfnIntegrationTest {
                 "CREATE_COMPLETE");
         DomainNameConfig domain = domain(first);
         assertEquals("old", domain.description());
-        assertEquals(Map.of("stage", "old"), domain.tags());
+        assertEquals(Map.of("stage", "old"), StackTags.others(domain.tags()));
         assertEquals(first, output(created, "Ref"));
         assertEquals(domain.appsyncDomainName(), output(created, "Target"));
         assertEquals(domain.hostedZoneId(), output(created, "Zone"));
@@ -65,7 +66,7 @@ class AppSyncDomainCfnIntegrationTest {
 
         CfnStackWaits.updateStack(cloudFormation, name, template(first, "Two", "new", ""), "UPDATE_COMPLETE");
         assertEquals("new", domain(first).description());
-        assertEquals(Map.of("stage", "new"), domain(first).tags());
+        assertEquals(Map.of("stage", "new"), StackTags.others(domain(first).tags()));
         assertEquals(domain.appsyncDomainName(), domain(first).appsyncDomainName());
         assertEquals(output(created, "Two"), apiOf(first));
 

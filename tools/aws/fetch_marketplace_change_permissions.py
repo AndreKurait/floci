@@ -170,9 +170,14 @@ def fetch_url(url: str) -> str:
     return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
-def stale(vendored: dict, fetch=fetch_url) -> bool:
+def fetch_all(fetch=fetch_url) -> dict[str, str]:
+    """The page, by URL."""
+    return {PAGE: fetch(PAGE)}
+
+
+def stale(vendored: dict, pages: dict[str, str]) -> bool:
     """Whether the page now gives something other than the vendored file, its date aside."""
-    return vendored_sources.stale(vendored, build(fetch), FIELDS)
+    return vendored_sources.stale(vendored, build(pages.__getitem__), FIELDS)
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:

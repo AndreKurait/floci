@@ -91,6 +91,17 @@ API and in a stack.
 `NewDBClusterIdentifier` and `NewDBInstanceIdentifier` rename a cluster and an instance as
 [on RDS](rds.md#renaming). The graph database keeps running; the connections open to a renamed cluster are closed.
 
+Three settings of a cluster are checked, kept and reported, and change nothing about the graph database:
+
+- `NetworkType`, `IPV4` without one. `DUAL` needs an IPv6 CIDR block on every subnet of the subnet group, else the
+  request fails with `NetworkTypeNotSupported`. A snapshot does not hold it: a restored cluster has the one its
+  request names.
+- `ServerlessV2ScalingConfiguration`: 0 to 128 NCUs in half steps, the minimum not above the maximum.
+- `DBInstanceParameterGroupName` of `ModifyDBCluster` gives every instance of the cluster that parameter group. As
+  AWS ["only"](https://docs.aws.amazon.com/neptune/latest/apiref/API_ModifyDBCluster.html) takes it with a major
+  version upgrade, it counts when the new `EngineVersion` has another parameter group family than the old one, such as
+  `neptune1.3` after `neptune1.2`, and is ignored otherwise. Floci does not ask for `AllowMajorVersionUpgrade`.
+
 ## CloudFormation
 
 A stack makes `AWS::Neptune::DBCluster`, `DBInstance`, `DBSubnetGroup`, `DBParameterGroup` and

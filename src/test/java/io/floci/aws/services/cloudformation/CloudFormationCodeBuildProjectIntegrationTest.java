@@ -49,7 +49,8 @@ class CloudFormationCodeBuildProjectIntegrationTest {
 
         stack.update(template(name, "two", changed, ""), "UPDATE_COMPLETE");
         assertEquals("two", project(name).get("description"));
-        assertEquals(List.of(Map.of("key", "stage", "value", "two")), project(name).get("tags"));
+        assertEquals(List.of(Map.of("key", "stage", "value", "two")), named(name).getList(
+                "projects[0].tags.findAll { !it.key.startsWith('aws:') }"));
     }
 
     @Test

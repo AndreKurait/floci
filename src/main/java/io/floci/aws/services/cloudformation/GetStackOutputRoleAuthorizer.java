@@ -13,6 +13,7 @@ import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
@@ -30,7 +31,6 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -51,7 +51,7 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_
 @ApplicationScoped
 public class GetStackOutputRoleAuthorizer {
 
-    private static final String DESCRIBE_STACKS = "cloudformation:DescribeStacks";
+    private static final String DESCRIBE_STACKS = IamAuthorizedActions.actionFor("cloudformation", "DescribeStacks");
     private static final String ROLE_SESSION_NAME = "sts:RoleSessionName";
     private static final String SESSION_NAME = "GetStackOutput";
     private static final String SERVICE_ROLE_SESSION = "AWSCloudFormation";
@@ -341,7 +341,7 @@ public class GetStackOutputRoleAuthorizer {
         if (role.isEmpty() || (enforced() && !mayAssume(identity, role.get(), roleArn, context.get()))) {
             throw new AwsException("AccessDenied", CloudFormationTemplateEngine.sdkErrorMessage(
                     AccessDeniedMessages.notAuthorized(identity.caller().callerArn(),
-                            "sts:AssumeRole", roleArn, null),
+                            IamAuthorizedActions.actionFor("sts", "AssumeRole"), roleArn, null),
                     "AWSSecurityTokenService", 403, "AccessDenied"), 403);
         }
         return AwsArnUtils.parse(roleArn).accountId();

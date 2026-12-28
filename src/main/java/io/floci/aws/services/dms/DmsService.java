@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -2245,7 +2246,7 @@ public class DmsService implements Resettable, AccountPurgeable {
     }
 
     private static boolean isReserved(String value) {
-        return RESERVED_TAG_PREFIXES.stream().anyMatch(value::startsWith);
+        return RESERVED_TAG_PREFIXES.stream().anyMatch(value::startsWith) && !SystemTags.given(value);
     }
 
     private static AwsException notFoundForArn(String resourceArn) {

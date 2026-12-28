@@ -24,6 +24,11 @@ public class DocDbInstance {
     private String preferredMaintenanceWindow;
     private boolean copyTagsToSnapshot;
     private int promotionTier = 1;
+    /** A record persisted before the field reads as RDS's default for new instances. */
+    private String caCertificateIdentifier = "rds-ca-rsa2048-g1";
+    private boolean performanceInsightsEnabled;
+    /** The key's ARN; it stays when Performance Insights is turned off. */
+    private String performanceInsightsKmsKeyId;
     private String dbiResourceId;
     /** The identifier it had, while what names it by that has yet to follow a rename. */
     private String renamedFrom;
@@ -68,6 +73,21 @@ public class DocDbInstance {
     public void setCopyTagsToSnapshot(boolean copyTagsToSnapshot) { this.copyTagsToSnapshot = copyTagsToSnapshot; }
     public int getPromotionTier() { return promotionTier; }
     public void setPromotionTier(int promotionTier) { this.promotionTier = promotionTier; }
+
+    public String getCaCertificateIdentifier() { return caCertificateIdentifier; }
+    public void setCaCertificateIdentifier(String caCertificateIdentifier) {
+        this.caCertificateIdentifier = caCertificateIdentifier;
+    }
+
+    public boolean isPerformanceInsightsEnabled() { return performanceInsightsEnabled; }
+    public void setPerformanceInsightsEnabled(boolean performanceInsightsEnabled) {
+        this.performanceInsightsEnabled = performanceInsightsEnabled;
+    }
+
+    public String getPerformanceInsightsKmsKeyId() { return performanceInsightsKmsKeyId; }
+    public void setPerformanceInsightsKmsKeyId(String performanceInsightsKmsKeyId) {
+        this.performanceInsightsKmsKeyId = performanceInsightsKmsKeyId;
+    }
 
     public String getDbInstanceArn() { return dbInstanceArn; }
     public void setDbInstanceArn(String dbInstanceArn) { this.dbInstanceArn = dbInstanceArn; }

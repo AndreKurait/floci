@@ -8,9 +8,11 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsResourceType;
+import io.floci.aws.services.s3vectors.S3VectorsAccessLogs;
 import io.floci.aws.services.s3vectors.S3VectorsLogging;
 import io.floci.aws.services.s3vectors.S3VectorsResourceType;
 import io.floci.aws.services.s3vectors.S3VectorsService;
+import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
@@ -35,19 +37,24 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     private static final String PROPERTIES = "__FlociS3VectorsProperties";
     private static final String PROPERTIES_PRIOR = "__FlociS3VectorsPropertiesBeforeUpdate";
     private static final String TAG_SNAPSHOT = "__FlociS3VectorsTagsBeforeUpdate";
-    private static final String LOGGING_SNAPSHOT = "__FlociS3VectorsLoggingBeforeUpdate";
     private static final String LOGGING = "LoggingConfiguration";
+    private static final String LOGGING_SNAPSHOT = "__FlociS3VectorsLoggingBeforeUpdate";
+    private static final String METADATA = "MetadataConfiguration";
+    private static final String TEXT_SEARCH = "TextSearchConfigurations";
+    private static final String TEXT_SEARCH_SNAPSHOT = "__FlociS3VectorsTextSearchBeforeUpdate";
     private static final Pattern KMS_KEY_ARN = Pattern.compile(
             "arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:[-a-z0-9]*:[0-9]{12}:"
                     + KmsResourceType.KEY.prefix() + ".+");
 
     private final S3VectorsService service;
+    private final S3VectorsAccessLogs accessLogs;
     private final S3VectorsLogging logging;
     private final CfnOperationCaller operationCaller;
 
-    public S3VectorsCfnProvisioner(S3VectorsService service, S3VectorsLogging logging,
-                                   CfnOperationCaller operationCaller) {
+    public S3VectorsCfnProvisioner(S3VectorsService service, S3VectorsAccessLogs accessLogs,
+                                   S3VectorsLogging logging, CfnOperationCaller operationCaller) {
         this.service = service;
+        this.accessLogs = accessLogs;
         this.logging = logging;
         this.operationCaller = operationCaller;
     }
@@ -61,10 +68,10 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         ObjectNode resolved = props == null ? MAPPER.createObjectNode()
                 : (ObjectNode) ctx.engine().resolveNode(props);
-        ObjectNode immutable = withoutMutable(resolved);
+        ObjectNode immutable = immutable(resolved);
         Map<String, String> before = new HashMap<>(resource.getAttributes());
         boolean updatesEntity = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), before);
-        boolean reuse = updatesEntity && immutable.equals(withoutMutable(readProperties(resource)));
+        boolean reuse = updatesEntity && immutable.equals(readProperties(resource));
         Map<String, String> tags = ctx.resolveTags(resolved, "Tags");
         switch (resource.getResourceType()) {
             case "AWS::S3Vectors::VectorBucket" -> provisionBucket(resource, resolved, tags, reuse, updatesEntity, ctx);
@@ -79,18 +86,25 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionBucket(StackResource resource, JsonNode props, Map<String, String> tags,
                                  boolean reuse, boolean updatesEntity, ProvisionContext ctx) {
+        VectorBucketLogging desiredLogging = logging(props);
         VectorBucket bucket;
-        VectorBucketLogging desiredLogging = logging(props, ctx);
         if (reuse) {
             String name = arnParts(ctx.priorPhysicalId(), false)[1];
             bucket = service.getVectorBucket(name, ctx.region());
+            boolean changesLogging = changesLogging(desiredLogging, bucket.getLogging(), ctx);
+            if (changesLogging) {
+                // Before the tags are changed, so that a refused target leaves them as they were.
+                accessLogs.requireTarget(desiredLogging, ctx.region());
+            }
             snapshotTags(resource, bucket.getTags());
             resource.getAttributes().put(LOGGING_SNAPSHOT, MAPPER.valueToTree(bucket.getLogging()).toString());
             service.replaceBucketTags(name, tags, ctx.region());
-            if (changesLogging(desiredLogging, bucket.getLogging(), ctx)) {
+            if (changesLogging) {
                 logging.put(operationCaller.caller(ctx.region()), name, desiredLogging, ctx.region());
             }
         } else {
+            // Before the bucket is created, so that a refused target leaves none.
+            accessLogs.requireTarget(desiredLogging, ctx.region());
             String name = physicalName(props, "VectorBucketName", resource, ctx);
             rejectSameNameReplacement(ctx, updatesEntity, S3VectorsResourceType.BUCKET.prefix() + name);
             bucket = service.createVectorBucket(name, encryption(props, ctx, "AES256", true), tags, ctx.region());
@@ -107,6 +121,25 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         resource.setPhysicalId(bucket.getVectorBucketArn());
         resource.getAttributes().put("VectorBucketArn", bucket.getVectorBucketArn());
         resource.getAttributes().put("CreationTime", bucket.getCreationTime().toString());
+    }
+
+    /** The LoggingConfiguration {@code props} give, checked as the API's own member is, or null when they give none. */
+    private static VectorBucketLogging logging(JsonNode props) {
+        JsonNode config = props.path(LOGGING);
+        return config.isMissingNode() || config.isNull() ? null
+                : S3VectorsAccessLogs.loggingOf(Map.of("loggingEnabled", apiMembers(config)));
+    }
+
+    /** {@code node} with the first letter of each property's name in lower case, as the API spells its members. */
+    private static JsonNode apiMembers(JsonNode node) {
+        if (!node.isObject()) {
+            return node;
+        }
+        ObjectNode members = MAPPER.createObjectNode();
+        node.properties().forEach(property -> members.set(
+                Character.toLowerCase(property.getKey().charAt(0)) + property.getKey().substring(1),
+                apiMembers(property.getValue())));
+        return members;
     }
 
     /**
@@ -126,6 +159,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     private void provisionIndex(StackResource resource, JsonNode props, Map<String, String> tags,
                                 boolean reuse, boolean updatesEntity, ProvisionContext ctx) {
         String bucketName = bucketName(props, ctx);
+        List<TextSearchConfiguration> textSearch = textSearch(props, ctx);
         String dataType = required(props, "DataType", ctx);
         String distanceMetric = required(props, "DistanceMetric", ctx);
         int dimension;
@@ -138,12 +172,20 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         if (reuse) {
             String name = arnParts(ctx.priorPhysicalId(), true)[3];
             index = service.getIndex(bucketName, name, ctx.region());
+            // Before the tags are changed, so that refused keys leave them as they were.
+            service.requireTextSearch(index, textSearch);
             snapshotTags(resource, index.getTags());
+            resource.getAttributes().put(TEXT_SEARCH_SNAPSHOT,
+                    MAPPER.valueToTree(index.getTextSearchConfigurations()).toString());
             service.replaceIndexTags(bucketName, name, tags, ctx.region());
+            if (!textSearch.equals(index.getTextSearchConfigurations())) {
+                service.replaceTextSearch(bucketName, name, textSearch, ctx.region());
+            }
         } else {
             String name = physicalName(props, "IndexName", resource, ctx);
-            rejectSameNameReplacement(ctx, updatesEntity, S3VectorsResourceType.BUCKET.prefix() + bucketName + S3VectorsResourceType.INDEX.prefix() + name);
-            JsonNode metadataKeys = props.path("MetadataConfiguration").path("NonFilterableMetadataKeys");
+            rejectSameNameReplacement(ctx, updatesEntity, S3VectorsResourceType.BUCKET.prefix() + bucketName
+                    + S3VectorsResourceType.INDEX.prefix() + name);
+            JsonNode metadataKeys = props.path(METADATA).path("NonFilterableMetadataKeys");
             List<String> keys = new ArrayList<>();
             if (!metadataKeys.isMissingNode()) {
                 if (!metadataKeys.isArray()) {
@@ -154,11 +196,41 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             index = service.createIndex(bucketName, name, dimension, dataType, distanceMetric,
-                    keys, encryption(props, ctx, null, false), tags, ctx.region());
+                    keys, textSearch, encryption(props, ctx, null, false), tags, ctx.region());
         }
         resource.setPhysicalId(index.getIndexArn());
         resource.getAttributes().put("IndexArn", index.getIndexArn());
         resource.getAttributes().put("CreationTime", index.getCreationTime().toString());
+    }
+
+    private static List<TextSearchConfiguration> textSearch(JsonNode props, ProvisionContext ctx) {
+        JsonNode given = props.path(METADATA).path(TEXT_SEARCH);
+        List<TextSearchConfiguration> configurations = new ArrayList<>();
+        if (given.isMissingNode() || given.isNull()) {
+            return configurations;
+        }
+        if (!given.isArray()) {
+            throw validation("TextSearchConfigurations must be a list.");
+        }
+        for (JsonNode each : given) {
+            configurations.add(new TextSearchConfiguration(ctx.resolveOptional(each, "MetadataKey"),
+                    ctx.resolveOptional(each, "Language")));
+        }
+        return configurations;
+    }
+
+    /** The properties of {@code props} a change of replaces the resource: all but its tags, logging and text search. */
+    private static ObjectNode immutable(ObjectNode props) {
+        ObjectNode immutable = props.deepCopy();
+        immutable.remove("Tags");
+        immutable.remove(LOGGING);
+        if (immutable.path(METADATA) instanceof ObjectNode metadata) {
+            metadata.remove(TEXT_SEARCH);
+            if (metadata.isEmpty()) {
+                immutable.remove(METADATA);
+            }
+        }
+        return immutable;
     }
 
     private static String physicalName(JsonNode props, String property, StackResource resource,
@@ -232,30 +304,6 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         return result;
     }
 
-    private static VectorBucketLogging logging(JsonNode props, ProvisionContext ctx) {
-        JsonNode config = props.path(LOGGING);
-        if (config.isMissingNode() || config.isNull()) {
-            return null;
-        }
-        String bucket = ctx.resolveOptional(config, "TargetBucket");
-        String prefix = config.hasNonNull("TargetPrefix") ? ctx.engine().resolve(config.get("TargetPrefix")) : null;
-        String dateSource = ctx.resolveOptional(config.path("TargetObjectKeyFormat").path("PartitionedPrefix"),
-                "PartitionDateSource");
-        if (bucket == null || prefix == null || prefix.length() > 1024
-                || !("EventTime".equals(dateSource) || "DeliveryTime".equals(dateSource))) {
-            throw validation("LoggingConfiguration requires TargetBucket, a TargetPrefix of at most 1024 characters, "
-                    + "and a PartitionDateSource of EventTime or DeliveryTime in TargetObjectKeyFormat.");
-        }
-        return new VectorBucketLogging(bucket, prefix, dateSource);
-    }
-
-    /** What a change of replaces the resource; a stack of an older Floci kept the logging it did not apply here. */
-    private static ObjectNode withoutMutable(JsonNode props) {
-        ObjectNode immutable = ((ObjectNode) props).deepCopy();
-        immutable.remove(List.of("Tags", LOGGING));
-        return immutable;
-    }
-
     private static String required(JsonNode props, String name, ProvisionContext ctx) {
         String value = ctx.resolveOrDefault(props, name, null);
         if (value == null) {
@@ -265,7 +313,10 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static JsonNode readProperties(StackResource resource) {
-        return readJson(resource.getAttributes().getOrDefault(PROPERTIES, "{}"));
+        // A stack from before logging or text search was applied kept it with the rest; a change of either
+        // replaces nothing.
+        return readJson(resource.getAttributes().getOrDefault(PROPERTIES, "{}")) instanceof ObjectNode properties
+                ? immutable(properties) : MAPPER.createObjectNode();
     }
 
     private static JsonNode readJson(String json) {
@@ -329,11 +380,16 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         String[] parts = arnParts(resource.getPhysicalId(), index);
         if (index) {
             service.replaceIndexTags(parts[1], parts[3], tags, region);
+            String textSearch = resource.getAttributes().remove(TEXT_SEARCH_SNAPSHOT);
+            if (textSearch != null) {
+                service.replaceTextSearch(parts[1], parts[3], List.of(MAPPER.treeToValue(readJson(textSearch),
+                        TextSearchConfiguration[].class)), region);
+            }
         } else {
             service.replaceBucketTags(parts[1], tags, region);
             String logged = resource.getAttributes().remove(LOGGING_SNAPSHOT);
             if (logged != null) {
-                service.setLogging(parts[1], MAPPER.treeToValue(readJson(logged), VectorBucketLogging.class), region);
+                service.putLogging(parts[1], MAPPER.treeToValue(readJson(logged), VectorBucketLogging.class), region);
             }
         }
         resource.getAttributes().remove(TAG_SNAPSHOT);
@@ -361,6 +417,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(PROPERTIES_PRIOR);
         resource.getAttributes().remove(TAG_SNAPSHOT);
         resource.getAttributes().remove(LOGGING_SNAPSHOT);
+        resource.getAttributes().remove(TEXT_SEARCH_SNAPSHOT);
         ReplacementCleanup.clear(resource);
     }
 }

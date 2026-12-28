@@ -325,6 +325,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 () -> publish(r, live), true, snapshot -> {
                     snapshot.put("name", live.getName());
                     snapshotConfig(snapshot, current, configRequest);
+                    snapshotNodeEntry(snapshot, current, configRequest);
                 }, () -> {
                     if (versionFirst) {
                         eksService.updateClusterVersion(live.getName(), versionRequest);
@@ -735,6 +736,21 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * Names the node role of a cluster with EKS Auto Mode compute when it has no access entry before a request that
+     * makes EKS give it one, so the rollback takes that one back. An entry it has already is not the update's.
+     */
+    private void snapshotNodeEntry(ObjectNode snapshot, Cluster live, UpdateClusterConfigRequest request) {
+        if (request == null || !request.changesAutoMode() && request.accessConfig() == null) {
+            return;
+        }
+        ComputeConfig compute = request.computeConfig() == null ? live.getComputeConfig() : request.computeConfig();
+        if (compute != null && Boolean.TRUE.equals(compute.enabled()) && compute.nodeRoleArn() != null
+                && !eksService.hasAccessEntry(live.getName(), compute.nodeRoleArn())) {
+            snapshot.put("nodeRoleWithoutEntry", compute.nodeRoleArn());
+        }
+    }
+
+    /**
      * Drives the tags of a cluster or nodegroup to {@code tags}: the one path an update and its rollback take.
      */
     private void converge(String arn, Map<String, String> tags, Collection<String> managedKeys) {
@@ -749,9 +765,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(StackResource r, JsonNode snapshot, String keysAttr) {
-        List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-        converge(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotTags(snapshot), touched);
+        converge(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotTags(snapshot),
+                Ec2Tags.touchedKeys(snapshot));
         String name = CfnRollback.snapshotText(snapshot, "name");
         if (name != null && (snapshot.has("endpoint") || snapshot.has("logging") || snapshot.has("authenticationMode")
                 || snapshot.has("upgradePolicy"))) {
@@ -789,6 +804,10 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             eksService.restoreAutoMode(name, MAPPER.convertValue(autoMode.get("compute"), ComputeConfig.class),
                     MAPPER.convertValue(autoMode.get("storage"), StorageConfig.class),
                     MAPPER.convertValue(autoMode.get("loadBalancing"), ElasticLoadBalancing.class));
+        }
+        String nodeRole = CfnRollback.snapshotText(snapshot, "nodeRoleWithoutEntry");
+        if (name != null && nodeRole != null) {
+            eksService.undoAutoModeNodeEntry(name, nodeRole);
         }
         JsonNode nodegroup = snapshot.get("nodegroup");
         if (nodegroup != null) {

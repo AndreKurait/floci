@@ -1716,7 +1716,7 @@ public class AslExecutor {
             NestedTaskCredentials.validateShape(credentials);
         }
         lambdaTaskAuthorizer.authorize(sm, credentials == null ? null : JsonNodes.asText(credentials.path("RoleArn")),
-                required.get().deniedError(), required.get().permissions(), required.get().checksExecutionRole());
+                required.get());
     }
 
     /** The DynamoDB table of a name in the state machine's Region, as its task's call finds it; null for none. */
@@ -2065,7 +2065,7 @@ public class AslExecutor {
             }
         }
 
-        String taskRoleArn = credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn;
+        String taskRoleArn = callingRole(sm, credentialsRoleArn);
 
         // DynamoDB optimized integrations (4 actions)
         if (integration.isOptimizedService("dynamodb")) {
@@ -2088,22 +2088,19 @@ public class AslExecutor {
         // AWS SDK service integrations: Redshift Data API (provisioned clusters and Serverless workgroups)
         if (integration.isSdkService("redshiftdata") && integration.suffix().isEmpty()) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkRedshiftData(integration, input, region,
-                    Caller.role(credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn));
+            return invokeAwsSdkRedshiftData(integration, input, region, Caller.role(taskRoleArn));
         }
 
         // AWS SDK service integration: RDS Data API ExecuteStatement
         if (integration.isSdkService("rdsdata")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkRdsData(integration, input, region,
-                    Caller.role(credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn));
+            return invokeAwsSdkRdsData(integration, input, region, Caller.role(taskRoleArn));
         }
 
         // SQS optimized integration
         if (integration.is("sqs", "sendMessage")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeOptimizedSqsSendMessage(input, region,
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeOptimizedSqsSendMessage(input, region, taskRoleArn);
         }
 
         // HTTP optimized integration
@@ -2115,22 +2112,19 @@ public class AslExecutor {
         // AWS SDK service integration: SQS SendMessage
         if (integration.isSdk("sqs", "sendMessage")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkSqsSendMessage(input, region,
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeAwsSdkSqsSendMessage(input, region, taskRoleArn);
         }
 
         // SNS optimized integration
         if (integration.is("sns", "publish")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeSnsPublish(input, region, "SNS.",
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeSnsPublish(input, region, "SNS.", taskRoleArn);
         }
 
         // AWS SDK service integration: SNS Publish
         if (integration.isSdk("sns", "publish")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeSnsPublish(input, region, "Sns.",
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeSnsPublish(input, region, "Sns.", taskRoleArn);
         }
 
         // AWS SDK service integration: CloudFormation (query protocol → JSON)
@@ -2147,7 +2141,7 @@ public class AslExecutor {
 
         // S3 PutObject — optimized and aws-sdk integrations
         if (integration.is("s3", "putObject") || integration.isSdk("s3", "putObject")) {
-            return invokeS3PutObject(input, credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeS3PutObject(input, taskRoleArn);
         }
 
         if (SdkManagementTaskInvoker.supports(integration)) {
@@ -2197,8 +2191,7 @@ public class AslExecutor {
         // AWS SDK service integrations: Step Functions
         if (integration.isSdkService("sfn")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkSfn(integration, input, region,
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeAwsSdkSfn(integration, input, region, taskRoleArn);
         }
 
         // AWS SDK service integrations: EventBridge Scheduler
@@ -2299,7 +2292,7 @@ public class AslExecutor {
             ObjectNode region = objectMapper.createObjectNode();
             region.put("RegionName", name.id());
             region.put("Endpoint", partition.regionalHostname("ec2", name.id()));
-            region.put("OptInStatus", "opt-in-not-required");
+            region.put("OptInStatus", ec2Service.regionOptInStatus(name));
             regions.add(region);
         }
         result.set("Regions", regions);
@@ -2445,6 +2438,14 @@ public class AslExecutor {
             return "{}";
         }
         return node.isString() ? JsonNodes.asText(node) : objectMapper.writeValueAsString(node);
+    }
+
+    /**
+     * The role a task calls an API as: its {@code Credentials} role, {@code credentialsRoleArn}, else the role of the
+     * state machine's execution.
+     */
+    private static String callingRole(StateMachine sm, String credentialsRoleArn) {
+        return credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn;
     }
 
     /**

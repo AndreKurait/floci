@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.core.lifecycle.Resettable;
@@ -190,7 +191,7 @@ public class CostAnomalyService implements Resettable {
         ObjectNode resource = existing(storage, account, arn, "ResourceNotFoundException").deepCopy();
         ObjectNode updatedTags = (ObjectNode) resource.get("tags");
         updatedTags.setAll(tags(request, true));
-        CostResourceTags.requireFits(updatedTags.size());
+        CostResourceTags.requireFits(SystemTags.counted(updatedTags));
         storage.putForAccount(account, arn, resource);
     }
 

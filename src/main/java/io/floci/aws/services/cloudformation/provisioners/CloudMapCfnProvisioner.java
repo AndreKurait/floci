@@ -87,7 +87,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
         if (ctx.isUpdate() && createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
             Namespace current = cloudMapService.getNamespace(ctx.priorPhysicalId(), ctx.region());
-            snapshot(r, current.getDescription(), null, null, current.getTags(), dns ? current.getSoaTtl() : null,
+            snapshot(r, current.getDescription(), null, null, current.getTags(), dns ? ownSoaTtl(current) : null,
                     null, ctx.region());
             if (!ctx.changesTagsAlone(r)) {
                 cloudMapService.updateNamespace(ctx.priorPhysicalId(), description, soaTtl, ctx.region());
@@ -98,7 +98,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
 
-        ctx.requireCreate(r, props);
+        ctx.requireCreate(r, props, true);
         Operation op = switch (r.getResourceType()) {
             case HTTP_NAMESPACE -> cloudMapService.createHttpNamespace(name, null, description, tags, ctx.region());
             case PUBLIC_DNS_NAMESPACE ->
@@ -156,7 +156,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         }
 
         String serviceName = name == null || name.isBlank() ? generatedName(r.getLogicalId()) : name;
-        ctx.requireCreate(r, props);
+        ctx.requireCreate(r, props, true);
         Service service = cloudMapService.createService(serviceName, namespaceId, null, description,
                 json(dnsConfig), json(healthCheckConfig), json(customConfig), type, tags, ctx.region());
         if (attributes != null && !attributes.isEmpty()) {
@@ -187,6 +187,15 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "Value of property Properties.DnsProperties.SOA.TTL must be an integer.", 400);
         }
+    }
+
+    /**
+     * The SOA time to live a DNS namespace was given, or null when it has none of its own and answers the default,
+     * which one stored by an earlier Floci holds as a value.
+     */
+    private static Integer ownSoaTtl(Namespace namespace) {
+        Long ttl = namespace.getSoaTtl();
+        return ttl == null || ttl == Namespace.DEFAULT_SOA_TTL ? null : Integer.valueOf(ttl.intValue());
     }
 
     /** Keeps what an in-place update overwrites, for {@link #rollbackUpdate} to put back. */
@@ -354,9 +363,13 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
                 replaceAttributes(cloudMapService.getService(resource.getPhysicalId(), region), attributes);
             }
         } else {
-            JsonNode soaTtl = snapshot.path("SoaTtl");
-            cloudMapService.updateNamespace(resource.getPhysicalId(), description,
-                    soaTtl.isNumber() ? JsonNodes.intValue(soaTtl) : null, region);
+            JsonNode prior = snapshot.path("SoaTtl");
+            Integer soaTtl = prior.isNumber() ? Integer.valueOf(JsonNodes.intValue(prior)) : null;
+            // A namespace with no TTL of its own keeps the one its zone has, unless the failed update gave it one.
+            if (prior.isNull() && ownSoaTtl(cloudMapService.getNamespace(resource.getPhysicalId(), region)) != null) {
+                soaTtl = Namespace.DEFAULT_SOA_TTL;
+            }
+            cloudMapService.updateNamespace(resource.getPhysicalId(), description, soaTtl, region);
         }
         Map<String, String> tags = new HashMap<>();
         snapshot.path("Tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));

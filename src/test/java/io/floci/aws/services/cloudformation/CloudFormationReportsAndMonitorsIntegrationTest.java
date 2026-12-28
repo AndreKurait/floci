@@ -15,6 +15,7 @@ import io.floci.aws.services.rum.RumService;
 import io.floci.aws.services.rum.model.AppMonitor;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -76,7 +77,8 @@ class CloudFormationReportsAndMonitorsIntegrationTest {
             assertEquals(one ? "a.example.com" : null, held.getDomain());
             assertEquals(one ? null : List.of("b.example.com"), held.getDomainList());
             assertEquals(one ? 0.5 : 1.0, held.getAppMonitorConfiguration().path("SessionSampleRate").doubleValue());
-            assertEquals(one ? Map.of("step", "one", "dropped", "x") : Map.of("step", "two"), held.getTags());
+            assertEquals(one ? Map.of("step", "one", "dropped", "x") : Map.of("step", "two"),
+                    StackTags.others(held.getTags()));
         });
         assertThrows(AwsException.class, () -> callIn(() -> rum.getAppMonitor(REGION, stack)));
     }
@@ -92,7 +94,7 @@ class CloudFormationReportsAndMonitorsIntegrationTest {
                     ReportDefinition held = callIn(() -> cur.reportDefinition(stack, REGION));
                     assertEquals(stack, output(created, "Ref"));
                     assertEquals("one".equals(step) ? "a" : "b", held.getS3Prefix());
-                    assertEquals(Map.of("step", step), held.getTags());
+                    assertEquals(Map.of("step", step), StackTags.others(held.getTags()));
                 });
         assertThrows(AwsException.class, () -> callIn(() -> cur.reportDefinition(stack, REGION)));
     }
@@ -114,7 +116,7 @@ class CloudFormationReportsAndMonitorsIntegrationTest {
                     assertEquals(arn, output(created, "Att"));
                     Export held = callIn(() -> exports.getExport(arn));
                     assertEquals(step, held.getDescription());
-                    assertEquals(Map.of("step", step), held.getResourceTags());
+                    assertEquals(Map.of("step", step), StackTags.others(held.getResourceTags()));
                     assertEquals("DAILY", held.getDataQuery().getTableConfigurations()
                             .get("COST_AND_USAGE_REPORT").get("TIME_GRANULARITY"));
                 });
@@ -174,10 +176,10 @@ class CloudFormationReportsAndMonitorsIntegrationTest {
                     assertEquals(held.getEventIntegrationArn(), output(created, "Att"));
                     if ("one".equals(step)) {
                         assertNull(held.getDescription());
-                        assertEquals(Map.of(), held.getTags());
+                        assertEquals(Map.of(), StackTags.others(held.getTags()));
                     } else {
                         assertEquals("two", held.getDescription());
-                        assertEquals(Map.of("step", "two"), held.getTags());
+                        assertEquals(Map.of("step", "two"), StackTags.others(held.getTags()));
                     }
                 });
         assertThrows(AwsException.class, () -> callIn(() -> integrations.getEventIntegration(stack, REGION)));
@@ -191,9 +193,9 @@ class CloudFormationReportsAndMonitorsIntegrationTest {
                 collection.formatted(stack, "two"), (created, step) -> {
                     assertEquals(stack, output(created, "Ref"));
                     assertEquals(arn, output(created, "Att"));
-                    assertEquals(Map.of("step", step), callIn(() -> collections.storedTags(arn)));
+                    assertEquals(Map.of("step", step), StackTags.others(callIn(() -> collections.storedTags(arn))));
                 });
-        assertEquals(Map.of(), callIn(() -> collections.storedTags(arn)));
+        assertEquals(Map.of(), StackTags.others(callIn(() -> collections.storedTags(arn))));
     }
 
     @Test

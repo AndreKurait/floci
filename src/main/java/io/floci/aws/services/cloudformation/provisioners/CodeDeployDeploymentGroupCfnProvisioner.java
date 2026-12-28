@@ -219,7 +219,7 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
             }
             updateInPlace(resource, ctx, application, name, configName, serviceRole, fields, tags);
         } else {
-            ctx.requireCreate(resource, props);
+            ctx.requireCreate(resource, props, !stub);
             codeDeployService.createDeploymentGroup(ctx.region(), application, name, configName, serviceRole,
                     fields, tagList(tags));
         }
@@ -280,9 +280,7 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         codeDeployService.replaceDeploymentGroupSettings(region, application, name,
                 JsonNodes.asText(group.path("deploymentConfigName"), null),
                 JsonNodes.asText(group.path("serviceRoleArn"), null), fields);
-        List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-        reconcileTags(codeDeployService.deploymentGroupArn(region, application, name), touched,
+        reconcileTags(codeDeployService.deploymentGroupArn(region, application, name), Ec2Tags.touchedKeys(snapshot),
                 CfnRollback.snapshotTags(snapshot));
     }
 

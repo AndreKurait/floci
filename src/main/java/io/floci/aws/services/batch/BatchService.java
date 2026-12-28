@@ -9,6 +9,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -345,6 +346,28 @@ public class BatchService {
         return out;
     }
 
+    /**
+     * Gives a compute environment the settings back that {@link #describeComputeEnvironments} had for it before an
+     * update. One that {@code before} does not have goes, where {@link #updateComputeEnvironment} keeps what it is not
+     * sent.
+     */
+    public synchronized void restoreComputeEnvironment(String ref, JsonNode before) {
+        BatchComputeEnvironment env = resolveComputeEnvironment(ref);
+        env.setState(text(before, "state", env.getState()));
+        env.setServiceRole(textOrNull(before, "serviceRole"));
+        env.setComputeResources(map(before.path("computeResources")));
+        env.setContext(textOrNull(before, "context"));
+        env.setUnmanagedvCpus(before.hasNonNull("unmanagedvCpus") ? before.path("unmanagedvCpus").asInt() : null);
+        env.setUpdatePolicy(mapOrNull(before.path("updatePolicy")));
+        env.setEcsSettings(mapOrNull(before.path("ecsSettings")));
+        env.setEksConfiguration(mapOrNull(before.path("eksConfiguration")));
+        computeEnvironmentStore.put(env.getComputeEnvironmentArn(), env);
+    }
+
+    private Map<String, Object> mapOrNull(JsonNode node) {
+        return node.isObject() ? map(node) : null;
+    }
+
     public synchronized ObjectNode deleteComputeEnvironment(JsonNode request) {
         String ref = requiredText(request, "computeEnvironment");
         Optional<BatchComputeEnvironment> env = resolveComputeEnvironmentOptional(ref);
@@ -556,8 +579,8 @@ public class BatchService {
     /**
      * TagResource merges: tags already on the resource that the request omits are kept, as on
      * AWS. The request map obeys the same rules as create-time tags (reserved {@code aws:} keys,
-     * key and value lengths, at most 50 entries), and so does the merged result: a request that
-     * fits on its own can still push a resource past 50, and nothing is stored when it does.
+     * key and value lengths, at most 50 entries). A request that fits on its own can still push a
+     * resource past 50, and nothing is stored when it does.
      */
     public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
         if (tags == null || tags.isEmpty()) {
@@ -567,7 +590,7 @@ public class BatchService {
         Taggable target = taggable(resourceArn);
         Map<String, String> merged = new LinkedHashMap<>(target.tags());
         merged.putAll(tags);
-        validateTags(merged);
+        requireTagCount(merged);
         // The new tags are set on the resource and stored; a store that refuses the write gets the old ones back.
         TagCommits.commit(() -> target.store().accept(merged), target.tags(), target.restore());
     }
@@ -2381,18 +2404,22 @@ public class BatchService {
         }
     }
 
+    private void requireTagCount(Map<String, String> tags) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
+            throw client("tags can contain at most 50 entries");
+        }
+    }
+
     private void validateTags(Map<String, String> tags) {
         if (tags == null || tags.isEmpty()) {
             return;
         }
-        if (tags.size() > MAX_TAGS) {
-            throw client("tags can contain at most 50 entries");
-        }
+        requireTagCount(tags);
         tags.forEach((key, value) -> {
             if (key == null || key.isBlank() || key.length() > 128) {
                 throw client("tag keys must be 1-128 characters");
             }
-            if (key.toLowerCase().startsWith("aws:")) {
+            if (key.toLowerCase().startsWith("aws:") && !SystemTags.given(key)) {
                 throw client("tag keys must not start with aws:");
             }
             if (value != null && value.length() > 256) {

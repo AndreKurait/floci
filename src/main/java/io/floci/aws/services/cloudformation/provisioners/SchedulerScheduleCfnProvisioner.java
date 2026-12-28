@@ -105,7 +105,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         boolean sameAddress = inPlace && priorGroup.equals(group);
         boolean groupMove = inPlace && !sameAddress;
         if (!sameAddress) {
-            ctx.requireCreate(resource, props);
+            ctx.requireCreate(resource, props, groupMove);
         }
 
         Schedule schedule;
@@ -291,6 +291,19 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         String name = physicalId.substring(separator + 1);
         CfnDeletes.safeDelete("Scheduler schedule", physicalId,
                 () -> schedulerService.deleteSchedule(name, group, region), "ResourceNotFoundException");
+    }
+
+    /** A schedule is known by its name in its group. */
+    @Override
+    public boolean isSameEntity(StackResource one, StackResource other) {
+        return one.getAttributes().getOrDefault(GROUP_ATTR, "default")
+                .equals(other.getAttributes().getOrDefault(GROUP_ATTR, "default"));
+    }
+
+    /** What the cleanup names is the address with the group; Ref and the physical ID are the name. */
+    @Override
+    public String publicPhysicalId(String physicalId) {
+        return physicalId == null ? null : physicalId.substring(physicalId.indexOf('/') + 1);
     }
 
     private static String address(String group, String name) {
@@ -521,6 +534,10 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             ReplacementCleanup.rollback(cleanup, (type, id, region) -> deleteAddress(id, region));
         } catch (RuntimeException failure) {
             cleanupFailure = failure;
+            if (!Boolean.parseBoolean(resource.getAttributes().get(NAME_REPLACEMENT_ATTR))) {
+                // A move to another group replaces nothing, so what it made is part of the change that is undone.
+                ReplacementCleanup.failRollback(cleanup);
+            }
         } finally {
             String restoredAddress = cleanup.getPhysicalId();
             resource.setPhysicalId(restoredAddress.substring(restoredAddress.indexOf('/') + 1));

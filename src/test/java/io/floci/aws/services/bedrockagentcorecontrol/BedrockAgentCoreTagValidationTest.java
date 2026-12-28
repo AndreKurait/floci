@@ -38,6 +38,18 @@ class BedrockAgentCoreTagValidationTest {
     }
 
     @Test
+    void aTagThatCloudFormationGivesDoesNotCount() {
+        ObjectNode tags = MAPPER.createObjectNode().put("aws:cloudformation:stack-name", "agents");
+        for (int i = 0; i < 50; i++) {
+            tags.put("key-" + i, "value-" + i);
+        }
+
+        BedrockAgentCoreTagValidation.validateTags(tags);
+        assertInvalid(tags.put("extra", "value"), "1 validation error detected: Value at 'tags' failed to satisfy "
+                + "constraint: Member must have length less than or equal to 50");
+    }
+
+    @Test
     void keepsMalformedTagTypeErrors() {
         assertInvalid(MAPPER.createObjectNode().put("key", 123), "tag value must be a string");
         assertInvalid(MAPPER.createArrayNode(), "tags must be an object with at most 50 entries");
