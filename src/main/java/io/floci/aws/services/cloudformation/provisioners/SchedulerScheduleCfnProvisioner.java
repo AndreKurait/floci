@@ -293,6 +293,13 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                 () -> schedulerService.deleteSchedule(name, group, region), "ResourceNotFoundException");
     }
 
+    /** A schedule is known by its name in its group. */
+    @Override
+    public boolean isSameEntity(StackResource one, StackResource other) {
+        return one.getAttributes().getOrDefault(GROUP_ATTR, "default")
+                .equals(other.getAttributes().getOrDefault(GROUP_ATTR, "default"));
+    }
+
     private static String address(String group, String name) {
         return group + "/" + name;
     }

@@ -21,6 +21,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.stubbing.Answer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -34,6 +35,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -56,9 +58,11 @@ class CfnUndeletedCreateTest {
     private static final String QUEUE = "AWS::SQS::Queue";
     private static final String POLICY = "AWS::IAM::Policy";
     private static final String GROUP = "AWS::Cognito::UserPoolGroup";
+    private static final String ADDITION = "AWS::IAM::UserToGroupAddition";
     private static final String SNAPSHOT = "__FlociTestUpdateSnapshot";
 
     private static final List<String> ROLES = List.of("auditor", "reader", "writer");
+    private static final List<String> USERS = List.of("ann", "ben");
     private static final String TRUST = """
             {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "sts:AssumeRole",
                                                      "Principal": {"Service": "ec2.amazonaws.com"}}]}""";
@@ -71,6 +75,8 @@ class CfnUndeletedCreateTest {
     private final Set<String> queues = new TreeSet<>();
     /** The groups, each as its user pool and its name. */
     private final Set<String> groups = new TreeSet<>();
+    /** The ARNs of the other resources that the last queue was made beside. */
+    private Set<String> others = Set.of();
     private boolean mayDelete = true;
     private int failingDeletes;
     private boolean undoFails;
@@ -84,7 +90,8 @@ class CfnUndeletedCreateTest {
     private final IamService iam = iam();
     private final CloudFormationService service = CloudFormationServiceFixture.create(new CfnResourceDispatcher(mapper,
             new CloudFormationResourceRegistry(List.of(new Queues(), new Groups(),
-                    new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam)))),
+                    new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam)),
+                    new IamUserToGroupAdditionCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam)))),
             mock(CfnDynamicReferences.class), null,
             CfnResourceAccesses.enforcing(() -> """
                     {"Statement": [{"Effect": "Allow", "Resource": "*", "Action": "*"},
@@ -141,6 +148,29 @@ class CfnUndeletedCreateTest {
         assertEquals("Added-3", resource("Added").getPhysicalId());
         assertEquals("CREATE_COMPLETE", resource("Added").getStatus());
         assertEquals(Set.of("Kept-1", "Added-3"), queues);
+        assertEquals(Set.of("Kept-1", "Added-2"), others);
+    }
+
+    /** Its create was rolled back, so the policy keeps it no more than one that the rollback deleted. */
+    @ParameterizedTest
+    @CsvSource({"0, delete", "0, next", "1, next"})
+    void retainExceptOnCreateDoesNotKeepIt(int failingDeletes, String then) throws Exception {
+        run("CREATE", "Kept", "1");
+        this.failingDeletes = 1;
+        ObjectNode added = mapper.createObjectNode().put("Type", QUEUE).put("DeletionPolicy", "RetainExceptOnCreate");
+        added.putObject("Properties").put("VisibilityTimeout", "1");
+        update(added, true);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", status());
+        assertEquals(Set.of("Kept-1", "Added-2"), queues);
+
+        this.failingDeletes = failingDeletes;
+        if ("delete".equals(then)) {
+            service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+            assertEquals(Set.of(), queues);
+        } else {
+            run("UPDATE", "Kept", "2");
+            assertEquals(Set.of("Kept-1"), queues);
+        }
     }
 
     @Test
@@ -237,6 +267,25 @@ class CfnUndeletedCreateTest {
                 "writer", "next".equals(then) ? "removes" : "changes"), rolePolicies());
     }
 
+    /** It finds its user in the group, so the delete of the other one has to leave that one there. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void anAdditionThatIsMadeAnewKeepsItsUserInTheGroup(int failingDeletes) throws Exception {
+        run("CREATE", "Kept", "1");
+        this.failingDeletes = 1;
+        update(addition("ann", "ben"), true);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", status());
+        assertEquals(Set.of("ann", "ben"), members());
+
+        this.failingDeletes = failingDeletes;
+        update(addition("ann"), false);
+        assertEquals("UPDATE_COMPLETE", status());
+        assertEquals(failingDeletes == 1 ? Set.of("ann") : Set.of("ann", "ben"), members());
+
+        service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        assertEquals(Set.of(), members());
+    }
+
     /** A group of the same name is another one in another user pool, and the one there was in the same. */
     @ParameterizedTest
     @CsvSource({"first, first/admins", "second, second/admins"})
@@ -262,6 +311,13 @@ class CfnUndeletedCreateTest {
         policy.withObject("/Properties/PolicyDocument").put("Version", "2012-10-17").putArray("Statement").addObject()
                 .put("Effect", "Allow").put("Action", "s3:" + action).put("Resource", "*");
         return policy;
+    }
+
+    private ObjectNode addition(String... users) {
+        ObjectNode addition = mapper.createObjectNode().put("Type", ADDITION);
+        ArrayNode names = addition.putObject("Properties").put("GroupName", "team").putArray("Users");
+        List.of(users).forEach(names::add);
+        return addition;
     }
 
     private ObjectNode group(String pool) {
@@ -397,16 +453,24 @@ class CfnUndeletedCreateTest {
         return actions;
     }
 
+    private Set<String> members() {
+        return Set.copyOf(iam.getGroup("team").getUserNames());
+    }
+
     private IamService iam() {
         EmulatorConfig config = StorageFactories.config(directory, ACCOUNT);
         storage = StorageFactories.open(config, "memory");
         IamService iam = spy(new IamService(storage, config, new RegionResolver(REGION, ACCOUNT), Clock.systemUTC()));
-        doAnswer(call -> {
+        Answer<Object> delete = call -> {
             if (failingDeletes-- > 0) {
                 throw new AwsException("InternalFailure", "Not now", 500);
             }
             return call.callRealMethod();
-        }).when(iam).deleteRolePolicy(anyString(), anyString());
+        };
+        doAnswer(delete).when(iam).deleteRolePolicy(anyString(), anyString());
+        doAnswer(delete).when(iam).removeUserFromGroup(anyString(), anyString());
+        iam.createGroup("team", "/");
+        USERS.forEach(user -> iam.createUser(user, "/"));
         ROLES.forEach(role -> iam.createRole(role, "/", TRUST, null, 3600, Map.of()));
         return iam;
     }
@@ -472,6 +536,8 @@ class CfnUndeletedCreateTest {
                 resource.getAttributes().put(CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR, "{}");
             }
             queues.add(resource.getPhysicalId());
+            others = CfnWrittenPolicy.peersOf(ctx, resource).stream().map(each -> each.get("Arn"))
+                    .collect(Collectors.toSet());
         }
 
         @Override

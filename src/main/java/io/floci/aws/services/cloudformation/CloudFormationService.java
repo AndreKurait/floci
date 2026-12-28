@@ -7379,7 +7379,8 @@ public class CloudFormationService implements ResourceProvider {
                 (name, output, outputRegion, roleArn) ->
                         resolveStackOutput(accountId, name, output, outputRegion, roleArn, identity),
                 parameterTypes,
-                resourceValueResolver(resources), retainFailedResources).withTemplateResources(resources);
+                resourceValueResolver(resources), retainFailedResources).withTemplateResources(resources)
+                .withUndeletedResources(stack::undeletedResourcesSnapshot);
     }
 
     /**
@@ -8301,8 +8302,8 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * Applies a resource's {@code DeletionPolicy}. {@code Retain} keeps the resource on every stack
      * operation; {@code RetainExceptOnCreate} keeps it too, except when the create that made it is
-     * rolled back. Every other value falls through to the delete, which under {@code Snapshot} takes a snapshot first
-     * where the type's provisioner does so, and is a plain delete otherwise.
+     * rolled back, or was and its delete is still owed. Every other value falls through to the delete, which under
+     * {@code Snapshot} takes a snapshot first where the type's provisioner does so, and is a plain delete otherwise.
      *
      * @return {@code true} when the resource was kept and reported as {@code DELETE_SKIPPED}
      */
@@ -8371,7 +8372,8 @@ public class CloudFormationService implements ResourceProvider {
 
     private static boolean retainsResource(StackResource resource, boolean createRollback) {
         String policy = resource.getDeletionPolicy();
-        return "Retain".equals(policy) || (!createRollback && "RetainExceptOnCreate".equals(policy));
+        return "Retain".equals(policy) || ("RetainExceptOnCreate".equals(policy) && !createRollback
+                && !isUndeletedCreate(resource));
     }
 
     private void completeResourceDeletion(Stack stack, StackResource resource) {
