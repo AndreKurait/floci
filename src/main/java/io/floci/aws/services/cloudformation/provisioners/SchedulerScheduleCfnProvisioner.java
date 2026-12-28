@@ -77,7 +77,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             // the delete the last rollback could not make.
             ReplacementCleanup.endRollbackRetry(resource);
         }
-        if (ctx.isUpdate() && resource.getAttributes().containsKey(SNAPSHOT_ATTR)) {
+        if (ctx.isUpdate() && resource.getAttributes().containsKey(SNAPSHOT_ATTR) && ctx.owesUndo()) {
             // One that is refused has undone nothing, so only one that fails is the failure of a rollback.
             ctx.finishUndo(resource, () -> {
                 try {
@@ -556,6 +556,10 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         readCleanup(resource);
+        return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
+    }
+
+    private boolean restoreUpdate(StackResource resource) {
         JsonNode snapshot = readSnapshot(resource);
         if (snapshot != null && JsonNodes.asBoolean(snapshot.path("destinationCreated"), false)) {
             // Disable the move's destination before restoring an enabled original, even if deleting

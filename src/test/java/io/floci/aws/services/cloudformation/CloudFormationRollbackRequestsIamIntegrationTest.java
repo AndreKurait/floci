@@ -694,6 +694,34 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertThat(read(request), not(containsString(mark)));
     }
 
+    /** The instance that the skipped undo would have deleted is not made anew, and nobody asks for the right to. */
+    @Test
+    void theUpdateAfterASkippedUndoLeavesTheInstanceOfAStackSet() {
+        EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
+                policyOf(ALL));
+        String delete = "cloudformation:DeleteStackInstances";
+        deploy("CreateStack", root, stackSet("[\"us-east-1\"]"), "CREATE_COMPLETE");
+        String both = stackSet("[\"us-east-1\", \"eu-west-1\"]");
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", delete, "*")), both, delete);
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        String instance = instance("eu-west-1");
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", delete, "*")),
+                both.replace("\"PermissionModel\"", "\"Description\": \"third\", \"PermissionModel\""),
+                "UPDATE_COMPLETE");
+
+        assertEquals(instance, instance("eu-west-1"));
+        deleteStack(root);
+    }
+
+    /** The ID of the stack that the stack set has in {@code region}. */
+    private String instance(String region) {
+        return XmlPath.from(read("cloudformation Action=DescribeStackInstance&Version=2010-05-15&StackSetName=set-"
+                + suffix + "&StackInstanceAccount=" + account + "&StackInstanceRegion=" + region))
+                .getString("**.find { it.name() == 'StackId' }");
+    }
+
     /** The update in between leaves the targets, and its rollback leaves the record of them. */
     @Test
     void aTargetTheSkippedUndoLeftIsDeregisteredAfterARolledBackUpdateToo() {

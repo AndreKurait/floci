@@ -101,7 +101,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         StackSetOperationPreferences preferences = resolvePreferences(props, ctx);
 
         if (ctx.isUpdate()) {
-            if (requiresUpdateRecovery(r)) {
+            if (retainsFailedUpdateState(r) && ctx.owesUndo()) {
                 ctx.finishUndo(r, () -> rollbackUpdate(r));
             }
             ReplacementCleanup.endRollbackRetry(r);
@@ -238,16 +238,26 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean retainsFailedUpdateState(StackResource resource) {
-        return requiresUpdateRecovery(resource);
-    }
-
-    @Override
-    public boolean requiresUpdateRecovery(StackResource resource) {
         return resource.getAttributes().containsKey(CfnRollback.STACK_SET_UPDATE_SNAPSHOT_ATTR);
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return retainsFailedUpdateState(resource);
+    }
+
+    /** Not where the snapshot is that of an update that succeeded and whose rollback was skipped. */
+    @Override
+    public boolean requiresUpdateRecovery(StackResource resource) {
+        return "UPDATE_FAILED".equals(resource.getStatus()) && retainsFailedUpdateState(resource);
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
+        return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
+    }
+
+    private boolean restoreUpdate(StackResource resource) {
         String attemptedId = resource.getPhysicalId();
         boolean hasPriorInputs = CREATE_ONLY_INPUTS.hasPrior(resource);
         try {

@@ -900,6 +900,19 @@ public final class CfnRollback {
     }
 
     /**
+     * Runs {@code undo}. One that fails may have put part of the update back, so {@code r} still owes it, and the next
+     * update does all of it where a rollback skips that.
+     */
+    static boolean owedUntilDone(StackResource r, BooleanSupplier undo) {
+        try {
+            return undo.getAsBoolean();
+        } catch (RuntimeException failure) {
+            CfnHandlerWork.oweUndo(r);
+            throw failure;
+        }
+    }
+
+    /**
      * Whether a failed update changed nothing yet of a resource that has the {@code snapshot} of an earlier one, whose
      * rollback was skipped. Then {@code r} has the attributes {@code found} again, that snapshot with them, and the
      * stack sees by the values themselves that this update wrote nothing ({@link CfnHandlerWork#recordedNothing}).
