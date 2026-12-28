@@ -97,9 +97,7 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
                 JsonNode response = handle("UpdateProject", written, ctx.region(), ctx.accountId());
                 identify(r, name, response, ctx);
                 // Both take requests of their own, whose rights an update that leaves these properties is not asked for.
-                if (!ctx.leaves(PROJECT, props, "Visibility", "ResourceAccessRole")) {
-                    applyVisibility(request, r.getAttributes().get("Arn"), ctx);
-                }
+                applyVisibility(r, props, request, response, ctx);
                 if (!ctx.leaves(PROJECT, props, "Triggers")) {
                     applyWebhook(r, request, response, ctx);
                 }
@@ -108,7 +106,7 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
             JsonNode response = handle("CreateProject", request, ctx.region(), ctx.accountId());
             identify(r, name, response, ctx);
             project(name, ctx.region()).ifPresent(project -> r.getAttributes().put(MADE_ATTR, identity(project)));
-            applyVisibility(request, r.getAttributes().get("Arn"), ctx);
+            applyVisibility(r, props, request, response, ctx);
             applyWebhook(r, request, response, ctx);
         }
     }
@@ -173,17 +171,28 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
         throw new UnsupportedOperationException("A project is changed with its tags");
     }
 
-    private void applyVisibility(JsonNode properties, String arn, ProvisionContext ctx) {
-        if (!properties.hasNonNull("resourceAccessRole") && ctx.previouslyDeclared("ResourceAccessRole")) {
+    /**
+     * Gives the project the visibility and the role for its viewers that the template changes. The request for either
+     * has to name a visibility: for a change of the role alone the one the project has, as {@code response} says it.
+     */
+    private void applyVisibility(StackResource r, JsonNode props, JsonNode properties, JsonNode response,
+                                 ProvisionContext ctx) {
+        String arn = r.getAttributes().get("Arn");
+        boolean changesVisibility = !ctx.leaves(PROJECT, props, "Visibility")
+                && (properties.hasNonNull("visibility") || ctx.previouslyDeclared("Visibility"));
+        boolean changesRole = !ctx.leaves(PROJECT, props, "ResourceAccessRole");
+        boolean givesRole = changesRole && properties.hasNonNull("resourceAccessRole");
+        if (changesRole && !givesRole && ctx.previouslyDeclared("ResourceAccessRole")) {
             codeBuild.removeResourceAccessRole(ctx.region(), arn);
         }
-        if (!properties.hasNonNull("visibility") && !properties.hasNonNull("resourceAccessRole")
-                && !ctx.previouslyDeclared("Visibility")) {
+        if (!changesVisibility && !givesRole) {
             return;
         }
+        JsonNode visibility = changesVisibility ? properties.path("visibility")
+                : response.path("project").path("projectVisibility");
         ObjectNode request = mapper.createObjectNode().put("projectArn", arn)
-                .put("projectVisibility", JsonNodes.asText(properties.path("visibility"), "PRIVATE"));
-        if (properties.hasNonNull("resourceAccessRole")) {
+                .put("projectVisibility", JsonNodes.asText(visibility, "PRIVATE"));
+        if (givesRole) {
             request.set("resourceAccessRole", properties.get("resourceAccessRole"));
         }
         handle("UpdateProjectVisibility", request, ctx.region(), ctx.accountId());

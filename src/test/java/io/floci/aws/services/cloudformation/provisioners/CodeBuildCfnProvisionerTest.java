@@ -13,6 +13,7 @@ import io.floci.aws.services.codebuild.model.Project;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -227,6 +228,37 @@ class CodeBuildCfnProvisionerTest {
 
         verify(handler).handle(eq("UpdateProject"), any(), any(), any());
         verifyNoMoreInteractions(handler);
+    }
+
+    /** One request writes both, so the other is named as it is, or not at all: it may be changed outside the stack. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            PUBLIC_READ, one, PUBLIC_READ, two, PRIVATE, two
+            PUBLIC_READ, one, PRIVATE, one, PRIVATE,
+            '', one, '', two, PUBLIC_READ, two
+            '', one, PUBLIC_READ, one, PUBLIC_READ,
+            """)
+    void anUpdateOfTheVisibilityOrTheRoleLeavesTheOther(String before, String roleBefore, String now, String roleNow,
+                                                       String written, String roleWritten) throws Exception {
+        String held = "PUBLIC_READ".equals(before) ? "PRIVATE" : "PUBLIC_READ";
+        ObjectNode answer = mapper.createObjectNode();
+        answer.putObject("project").put("projectVisibility", held);
+        when(handler.handle(any(), any(), any(), any())).thenAnswer(inv -> Response.ok(answer).build());
+
+        updateInstaller(viewed(before, roleBefore), viewed(now, roleNow));
+
+        ObjectNode request = mapper.createObjectNode()
+                .put("projectArn", "arn:aws:codebuild:us-east-1:000000000000:project/installer")
+                .put("projectVisibility", written);
+        if (roleWritten != null) {
+            request.put("resourceAccessRole", roleWritten);
+        }
+        verify(handler).handle("UpdateProjectVisibility", request, "us-east-1", "000000000000");
+    }
+
+    private ObjectNode viewed(String visibility, String role) {
+        ObjectNode props = properties("installer", "one").put("ResourceAccessRole", role);
+        return visibility.isEmpty() ? props : props.put("Visibility", visibility);
     }
 
     /** A webhook goes with the one that the template before asked for. */
