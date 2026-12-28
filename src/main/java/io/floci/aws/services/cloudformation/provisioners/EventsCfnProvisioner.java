@@ -808,7 +808,12 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Name", busName);
         r.getAttributes().put(EVENT_BUS_CREATED_TIME_ATTR, eventBusCreatedTime(bus));
         recordEventBusManagedTagKeys(r, tags.keySet());
-        recordEventBusManagedPolicy(r, policy);
+        // A statement that a skipped rollback left stays on record where the update leaves the policy, so that the one
+        // that drops the policy takes it off the bus.
+        if (createdBus || r.getAttributes().get(EVENT_BUS_MANAGED_POLICY_ATTR) == null
+                || !ctx.leaves(r.getResourceType(), props, "Policy")) {
+            recordEventBusManagedPolicy(r, policy);
+        }
 
         if (createdBus && !policy.isNull()) {
             CfnRollback.guarded(r, ctx, true, () -> eventBridgeService.deleteEventBus(busName, ctx.region()), () -> { },

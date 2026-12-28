@@ -1334,6 +1334,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (desiredGroups != null) {
             rdsService.requireVpcSecurityGroupsFit(ctx.region(), id, subnetGroupName, desiredGroups);
         }
+        if (!created) {
+            requireDroppedRoles(r, props, ctx, instance.getAssociatedRoles(), roles, "DBInstance", id);
+        }
         BackupReplication replication = backupReplication(props, engine);
         boolean replicationChanges = !created && backupReplicationChanges(props, ctx);
         if (created && replication != null) {
@@ -1429,7 +1432,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (created && replication != null) {
             replicateNewInstanceBackups(r, instance, replication, ctx);
         }
-        ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
+        recordRoles(r, props, ctx, attributesBefore, roles, created);
         r.setPhysicalId(instance.getDbInstanceIdentifier());
         r.getAttributes().put("DBInstanceIdentifier", instance.getDbInstanceIdentifier());
         if (instance.getEndpoint() != null) {
@@ -2191,6 +2194,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         MAPPER.createObjectNode().put("DBClusterIdentifier", id));
             }
         }
+        if (!created) {
+            requireDroppedRoles(r, props, ctx, cluster.getAssociatedRoles(), roles, "DBCluster", id);
+        }
         // The settings all go to ModifyDBCluster, so an update that changes none of them leaves each as it is.
         boolean modifies = !created && !ctx.leavesAllBut(r.getResourceType(), props, DB_CLUSTER_NOT_MODIFIED);
         boolean setsHttpEndpoint = created || !ctx.leaves(r.getResourceType(), props, "EnableHttpEndpoint");
@@ -2319,7 +2325,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, clusterRecord(stateBefore, passwordReference,
                         region, ctx, roleChange.added(), roleChange.removed()).toString());
             }
-            ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
+            recordRoles(r, props, ctx, attributesBefore, roles, created);
             // EnableHttpEndpoint updates with no interruption; a template that leaves it out wants it off.
             if (setsHttpEndpoint && httpEndpoint != cluster.isHttpEndpointEnabled()) {
                 cluster = rdsService.setHttpEndpoint(region, cluster.getDbClusterIdentifier(), httpEndpoint);
@@ -2832,6 +2838,37 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
             throw e;
         }
+    }
+
+    /**
+     * Records the roles of the template. Where the update leaves them, a role that a skipped rollback left stays on
+     * record, so that the update that changes them takes it off.
+     */
+    private static void recordRoles(StackResource r, JsonNode props, ProvisionContext ctx,
+                                    Map<String, String> attributesBefore, List<DbRoleAssociation> roles,
+                                    boolean created) {
+        if (!created && ASSOCIATED_ROLES.read(attributesBefore) != null
+                && ctx.leaves(r.getResourceType(), props, "AssociatedRoles")) {
+            ASSOCIATED_ROLES.clearPrior(r);
+            return;
+        }
+        ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
+    }
+
+    /**
+     * Requires what taking a role off the database {@code id} of this {@code kind} needs, where the stack gave it one
+     * that the template does not have. One that a skipped rollback left goes, too, which the templates do not tell.
+     */
+    private static void requireDroppedRoles(StackResource r, JsonNode props, ProvisionContext ctx,
+                                            List<DbRoleAssociation> current, List<DbRoleAssociation> roles,
+                                            String kind, String id) {
+        if (ctx.leaves(r.getResourceType(), props, "AssociatedRoles")
+                || droppedRoles(r, roles).stream().noneMatch(role -> containsRole(current, role))) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put(kind + "Identifier", id);
+        ctx.requireUpdateCall(r, "rds:RemoveRoleFrom" + kind, request);
+        ctx.undoneBy(r, "rds:AddRoleTo" + kind, request);
     }
 
     /** The roles the last template declared that this one does not. */

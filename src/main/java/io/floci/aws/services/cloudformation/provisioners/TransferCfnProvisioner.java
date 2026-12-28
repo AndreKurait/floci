@@ -20,6 +20,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -281,7 +282,12 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         resource.setPhysicalId(user.getArn());
         resource.getAttributes().put("Arn", user.getArn());
         resource.getAttributes().put(TEMPLATE_TAG_KEYS, MAPPER.valueToTree(tags.keySet()).toString());
-        resource.getAttributes().put(TEMPLATE_SSH_KEYS, MAPPER.valueToTree(sshKeys).toString());
+        // One that a skipped rollback left stays on record where the update leaves the keys, so that the update that
+        // changes them takes it off the user.
+        if (!inPlace || attributesBefore.get(TEMPLATE_SSH_KEYS) == null
+                || !ctx.leaves(USER_TYPE, props, "SshPublicKeys")) {
+            resource.getAttributes().put(TEMPLATE_SSH_KEYS, MAPPER.valueToTree(sshKeys).toString());
+        }
         ReplacementCleanup.record(resource, ctx, attributesBefore);
     }
 
@@ -320,6 +326,14 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         UserSnapshot previous = snapshotUser(serverId, existing,
                 transferService.listTagsForResource(existing.getArn()), new ArrayList<>(tags.keySet()),
                 sshKeys, previousTemplateTagKeys, previousTemplateSshKeys);
+        boolean leavesSshKeys = ctx.leaves(USER_TYPE, props, "SshPublicKeys");
+        Set<String> managedSshKeys = managedValues(previousTemplateSshKeys);
+        if (!leavesSshKeys && previous.sshKeys().stream()
+                .anyMatch(key -> managedSshKeys.contains(key.body()) && !sshKeys.contains(key.body()))) {
+            ObjectNode request = MAPPER.createObjectNode().put("ServerId", serverId).put("UserName", userName);
+            ctx.requireUpdateCall(resource, "transfer:DeleteSshPublicKey", request);
+            ctx.undoneBy(resource, "transfer:ImportSshPublicKey", request);
+        }
         resource.getAttributes().put(USER_UPDATE_SNAPSHOT, MAPPER.valueToTree(previous).toString());
         try {
             // The keys and the tags have actions of their own, so each is written only where the update changes it.
@@ -328,8 +342,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                             homeDirectory != null && !homeDirectory.isBlank() ? homeDirectory : "/",
                             homeDirectoryType != null && !homeDirectoryType.isBlank() ? homeDirectoryType : "PATH",
                             mappings, policy, posixProfile);
-            if (!ctx.leaves(USER_TYPE, props, "SshPublicKeys")) {
-                reconcileSshKeys(user, sshKeys, managedValues(previousTemplateSshKeys));
+            if (!leavesSshKeys) {
+                reconcileSshKeys(user, sshKeys, managedSshKeys);
             }
             if (!ctx.leavesTags(resource)) {
                 reconcileUserTags(user.getArn(), tags, previousTemplateTagKeys);

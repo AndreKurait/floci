@@ -115,6 +115,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     /** The document this resource last attached to the table's stream, and that stream's ARN. */
     static final String APPLIED_STREAM_POLICY_ATTR = "__FlociDynamoDbAppliedStreamPolicy";
     static final String APPLIED_STREAM_POLICY_ARN_ATTR = "__FlociDynamoDbAppliedStreamPolicyArn";
+    private static final String REPLICAS = "Replicas";
+    private static final String PUT_POLICY = "dynamodb:PutResourcePolicy";
+    private static final String DELETE_POLICY = "dynamodb:DeleteResourcePolicy";
     private static final String STREAM_SPECIFICATION = "StreamSpecification";
     private static final String STREAM_POLICY_SNAPSHOT = "streamPolicy";
     private static final String DESTINATION_ACTIVE = "ACTIVE";
@@ -582,11 +585,25 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             Map<String, String> currentTags = dynamoDb.tables().listTagsOfResource(scope, table.getTableArn());
             // The policy is written when the table is new, when the update edited or removed the block, or when the
             // block resolves to another document than the one attached last (a reference to a replaced resource).
-            // A policy changed outside the stack survives an update that leaves the document as it was.
+            // A policy changed outside the stack survives an update that leaves the document as it was, and one that a
+            // skipped rollback left stays, too.
+            boolean leavesPolicy = left.test(plainTable ? RESOURCE_POLICY : REPLICAS);
             boolean policyApplies = policyManaged
                     && (created || !ctx.isUpdate() || policyEdited(ctx.changes(TABLE, props))
                     || !Objects.equals(desiredPolicy, r.getAttributes().get(APPLIED_POLICY_ATTR))
-                    && (desiredPolicy != null || globalTable));
+                    && (desiredPolicy != null || globalTable && !leavesPolicy));
+            boolean leavesStream = left.test(STREAM_SPECIFICATION);
+            boolean leavesStreamPolicy = leavesStream && (plainTable || leavesPolicy);
+            boolean streamPolicyApplies = streamPolicyManaged && (desiredStreamPolicy != null || !leavesStreamPolicy);
+            if (policyApplies && inPlaceUpdate && (leavesPolicy || desiredPolicy == null)) {
+                requirePolicyWrite(r, table.getTableArn(), desiredPolicy, r.getAttributes().get(APPLIED_POLICY_ATTR),
+                        ctx);
+            }
+            if (streamPolicyApplies && leavesStream && (leavesStreamPolicy || desiredStreamPolicy == null)
+                    && table.isStreamEnabled()) {
+                requirePolicyWrite(r, table.getStreamArn(), desiredStreamPolicy,
+                        appliedStreamPolicy(r, table.getStreamArn()), ctx);
+            }
             List<GlobalSecondaryIndex> declaredIndexes = left.test(GLOBAL_SECONDARY_INDEXES)
                     ? standing(gsis, table) : gsis;
             if (inPlaceUpdate) {
@@ -674,7 +691,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     table = dynamoDb.tables().disableStream(scope, tableName);
                 }
             }
-            if (streamPolicyManaged) {
+            if (streamPolicyApplies) {
                 reconcileStreamPolicy(r, scope, tableName, table, desiredStreamPolicy, created || !ctx.isUpdate(), ctx);
             }
 
@@ -1121,7 +1138,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * entry it chooses, its members still as written.
      */
     private static JsonNode localReplica(JsonNode props, String region, CloudFormationTemplateEngine engine) {
-        JsonNode declared = props != null ? engine.resolvePropertyShape(props.get("Replicas")) : null;
+        JsonNode declared = props != null ? engine.resolvePropertyShape(props.get(REPLICAS)) : null;
         JsonNode replicas = declared == null || declared.isArray() ? declared : engine.resolveNode(declared);
         if (replicas == null || !replicas.isArray()) {
             return null;
@@ -1141,7 +1158,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * list, so a Deny in either protects nothing.
      */
     private static void reportUnattachedReplicaPolicies(String tableName, JsonNode props, ProvisionContext ctx) {
-        JsonNode replicas = props != null ? ctx.engine().resolveNode(props.get("Replicas")) : null;
+        JsonNode replicas = props != null ? ctx.engine().resolveNode(props.get(REPLICAS)) : null;
         if (replicas == null || !replicas.isArray()) {
             return;
         }
@@ -1180,6 +1197,26 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().put(APPLIED_POLICY_ATTR, policy);
         }
+    }
+
+    /**
+     * Requires what giving the table or stream {@code holder} the policy {@code desired} needs, or taking the one off
+     * that the stack attached there. After a skipped rollback the templates do not tell that the update does so.
+     */
+    private static void requirePolicyWrite(StackResource r, String holder, String desired, String applied,
+                                           ProvisionContext ctx) {
+        if (Objects.equals(desired, applied)) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("ResourceArn", holder);
+        ctx.requireUpdateCall(r, desired == null ? DELETE_POLICY : PUT_POLICY, request);
+        ctx.undoneBy(r, applied == null ? DELETE_POLICY : PUT_POLICY, request);
+    }
+
+    /** The policy the stack attached to {@code streamArn} last, or null when it attached none there. */
+    private static String appliedStreamPolicy(StackResource r, String streamArn) {
+        return streamArn.equals(r.getAttributes().get(APPLIED_STREAM_POLICY_ARN_ATTR))
+                ? r.getAttributes().get(APPLIED_STREAM_POLICY_ATTR) : null;
     }
 
     private static boolean policyEdited(PropertyChanges changes) {
@@ -1922,7 +1959,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     /** The tags each entry of {@code Replicas} gives, by its Region. */
     private Map<String, Map<String, String>> replicaTags(JsonNode props, CloudFormationTemplateEngine engine) {
         Map<String, Map<String, String>> tags = new LinkedHashMap<>();
-        JsonNode replicas = props == null ? null : engine.resolveNode(props.get("Replicas"));
+        JsonNode replicas = props == null ? null : engine.resolveNode(props.get(REPLICAS));
         if (replicas != null && replicas.isArray()) {
             for (JsonNode replica : replicas) {
                 String region = engine.resolve(replica.path("Region"));

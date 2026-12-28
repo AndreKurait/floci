@@ -443,6 +443,18 @@ class DynamoDbCfnProvisionerTest {
         verify(dynamoDb, never()).deleteStreamResourcePolicy(anyString(), anyString());
     }
 
+    /** One that a skipped rollback left is in neither template, and nobody asks for the right to take it off. */
+    @Test
+    void anUpdateThatLeavesTheStreamLeavesItThePolicyOfASkippedRollback() throws Exception {
+        existingTable(table(true));
+        StackResource r = withAppliedStreamPolicy(resource("AWS::DynamoDB::Table", "Orders"), STREAM_DENY, STREAM_ARN);
+
+        provisioner.provision(r, props(streamedProps("")), updateCtx(TABLE_NAME, streamedProps("")));
+
+        verify(dynamoDb, never()).deleteStreamResourcePolicy(anyString(), anyString());
+        assertEquals(STREAM_DENY, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ATTR));
+    }
+
     /** A stack whose template declared a stream policy before Floci attached one gets it on its next update. */
     @Test
     void aStreamPolicyDeclaredBeforeItWasAttachedIsAttachedOnTheNextUpdate() throws Exception {

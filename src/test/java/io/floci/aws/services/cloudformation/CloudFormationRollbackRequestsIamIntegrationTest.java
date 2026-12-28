@@ -6,6 +6,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
@@ -517,12 +518,14 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
             AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Tags": [{"Key": "team", "Value": "red"}] | iam:UntagRole | "Description": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | iam:UntagRole | red | iam Action=ListRoleTags&RoleName=PHYSICAL&Version=2010-05-08
             AWS::CodeArtifact::Domain | "DomainName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | codeartifact:UntagResource | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | "Tags": [{"Key": "cost", "Value": "blue"}] | codeartifact:UntagResource | red | codeartifact /v1/tags?resourceArn=PHYSICAL {}
             AWS::SES::EmailIdentity | "EmailIdentity": "NAME.example.com" | "Tags": [{"Key": "team", "Value": "red"}] | ses:UntagResource | "FeedbackAttributes": {"EmailForwardingEnabled": false} | "Tags": [{"Key": "cost", "Value": "blue"}] | ses:UntagResource | red | ses /v2/email/identities/PHYSICAL
+            AWS::RDS::DBParameterGroup | "DBParameterGroupName": "NAME", "Family": "postgres16", "Description": "a" | "Tags": [{"Key": "team", "Value": "red"}] | rds:RemoveTagsFromResource | "Parameters": {"log_statement": "all"} | "Tags": [{"Key": "cost", "Value": "blue"}] | rds:RemoveTagsFromResource | red | rds Action=ListTagsForResource&ResourceName=arn:aws:rds:us-east-1:ACCOUNT:pg:NAME&Version=2014-10-31
+            AWS::DynamoDB::GlobalTable | "TableName": "NAME", "BillingMode": "PAY_PER_REQUEST", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "Replicas": [{"Region": "us-east-1"}] | "Replicas": [{"Region": "us-east-1", "ResourcePolicy": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Sid": "red", "Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "dynamodb:GetItem", "Resource": "*"}]}}}] | dynamodb:DeleteResourcePolicy | "TimeToLiveSpecification": {"Enabled": true, "AttributeName": "end"} | "Replicas": [{"Region": "us-east-1", "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true}}] | dynamodb:DeleteResourcePolicy | red | dynamodb DynamoDB_20120810.GetResourcePolicy {"ResourceArn": "arn:aws:dynamodb:us-east-1:ACCOUNT:table/NAME"}
             """)
     void theUpdateAfterASkippedUndoLeavesWhatItDoesNotChange(String type, String properties, String left, String undo,
                                                              String more, String then, String taking, String mark,
                                                              String read) {
         String before = named(properties);
-        skipTheUndo(type, before, left, undo);
+        skipTheUndo(type, before, named(left), undo);
         String next = before + ", " + named(more);
 
         deploy("UpdateStack", caller(ALL, statement("Deny", undo, "*")), resource(type, next), "UPDATE_COMPLETE");
@@ -539,6 +542,24 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("UpdateStack", root, last, "UPDATE_COMPLETE");
 
         assertThat(read(request), not(containsString(mark)));
+    }
+
+    @Test
+    void theUpdateAfterASkippedUndoLeavesTheKeyOfAUser() {
+        String server = JsonPath.from(answer("transfer", "TransferService.CreateServer", "{}")).getString("ServerId");
+        cleanup.register(() -> answer("transfer", "TransferService.DeleteServer",
+                "{\"ServerId\": \"" + server + "\"}"));
+        String key = "\"SshPublicKeys\": [\"ssh-ed25519 "
+                + "AAAAC3NzaC1lZDI1NTE5AAAAICfp1F7DhdWZdqkYAUGCzcBsLmJeu9izpIyGpmmg7eCz red\"]";
+        String other = "\"SshPublicKeys\": [\"ssh-ed25519 "
+                + "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl blue\"]";
+
+        theUpdateAfterASkippedUndoLeavesWhatItDoesNotChange("AWS::Transfer::User", "\"ServerId\": \"" + server
+                + "\", \"UserName\": \"NAME\", \"Role\": \"arn:aws:iam::ACCOUNT:role/r\"", key,
+                "transfer:DeleteSshPublicKey", "\"HomeDirectory\": \"/b\"", other, "transfer:DeleteSshPublicKey",
+                "red", "transfer TransferService.DescribeUser {\"ServerId\": \"" + server
+                        + "\", \"UserName\": \"NAME\"}");
+        deleteStack(root);
     }
 
     /** A policy or group that the skipped undo left stays until an update changes the list, which takes it off. */

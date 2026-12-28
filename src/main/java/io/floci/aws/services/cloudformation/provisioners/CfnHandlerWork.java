@@ -47,6 +47,9 @@ public final class CfnHandlerWork {
 
     private static final Logger LOG = Logger.getLogger(CfnHandlerWork.class);
 
+    /** The tags of an RDS resource by their keys, as RdsCfnProvisioner records them. */
+    private static final String RDS_TAGS_ATTR = "__FlociDbTags";
+
     /** The {@link Work} undoing the update in flight needs beside what it writes, comma separated, or {@link #NONE}. */
     static final String WORK_ATTR = "__FlociHandlerWork";
     /**
@@ -433,7 +436,9 @@ public final class CfnHandlerWork {
         Set<String> keys = new HashSet<>();
         resource.getAttributes().forEach((name, recorded) -> {
             if (recordsTags(name) && recorded != null) {
-                if (recorded.startsWith("[")) {
+                if (RDS_TAGS_ATTR.equals(name)) {
+                    keys.addAll(JacksonConfig.jsonMapper().readTree(recorded).propertyNames());
+                } else if (recorded.startsWith("[")) {
                     JacksonConfig.jsonMapper().readTree(recorded).forEach(tag ->
                             keys.add(JsonNodes.asText(tag.isObject() ? tag.path("Key") : tag)));
                 } else {
@@ -729,7 +734,8 @@ public final class CfnHandlerWork {
 
     /** Whether the attribute holds the tags that the stack gave the resource, or their keys. */
     static boolean recordsTags(String attribute) {
-        return attribute.endsWith("TagKeys") || SesCfnProvisioner.MANAGED_TAGS_ATTR.equals(attribute);
+        return attribute.endsWith("TagKeys") || SesCfnProvisioner.MANAGED_TAGS_ATTR.equals(attribute)
+                || RDS_TAGS_ATTR.equals(attribute);
     }
 
     private static void keepRecords(StackResource resource, Set<String> added, Map<String, String> before) {
