@@ -1707,6 +1707,7 @@ class CfnHandlerAccessTest {
                 | "RuntimePolicy": {"UpdateRuntimeOn": "Manual"} | "Description": "a"
             ApiGateway::Stage | apigateway:PATCH \
                 | "MethodSettings": [{"HttpMethod": "*", "LoggingLevel": "INFO"}] | "MethodSettings": []
+            ApiGateway::Stage | apigateway:PATCH | "ClientCertificateId": "c1" | "Description": "a"
             EC2::Volume | ec2:ModifyVolumeAttribute | "AutoEnableIO": true | "AutoEnableIO": false
             EC2::NetworkInterfaceAttachment | ec2:ModifyNetworkInterfaceAttribute \
                 | "DeleteOnTermination": true | "DeleteOnTermination": false
@@ -1814,9 +1815,10 @@ class CfnHandlerAccessTest {
                 properties, Set.of()));
     }
 
-    /** The logs and the methods of a stage are set by an UpdateStage, a request on the stage and not on the API's. */
+    /** What CreateStage has no member for is set by an UpdateStage, a request on the stage and not on the API's. */
     @ParameterizedTest
     @ValueSource(strings = {"\"AccessLogSetting\": {\"Format\": \"$context.requestId\"}",
+            "\"ClientCertificateId\": \"c1\"",
             "\"MethodSettings\": [{\"HttpMethod\": \"*\", \"LoggingLevel\": \"INFO\"}]"})
     void theSettingsOfANewStageAreNeededOnTheStage(String setting) {
         String type = "AWS::ApiGateway::Stage";

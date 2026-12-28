@@ -360,7 +360,7 @@ def test_the_access_logs_of_a_stage_are_an_update_of_it_and_of_nothing_else():
 def test_the_settings_of_a_new_stage_are_on_another_resource_than_the_stages_its_create_is_checked_on():
     stage = json.loads(r.OUTPUT.read_text())["types"]["AWS::ApiGateway::Stage"]
     update, = stage["needs"]["update"]
-    for setting in ("AccessLogSetting", "MethodSettings"):
+    for setting in ("AccessLogSetting", "ClientCertificateId", "MethodSettings"):
         create, = stage["granting"][setting]["create"]
         assert create["apart"] and create["members"] == update["members"]
 

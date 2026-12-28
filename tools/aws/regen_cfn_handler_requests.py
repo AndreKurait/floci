@@ -1131,9 +1131,10 @@ PAGES = {
         "writes": by("apigateway:PATCH", "ApiKeySourceType", "BinaryMediaTypes", "Description",
                      "DisableExecuteApiEndpoint", "EndpointAccessMode", "EndpointConfiguration",
                      "MinimumCompressionSize", "Name", "Policy", "SecurityPolicy")},
-    # "A map that defines the method settings for a Stage resource", which is UpdateStage's too.
+    # "A map that defines the method settings for a Stage resource" and "The identifier of a client certificate for a
+    # Stage", which are UpdateStage's too.
     ("AWS::ApiGateway::Stage", CREATE): STAGE_LOGS | {
-        "own": STAGE_LOGS["own"] | {"MethodSettings": ("apigateway:PATCH",)}},
+        "own": STAGE_LOGS["own"] | by("apigateway:PATCH", "ClientCertificateId", "MethodSettings")},
     ("AWS::ApiGateway::Stage", UPDATE): STAGE_LOGS,
     ("AWS::ApiGatewayV2::Api", CREATE): HTTP_API,
     ("AWS::ApiGatewayV2::DomainName", CREATE): DOMAIN_CERTIFICATES,

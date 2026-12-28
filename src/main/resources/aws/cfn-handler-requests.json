@@ -2781,6 +2781,23 @@
             }
           ]
         },
+        "ClientCertificateId": {
+          "create": [
+            {
+              "action": "apigateway:PATCH",
+              "call": "apigateway:UpdateStage",
+              "members": {
+                "restApiId": "RestApiId",
+                "stageName": "StageName"
+              },
+              "conditions": {
+                "patchOperations[path=/accessLogSettings/destinationArn].value": "AccessLogSetting/DestinationArn",
+                "patchOperations[path=/accessLogSettings/format].value": "AccessLogSetting/Format"
+              },
+              "apart": true
+            }
+          ]
+        },
         "MethodSettings": {
           "create": [
             {
