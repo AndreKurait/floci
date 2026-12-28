@@ -69,6 +69,16 @@ class S3OwnershipControlsIntegrationTest {
         .then()
             .statusCode(403)
             .body(containsString("<Code>AccessDenied</Code>"));
+
+        // Without Block Public Access a public ACL is refused for the ownership alone.
+        given().when().delete("/" + bucket + "?publicAccessBlock").then().statusCode(204);
+        given()
+            .header("x-amz-acl", "public-read")
+        .when()
+            .put("/" + bucket + "?acl")
+        .then()
+            .statusCode(400)
+            .body(containsString("AccessControlListNotSupported"));
     }
 
     @Test
@@ -311,15 +321,6 @@ class S3OwnershipControlsIntegrationTest {
 
         given()
             .header("x-amz-acl", "private")
-        .when()
-            .put("/" + BUCKET + "?acl")
-        .then()
-            .statusCode(400)
-            .body(containsString("AccessControlListNotSupported"));
-
-        // No Block Public Access here, so a public ACL is refused for the ownership alone, not AccessDenied.
-        given()
-            .header("x-amz-acl", "public-read")
         .when()
             .put("/" + BUCKET + "?acl")
         .then()
