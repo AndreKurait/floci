@@ -58,6 +58,8 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
         String enabledValue = ctx.resolveOptional(props, "Enabled");
         Boolean enabled = enabledValue == null ? true : Boolean.valueOf(enabledValue);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        // That of an earlier update stays after it is done, and the new one would have it among the attributes.
+        resource.getAttributes().remove(UPDATE_SNAPSHOT);
         Map<String, String> attributesBefore = Map.copyOf(resource.getAttributes());
         EventSubscription subscription;
         if (inPlace) {

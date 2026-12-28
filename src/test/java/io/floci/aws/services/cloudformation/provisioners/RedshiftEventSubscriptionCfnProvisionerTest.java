@@ -115,6 +115,25 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
                 List.of("management"), "INFO", true, Map.of("phase", "prior"), "topic-not-exist");
     }
 
+    // Catches: each update keeping the record of the one before inside its own, which doubles its size every time.
+    @Test
+    void updatesInPlaceDoNotLetTheRecordOfTheLastOneGrow() {
+        when(redshift.describeEventSubscriptions("watcher", null, null, null, null))
+                .thenReturn(new PaginatedResult<>(List.of(subscription("watcher")), null));
+        when(redshift.reconcileEventSubscription(eq("watcher"), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(subscription("watcher"));
+        StackResource resource = resource();
+        resource.setPhysicalId("watcher");
+        List<Integer> sizes = new ArrayList<>();
+        for (int update = 0; update < 5; update++) {
+            provisioner.provision(resource, properties("watcher"), context("watcher"));
+            provisioner.completeUpdate(resource);
+            sizes.add(resource.getAttributes().toString().length());
+        }
+
+        assertEquals(sizes.get(2), sizes.get(4), sizes.toString());
+    }
+
     @Test
     void anUpdateWhoseTagsAreRefusedPutsTheSettingsBack() {
         EventSubscription prior = subscription("watcher");
