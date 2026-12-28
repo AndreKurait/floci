@@ -50,7 +50,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
@@ -105,7 +104,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
     @BeforeEach
     void openClients() {
         doNothing().when(batchService).submitFromEventBridge(any(), any(), any(), any(), any(), any());
-        doCallRealMethod().when(ecsService).runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        doCallRealMethod().when(ecsService).runTask(any(), any());
         clearInvocations(batchService, ecsService, firehoseService);
         if (batch != null) {
             return;
@@ -283,7 +282,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
         target.setArn("arn:aws:ecs:" + REGION + ":" + OTHER_ACCOUNT + ":cluster/" + resources.cluster());
 
         assertRefused(target, "is another account's");
-        verify(ecsService, never()).runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        verify(ecsService, never()).runTask(any(), any());
     }
 
     @Test
@@ -297,7 +296,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
         doAnswer(invocation -> {
             next.set(registerTaskDefinition(resources.family(), resources.taskRoleArn()));
             return invocation.callRealMethod();
-        }).when(ecsService).runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        }).when(ecsService).runTask(any(), any());
 
         invoker.invokeTarget(target, EVENT, REGION, RULE_ARN);
 
