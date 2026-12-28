@@ -2,29 +2,18 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.testing.CfnStackWaits;
-import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
-import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
-import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
-import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
-import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndexDescription;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
-import software.amazon.awssdk.services.sns.SnsClient;
-import software.amazon.awssdk.services.ssm.SsmClient;
-import software.amazon.awssdk.services.ssm.model.ParameterType;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -47,25 +36,15 @@ import static org.mockito.Mockito.doAnswer;
  * (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/dynamic-references-ssm.html). The rollback puts
  * back what the stack kept of its last deployment, which AWS documents nothing of beside that a rollback goes back to
  * the "last known stable state" (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html).
- * It replaces or deletes no resource for the parameter alone.
+ * It replaces or deletes no resource for the parameter alone. What it does to a table is in
+ * {@link CloudFormationMovedTableParameterIntegrationTest}.
  */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
-class CloudFormationMovedParameterIntegrationTest {
-
-    private static final String REGION = "us-east-1";
-    private static final Map<String, AttributeValue> ITEM = Map.of("id", AttributeValue.fromS("kept"));
-
-    @RegisterExtension
-    final CfnTestStack stack = new CfnTestStack("cfn-moved-parameter");
-
-    @Inject
-    CloudFormationService cloudFormationService;
+class CloudFormationMovedParameterIntegrationTest extends CloudFormationMovedParameterFixture {
 
     @InjectSpy
     CfnResourceDispatcher dispatcher;
-
-    private final Map<String, String> parameters = new HashMap<>();
 
     /** The template is as it was. The zone, which an instance keeps, is no reason to replace it. */
     @Test
@@ -125,12 +104,10 @@ class CloudFormationMovedParameterIntegrationTest {
         put("zone", "us-east-1b");
         stack.update(zoned(reference("zone"), 8, ""), "UPDATE_COMPLETE");
         assertEquals("us-east-1b", keptValues().get(reference("zone")));
-        cloudFormation().updateStack(request -> request.stackName(stack.name()).disableRollback(true)
-                .templateBody(zoned("us-east-1a", 9, failingResourceAfter("Db"))));
-        CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_FAILED");
+        stack.updateWithoutRollback(zoned("us-east-1a", 9, failingResourceAfter("Db")), "UPDATE_FAILED");
         assertInstance(created, database, "us-east-1a", 9);
 
-        rollbackStack();
+        stack.rollBack();
 
         assertInstance(created, database, "us-east-1a", 8);
     }
@@ -148,62 +125,6 @@ class CloudFormationMovedParameterIntegrationTest {
         DBInstance held = instance(output(created, "Db"));
         assertEquals(List.of(resourceId, zone, retention),
                 List.of(held.dbiResourceId(), held.availabilityZone(), held.backupRetentionPeriod()));
-    }
-
-    @Test
-    void anUpdateSendsWhatMovedToTheTableThatIsThere() {
-        put("table", stack.name() + "-then");
-        put("key", "id");
-        put("warm", "13000");
-        String table = table(", \"WarmThroughput\": {\"ReadUnitsPerSecond\": \"" + reference("warm")
-                + "\", \"WriteUnitsPerSecond\": 4000}");
-        stack.create("{\"Resources\": {" + table + "}}");
-        dynamoDb().putItem(request -> request.tableName(stack.name() + "-then").item(ITEM));
-        put("warm", "14000");
-
-        stack.update("{\"Resources\": {" + table + "}}", "UPDATE_COMPLETE");
-
-        assertTableKept(stack.name() + "-then");
-        assertEquals(14000, dynamoDb().describeTable(request -> request.tableName(stack.name() + "-then")).table()
-                .warmThroughput().readUnitsPerSecond());
-    }
-
-    /** A name is a property that only another table can have, and an update decides on that as it did. */
-    @Test
-    void anUpdateReplacesATableWhoseNameMoved() {
-        put("table", stack.name() + "-then");
-        put("key", "id");
-        String template = "{\"Resources\": {" + table("") + "}}";
-        stack.create(template);
-        put("table", stack.name() + "-now");
-
-        stack.update(template, "UPDATE_COMPLETE");
-
-        assertEquals(stack.name() + "-now", physicalId("Table"));
-        assertEquals(List.of(stack.name() + "-now"), tables());
-    }
-
-    /** It is the deletion of one index and the creation of another, and one update does not do both. */
-    @Test
-    void anUpdateIsRefusedForAnIndexWhoseNameMoved() {
-        put("table", stack.name() + "-then");
-        put("key", "id");
-        put("index", "then");
-        String template = "{\"Resources\": {" + table("""
-                , "GlobalSecondaryIndexes": [{"IndexName": "%s", "Projection": {"ProjectionType": "ALL"},
-                  "KeySchema": [{"AttributeName": "%s", "KeyType": "HASH"}]}]"""
-                .formatted(reference("index"), reference("key"))) + "}}";
-        stack.create(template);
-        dynamoDb().putItem(request -> request.tableName(stack.name() + "-then").item(ITEM));
-        put("index", "now");
-
-        stack.update(template, "UPDATE_ROLLBACK_COMPLETE");
-
-        assertThat(failedResourceReason(stack.name()),
-                containsString("Cannot perform more than one GSI creation or deletion in a single update"));
-        assertTableKept(stack.name() + "-then");
-        assertEquals(List.of("then"), dynamoDb().describeTable(request -> request.tableName(stack.name() + "-then"))
-                .table().globalSecondaryIndexes().stream().map(GlobalSecondaryIndexDescription::indexName).toList());
     }
 
     /** Of types whose previous properties are written again. The next update has the new values, as ever. */
@@ -317,72 +238,36 @@ class CloudFormationMovedParameterIntegrationTest {
                         .getFirst().backupRetentionPeriod()));
     }
 
-    /** The name behind the unchanged reference moved, and another property of the same table fails. */
-    @Test
-    void aFailedUpdateKeepsATableWhoseNameMoved() {
-        String then = stack.name() + "-then";
-        put("table", then);
-        put("key", "id");
-        String table = table("");
-        stack.create("{\"Resources\": {" + table + "}}");
-        dynamoDb().putItem(request -> request.tableName(then).item(ITEM));
-        put("table", stack.name() + "-now");
-
-        stack.update("{\"Resources\": {" + table(", \"KinesisStreamSpecification\": {\"StreamArn\": "
-                + "\"arn:aws:kinesis:us-east-1:000000000000:stream/" + stack.name() + "\"}") + "}}",
-                "UPDATE_ROLLBACK_COMPLETE");
-
-        assertTableKept(then);
-    }
-
     /**
-     * An update that was not rolled back got through the topic, the parameters and what the database changed, and was
-     * refused the table. RollbackStack goes back to the values of then with both sides, so neither the table nor the
-     * database is made anew for its name, its key or its zone.
+     * An update that was not rolled back got through the topic and what the database changed. RollbackStack goes back
+     * to the values of then with both sides, so the database is not made anew for its zone.
      */
     @Test
-    void rollbackStackReplacesNothingForAParameterThatMoved() {
-        String then = stack.name() + "-then";
-        Map<String, String> before = Map.of("table", then, "key", "id", "zone", "us-east-1a", "retention", "7",
-                "display", "then");
+    void rollbackStackReplacesNoDatabaseForAParameterThatMoved() {
+        Map<String, String> before = Map.of("zone", "us-east-1a", "retention", "7", "display", "then");
         before.forEach(this::put);
         String template = """
                 {"Resources": {
                   "Topic": {"Type": "AWS::SNS::Topic", "Properties": {"DisplayName": "%s"}},
-                  "Db": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
+                  "Db": {"Type": "AWS::RDS::DBInstance", "DependsOn": "Topic", "Properties": {"Engine": "postgres",
                     "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20, "MasterUsername": "dbadmin",
-                    "MasterUserPassword": "password123", "AvailabilityZone": "%s", "BackupRetentionPeriod": "%s"}},
-                  "Name": {"Type": "AWS::SSM::Parameter", "Properties": {"Type": "String", "Value": "%s"}},
-                  "Key": {"Type": "AWS::SSM::Parameter", "Properties": {"Type": "String", "Value": "%s"}},
-                  %s
-                }, "Outputs": {"Topic": {"Value": {"Ref": "Topic"}}, "Db": {"Value": {"Ref": "Db"}},
-                  "Name": {"Value": {"Ref": "Name"}}, "Key": {"Value": {"Ref": "Key"}}}}""";
+                    "MasterUserPassword": "password123", "AvailabilityZone": "%s", "BackupRetentionPeriod": "%s"}}%s
+                }, "Outputs": {"Topic": {"Value": {"Ref": "Topic"}}, "Db": {"Value": {"Ref": "Db"}}}}""";
         Stack created = stack.create(template.formatted(reference("display"), reference("zone"),
-                reference("retention"), reference("table"), reference("key"), table("")));
-        dynamoDb().putItem(request -> request.tableName(then).item(ITEM));
+                reference("retention"), ""));
         String database = instance(output(created, "Db")).dbiResourceId();
-        Map.of("table", stack.name() + "-now", "key", "other", "zone", "us-east-1b", "retention", "9",
-                "display", "now").forEach(this::put);
+        Map.of("zone", "us-east-1b", "retention", "9", "display", "now").forEach(this::put);
 
-        cloudFormation().updateStack(request -> request.stackName(stack.name()).disableRollback(true).templateBody(
-                template.formatted(reference("display"), reference("zone"), "12", reference("table"),
-                        reference("key"), table(""))));
-        CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_FAILED");
-        assertEquals(List.of("now", 12, stack.name() + "-now", "other"), List.of(displayName(created),
-                instance(output(created, "Db")).backupRetentionPeriod(), stored(output(created, "Name")),
-                stored(output(created, "Key"))));
+        stack.updateWithoutRollback(template.formatted(reference("display"), reference("zone"), "12",
+                failingResourceAfter("Db")), "UPDATE_FAILED");
+        assertEquals("now", displayName(created));
+        assertInstance(created, database, "us-east-1a", 12);
 
-        rollbackStack();
+        stack.rollBack();
 
-        assertTableKept(then);
-        DBInstance kept = instance(output(created, "Db"));
-        assertEquals(List.of(database, "us-east-1a", 7),
-                List.of(kept.dbiResourceId(), kept.availabilityZone(), kept.backupRetentionPeriod()));
-        assertEquals(List.of("then", then, "id"), List.of(displayName(created), stored(output(created, "Name")),
-                stored(output(created, "Key"))));
-        Map<String, String> values = new HashMap<>();
-        before.forEach((parameter, value) -> values.put(reference(parameter), value));
-        assertEquals(values, keptValues());
+        assertInstance(created, database, "us-east-1a", 7);
+        assertEquals("then", displayName(created));
+        assertEquals(byReference(before), keptValues());
     }
 
     /** As above, for a type that makes the resource anew when a create-only property changed. */
@@ -402,43 +287,13 @@ class CloudFormationMovedParameterIntegrationTest {
         String service = physicalId("Service");
         put("strategy", "DAEMON");
 
-        cloudFormation().updateStack(request -> request.stackName(stack.name()).disableRollback(true)
-                .templateBody(template));
-        CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_FAILED");
+        stack.updateWithoutRollback(template, "UPDATE_FAILED");
         assertThat(failedResourceReason(stack.name()), containsString("Replacement type updates not supported"));
         assertEquals("DAEMON", stored(physicalId("Strategy")));
-        rollbackStack();
+        stack.rollBack();
 
         assertEquals(service, physicalId("Service"));
         assertEquals("REPLICA", stored(physicalId("Strategy")));
-    }
-
-    private void rollbackStack() {
-        cloudFormation().rollbackStack(request -> request.stackName(stack.name()));
-        CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_ROLLBACK_COMPLETE");
-    }
-
-    private void assertTableKept(String name) {
-        assertEquals(List.of(name), tables());
-        assertEquals(ITEM, dynamoDb().getItem(request -> request.tableName(name).key(ITEM)).item());
-        assertEquals(name, physicalId("Table"));
-    }
-
-    private List<String> tables() {
-        return dynamoDb().listTables().tableNames().stream().filter(table -> table.startsWith(stack.name())).toList();
-    }
-
-    private String physicalId(String logicalId) {
-        return cloudFormation().describeStackResource(request -> request.stackName(stack.name())
-                .logicalResourceId(logicalId)).stackResourceDetail().physicalResourceId();
-    }
-
-    private String table(String more) {
-        return """
-                "Table": {"Type": "AWS::DynamoDB::Table", "Properties": {"TableName": "%s",
-                  "BillingMode": "PAY_PER_REQUEST", "KeySchema": [{"AttributeName": "%2$s", "KeyType": "HASH"}],
-                  "AttributeDefinitions": [{"AttributeName": "%2$s", "AttributeType": "S"}]%3$s}}"""
-                .formatted(reference("table"), reference("key"), more);
     }
 
     private static String notifications(String displayName, String threshold) {
@@ -458,52 +313,12 @@ class CloudFormationMovedParameterIntegrationTest {
                         .alarmNames(output(created, "Alarm"))).metricAlarms().getFirst().threshold()));
     }
 
-    private String displayName(Stack created) {
-        return stack.client(SnsClient.builder()).getTopicAttributes(request -> request
-                .topicArn(output(created, "Topic"))).attributes().get("DisplayName");
-    }
-
     private DBInstance instance(String id) {
         return stack.client(RdsClient.builder()).describeDBInstances(request -> request.dbInstanceIdentifier(id))
                 .dbInstances().getFirst();
     }
 
-    private String stored(String parameter) {
-        return ssm().getParameter(request -> request.name(parameter)).parameter().value();
-    }
-
-    private Map<String, String> keptValues() {
-        return cloudFormationService.describeStacks(stack.name(), REGION).getFirst().ssmReferenceValuesSnapshot();
-    }
-
-    private void put(String parameter, String value) {
-        parameters.put(parameter, value);
-        ssm().putParameter(request -> request.name(name(parameter)).value(value).type(ParameterType.STRING)
-                .overwrite(true));
-    }
-
-    @AfterEach
-    void deleteParameters() {
-        parameters.keySet().forEach(parameter -> ssm().deleteParameter(request -> request.name(name(parameter))));
-    }
-
-    private String reference(String parameter) {
-        return "{{resolve:ssm:" + name(parameter) + "}}";
-    }
-
-    private String name(String parameter) {
-        return "/" + stack.name() + "/" + parameter;
-    }
-
     private CloudFormationClient cloudFormation() {
         return stack.client(CloudFormationClient.builder());
-    }
-
-    private DynamoDbClient dynamoDb() {
-        return stack.client(DynamoDbClient.builder());
-    }
-
-    private SsmClient ssm() {
-        return stack.client(SsmClient.builder());
     }
 }
