@@ -84,7 +84,7 @@ public class ApplicationAutoScalingCfnProvisioner extends UntaggedCfnLifecycle {
         }
         // A target that was deregistered outside the stack is registered again from the whole template.
         Runnable register = () -> {
-            if (!registered || !ctx.changesTagsAlone(r)) {
+            if (!registered || !ctx.leavesAllBut(SCALABLE_TARGET, props, "Tags", "ScheduledActions")) {
                 service.registerScalableTarget(triple.serviceNamespace(), triple.resourceId(),
                         triple.scalableDimension(), min, max, roleArn, suspended,
                         registered ? Map.of() : ctx.resolveTags(props, "Tags"), ctx.region());
