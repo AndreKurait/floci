@@ -18,7 +18,7 @@ The handler also accepts Elastic Beanstalk's documented `Operation=` parameter a
 | `CreateApplicationVersion` | Stores version metadata and optional `SourceBundle.S3Bucket` / `SourceBundle.S3Key` |
 | `DescribeApplicationVersions` | Lists versions, optionally filtered by application and version labels |
 | `UpdateApplicationVersion` | Updates the description |
-| `DeleteApplicationVersion` | Removes a stored application version, and with `DeleteSourceBundle=true` its source bundle in S3; a label that names no version is no error |
+| `DeleteApplicationVersion` | Removes a stored application version, and with `DeleteSourceBundle=true` its source bundle in S3; a label that names no version is no error, and a version that a running environment uses is refused |
 | `CreateConfigurationTemplate` | Takes the settings of a platform, of another template (`SourceConfiguration`) or of an environment (`EnvironmentId`), with `OptionSettings` over them |
 | `UpdateConfigurationTemplate` | Updates the description and the options in `OptionSettings`, and removes those in `OptionsToRemove` |
 | `DeleteConfigurationTemplate` | Removes a configuration template; environments made from it keep their settings |
@@ -68,7 +68,12 @@ With IAM enforcement on:
 
 Settings that an earlier version of Floci stored without a valid `ServiceRole`, or with a limit below 1, delete nothing.
 
-### Deleting a source bundle
+### Deleting a version
+
+"You cannot delete an application version that is associated with a running environment", says
+[AWS's page](https://docs.aws.amazon.com/elasticbeanstalk/latest/api/API_DeleteApplicationVersion.html): Floci answers
+`InvalidParameterValue` and deletes nothing until the environment is terminated or runs another version. The page names
+no error for it, so the code and the text are Floci's choice.
 
 `DeleteApplicationVersion` with `DeleteSourceBundle=true` deletes the version first and then its source bundle, also one
 that another version was created from. A bundle that is not there, or that the caller may not delete, ends in

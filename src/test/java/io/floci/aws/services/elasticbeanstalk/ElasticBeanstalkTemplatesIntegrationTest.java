@@ -219,6 +219,45 @@ class ElasticBeanstalkTemplatesIntegrationTest {
         s3(200, "HEAD", "/" + bucket + "/stock");
     }
 
+    @Test
+    void aVersionThatAnEnvironmentRunsIsNotDeleted() {
+        application();
+        String bucket = text(ok("CreateStorageLocation"), "S3Bucket");
+        cleanup.register(() -> s3(204, "DELETE", "/" + bucket));
+        String source = "/" + bucket + "/source";
+        s3(200, "PUT", source);
+        cleanup.register(() -> s3(204, "DELETE", source));
+        version("shop", "v1", bucket, "source");
+        version("shop", "v2", bucket, "source");
+        ok("CreateApplication", "ApplicationName", "other");
+        cleanup.register(() -> ok("DeleteApplication", "ApplicationName", "other"));
+        version("other", "v1", bucket, "source");
+        ok("CreateEnvironment", "ApplicationName", "shop", "EnvironmentName", "shop-prod", "VersionLabel", "v1");
+
+        assertStays("v1");
+        s3(200, "HEAD", source);
+        ok("DeleteApplicationVersion", "ApplicationName", "other", "VersionLabel", "v1");
+        assertEquals(List.of(), versions("other"));
+
+        ok("UpdateEnvironment", "EnvironmentName", "shop-prod", "VersionLabel", "v2");
+        assertStays("v2");
+        ok("DeleteApplicationVersion", "ApplicationName", "shop", "VersionLabel", "v1");
+        assertEquals(List.of("v2"), versions("shop"));
+
+        ok("TerminateEnvironment", "EnvironmentName", "shop-prod");
+        ok("DeleteApplicationVersion", "ApplicationName", "shop", "VersionLabel", "v2", "DeleteSourceBundle", "true");
+        assertEquals(List.of(), versions("shop"));
+        s3(404, "HEAD", source);
+    }
+
+    private void assertStays(String label) {
+        List<String> before = versions("shop");
+        refused("DeleteApplicationVersion", "InvalidParameterValue",
+                "Application version " + label + " cannot be deleted while environment shop-prod runs it.",
+                "ApplicationName", "shop", "VersionLabel", label, "DeleteSourceBundle", "true");
+        assertEquals(before, versions("shop"));
+    }
+
     /** As AWS answers in the evaluation suite's cases of elasticbeanstalk, check_delete_application_version_*. */
     @Test
     void aVersionIsDeletedWithItsSourceWhenTheCallAsksForIt() {

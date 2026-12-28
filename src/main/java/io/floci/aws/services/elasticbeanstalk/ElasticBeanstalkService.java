@@ -356,12 +356,19 @@ public class ElasticBeanstalkService implements Resettable {
 
     /**
      * Deletes the version, if there is one of the label. With {@code withSource} its source bundle goes too, for the
-     * signer of the request, and the version is deleted also when the bundle cannot be.
+     * signer of the request, and the version is deleted also when the bundle cannot be. A version that an environment
+     * runs stays; AWS's page gives no code or text for that, so both are Floci's.
      */
     public synchronized void deleteApplicationVersion(String region, String applicationName, String versionLabel,
                                                       boolean withSource) {
         requireName(applicationName, "ApplicationName");
         requireName(versionLabel, "VersionLabel");
+        describeEnvironments(region, applicationName, List.of(), List.of(), versionLabel, false).stream().findFirst()
+                .ifPresent(running -> {
+                    throw new AwsException("InvalidParameterValue", "Application version " + versionLabel
+                            + " cannot be deleted while environment " + running.getEnvironmentName()
+                            + " runs it.", 400);
+                });
         BeanstalkApplicationVersion removed = versions.remove(versionKey(region, applicationName, versionLabel));
         if (removed == null) {
             requireApplication(region, applicationName);
