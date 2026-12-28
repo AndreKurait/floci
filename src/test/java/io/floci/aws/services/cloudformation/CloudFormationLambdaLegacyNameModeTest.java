@@ -97,7 +97,7 @@ class CloudFormationLambdaLegacyNameModeTest {
         // At Lambda's 64-character limit, truncation is actually reachable (unlike LogGroup's
         // 512), so a legacy truncated generated name must still be correctly recognized as
         // generated rather than misclassified as explicit and needlessly replaced. This name is
-        // exactly what generatePhysicalName("test-stack", logicalId, 64, false) produces: the
+        // what generatePhysicalName("test-stack", logicalId, 64, false) produced at that time: the
         // 61-character "test-stack-<logicalId>" base truncated to the 51 characters that leave
         // room for "-" plus a 12-character suffix, giving exactly 64 characters total.
         String logicalId = "MyVeryLongLambdaFunctionLogicalIdForTruncationTest";

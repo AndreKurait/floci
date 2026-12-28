@@ -332,7 +332,8 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         String prefix = matcher.group(1);
-        return prefix == null || (stackName + "-" + logicalId).startsWith(prefix);
+        return prefix == null || (stackName + "-" + logicalId).startsWith(prefix)
+                || ProvisionContext.isGeneratedPhysicalName(name, stackName, logicalId, 64, false);
     }
 
     /**

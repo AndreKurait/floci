@@ -1221,8 +1221,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * True when {@code physicalId} has the deterministic shape {@code generatePhysicalName} produces:
-     * the expected {stackName}-{logicalId} prefix (truncated the same way) followed by exactly 12
+     * True when {@code physicalId} has the deterministic shape {@code generatePhysicalName} produced at that time:
+     * the expected {stackName}-{logicalId} prefix, cut only at its end when too long, followed by exactly 12
      * lowercase hex characters. Used to infer a legacy function's name mode (explicit vs. generated)
      * when it predates the attribute that would otherwise record it.
      *
@@ -1249,7 +1249,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         return actualPrefix.equals(expectedGeneratedNamePrefix(stackName, logicalId, maxLength));
     }
 
-    /** Mirrors {@code generatePhysicalName}'s base-and-truncation logic, without the random suffix. */
+    /** The prefix of the names from before the attribute was recorded, which lost only their end when too long. */
     private String expectedGeneratedNamePrefix(String stackName, String logicalId, int maxLength) {
         String base = stackName + "-" + logicalId;
         if (maxLength <= 0 || base.length() + 1 + 12 <= maxLength) {

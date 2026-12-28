@@ -30,6 +30,8 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The per-provision context every resource handler drew from: the template engine (for resolving
@@ -1007,16 +1009,27 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      * same prefix and length, ending in a 12-character lowercase hex suffix.
      */
     public boolean isGeneratedPhysicalName(String name, String logicalId, int maxLength, boolean lowercase) {
-        String sample = generatePhysicalName(logicalId, maxLength, lowercase);
-        if (name == null || name.length() != sample.length()) {
-            return false;
-        }
-        int prefixLength = sample.length() - 12;
-        return name.startsWith(sample.substring(0, prefixLength))
-                && name.substring(prefixLength).matches("[0-9a-f]{12}");
+        return isGeneratedPhysicalName(name, stackName, logicalId, maxLength, lowercase);
     }
 
-    /** Generates a CloudFormation-style physical name: {@code <stack>-<logicalId>-<suffix>}. */
+    /** {@link #isGeneratedPhysicalName(String, String, int, boolean)} for a resource of the stack {@code stackName}. */
+    static boolean isGeneratedPhysicalName(String name, String stackName, String logicalId, int maxLength,
+                                           boolean lowercase) {
+        if (name == null || !name.matches("(.*-)?[0-9a-f]{12}")) {
+            return false;
+        }
+        String sample = generatePhysicalName(stackName, logicalId, maxLength, lowercase);
+        String prefix = name.substring(0, name.length() - 12);
+        // A stack from before Floci shortened both parts has a name that lost only its end.
+        String whole = stackName + "-" + logicalId;
+        String former = maxLength > 13 ? cut(lowercase ? whole.toLowerCase() : whole, maxLength - 13) + "-" : "";
+        return prefix.equals(sample.substring(0, sample.length() - 12)) || prefix.equals(former);
+    }
+
+    /**
+     * Generates a CloudFormation-style physical name: {@code <stack>-<logicalId>-<suffix>}. One that is too long loses
+     * the end of the stack's name, of the logical id, or of both, so that a reader still recognizes each.
+     */
     public String generatePhysicalName(String logicalId, int maxLength, boolean lowercase) {
         return generatePhysicalName(stackName, logicalId, maxLength, lowercase);
     }
@@ -1024,25 +1037,26 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     /** {@link #generatePhysicalName(String, int, boolean)} for a resource of the stack {@code stackName}. */
     static String generatePhysicalName(String stackName, String logicalId, int maxLength, boolean lowercase) {
         String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        String base = stackName + "-" + logicalId;
-        if (lowercase) {
-            base = base.toLowerCase();
+        String stack = lowercase ? stackName.toLowerCase() : stackName;
+        String resource = lowercase ? logicalId.toLowerCase() : logicalId;
+        // The suffix stays whole, since a cut one would give distinct resources one name and break Ref and GetAtt.
+        // It may have 13 characters on AWS, so two parts of a 64-character name share 49: 25 for the stack and 24
+        // for the logical id, and what one of them does not need goes to the other.
+        int room = maxLength - 15;
+        if (maxLength > 0 && stack.length() + resource.length() > room) {
+            int half = Math.max(0, room / 2);
+            int forStack = Math.max(0, room - Math.min(resource.length(), half));
+            stack = cut(stack, forStack);
+            resource = cut(resource, Math.max(0, room - stack.length()));
         }
-        String name = base + "-" + suffix;
-        if (maxLength > 0 && name.length() > maxLength) {
-            // Truncate the descriptive prefix but always keep the trailing uniqueness token. When a
-            // stack's name approaches the length limit, distinct logical resources still get distinct
-            // physical names — CloudFormation preserves the random suffix when it shortens a generated
-            // name. Truncating the whole string (suffix included) would collapse every such resource
-            // onto one name and break Ref/GetAtt-based lookup (e.g. a custom resource's ServiceToken
-            // resolving to the wrong Lambda).
-            int keep = Math.max(0, maxLength - suffix.length() - 1);
-            String prefix = base.length() > keep ? base.substring(0, keep) : base;
-            while (prefix.endsWith("-")) {
-                prefix = prefix.substring(0, prefix.length() - 1);
-            }
-            name = prefix.isEmpty() ? suffix : prefix + "-" + suffix;
+        return Stream.of(stack, resource, suffix).filter(part -> !part.isEmpty()).collect(Collectors.joining("-"));
+    }
+
+    private static String cut(String part, int length) {
+        String kept = part.length() > length ? part.substring(0, length) : part;
+        while (kept.endsWith("-")) {
+            kept = kept.substring(0, kept.length() - 1);
         }
-        return name;
+        return kept;
     }
 }
