@@ -5245,7 +5245,7 @@ public class CloudFormationService implements ResourceProvider {
                                 left = objectMapper.missingNode();
                             }
                         } catch (RuntimeException e) {
-                            notUndone = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+                            notUndone = reasonOf(e);
                         }
                         JsonNode priorProps = DeployedTemplate.withLeft(deployedProps, left);
                         JsonNode provisionProps = props.isMissingNode() ? null : props;
@@ -6505,7 +6505,7 @@ public class CloudFormationService implements ResourceProvider {
                 }
             } catch (Exception e) {
                 LOG.errorv(e, "Could not build the previous deployment for stack {0}", stack.getStackName());
-                String cause = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+                String cause = reasonOf(e);
                 failureReason = replayFailureReason("Could not rebuild the previous deployment: " + cause);
             }
             List<String> rollbackFailures = rollbackUpdatedResources(
@@ -6844,7 +6844,7 @@ public class CloudFormationService implements ResourceProvider {
             }
         } catch (RuntimeException e) {
             LOG.errorv("Could not roll back resource {0}: {1}", resource.getLogicalId(), e.getMessage());
-            failure = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+            failure = reasonOf(e);
         }
         resource.setStatus("UPDATE_FAILED");
         resource.setStatusReason(failure == null ? reason : failure);
@@ -7194,9 +7194,9 @@ public class CloudFormationService implements ResourceProvider {
                 }
             } catch (Exception e) {
                 failed.add(attemptedId);
-                leaveUpdateFailed(stack, resource, e.getMessage());
-                LOG.errorv("Could not roll back resource {0}: {1}",
-                        resource.getLogicalId(), e.getMessage());
+                String reason = reasonOf(e);
+                leaveUpdateFailed(stack, resource, reason);
+                LOG.errorv("Could not roll back resource {0}: {1}", resource.getLogicalId(), reason);
             }
         }
         boolean othersAreBack = failed.isEmpty();
@@ -7225,6 +7225,13 @@ public class CloudFormationService implements ResourceProvider {
                     stack.getResources().put(logicalId, left);
                     stack.getUndeletedResources().remove(left);
                 });
+    }
+
+    /** What {@code failure} says, or what it is, as some services answer an error with its code alone. */
+    private static String reasonOf(Exception failure) {
+        String code = failure instanceof AwsException error ? error.getErrorCode() : null;
+        return Objects.requireNonNullElse(failure.getMessage(),
+                Objects.requireNonNullElse(code, failure.getClass().getSimpleName()));
     }
 
     private void leaveUpdateFailed(Stack stack, StackResource resource, String reason) {
@@ -7277,7 +7284,7 @@ public class CloudFormationService implements ResourceProvider {
             if (resource.getPhysicalId() == null || tookOver(resource, region, accountId)) {
                 throw failure;
             }
-            return new Leftover(Objects.requireNonNullElse(failure.getMessage(), failure.getClass().getSimpleName()),
+            return new Leftover(reasonOf(failure),
                     refused.isPresent() || !staysByItsHandler(resource, region, accountId));
         }
     }
@@ -7372,7 +7379,7 @@ public class CloudFormationService implements ResourceProvider {
                 failure = onlyAnUpdateUndoes(resource);
             }
         } catch (RuntimeException e) {
-            failure = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+            failure = reasonOf(e);
         }
         if (failure != null) {
             LOG.warnv("The earlier update of {0} is not undone: {1}", resource.getLogicalId(), failure);
@@ -7950,7 +7957,7 @@ public class CloudFormationService implements ResourceProvider {
                         resource.getResourceType(), resource.getPhysicalId(), stack.getStackName());
                 return null;
             }
-            return Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+            return reasonOf(e);
         }
     }
 

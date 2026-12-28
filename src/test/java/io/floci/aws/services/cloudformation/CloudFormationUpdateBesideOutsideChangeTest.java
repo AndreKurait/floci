@@ -245,6 +245,7 @@ class CloudFormationUpdateBesideOutsideChangeTest {
     /**
      * What the rollback of an update makes once its resource was deleted: records, and entries of a list that another
      * resource has. One that cannot be deleted has none, and one that leaves a record of itself has that changed back.
+     * A rollback that fails, as most do then, says why.
      */
     private Collection<String> madeByAnUndo(Step step, List<String> changes, String stack) throws IOException {
         try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(step.one)) {
@@ -264,6 +265,10 @@ class CloudFormationUpdateBesideOutsideChangeTest {
                 Map<String, String> without = services.stored(CloudFormationUpdateAuditTest.OTHER_FILES);
                 fail(resources.get("Handle"));
                 CfnStackWaits.awaitTerminal(client, id);
+                StackResource gone = deployed(step, stack).getResources().get("R");
+                if ("UPDATE_FAILED".equals(gone.getStatus()) && gone.getStatusReason() == null) {
+                    return List.of("fails without a reason");
+                }
                 return differences(without, services.stored(CloudFormationUpdateAuditTest.OTHER_FILES), stack).stream()
                         .filter(difference -> difference.contains(CloudFormationUpdateAuditTest.ADDED)
                                 || difference.contains("[] >")).toList();
