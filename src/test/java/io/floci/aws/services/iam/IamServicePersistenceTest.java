@@ -206,15 +206,37 @@ class IamServicePersistenceTest {
         IamService first = newService(dir);
         String role = first.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 0, null).getArn();
         IamPolicy own = first.createPolicy("own", "/", null, IamTestPolicies.policyDocument("own"), null);
-        first.registerSession("ASIAMANAGED", "secret", "token", role, Instant.now().plusSeconds(3600), null, account);
-        first.recordManagedSessionPolicies("ASIAMANAGED",
+        first.registerSession("ASIAMANAGED", "secret", "token", role, Instant.now().plusSeconds(3600), null, account,
+                "managed", "AROA:managed", Map.of(), Map.of(), null,
                 List.of(readOnly, "arn:aws:iam::" + account + ":policy/later", own.getArn()));
 
         IamService restarted = newService(dir);
         restarted.createPolicy("later", "/", null, IamTestPolicies.policyDocument("later"), null);
-        assertEquals(List.of(first.getPolicyVersion(readOnly, first.getPolicy(readOnly).getDefaultVersionId())
-                        .getDocument(), "{\"Version\":\"2012-10-17\",\"Statement\":[]}", own.getDefaultDocument()),
+        String ofReadOnly = first.getPolicyVersion(readOnly, first.getPolicy(readOnly).getDefaultVersionId())
+                .getDocument();
+        String nothing = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        assertEquals(List.of(ofReadOnly, nothing, own.getDefaultDocument()),
                 restarted.resolveCallerContext("ASIAMANAGED").sessionPolicyDocuments());
+
+        restarted.deletePolicy(own.getArn());
+        restarted.createPolicy("own", "/", null, IamTestPolicies.policyDocument("again"), null);
+        assertEquals(List.of(ofReadOnly, nothing, nothing),
+                restarted.resolveCallerContext("ASIAMANAGED").sessionPolicyDocuments());
+    }
+
+    /** One stored before Floci recorded the unique IDs of a session's managed policies goes on by their ARNs. */
+    @Test
+    void aSessionStoredWithoutPolicyIdsKeepsItsManagedPolicies(@TempDir Path dir) {
+        IamService first = newService(dir);
+        String role = first.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 0, null).getArn();
+        IamPolicy own = first.createPolicy("own", "/", null, IamTestPolicies.policyDocument("own"), null);
+        SessionCredential stored = new SessionCredential("ASIASTORED", "secret", "token", role,
+                Instant.now().plusSeconds(3600), null, "000000000000");
+        stored.setManagedSessionPolicyArns(List.of(own.getArn()));
+        load(dir, "iam-sessions.json", new TypeReference<Map<String, SessionCredential>>() {}).put("ASIASTORED", stored);
+
+        assertEquals(List.of(own.getDefaultDocument()),
+                newService(dir).resolveCallerContext("ASIASTORED").sessionPolicyDocuments());
     }
 
     @Test
@@ -229,7 +251,10 @@ class IamServicePersistenceTest {
         IamService restarted = newService(dir);
         assertEquals(1, restarted.sweepExpiredSessions(now));
         assertEquals(0, restarted.sweepExpiredSessions(now));
-        assertEquals("valid-secret", restarted.findSecretKey("ASIAVALIDPRESIGN", "valid-token").orElseThrow());
+        // A presigned URL's session verifies at S3's own signature checks alone.
+        assertEquals("valid-secret",
+                restarted.findSecretKeyForVerification("ASIAVALIDPRESIGN", "valid-token", "s3").orElseThrow());
+        assertTrue(restarted.findSecretKey("ASIAVALIDPRESIGN", "valid-token").isEmpty());
 
         IamService subsequentRestart = newService(dir);
         assertEquals(0, subsequentRestart.sweepExpiredSessions(now));

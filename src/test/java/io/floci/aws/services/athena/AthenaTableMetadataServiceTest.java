@@ -1,6 +1,7 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
@@ -64,9 +65,8 @@ class AthenaTableMetadataServiceTest {
                 mock(FlociDuckClient.class), glue, mock(S3Service.class), AthenaTestConfigs.realQueries(),
                 mock(Vertx.class), mock(GlueViewDdlBuilder.class), wiring.regions(),
                 mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class),
-                mock(AthenaPreparedStatements.class));
-        handler = new AthenaJsonHandler(athena, mock(AthenaNamedQueryService.class),
-                mock(AthenaPreparedStatements.class), MAPPER);
+                mock(IamConditionContextResolver.class));
+        handler = new AthenaJsonHandler(athena, mock(AthenaNamedQueryService.class), MAPPER);
     }
 
     @Test

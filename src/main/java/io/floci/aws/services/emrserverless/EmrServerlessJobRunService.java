@@ -1,8 +1,10 @@
 package io.floci.aws.services.emrserverless;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -10,9 +12,12 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
 import io.floci.aws.core.common.docker.DockerPlatforms;
+import io.floci.aws.core.common.docker.SubnetVpcs;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.emrserverless.model.Application;
 import io.floci.aws.services.emrserverless.model.DriverLogDestinations;
 import io.floci.aws.services.emrserverless.model.ImageConfiguration;
@@ -22,6 +27,7 @@ import io.floci.aws.services.emrserverless.model.JobRunAttemptSummary;
 import io.floci.aws.services.emrserverless.model.JobRunRecord;
 import io.floci.aws.services.emrserverless.model.JobRunSummary;
 import io.floci.aws.services.emrserverless.model.MaximumCapacity;
+import io.floci.aws.services.emrserverless.model.NetworkConfiguration;
 import io.floci.aws.services.emrserverless.model.RunWorkers;
 import io.floci.aws.services.emrserverless.model.RuntimeConfiguration;
 import io.floci.aws.services.emrserverless.model.Session;
@@ -62,6 +68,7 @@ import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -81,6 +88,13 @@ import java.util.regex.Pattern;
  *
  * <p>In either mode a run beyond its application's {@code maxConcurrentRuns} waits QUEUED until one of the
  * application's runs ends, or until its queue timeout ({@link EmrServerlessScheduler}).
+ * <p>In the {@code refuse} runner mode no run executes and none pretends to: StartJobRun admits the run as
+ * in the other modes (validation, client token, auto-start) and the run ends FAILED at once, never
+ * started, its {@code stateDetails} saying that job execution is not available here. It is not tried
+ * again.
+ *
+ * <p>Each state a run enters goes to EventBridge, through {@link EmrServerlessEventPublisher}: SUBMITTED as
+ * it is admitted, then each state GetJobRun reports it in.
  *
  * <p>Every public method holds this service while it runs: admitting a run (look up its client token, then write
  * it), settling one and cancelling one each read and then write a run, and must not interleave. A
@@ -90,10 +104,11 @@ import java.util.regex.Pattern;
  * runs.
  */
 @ApplicationScoped
-public class EmrServerlessJobRunService implements Resettable {
+public class EmrServerlessJobRunService implements Resettable, AccountPurgeable, ContainerVpcSource {
 
     private static final Logger LOG = Logger.getLogger(EmrServerlessJobRunService.class);
 
+    static final String STATE_SUBMITTED = "SUBMITTED";
     static final String STATE_SCHEDULED = "SCHEDULED";
     static final String STATE_RUNNING = "RUNNING";
     static final String STATE_SUCCESS = "SUCCESS";
@@ -115,6 +130,7 @@ public class EmrServerlessJobRunService implements Resettable {
     private static final int MIN_GRACE_SECONDS = 15;
     private static final int MAX_GRACE_SECONDS = 1800;
     private static final String RUNNER_DOCKER = "docker";
+    private static final String RUNNER_REFUSE = "refuse";
     // The service a container run's driver belongs to, which names it and labels it.
     static final String SERVICE = "emr-serverless";
     private static final String SPARK_DEFAULTS = "spark-defaults";
@@ -125,9 +141,10 @@ public class EmrServerlessJobRunService implements Resettable {
     private static final String SPARK_INTERNAL = "spark-internal";
     private static final String SPARK_CONNECT_PORT = "spark.connect.grpc.binding.port";
     private static final String SPARK_CONNECT_ADDRESS = "spark.connect.grpc.binding.address";
-    private static final String S3_MONITORING = "s3MonitoringConfiguration";
-    private static final String CLOUD_WATCH_LOGGING = "cloudWatchLoggingConfiguration";
-    private static final String MANAGED_PERSISTENCE = "managedPersistenceMonitoringConfiguration";
+    static final String S3_MONITORING = "s3MonitoringConfiguration";
+    static final String CLOUD_WATCH_LOGGING = "cloudWatchLoggingConfiguration";
+    static final String MANAGED_PERSISTENCE = "managedPersistenceMonitoringConfiguration";
+    static final String ENCRYPTION_KEY = "encryptionKeyArn";
     // "If you don't specify the optional values, then CloudWatch publishes the logs to a default log group".
     private static final String DEFAULT_LOG_GROUP = "/aws/emr-serverless";
     private static final String SPARK_DRIVER = "SPARK_DRIVER";
@@ -147,11 +164,26 @@ public class EmrServerlessJobRunService implements Resettable {
     private static final String ARCHIVES_OPTION = "--archives";
     // "Option that adds environment variables to the Spark driver."
     private static final String DRIVER_ENV_PREFIX = "spark.emr-serverless.driverEnv.";
+    /**
+     * The variables in which a Spark run's driver finds its own ID and its application's. AWS's pages do not name them;
+     * OpenSearch's Flint reads both, and ends as a run that another one has replaced without the first.
+     */
+    private static final String JOB_RUN_ID_VARIABLE = "SERVERLESS_EMR_JOB_ID";
+    private static final String APPLICATION_ID_VARIABLE = "SERVERLESS_EMR_VIRTUAL_CLUSTER_ID";
+    /** The class whose credentials EMRFS, or S3A, reads and writes S3 with, in place of the run's. */
+    private static final String EMRFS_CREDENTIALS = "spark.hadoop.fs.s3.customAWSCredentialsProvider";
+    private static final String S3A_CREDENTIALS = "spark.hadoop.fs.s3a.aws.credentials.provider";
+    /** What gives the Glue Data Catalog's client its credentials, the role it may assume for them, and its catalog. */
+    private static final String CATALOG_CREDENTIALS = "spark.hadoop.aws.catalog.credentials.provider.factory.class";
+    private static final String CATALOG_ROLE = "spark.hive.metastore.glue.role.arn";
+    private static final String CATALOG_ID = "spark.hadoop.hive.metastore.glue.catalogid";
     private static final String SPARK_ARCHIVES = "spark.archives";
     // No source gives AWS's wording for these; they are Floci's.
     static final String DRIVER_NOT_THE_APPLICATIONS = "Floci runs a Spark application's sparkSubmit job runs and a"
             + " Hive application's hive job runs, and this job run's driver is not its application's type.";
     static final String INTERRUPTED = "Floci stopped while the job run was in progress.";
+    static final String EXECUTION_REFUSED = "Job execution is not available on this emulator:"
+            + " floci.services.emrserverless.runner-mode is refuse, so no job run executes.";
 
     private static final Set<String> TERMINAL_STATES = Set.of(STATE_SUCCESS, STATE_FAILED, STATE_CANCELLED);
     private static final List<String> STATES = List.of("SUBMITTED", "PENDING", "SCHEDULED", STATE_RUNNING,
@@ -183,7 +215,8 @@ public class EmrServerlessJobRunService implements Resettable {
     private static final int MAX_LIST_RESULTS = 50;
     // IAMRoleArn's pattern, as the model and AWS's validation message spell it.
     private static final String ROLE_ARN_PATTERN =
-            "arn:(aws[a-zA-Z0-9-]*):iam::([0-9]{12}):(role((\\u002F)|(\\u002F[\\u0021-\\u007F]+\\u002F))[\\w+=,.@-]+)";
+            "arn:(aws[a-zA-Z0-9-]*):iam::([0-9]{12}):(" + IamResourceType.ROLE.stem() // partition-literal[arn-regex]: accepts every partition id (aws plus any suffix)
+                    + "((\\u002F)|(\\u002F[\\u0021-\\u007F]+\\u002F))[\\w+=,.@-]+)";
     private static final Pattern ROLE_ARN = Pattern.compile(ROLE_ARN_PATTERN);
 
     private final AccountAwareStorageBackend<JobRunRecord> store;
@@ -206,6 +239,8 @@ public class EmrServerlessJobRunService implements Resettable {
     private final int executorContainers;
     // Whether a container run runs for its application's architecture: honour-architectures, off by default.
     private final boolean honourArchitectures;
+    // The refuse runner mode: every run ends FAILED as it is admitted.
+    private final boolean refuseExecution;
     // Where each state a run enters is sent; null for a service that sends none.
     private final EmrServerlessEventPublisher events;
     // The events of the changes the call holding this service has made, queued once it has written them.
@@ -214,11 +249,17 @@ public class EmrServerlessJobRunService implements Resettable {
     private final Set<String> executing = new HashSet<>();
     // Raised by each reset, so a run's thread from before it writes nothing back after the wipe.
     private long generation;
+    // The accounts purged since the last reset, whose runs' threads write nothing back either.
+    private final Set<String> purgedAccounts = new HashSet<>();
     // The latest sequence a run was given, nextSequence.
     private long lastSequence;
     // Each account's run ids by application, so that settling one application reads its runs alone; built from the
     // store the first time an account's are needed, kept as runs start, and dropped by a reset.
     private final Map<String, Map<String, Set<String>>> runIdsByApplication = new HashMap<>();
+
+    /** Finds the VPC of the subnets its containers' requests name; set by CDI. */
+    @Inject
+    SubnetVpcs subnetVpcs;
 
     @Inject
     public EmrServerlessJobRunService(StorageFactory storageFactory, EmrServerlessService applications,
@@ -235,7 +276,8 @@ public class EmrServerlessJobRunService implements Resettable {
                 config.services().emrserverless().hiveImageTemplate().orElse(null),
                 config.services().emrserverless().dockerNetwork().orElse(null),
                 config.services().emrserverless().executorContainers(),
-                config.services().emrserverless().honourArchitectures(), events);
+                config.services().emrserverless().honourArchitectures(),
+                RUNNER_REFUSE.equalsIgnoreCase(config.services().emrserverless().runnerMode()), events);
         // Before any run of this process starts: a driver an earlier one left belongs to a run read as FAILED.
         if (this.sparkRunner != null && config.services().emrserverless().reconcileContainersOnStartup()) {
             sparkRunner.removeLeftoverDrivers(SERVICE);
@@ -281,18 +323,8 @@ public class EmrServerlessJobRunService implements Resettable {
                                ObjectMapper objectMapper, int runDurationSeconds, Clock clock,
                                SparkJobRunner sparkRunner, Executor runExecutor,
                                String imageTemplate, String hiveImageTemplate, String dockerNetwork,
-                               int executorContainers, boolean honourArchitectures) {
-        this(store, applications, iamService, regionResolver, requestContext, objectMapper, runDurationSeconds, clock,
-                sparkRunner, runExecutor, imageTemplate, hiveImageTemplate, dockerNetwork, executorContainers,
-                honourArchitectures, null);
-    }
-
-    EmrServerlessJobRunService(AccountAwareStorageBackend<JobRunRecord> store, EmrServerlessService applications,
-                               IamService iamService, RegionResolver regionResolver, RequestContext requestContext,
-                               ObjectMapper objectMapper, int runDurationSeconds, Clock clock,
-                               SparkJobRunner sparkRunner, Executor runExecutor,
-                               String imageTemplate, String hiveImageTemplate, String dockerNetwork,
-                               int executorContainers, boolean honourArchitectures, EmrServerlessEventPublisher events) {
+                               int executorContainers, boolean honourArchitectures,
+                               boolean refuseExecution, EmrServerlessEventPublisher events) {
         if (runDurationSeconds < 0) {
             throw new IllegalArgumentException(
                     "floci.services.emrserverless.job-run-duration-seconds must not be negative: " + runDurationSeconds);
@@ -312,7 +344,52 @@ public class EmrServerlessJobRunService implements Resettable {
         this.dockerNetwork = dockerNetwork;
         this.executorContainers = executorContainers;
         this.honourArchitectures = honourArchitectures;
+        this.refuseExecution = refuseExecution;
         this.events = events;
+    }
+
+    EmrServerlessJobRunService(AccountAwareStorageBackend<JobRunRecord> store, EmrServerlessService applications,
+                               IamService iamService, RegionResolver regionResolver, RequestContext requestContext,
+                               ObjectMapper objectMapper, int runDurationSeconds, Clock clock,
+                               SparkJobRunner sparkRunner, Executor runExecutor,
+                               String imageTemplate, String hiveImageTemplate, String dockerNetwork,
+                               int executorContainers, boolean honourArchitectures) {
+        this(store, applications, iamService, regionResolver, requestContext, objectMapper, runDurationSeconds, clock,
+                sparkRunner, runExecutor, imageTemplate, hiveImageTemplate, dockerNetwork, executorContainers,
+                honourArchitectures, false, null);
+    }
+
+    EmrServerlessJobRunService(AccountAwareStorageBackend<JobRunRecord> store, EmrServerlessService applications,
+                               IamService iamService, RegionResolver regionResolver, RequestContext requestContext,
+                               ObjectMapper objectMapper, int runDurationSeconds, Clock clock,
+                               SparkJobRunner sparkRunner, Executor runExecutor,
+                               String imageTemplate, String hiveImageTemplate, String dockerNetwork,
+                               boolean refuseExecution) {
+        this(store, applications, iamService, regionResolver, requestContext, objectMapper, runDurationSeconds, clock,
+                sparkRunner, runExecutor, imageTemplate, hiveImageTemplate, dockerNetwork, 0, false,
+                refuseExecution, null);
+    }
+
+    EmrServerlessJobRunService(AccountAwareStorageBackend<JobRunRecord> store, EmrServerlessService applications,
+                               IamService iamService, RegionResolver regionResolver, RequestContext requestContext,
+                               ObjectMapper objectMapper, int runDurationSeconds, Clock clock,
+                               SparkJobRunner sparkRunner, Executor runExecutor,
+                               String imageTemplate, String hiveImageTemplate, String dockerNetwork,
+                               boolean refuseExecution, EmrServerlessEventPublisher events) {
+        this(store, applications, iamService, regionResolver, requestContext, objectMapper, runDurationSeconds, clock,
+                sparkRunner, runExecutor, imageTemplate, hiveImageTemplate, dockerNetwork, 0, false,
+                refuseExecution, events);
+    }
+
+    EmrServerlessJobRunService(AccountAwareStorageBackend<JobRunRecord> store, EmrServerlessService applications,
+                               IamService iamService, RegionResolver regionResolver, RequestContext requestContext,
+                               ObjectMapper objectMapper, int runDurationSeconds, Clock clock,
+                               SparkJobRunner sparkRunner, Executor runExecutor,
+                               String imageTemplate, String hiveImageTemplate, String dockerNetwork,
+                               int executorContainers, boolean honourArchitectures, EmrServerlessEventPublisher events) {
+        this(store, applications, iamService, regionResolver, requestContext, objectMapper, runDurationSeconds, clock,
+                sparkRunner, runExecutor, imageTemplate, hiveImageTemplate, dockerNetwork, executorContainers,
+                honourArchitectures, false, events);
     }
 
     @PreDestroy
@@ -379,6 +456,16 @@ public class EmrServerlessJobRunService implements Resettable {
         }
     }
 
+    // Keep the submission transition, including for the refuse runner, before the admitted state.
+    private void submitted(JobRun run) {
+        if (events != null) {
+            changes.add(events.captureStateChange(run, STATE_SUBMITTED, null));
+            if (!STATE_SUBMITTED.equals(run.getState())) {
+                stateEntered(run, STATE_SUBMITTED);
+            }
+        }
+    }
+
     // Takes the event for the state the run is in, entered from previous: null for the first state it is given.
     private void stateEntered(JobRun run, String previous) {
         if (events != null) {
@@ -390,12 +477,21 @@ public class EmrServerlessJobRunService implements Resettable {
      * Starts a run, or returns the run an earlier request with the same client token started. The
      * token is StartJobRun's idempotency token; reused with a different request it answers
      * {@code ConflictException} "Request did not match the original", as AWS does.
+     *
+     * @param keys refuses a run whose submitter may not use a key it names, given the application it is submitted to
+     *             ({@link JobRunKeys}); asked for a new run alone, before the submission starts the application
      */
-    public JobRun startJobRun(String applicationId, StartJobRunRequest request) {
-        return publishing(() -> startJobRunHeld(applicationId, request));
+    public JobRun startJobRun(String applicationId, StartJobRunRequest request, Consumer<Application> keys) {
+        return publishing(() -> startJobRunHeld(applicationId, request, keys));
     }
 
-    private synchronized JobRun startJobRunHeld(String applicationId, StartJobRunRequest request) {
+    /** As {@link #startJobRun(String, StartJobRunRequest, Consumer)}, for a run that names no key. */
+    JobRun startJobRun(String applicationId, StartJobRunRequest request) {
+        return startJobRun(applicationId, request, app -> JobRunKeys.requireNone(app, request));
+    }
+
+    private synchronized JobRun startJobRunHeld(String applicationId, StartJobRunRequest request,
+                                                Consumer<Application> keys) {
         StartJobRunRequest body = request != null ? request : new StartJobRunRequest();
         validate(body);
         applications.getApplication(applicationId);
@@ -414,11 +510,20 @@ public class EmrServerlessJobRunService implements Resettable {
         }
         List<JobRunRecord> runs = settleApplication(applicationId, null);
         JobRunRecord record = applications.admit(applicationId, "a job run is submitted",
-                app -> checkBatchTimeout(app, body), app -> {
+                app -> {
+            checkBatchTimeout(app, body);
+            keys.accept(app);
+        }, app -> {
             EmrServerlessScheduler.Limits limits = EmrServerlessScheduler.limits(app);
-            boolean queued = limits != null && active(runs).size() >= limits.maxConcurrentRuns();
+            boolean queued = !refuseExecution && limits != null && active(runs).size() >= limits.maxConcurrentRuns();
             JobRunRecord admitted = newRun(app, body, original, queued);
-            if (sparkRunner != null && !queued) {
+            if (refuseExecution) {
+                admitted.getJobRun().setStateDetails(EXECUTION_REFUSED);
+                finish(admitted, STATE_FAILED, admitted.getJobRun().getCreatedAt());
+                LOG.infov("Refused EMR Serverless job run {0}: the refuse runner mode executes no job",
+                        admitted.getJobRun().getJobRunId());
+            } else if (sparkRunner != null && !queued) {
+
                 launch(admitted, app);
             }
             return admitted;
@@ -478,8 +583,9 @@ public class EmrServerlessJobRunService implements Resettable {
         } else if (logs.managedStorage() == null) {
             // An attempt stored before Floci kept whether its logs were in managed storage: as the run's own
             // configuration says, or else as its application's now does.
-            logs = new DriverLogDestinations(logs.s3Folder(), logs.logGroup(), logs.stdoutStream(),
-                    logs.stderrStream(), managedStorage(applications.getApplication(applicationId), run));
+            logs = new DriverLogDestinations(logs.s3Folder(), logs.s3KmsKeyArn(), logs.logGroup(),
+                    logs.stdoutStream(), logs.stderrStream(),
+                    managedStorage(applications.getApplication(applicationId), run));
         }
         return new DashboardView(run, logs);
     }
@@ -668,14 +774,18 @@ public class EmrServerlessJobRunService implements Resettable {
 
     public synchronized void tagResource(EmrServerlessService.ResourceArn resource, Map<String, String> tags) {
         JobRunRecord record = runFor(resource);
-        record.getJobRun().setTags(EmrServerlessService.withTags(record.getJobRun().getTags(), tags));
-        store.put(record.getJobRun().getJobRunId(), record);
+        JobRun run = record.getJobRun();
+        Map<String, String> previous = run.getTags();
+        run.setTags(EmrServerlessService.withTags(previous, tags));
+        TagCommits.put(store, run.getJobRunId(), record, previous, run::setTags);
     }
 
     public synchronized void untagResource(EmrServerlessService.ResourceArn resource, List<String> tagKeys) {
         JobRunRecord record = runFor(resource);
-        record.getJobRun().setTags(EmrServerlessService.withoutTags(record.getJobRun().getTags(), tagKeys));
-        store.put(record.getJobRun().getJobRunId(), record);
+        JobRun run = record.getJobRun();
+        Map<String, String> previous = run.getTags();
+        run.setTags(EmrServerlessService.withoutTags(previous, tagKeys));
+        TagCommits.put(store, run.getJobRunId(), record, previous, run::setTags);
     }
 
     /** The job run {@code jobRunId} of {@code account} as stored, read in place, for IAM's lookup of stored tags. */
@@ -821,13 +931,13 @@ public class EmrServerlessJobRunService implements Resettable {
         run.setApplicationId(app.getApplicationId());
         run.setJobRunId(jobRunId);
         run.setArn(AwsArnUtils.Arn.of("emr-serverless", applicationArn.region(), applicationArn.accountId(),
-                applicationArn.resource() + "/jobruns/" + jobRunId).toString());
+                applicationArn.resource() + EmrServerlessResourceType.JOB_RUN.resource(jobRunId)).toString());
         run.setCreatedBy(EmrServerlessService.createdBy(iamService, requestContext, regionResolver,
                 applicationArn.accountId()));
         run.setCreatedAt(now);
         run.setUpdatedAt(now);
         requested(run, request);
-        run.setState(queued ? STATE_QUEUED : sparkRunner != null ? STATE_SCHEDULED : STATE_RUNNING);
+        run.setState(STATE_SUBMITTED);
         run.setStateDetails("");
         run.setReleaseLabel(app.getReleaseLabel());
         run.setNetworkConfiguration(app.getNetworkConfiguration());
@@ -835,7 +945,7 @@ public class EmrServerlessJobRunService implements Resettable {
         run.setAttemptCreatedAt(now);
         run.setAttemptUpdatedAt(now);
         applyImages(run, app);
-        if (sparkRunner == null && !queued) {
+        if (sparkRunner == null && !queued && !refuseExecution) {
             run.setStartedAt(now);
         }
 
@@ -848,9 +958,13 @@ public class EmrServerlessJobRunService implements Resettable {
         record.setWorkers(workers(app, run));
         record.setContainerRun(sparkRunner != null);
         keepDriverLogs(record, app);
+        // A refused run fails from SUBMITTED.
+        if (!refuseExecution) {
+            run.setState(queued ? STATE_QUEUED : sparkRunner != null ? STATE_SCHEDULED : STATE_RUNNING);
+        }
         store.put(jobRunId, record);
         indexRun(run);
-        stateEntered(run, null);
+        submitted(run);
         return record;
     }
 
@@ -866,7 +980,9 @@ public class EmrServerlessJobRunService implements Resettable {
 
     private static DriverLogDestinations driverLogDestinations(Application app, JobRun run) {
         SparkJobRunner.CloudWatchLogs cloudWatch = driverCloudWatchLogs(app, run);
-        return new DriverLogDestinations(driverLogFolder(app, run), cloudWatch != null ? cloudWatch.logGroup() : null,
+        LogFolder s3 = driverLogFolder(app, run);
+        return new DriverLogDestinations(s3 != null ? s3.uri() : null, s3 != null ? s3.kmsKeyId() : null,
+                cloudWatch != null ? cloudWatch.logGroup() : null,
                 cloudWatch != null ? cloudWatch.stdoutStream() : null,
                 cloudWatch != null ? cloudWatch.stderrStream() : null, managedStorage(app, run));
     }
@@ -879,14 +995,27 @@ public class EmrServerlessJobRunService implements Resettable {
      * (EMR Serverless user guide, "Storing logs").
      */
     static boolean managedStorage(Application app, JobRun run) {
-        return !(monitoring(app, run, MANAGED_PERSISTENCE) instanceof Map<?, ?> configuration
-                && Boolean.FALSE.equals(configuration.get("enabled")));
+        return managedStorage(monitoring(app, run.getConfigurationOverrides(), MANAGED_PERSISTENCE));
+    }
+
+    private static boolean managedStorage(Object configuration) {
+        return !(configuration instanceof Map<?, ?> given && Boolean.FALSE.equals(given.get("enabled")));
+    }
+
+    /** The configuration of the managed storage a run's logs are kept in, null where they are not or it has none. */
+    static Map<?, ?> managedPersistence(Application app, Map<String, Object> overrides) {
+        return monitoring(app, overrides, MANAGED_PERSISTENCE) instanceof Map<?, ?> configuration
+                && managedStorage(configuration) ? configuration : null;
     }
 
     // Where the run's latest attempt sends its driver's logs, as it was admitted.
     private static DriverLogDestinations keptDriverLogs(JobRunRecord record, Application app) {
         DriverLogDestinations logs = record.getDriverLogs().get(record.getJobRun().getAttempt());
         return logs != null ? logs : driverLogDestinations(app, record.getJobRun());
+    }
+
+    private static LogFolder s3Logs(DriverLogDestinations logs) {
+        return logs.s3Folder() != null ? new LogFolder(logs.s3Folder(), logs.s3KmsKeyArn()) : null;
     }
 
     private static SparkJobRunner.CloudWatchLogs cloudWatchLogs(DriverLogDestinations logs) {
@@ -919,7 +1048,7 @@ public class EmrServerlessJobRunService implements Resettable {
             job = new SparkJobRunner.Job(SERVICE, run.getJobRunId(), arn.accountId(), arn.region(),
                     run.getReleaseLabel(), SparkJobRunner.Engine.HIVE, hiveImageTemplate, customImage(app),
                     dockerNetwork, run.getExecutionRole(), Map.of(), hiveArguments(app, run, hive), null, timeout,
-                    logs.s3Folder(), cloudWatchLogs(logs), Map.of(), List.of(), null, Map.of(),
+                    s3Logs(logs), cloudWatchLogs(logs), Map.of(), List.of(), null, Map.of(),
                     Map.of(), Map.of(), Map.of(), Map.of(), null);
         } else {
             JobDriver.SparkSubmit sparkSubmit = run.getJobDriver().getSparkSubmit();
@@ -927,8 +1056,10 @@ public class EmrServerlessJobRunService implements Resettable {
             Map<String, String> sparkProperties = sparkProperties(sparkDefaults, sparkSubmit);
             job = new SparkJobRunner.Job(SERVICE, run.getJobRunId(), arn.accountId(), arn.region(),
                     run.getReleaseLabel(), SparkJobRunner.Engine.SPARK, imageTemplate, customImage(app),
-                    dockerNetwork, run.getExecutionRole(), sparkDefaults, application(sparkSubmit), null, timeout,
-                    logs.s3Folder(), cloudWatchLogs(logs), driverEnvironment(sparkProperties),
+                    dockerNetwork, run.getExecutionRole(),
+                    withItsOwnCredentials(sparkDefaults, sparkProperties, run.getReleaseLabel()),
+                    application(sparkSubmit), null, timeout,
+                    s3Logs(logs), cloudWatchLogs(logs), driverEnvironment(run, sparkProperties),
                     archives(sparkProperties), null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
                     executors(app, executorContainers));
             // Its event logs, kept for its Spark History Server once it ends, as EMR Serverless keeps them in its
@@ -947,7 +1078,7 @@ public class EmrServerlessJobRunService implements Resettable {
                 ? onPlatform.asInterruptible() : onPlatform;
         executing.add(run.getJobRunId());
         long launchedIn = generation;
-        runExecutor.execute(() -> execute(launched, launchedIn));
+        runExecutor.execute(() -> execute(launched.withSourceArn(app.getArn()), launchedIn));
     }
 
     /** The runner of the docker runner mode, or null in the immediate one. */
@@ -1022,10 +1153,11 @@ public class EmrServerlessJobRunService implements Resettable {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(session.getArn());
         SparkJobRunner.Job job = new SparkJobRunner.Job(SERVICE, session.getSessionId(), arn.accountId(),
                 arn.region(), session.getReleaseLabel(), SparkJobRunner.Engine.SPARK, imageTemplate, customImage(app),
-                dockerNetwork, session.getExecutionRoleArn(), sparkDefaults,
+                dockerNetwork, session.getExecutionRoleArn(),
+                withItsOwnCredentials(sparkDefaults, sparkDefaults, session.getReleaseLabel()),
                 sparkConnectServer(session.getReleaseLabel()), null, limit, null, null,
                 driverEnvironment(sparkDefaults), archives(sparkDefaults), null, Map.of(), Map.of(), Map.of(),
-                Map.of(), Map.of(), executors(app, executorContainers));
+                Map.of(), Map.of(), executors(app, executorContainers)).withSourceArn(app.getArn());
         SparkJobRunner.Job listening = job.withPlatform(
                 honourArchitectures ? DockerPlatforms.forArchitecture(app.getArchitecture()) : null).listeningOn(port);
         return servesDriverUis() && writesEventLogs(sparkDefaults) ? listening.keepingEventLogs() : listening;
@@ -1273,7 +1405,50 @@ public class EmrServerlessJobRunService implements Resettable {
         return properties;
     }
 
-    /** The environment variables a run's driver gets: its {@code spark.emr-serverless.driverEnv.<KEY>} properties. */
+    /**
+     * {@code sparkDefaults} for a driver whose {@code sparkProperties} name credentials of their own for S3 or for the
+     * Glue Data Catalog, so that Floci's own settings follow them as EMR's do:
+     * <ul>
+     *   <li>Before release 7.10.0 {@code s3://} is EMRFS, which Floci replaces with S3A, so S3A gets the class that
+     *   EMRFS would use: "To use a custom S3 credential provider, set the S3A configuration property
+     *   fs.s3a.aws.credentials.provider with the same credential provider class that was previously used in the EMRFS
+     *   configuration fs.s3.customAWSCredentialsProvider"
+     *   (https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-s3a-migrate.html). From that release on S3A is EMR's
+     *   own, and does not read EMRFS's setting.</li>
+     *   <li>The catalog is that of whoever the credentials belong to, not the run's: the account of the role they are
+     *   of, where the properties name it, or else none, which "defaults to using the caller's account Id as Catalog
+     *   Id" in the Data Catalog's client. From release 7.10.0 the client would ask STS for that account, through a
+     *   client that no setting points at Floci, so without a role the run's account stays its catalog there.</li>
+     * </ul>
+     * What the run sets itself always wins.
+     */
+    static Map<String, String> withItsOwnCredentials(Map<String, String> sparkDefaults,
+                                                     Map<String, String> sparkProperties, String releaseLabel) {
+        boolean emrfs = !releaseAtLeast(RELEASE_LABEL, releaseLabel, 7, 10) && !sparkRuntime(releaseLabel);
+        Map<String, String> settings = new LinkedHashMap<>();
+        if (emrfs && sparkProperties.containsKey(EMRFS_CREDENTIALS) && !sparkProperties.containsKey(S3A_CREDENTIALS)) {
+            settings.put(S3A_CREDENTIALS, sparkProperties.get(EMRFS_CREDENTIALS));
+        }
+        if (sparkProperties.containsKey(CATALOG_CREDENTIALS) && !sparkProperties.containsKey(CATALOG_ID)) {
+            String catalog = AwsArnUtils.accountOrDefault(sparkProperties.get(CATALOG_ROLE), emrfs ? "" : null);
+            if (catalog != null) {
+                settings.put(CATALOG_ID, catalog);
+            }
+        }
+        settings.putAll(sparkDefaults);
+        return settings;
+    }
+
+    /** The environment variables a run's driver gets: its own ID and its application's, and what the run sets. */
+    private static Map<String, String> driverEnvironment(JobRun run, Map<String, String> sparkProperties) {
+        Map<String, String> environment = new LinkedHashMap<>();
+        environment.put(JOB_RUN_ID_VARIABLE, run.getJobRunId());
+        environment.put(APPLICATION_ID_VARIABLE, run.getApplicationId());
+        environment.putAll(driverEnvironment(sparkProperties));
+        return environment;
+    }
+
+    /** What a run sets in its driver's environment: its {@code spark.emr-serverless.driverEnv.<KEY>} properties. */
     static Map<String, String> driverEnvironment(Map<String, String> sparkProperties) {
         return environment(sparkProperties, DRIVER_ENV_PREFIX);
     }
@@ -1308,6 +1483,7 @@ public class EmrServerlessJobRunService implements Resettable {
     @Override
     public synchronized void beforeReset() {
         generation++;
+        purgedAccounts.clear();
         changes.clear();
         if (events != null) {
             events.discardQueued();
@@ -1322,9 +1498,31 @@ public class EmrServerlessJobRunService implements Resettable {
         runIdsByApplication.clear();
     }
 
+    /** The runs' threads write nothing more and start no other attempt or queued run, and their drivers go. */
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (this) {
+            purgedAccounts.add(accountId);
+            runIdsByApplication.remove(accountId);
+            store.scanForAccount(accountId, key -> true)
+                    .forEach(record -> executing.remove(record.getJobRun().getJobRunId()));
+        }
+        if (events != null) {
+            events.discardQueued(accountId);
+        }
+        if (sparkRunner != null) {
+            sparkRunner.purgeAccount(accountId);
+        }
+    }
+
+    // Whether a reset or the purge of the calling run's account has come since the run was launched.
+    private boolean stale(long launchedIn) {
+        return launchedIn != generation || purgedAccounts.contains(regionResolver.getAccountId());
+    }
+
     // Whether a run's driver may still start, or go on: a cancelled run is past it, and so is one a reset removed.
     private synchronized boolean stillGoing(String jobRunId, long launchedIn) {
-        return launchedIn == generation && store.get(jobRunId)
+        return !stale(launchedIn) && store.get(jobRunId)
                 .map(record -> STATE_SCHEDULED.equals(record.getJobRun().getState())
                         || STATE_RUNNING.equals(record.getJobRun().getState()) || shuttingDown(record))
                 .orElse(false);
@@ -1333,12 +1531,20 @@ public class EmrServerlessJobRunService implements Resettable {
     /**
      * The inline policy of a run's executionIamPolicy, which scopes its credentials: "The resulting job IAM role
      * permissions will be an intersection of this policy and the policy associated with your job execution role".
-     * Null where it has none. Its policyArns are not applied.
+     * Null where it has none.
      */
     private synchronized String inlinePolicy(String jobRunId) {
         return store.get(jobRunId).map(record -> record.getJobRun().getExecutionIamPolicy())
                 .map(policy -> policy.get(INLINE_POLICY)).filter(String.class::isInstance).map(String.class::cast)
                 .orElse(null);
+    }
+
+    /** The managed policies of a run's executionIamPolicy, which scope its credentials as {@link #inlinePolicy} does. */
+    private synchronized List<String> policyArns(String jobRunId) {
+        return store.get(jobRunId).map(record -> record.getJobRun().getExecutionIamPolicy())
+                .map(policy -> policy.get(POLICY_ARNS)).filter(List.class::isInstance)
+                .map(arns -> ((List<?>) arns).stream().map(String.class::cast).toList())
+                .orElse(List.of());
     }
 
     // A run cancelled with a grace period that has not ended, whose driver may still end by itself.
@@ -1382,7 +1588,7 @@ public class EmrServerlessJobRunService implements Resettable {
     }
 
     private synchronized void driverStarted(String jobRunId, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(launchedIn)) {
             return;
         }
         store.get(jobRunId).filter(record -> STATE_SCHEDULED.equals(record.getJobRun().getState()))
@@ -1406,7 +1612,7 @@ public class EmrServerlessJobRunService implements Resettable {
      */
     private synchronized void imageDigestResolved(String jobRunId, SparkJobRunner.WorkerType workerType, String digest,
                                                   long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(launchedIn)) {
             return;
         }
         store.get(jobRunId).ifPresent(record -> {
@@ -1424,7 +1630,7 @@ public class EmrServerlessJobRunService implements Resettable {
 
     // How long each of a run's executors' workers ran, for its attempt's resource utilization.
     private synchronized void keepExecutorLifetimes(String jobRunId, long launchedIn, List<Duration> lifetimes) {
-        if (launchedIn != generation) {
+        if (stale(launchedIn)) {
             return;
         }
         store.get(jobRunId).ifPresent(record -> {
@@ -1435,7 +1641,7 @@ public class EmrServerlessJobRunService implements Resettable {
 
     // A run past its timeout is CANCELLING while its driver is stopped: "the job run has timed out".
     private synchronized void driverTimedOut(String jobRunId, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(launchedIn)) {
             return;
         }
         store.get(jobRunId).filter(record -> STATE_RUNNING.equals(record.getJobRun().getState()))
@@ -1454,7 +1660,7 @@ public class EmrServerlessJobRunService implements Resettable {
      * stopped by Floci's own shutdown.
      */
     private synchronized void ended(String jobRunId, SparkJobRunner.Outcome outcome, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(launchedIn)) {
             return;
         }
         executing.remove(jobRunId);
@@ -1611,17 +1817,25 @@ public class EmrServerlessJobRunService implements Resettable {
     }
 
     /**
-     * The S3 folder a run's driver logs go to, or null without an S3 log destination: the run's
+     * The S3 folder a run's driver logs go to and the {@code encryptionKeyArn} "to encrypt the logs published to the
+     * given Amazon S3 destination", or null without an S3 log destination: the run's
      * {@code s3MonitoringConfiguration} or else the application's, an empty one at the run removing it. Under
      * its {@code logUri} the user guide puts a run's logs at {@code /applications/<applicationId>/jobs/<jobId>},
      * with {@code /attempts/<attemptNumber>} after it for "all streaming jobs and any batch jobs that have retry
      * enabled" from release 7.1.0, and the driver's in {@code SPARK_DRIVER/}, or a Hive run's in
      * {@code HIVE_DRIVER/}: "EMR Serverless continuously uploads the Hive driver to the HIVE_DRIVER folder".
      */
-    static String driverLogFolder(Application app, JobRun run) {
-        String logUri = monitoring(app, run, S3_MONITORING) instanceof Map<?, ?> configuration
-                && configuration.get("logUri") instanceof String uri ? uri : null;
-        return EmrServerlessSparkRunner.logFolder(logUri, driverLogPath(run).substring(1) + "/");
+    static LogFolder driverLogFolder(Application app, JobRun run) {
+        Map<?, ?> configuration = s3Monitoring(app, run.getConfigurationOverrides());
+        return configuration == null ? null : LogFolder.under((String) configuration.get("logUri"),
+                driverLogPath(run).substring(1) + "/",
+                configuration.get(ENCRYPTION_KEY) instanceof String key ? key : null);
+    }
+
+    /** The configuration of a run's S3 log destination, null without one. */
+    static Map<?, ?> s3Monitoring(Application app, Map<String, Object> overrides) {
+        return monitoring(app, overrides, S3_MONITORING) instanceof Map<?, ?> configuration
+                && configuration.get("logUri") instanceof String ? configuration : null;
     }
 
     /**
@@ -1638,8 +1852,8 @@ public class EmrServerlessJobRunService implements Resettable {
      * to CloudWatch. If you don't specify any log types, driver STDOUT and STDERR logs will be published".
      */
     static SparkJobRunner.CloudWatchLogs driverCloudWatchLogs(Application app, JobRun run) {
-        if (!(monitoring(app, run, CLOUD_WATCH_LOGGING) instanceof Map<?, ?> configuration)
-                || !Boolean.TRUE.equals(configuration.get("enabled"))) {
+        Map<?, ?> configuration = cloudWatchLogging(app, run.getConfigurationOverrides());
+        if (configuration == null) {
             return null;
         }
         String logGroup = configuration.get("logGroupName") instanceof String name ? name : DEFAULT_LOG_GROUP;
@@ -1654,6 +1868,12 @@ public class EmrServerlessJobRunService implements Resettable {
         return stdout == null && stderr == null ? null : new SparkJobRunner.CloudWatchLogs(logGroup, stdout, stderr);
     }
 
+    /** The configuration of a run's CloudWatch logging, null where that is not enabled. */
+    static Map<?, ?> cloudWatchLogging(Application app, Map<String, Object> overrides) {
+        return monitoring(app, overrides, CLOUD_WATCH_LOGGING) instanceof Map<?, ?> configuration
+                && Boolean.TRUE.equals(configuration.get("enabled")) ? configuration : null;
+    }
+
     // Whether the driver's log types, as logTypes lists them for its worker type, take this one; both without a list.
     private static boolean publishes(List<?> driverTypes, String logType) {
         return driverTypes == null
@@ -1661,14 +1881,14 @@ public class EmrServerlessJobRunService implements Resettable {
     }
 
     /**
-     * One of a run's monitoring configurations, {@code type}: the run's, which supersedes the application's
+     * One of a run's monitoring configurations, {@code type}: that of its {@code configurationOverrides}, which
+     * supersedes the application's
      * ("The granularity level when the merge occurs ... MonitoringConfiguration - Configuration type"), or
      * else the application's; null when neither has one.
      */
-    private static Object monitoring(Application app, JobRun run, String type) {
-        Object overrides = run.getConfigurationOverrides() != null
-                ? run.getConfigurationOverrides().get("monitoringConfiguration") : null;
-        if (overrides instanceof Map<?, ?> monitoring && monitoring.containsKey(type)) {
+    private static Object monitoring(Application app, Map<String, Object> overrides, String type) {
+        if (overrides != null && overrides.get("monitoringConfiguration") instanceof Map<?, ?> monitoring
+                && monitoring.containsKey(type)) {
             return monitoring.get(type);
         }
         return app.getMonitoringConfiguration() != null
@@ -1837,7 +2057,8 @@ public class EmrServerlessJobRunService implements Resettable {
                     changed.add(head);
                 } else if (endsAt != null) {
                     timed.poll();
-                    end(first.record(), first.record().getJobRun(), first.ending().state(), endsAt);
+                    JobRun run = first.record().getJobRun();
+                    end(first.record(), run, first.ending().state(), endsAt);
                     changed.add(first.record());
                     startQueued(endsAt);
                 } else if (!startQueued(now)) {
@@ -2204,5 +2425,26 @@ public class EmrServerlessJobRunService implements Resettable {
         public String sessionPolicy() {
             return RequestScopes.callAs(job.accountId(), job.region(), () -> inlinePolicy(job.runId()));
         }
+
+        @Override
+        public List<String> sessionPolicyArns() {
+            return RequestScopes.callAs(job.accountId(), job.region(), () -> policyArns(job.runId()));
+        }
+    }
+
+    /**
+     * The VPC of the subnets a run's application had when it started; none without any, as EMR Serverless has it. Empty
+     * without a record of the run, as the container may be a session's: {@link EmrServerlessSessionService} tells then.
+     */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, SERVICE).flatMap(named -> AccountAwareStorageBackend.readInAccount(
+                        store, named.accountId(), named.resourceId())
+                .map(stored -> {
+                    NetworkConfiguration network = stored.getJobRun().getNetworkConfiguration();
+                    return Told.of(subnetVpcs, named.accountId(), named.region(), null,
+                            network == null ? null : network.getSubnetIds(),
+                            network == null ? null : network.getSecurityGroupIds());
+                }));
     }
 }

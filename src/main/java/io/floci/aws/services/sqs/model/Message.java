@@ -62,6 +62,12 @@ public class Message {
     // move task. A standard DLQ keeps the original enqueue time.
     private Instant retentionStartTimestamp;
 
+    // The ARN of the customer managed KMS key the queue encrypted this message with when it was sent, not an alias
+    // that may since point elsewhere; null when the queue used SSE-SQS or none. It stays with the message through a
+    // dead-letter queue and a move task, as the encryption does, and tells who may receive it.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String kmsKey;
+
     // Persist absolute delivery deadlines and the active receipt with the message.
     private String receiptHandle;
     private Instant visibleAt;
@@ -74,6 +80,7 @@ public class Message {
         this(body, Instant.now());
     }
 
+    /** A message sent at {@code sentTimestamp}, for a caller that keeps its own clock. */
     public Message(String body, Instant sentTimestamp) {
         this.messageId = UUID.randomUUID().toString();
         this.body = body;
@@ -117,6 +124,7 @@ public class Message {
         copy.deadLetterQueueSourceArn = deadLetterQueueSourceArn;
         copy.awsTraceHeader = awsTraceHeader;
         copy.senderId = senderId;
+        copy.kmsKey = kmsKey;
         copy.retentionStartTimestamp = retentionStartTimestamp;
         copy.receiptHandle = receiptHandle;
         copy.visibleAt = visibleAt;
@@ -131,7 +139,8 @@ public class Message {
         return copyForRedrive(Instant.now());
     }
 
-    public Message copyForRedrive(Instant retentionStart) {
+    /** {@link #copyForRedrive()} with the retention period starting over at {@code now}. */
+    public Message copyForRedrive(Instant now) {
         Message copy = copy();
         copy.messageId = UUID.randomUUID().toString();
         if (copy.messageAttributes == null) {
@@ -143,7 +152,7 @@ public class Message {
         copy.firstReceiveTimestamp = null;
         copy.receiptHandle = null;
         copy.visibleAt = null;
-        copy.retentionStartTimestamp = retentionStart;
+        copy.retentionStartTimestamp = now;
         return copy;
     }
 
@@ -201,6 +210,9 @@ public class Message {
     public String getSenderId() { return senderId; }
     public void setSenderId(String senderId) { this.senderId = senderId; }
 
+    public String getKmsKey() { return kmsKey; }
+    public void setKmsKey(String kmsKey) { this.kmsKey = kmsKey; }
+
     public Instant getRetentionStartTimestamp() { return retentionStartTimestamp; }
     public void setRetentionStartTimestamp(Instant retentionStartTimestamp) { this.retentionStartTimestamp = retentionStartTimestamp; }
 
@@ -215,6 +227,8 @@ public class Message {
         return isVisible(Instant.now());
     }
 
+    /** Whether the message can be received at {@code now}: it is, from the instant {@code visibleAt} on. */
+    @JsonIgnore
     public boolean isVisible(Instant now) {
         return visibleAt == null || !now.isBefore(visibleAt);
     }

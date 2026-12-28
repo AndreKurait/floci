@@ -26,6 +26,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -49,7 +50,8 @@ class SqsDeadLetterServiceTest {
                 request.putSingle("QueueUrl", url);
                 request.putSingle("VisibilityTimeout", "0");
                 request.putSingle(namesParameter + "Name.1", name);
-                String response = (String) new SqsQueryHandler(sqs).handle("ReceiveMessage", request, REGION).getEntity();
+                String response = (String) new SqsQueryHandler(sqs, allowQueueKeys())
+                        .handle("ReceiveMessage", request, REGION, null).getEntity();
                 return XmlParser.extractPairsPerGroup(response, "Message", "Attribute", "Name", "Value");
             }
         },
@@ -59,8 +61,8 @@ class SqsDeadLetterServiceTest {
                     throws Exception {
                 ObjectNode request = MAPPER.createObjectNode().put("QueueUrl", url).put("VisibilityTimeout", 0);
                 request.putArray(namesParameter + "Names").add(name);
-                JsonNode response = (JsonNode) new SqsJsonHandler(sqs, MAPPER)
-                        .handle("ReceiveMessage", request, REGION).getEntity();
+                JsonNode response = (JsonNode) new SqsJsonHandler(sqs, allowQueueKeys(), MAPPER)
+                        .handle("ReceiveMessage", request, REGION, null).getEntity();
                 return response.path("Messages").valueStream()
                         .map(message -> MAPPER.convertValue(message.path("Attributes"),
                                 new TypeReference<Map<String, String>>() {}))

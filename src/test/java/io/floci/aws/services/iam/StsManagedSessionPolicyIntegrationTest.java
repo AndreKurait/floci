@@ -9,9 +9,11 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import io.restassured.path.xml.XmlPath;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
@@ -36,6 +38,10 @@ class StsManagedSessionPolicyIntegrationTest {
 
     private static final String ACCOUNT = "727272727273";
     private static final String OTHER_ACCOUNT = "838383838384";
+    /** AWS's answers to an ARN of no such policy, and to one of something else than a policy. */
+    private static final String NO_POLICY = "At least one Policy ARN in the PolicyArns parameter does not match an "
+            + "existing IAM Managed Policy ARN.";
+    private static final String NO_POLICY_ARN = "At least one ARN in the request is not an IAM Managed Policy ARN.";
     private static final String DESCRIBE_PARAMETERS = "DescribeParameters";
     private static final String LIST_DOCUMENTS = "ListDocuments";
     private static final String DELETE_PARAMETERS = "DeleteParameters";
@@ -83,34 +89,29 @@ class StsManagedSessionPolicyIntegrationTest {
 
     /** "The policies must exist in the same account as the role", which the caller's account is not here. */
     @Test
-    void aPolicyOfTheCallersAccountAllowsTheSessionNothing() {
+    void aPolicyOfTheCallersAccountMakesNoSession() {
         String policy = policy(OTHER_ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*"));
 
-        assertRefused(roleSession(OTHER_ACCOUNT, null, policy), DESCRIBE_PARAMETERS);
+        assertNoSession(NO_POLICY, OTHER_ACCOUNT, "AssumeRole", policy);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"arn:aws:iam::" + ACCOUNT + ":policy/missing", "arn:aws:iam::aws:policy/missing",
-            "arn:aws:iam::" + ACCOUNT + ":user/managed"})
-    void anArnOfNoPolicyAllowsTheSessionNothing(String arn) {
-        assertRefused(roleSession(ACCOUNT, null, arn), DESCRIBE_PARAMETERS);
-        assertRefused(federatedSession(arn), DESCRIBE_PARAMETERS);
+    @CsvSource({"arn:aws:iam::" + ACCOUNT + ":policy/missing, " + NO_POLICY, "arn:aws:iam::aws:policy/missing, "
+            + NO_POLICY, "arn:aws:iam::" + ACCOUNT + ":user/managed, " + NO_POLICY_ARN})
+    void anArnOfNoPolicyMakesNoSession(String arn, String message) {
+        assertNoSession(message, ACCOUNT, "AssumeRole", arn);
+        assertNoSession(message, ACCOUNT, "GetFederationToken", arn);
     }
 
+    /** The Query protocol's short form of a list restricts the session as the long one does. */
     @Test
-    void aPolicyCreatedAfterTheSessionUnderAnArnItNamesAllowsItNothing() {
-        String name = uniqueName("later");
-        String later = "arn:aws:iam::" + ACCOUNT + ":policy/" + name;
-        Session session = roleSession(ACCOUNT, null, later,
-                policy(ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*")));
-        assertServed(session, DESCRIBE_PARAMETERS);
-        assertRefused(session, LIST_DOCUMENTS);
-
-        assertEquals(later, policy(ACCOUNT, name, statement("Allow", "ssm:*", "*")));
+    void aPolicyNamedInTheShortFormOfTheListRestrictsTheSession() {
+        String policy = policy(ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*"));
+        Session session = session(request(ACCOUNT, "AssumeRole", new ArrayList<>(List.of("RoleArn", role(ACCOUNT),
+                "RoleSessionName", "managed", "PolicyArns.1.arn", policy))), "AssumeRole");
 
         assertServed(session, DESCRIBE_PARAMETERS);
         assertRefused(session, LIST_DOCUMENTS);
-        assertServed(roleSession(ACCOUNT, null, later), LIST_DOCUMENTS);
     }
 
     @Test
@@ -162,20 +163,33 @@ class StsManagedSessionPolicyIntegrationTest {
     }
 
     private Session federatedSession(String... policyArns) {
+        return session(federatingUser(), "GetFederationToken", new ArrayList<>(List.of("Name", "managed")), policyArns);
+    }
+
+    /** The access key of a user who may do everything. */
+    private String federatingUser() {
         String user = uniqueName("managed");
         String accessKeyId = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
                 .accessKeyId();
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "all",
                 policyOf(statement("Allow", "*", "*")));
-        return session(accessKeyId, "GetFederationToken", new ArrayList<>(List.of("Name", "managed")), policyArns);
+        return accessKeyId;
     }
 
     private Session session(String caller, String operation, List<String> params, String... policyArns) {
         for (int index = 0; index < policyArns.length; index++) {
             params.addAll(List.of("PolicyArns.member." + (index + 1) + ".arn", policyArns[index]));
         }
-        XmlPath answer = EnforcementFixtures.query(baseUri.getPort(), auth(caller, "sts"), operation,
-                params.toArray(String[]::new)).statusCode(200).extract().xmlPath();
+        return session(request(caller, operation, params), operation);
+    }
+
+    private ValidatableResponse request(String caller, String operation, List<String> params) {
+        return EnforcementFixtures.query(baseUri.getPort(), auth(caller, "sts"), operation,
+                params.toArray(String[]::new));
+    }
+
+    private static Session session(ValidatableResponse made, String operation) {
+        XmlPath answer = made.statusCode(200).extract().xmlPath();
         String credentials = operation + "Response." + operation + "Result.Credentials.";
         return new Session(answer.getString(credentials + "AccessKeyId"),
                 answer.getString(credentials + "SessionToken"));
@@ -191,6 +205,16 @@ class StsManagedSessionPolicyIntegrationTest {
                 .statusCode(200).extract().path("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
         cleanup.register(() -> EnforcementFixtures.removePolicy(baseUri.getPort(), auth(account, "iam"), arn));
         return arn;
+    }
+
+    private void assertNoSession(String message, String caller, String operation, String policyArn) {
+        List<String> params = "AssumeRole".equals(operation)
+                ? List.of("RoleArn", role(caller), "RoleSessionName", "managed", "PolicyArns.member.1.arn", policyArn)
+                : List.of("Name", "managed", "PolicyArns.member.1.arn", policyArn);
+        XmlPath answer = request("AssumeRole".equals(operation) ? caller : federatingUser(), operation, params)
+                .statusCode(400).extract().xmlPath();
+        assertEquals("ValidationError", answer.getString("ErrorResponse.Error.Code"));
+        assertEquals(message, answer.getString("ErrorResponse.Error.Message"));
     }
 
     private void assertServed(Session session, String operation) {
