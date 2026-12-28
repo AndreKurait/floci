@@ -49,6 +49,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -109,6 +111,11 @@ class AppSyncCfnProvisionerTest {
         return api;
     }
 
+    private void updateFindsTheApi() {
+        when(appSync.getGraphqlApi(API_ID)).thenReturn(api());
+        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+    }
+
     private void schemaCompletesImmediately() {
         SchemaCreationStatus success = new SchemaCreationStatus();
         success.setStatus(SchemaCreationStatusType.SUCCESS);
@@ -124,21 +131,21 @@ class AppSyncCfnProvisionerTest {
     }
 
     @Test
-    void anUpdateThatDroppedTagsClearsThem() {
-        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+    void anUpdateThatDroppedTagsTakesThemAndNoOther() {
+        GraphqlApi tagged = api();
+        tagged.setTags(Map.of("team", "core", "by-hand", "y"));
+        updateFindsTheApi();
+        when(appSync.getGraphqlApi(API_ID)).thenReturn(tagged);
         StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
+        TagFixtures.gave(r, "team");
         ObjectNode props = mapper.createObjectNode()
                 .put("Name", "account-api")
                 .put("AuthenticationType", "API_KEY");
 
         provisioner.provision(r, props, updateCtx(API_ID));
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(appSync).updateGraphqlApi(eq(API_ID), captor.capture(), eq("eu-west-1"));
-        // The service only touches tags when the member is present, so an omitted one left the
-        // previous tags on an API the template no longer tags at all.
-        assertEquals(Map.of(), captor.getValue().get("tags"));
+        verify(appSync).untagResource(API_ARN, List.of("team"));
+        verify(appSync, never()).tagResource(anyString(), anyMap());
     }
 
     @Test
@@ -156,7 +163,7 @@ class AppSyncCfnProvisionerTest {
 
     @Test
     void anUpdateThatDroppedEnvironmentVariablesClearsThem() {
-        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+        updateFindsTheApi();
         StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
 
         provisioner.provision(r, mapper.createObjectNode()
@@ -255,7 +262,7 @@ class AppSyncCfnProvisionerTest {
 
     @Test
     void graphqlApiUpdateUpdatesInPlace() {
-        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+        updateFindsTheApi();
         StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
         ObjectNode props = mapper.createObjectNode()
                 .put("Name", "account-api")
@@ -270,7 +277,7 @@ class AppSyncCfnProvisionerTest {
 
     @Test
     void graphqlApiUpdateOfAStackThatStoredTheBareIdMovesItToTheArn() {
-        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+        updateFindsTheApi();
         StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
         ObjectNode props = mapper.createObjectNode()
                 .put("Name", "account-api")
@@ -777,7 +784,7 @@ class AppSyncCfnProvisionerTest {
 
     @Test
     void graphqlApiUpdateClearsAPropertyTheNewTemplateDrops() throws Exception {
-        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+        updateFindsTheApi();
         StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
 
         provisioner.provision(r, mapper.readTree(
@@ -798,7 +805,7 @@ class AppSyncCfnProvisionerTest {
 
     @Test
     void graphqlApiUpdateLeavesAPropertyTheStackNeverDeclaredAlone() throws Exception {
-        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+        updateFindsTheApi();
         StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
 
         provisioner.provision(r, mapper.readTree(
@@ -808,21 +815,21 @@ class AppSyncCfnProvisionerTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
         verify(appSync).updateGraphqlApi(eq(API_ID), captor.capture(), eq("eu-west-1"));
-        // Only what the template names: ownerContact and tags set outside the stack are not on the
-        // request, so the service does not touch them.
+        // Only what the template names: an ownerContact set outside the stack is not on the
+        // request, so the service does not touch it.
         assertEquals(Set.of("name", "authenticationType"), updateRequest(captor).keySet());
     }
 
     @Test
     void graphqlApiUpdateTreatsAPreviousNoValueAsNotDeclared() throws Exception {
-        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+        updateFindsTheApi();
         StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
 
         // The stack hands over the previous template's properties with every top-level Fn::If that
         // chose AWS::NoValue already taken out, so OwnerContact is simply not among them.
         provisioner.provision(r, mapper.readTree(
                 "{\"Name\":\"account-api\",\"AuthenticationType\":\"API_KEY\"}"),
-                updateCtx(API_ID, "{\"Name\":\"account-api\",\"AuthenticationType\":\"API_KEY\"}"));
+                updateCtx(API_ID, "{\"Name\":\"first-api\",\"AuthenticationType\":\"API_KEY\"}"));
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
@@ -832,7 +839,7 @@ class AppSyncCfnProvisionerTest {
 
     @Test
     void graphqlApiUpdateSendsTheCreateDefaultWhereNullIsNotAClear() throws Exception {
-        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+        updateFindsTheApi();
         StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
 
         provisioner.provision(r, mapper.readTree(
@@ -855,7 +862,7 @@ class AppSyncCfnProvisionerTest {
 
     @Test
     void graphqlApiUpdateKeepsWhatAnEmptyTemplateCannotDrop() throws Exception {
-        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+        updateFindsTheApi();
         StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
 
         provisioner.provision(r, mapper.readTree("{}"),
@@ -868,8 +875,8 @@ class AppSyncCfnProvisionerTest {
         verify(appSync).updateGraphqlApi(eq(API_ID), captor.capture(), eq("eu-west-1"));
         Map<String, Object> req = updateRequest(captor);
         // Required and handled-elsewhere names never become a null: the generated name stays a name,
-        // the authentication type stays, tags are the empty map and the variables their own call.
-        assertEquals(Set.of("name", "tags"), req.keySet());
+        // the authentication type stays, and the tags and the variables have calls of their own.
+        assertEquals(Set.of("name"), req.keySet());
         verify(appSync).putEnvironmentVariables(API_ID, Map.of());
     }
 
@@ -1185,7 +1192,8 @@ class AppSyncCfnProvisionerTest {
         assertEquals("team", restore.get("ownerContact"));
         assertEquals(Map.of("awsRegion", "eu-west-1"), restore.get("userPoolConfig"));
         assertEquals(true, restore.get("xrayEnabled"));
-        assertEquals(Map.of("env", "dev"), restore.get("tags"));
+        assertFalse(restore.containsKey("tags"));
+        verify(appSync, never()).untagResource(anyString(), anyList());
         // The service ignores a null list, so an API that had none gets an empty one back.
         assertEquals(List.of(), restore.get("additionalAuthenticationProviders"));
         // A member the API never had is replayed as a clear.
