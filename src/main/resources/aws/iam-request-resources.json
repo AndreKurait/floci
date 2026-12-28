@@ -1754,7 +1754,7 @@
     "aws-marketplace:AcceptAgreementPaymentRequest": {"action": "aws-marketplace:AcceptAgreementPaymentRequest", "types": [], "resources": []},
     "aws-marketplace:AcceptAgreementRequest": {"action": "aws-marketplace:AcceptAgreementRequest", "types": [], "resources": []},
     "aws-marketplace:BatchCreateBillingAdjustmentRequest": {"action": "aws-marketplace:BatchCreateBillingAdjustmentRequest", "types": [], "resources": []},
-    "aws-marketplace:BatchDescribeEntities": {"action": "aws-marketplace:DescribeEntity", "types": ["Entity"], "resources": [{"type": "Entity", "fill": {"Catalog": "EntityRequestList[].Catalog", "ResourceId": "EntityRequestList[].EntityId"}, "apis": ["rest-json/2018-09-17"]}]},
+    "aws-marketplace:BatchDescribeEntities": {"action": "aws-marketplace:DescribeEntity", "types": ["Entity"], "resources": [{"type": "Entity", "fill": {"Catalog": "EntityRequestList[].Catalog", "ResourceId": "EntityRequestList[].EntityId"}, "fixed": {"Catalog": "AWSMarketplace"}, "apis": ["rest-json/2018-09-17"]}]},
     "aws-marketplace:BatchGetOffer": {"action": "aws-marketplace:GetOffer", "types": ["Offer"], "resources": [{"type": "Offer", "fill": {"OfferId": "requests[].offerId"}, "fixed": {"CatalogName": "AWSMarketplace"}, "apis": ["rest-json/2026-02-05"]}]},
     "aws-marketplace:BatchGetProduct": {"action": "aws-marketplace:GetProduct", "types": ["Product"], "resources": [{"type": "Product", "fill": {"ProductId": "requests[].productId"}, "fixed": {"CatalogName": "AWSMarketplace"}, "apis": ["rest-json/2026-02-05"]}]},
     "aws-marketplace:BatchMeterUsage": {"action": "aws-marketplace:BatchMeterUsage", "types": [], "resources": []},

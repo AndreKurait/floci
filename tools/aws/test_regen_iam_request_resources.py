@@ -12310,6 +12310,9 @@ def test_a_variable_no_member_fills_takes_the_one_value_its_thing_is_documented_
     by_arn = {"types": ["Listing"], "arn": "ListingArn"}
     assert r.with_single_values([listing, entity, by_arn], ENTITY_FORMATS, values) == [
         dict(listing, fixed={"CatalogName": "TheMarket"}), entity, by_arn]
+    # Each structure of a list gives its own, and one leaving it out is of the one there is.
+    entities = {"type": "Entity", "fill": {"Catalog": "Entities[].Catalog", "EntityId": "Entities[].EntityId"}}
+    assert r.with_single_values([entities], ENTITY_FORMATS, values) == [dict(entities, fixed={"Catalog": "TheMarket"})]
     # Two values, or prose giving none, fix nothing.
     assert r.single_values({"svc": entity_catalog_model(), "other": entity_catalog_model(
         catalog="<p>The only value at this time is <code>AnotherMarket</code>.</p>")}) == {}

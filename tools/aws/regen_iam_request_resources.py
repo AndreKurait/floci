@@ -509,7 +509,8 @@ checked on it where it names nothing (`with_recorded`: States' ListStateMachines
 DescribeDBInstances with no `DBInstanceIdentifier` on `db:*`). `recordedFormats` records the formats of those of no
 type of the reference (IAM's ListRoles on `role/`), and `recorded` marks the operations read so.
 A variable that no member fills, of a thing botocore documents with the one value it takes ("Fixed value:
-AWSMarketplace"), is that value (`fixed`, `with_single_values`: the catalog of a Discovery request).
+AWSMarketplace"), is that value (`fixed`, `with_single_values`: the catalog of a Discovery request), as is one a
+field of each of a list's structures fills where a structure leaves it out (BatchDescribeEntities' `Catalog`).
 
 DeleteDeliverySource retains the fork's source-scoped authorization. The API refuses deletion while deliveries
 exist, and the CloudWatch Logs guide grants deletion on scoped delivery/source/destination ARNs, without `*`.
@@ -7782,15 +7783,18 @@ def _single_values(model: dict) -> set[tuple[str, str]]:
 def with_single_values(resources: list[dict], formats: dict[str, str], values: dict[str, str]) -> list[dict]:
     """The resources, a variable no member of the request fills `fixed` to the one value botocore documents what it
     names with (`single_values`): a Marketplace Discovery request names no catalog, and its listing is
-    `catalog/AWSMarketplace/listing/<id>`."""
+    `catalog/AWSMarketplace/listing/<id>`. A variable a field of each of a list's structures fills takes the value where
+    a structure leaves the field out, as BatchDescribeEntities' entities do their catalog, and the field's own
+    otherwise."""
     found = []
     for resource in resources:
         if "type" not in resource or "fill" not in resource or set(resource) - {"type", "fill", "fixed", "made"}:
             found.append(resource)
             continue
         fixed = {variable: values[stem(variable)] for variable in VARIABLE_RE.findall(formats[resource["type"]])
-                 if variable not in KNOWN_VARIABLES and variable not in resource["fill"]
-                 and variable not in resource.get("fixed", {}) and stem(variable) in values}
+                 if variable not in KNOWN_VARIABLES and stem(variable) in values
+                 and variable not in resource.get("fixed", {})
+                 and (variable not in resource["fill"] or EACH_FIELD_RE.fullmatch(resource["fill"][variable]))}
         found.append(dict(resource, fixed={**resource.get("fixed", {}), **fixed}) if fixed else resource)
     return found
 
@@ -15266,9 +15270,11 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                            or set(resource) - {"type", "fill", "fixed", "made", "apis"}):
         return [f"{operation} fills {kinds[0]} from more than one list"]
     fixed = resource.get("fixed", {})
-    if not isinstance(fixed, dict) or set(fixed) - variables or set(fixed) & set(fill) or not all(
-            isinstance(value, str) for value in fixed.values()):
-        return [f"{operation} fixes {fixed!r}, which are no variables of {kinds[0]}'s ARN no member fills, or no values"]
+    if not isinstance(fixed, dict) or set(fixed) - variables or not all(
+            isinstance(value, str) and (variable not in fill or EACH_FIELD_RE.fullmatch(fill[variable]))
+            for variable, value in fixed.items()):
+        return [f"{operation} fixes {fixed!r}, which are no variables of {kinds[0]}'s ARN no member fills, but a "
+                f"field of each of a list's structures, or no values"]
     if "elseAny" in resource and (resource["elseAny"] is not True or set(resource) != {"type", "fill", "elseAny"}
                                   or len(fill) != 1 or not re.fullmatch(r"\w+\[\](\.\w+)+", next(iter(fill.values())))):
         return [f"{operation} names {resource!r} with elseAny, not true for one a field of each of a list's structures "

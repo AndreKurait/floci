@@ -2726,11 +2726,14 @@ final class RequestResourceMembers {
         });
         Map<String, String> fixed = new LinkedHashMap<>();
         // A fixed value may be empty: AWS writes a CodeArtifact package with no namespace with its namespace empty.
+        // Beside a field of each of a list's structures it is the value of a structure that leaves the field out.
         resource.path("fixed").properties().forEach(variable -> {
-            if (!variables.contains(variable.getKey()) || fill.containsKey(variable.getKey())
+            Member filling = fill.get(variable.getKey());
+            if (!variables.contains(variable.getKey()) || filling != null && !filling.inEachElement()
                     || !variable.getValue().isString()) {
                 throw new IllegalStateException(RESOURCE_NAME + " fixes " + variable.getKey() + " for " + operation
-                        + ", no variable of " + type + "'s format that no member fills, or to no text");
+                        + ", no variable of " + type + "'s format that no member but a field of each of a list's "
+                        + "structures fills, or to no text");
             }
             fixed.put(variable.getKey(), JsonNodes.asText(variable.getValue()));
         });

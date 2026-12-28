@@ -2184,11 +2184,11 @@ class RequestResourcesTest {
                         + "{\"Catalog\":\"Two\",\"EntityId\":\"e-2\"}]}")));
         assertEquals(List.of(account + "AWSMarketplace/*/e-1"), of("aws-marketplace:BatchDescribeEntities",
                 json("{\"EntityRequestList\":[{\"Catalog\":\"AWSMarketplace\",\"EntityId\":\"e-1\"}]}")));
-        assertEquals(List.of("arn:aws:aws-marketplace:::catalog/*/product/prod-1",
-                "arn:aws:aws-marketplace:::catalog/*/product/prod-2"), of("aws-marketplace:BatchGetProduct",
+        assertEquals(List.of("arn:aws:aws-marketplace:::catalog/AWSMarketplace/product/prod-1",
+                "arn:aws:aws-marketplace:::catalog/AWSMarketplace/product/prod-2"), of("aws-marketplace:BatchGetProduct",
                 json("{\"requests\":[{\"productId\":\"prod-1\"},{\"productId\":\"prod-2\",\"locale\":\"en\"}]}")));
-        assertEquals(List.of("arn:aws:aws-marketplace:::catalog/*/offer/offer-1"), of("aws-marketplace:BatchGetOffer",
-                json("{\"requests\":[{\"offerId\":\"offer-1\"}]}")));
+        assertEquals(List.of("arn:aws:aws-marketplace:::catalog/AWSMarketplace/offer/offer-1"),
+                of("aws-marketplace:BatchGetOffer", json("{\"requests\":[{\"offerId\":\"offer-1\"}]}")));
         String change = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
                 + "\"Identifier\":\"%s\"},\"DetailsDocument\":{}}";
         String create = "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"}}";
@@ -2325,9 +2325,11 @@ class RequestResourcesTest {
     void anElasticBeanstalkEnvironmentNamedByItsIdAloneIsTheOneOfThatId() {
         String prefix = "arn:aws:elasticbeanstalk:us-east-1:000000000000:environment/";
         StoredResourceArns stored = mock(StoredResourceArns.class);
-        when(stored.findByMembers("environment", List.of("EnvironmentId"), List.of("e-one"), "us-east-1"))
+        when(stored.findByMembers("environment", List.of("EnvironmentId"), List.of("e-one"), "us-east-1",
+                "000000000000", false))
                 .thenReturn(Optional.of(prefix + "shop/prod"));
-        when(stored.findByMembers("environment", List.of("SourceEnvironmentId"), List.of("e-one"), "us-east-1"))
+        when(stored.findByMembers("environment", List.of("SourceEnvironmentId"), List.of("e-one"), "us-east-1",
+                "000000000000", false))
                 .thenReturn(Optional.of(prefix + "shop/prod"));
         for (String operation : List.of("TerminateEnvironment", "UpdateEnvironment", "RestartAppServer")) {
             assertEquals(List.of(prefix + "shop/prod"), of("elasticbeanstalk:" + operation,
@@ -3588,7 +3590,7 @@ class RequestResourcesTest {
     /**
      * A request naming nothing that a statement on {@code *} allowed while it was checked on {@code *} is allowed by it
      * on what AWS is recorded to refuse it on, which that statement covers, for every operation of the table so marked.
-     * Three of them are recorded for what each of their requests has to name, and stay on {@code *} without it.
+     * Six of them are recorded for what each of their requests has to name, and stay on {@code *} without it.
      */
     @Test
     void anAllowOnEveryResourceStillAllowsEachRecordedOperation() {
@@ -3612,7 +3614,8 @@ class RequestResourcesTest {
                         action, resource, Map.of()), operation + " on " + resource);
             }
         }
-        assertEquals(Set.of("guardduty:CreateCustomDetectionRuleAssociation", "guardduty:CreateInvestigation",
+        assertEquals(Set.of("chatbot:CreateCustomAction", "datazone:ListDataSources", "datazone:UpdateProject",
+                "guardduty:CreateCustomDetectionRuleAssociation", "guardduty:CreateInvestigation",
                 "ssm:PutInventory"), onStar);
     }
 
