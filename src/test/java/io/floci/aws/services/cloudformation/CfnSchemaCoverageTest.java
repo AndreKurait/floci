@@ -155,7 +155,8 @@ class CfnSchemaCoverageTest {
      * reachable code calls the helper. Explicit on purpose: a row must never say "read elsewhere".
      * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location},
      * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}, and
-     * {@code ElbClassicCfnPolicies.prepare} reads and validates {@code Policies}. The Amazon MWAA API's
+     * {@code ElbClassicCfnPolicies.prepare} reads and validates {@code Policies}, and {@code Ec2CfnLaunchRequest.of}
+     * gives the launch the members its provisioner reads nowhere else. The Amazon MWAA API's
      * {@code CreateEnvironmentRequest} reads the create-only settings, which no update sends.
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.ofEntries(
@@ -166,6 +167,7 @@ class CfnSchemaCoverageTest {
             Map.entry("DynamoDbCfnReplicas.declared(", Set.of("GlobalTableWitnesses", "MultiRegionConsistency")),
             Map.entry("DynamoDbCfnTableSettings.declared(", Set.of("ContributorInsightsSpecification", "OnDemandThroughput",
                     "TableClass")),
+            Map.entry("Ec2CfnLaunchRequest.of(", Set.of("HostResourceGroupArn", "LicenseSpecifications")),
             Map.entry("ElbClassicCfnPolicies.prepare(", Set.of("Policies")),
             Map.entry("VpcEncryptionExclusion.values()", Set.of("ApiGatewayV2ExclusionInput",
                     "EgressOnlyInternetGatewayExclusionInput", "ElasticFileSystemExclusionInput",
