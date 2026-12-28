@@ -1062,11 +1062,16 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (previous == null) {
             return;
         }
+        boolean undone = cleanupFailures.isEmpty();
         try {
             restoreChildren(region, apiId, previous, replacement.routeIds());
         } catch (RuntimeException restoreFailure) {
             failure.addSuppressed(restoreFailure);
-            // The undo of the update puts them back with the rest of the API, or fails and leaves them to the next.
+            undone = false;
+        }
+        // The undo of the update does the rest with that of the API, or fails and leaves it to the next. An API made by
+        // this provision has no snapshot and is deleted.
+        if (!undone && r.getAttributes().containsKey(API_SNAPSHOT)) {
             rememberBody(r, previous);
         }
     }
