@@ -142,6 +142,22 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** The handler of the type puts the tags back with the whole update. */
+    @Test
+    void theTagsOfAnAmplifyAppArePutBackOnlyByWhoMayUpdateIt() {
+        String app = "\"Name\": \"" + stack + "\"";
+        String update = "amplify:UpdateApp";
+        String untag = "amplify:UntagResource";
+        deploy("CreateStack", root, resource("AWS::Amplify::App", app), "CREATE_COMPLETE");
+
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", untag, "*")), resource("AWS::Amplify::App", app
+                + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"), untag);
+        continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + update));
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
     private String stackSet(String regions) {
         return resource("AWS::CloudFormation::StackSet", """
                 "StackSetName": "set-%s", "PermissionModel": "SELF_MANAGED",

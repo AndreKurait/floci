@@ -37,6 +37,8 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnResourceProvisioner {
     private static final String THEME = "AWS::AmplifyUIBuilder::Theme";
     private static final Map<String, Kind> KINDS =
             Map.of(COMPONENT, Kind.COMPONENT, FORM, Kind.FORM, THEME, Kind.THEME);
+    private static final Map<String, String> UPDATES = Map.of(COMPONENT, "amplifyuibuilder:UpdateComponent",
+            FORM, "amplifyuibuilder:UpdateForm", THEME, "amplifyuibuilder:UpdateTheme");
 
     /** The registry schemas' {@code readOnlyProperties}. */
     private static final Map<String, List<String>> READ_ONLY = Map.of(
@@ -102,6 +104,11 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnResourceProvisioner {
         String type = r.getResourceType();
         String region = ctx.region();
         UiEntity before = stored(type, ctx.priorPhysicalId(), region);
+        if (ctx.changesTagsAlone(r)) {
+            // The handler of the type sends the whole entity for the tags too, which the right to tag does not allow.
+            ctx.requireCall(r, UPDATES.get(type), MAPPER.createObjectNode().put("appId", before.appId())
+                    .put("environmentName", before.environmentName()).put("id", before.id()));
+        }
         String arn = uiBuilder.arnOf(before);
         Map<String, String> tags = new HashMap<>();
         JsonNode sent = body.remove("tags");

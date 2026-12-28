@@ -81,6 +81,35 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
         return ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"" + value + "\"}]";
     }
 
+    /** The handlers of these types send the whole update for a change of the tags alone, too. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::Amplify::App | amplify:UpdateApp | "Name": "one"
+            AWS::Amplify::Branch | amplify:UpdateBranch | "BranchName": "main"
+            AWS::AmplifyUIBuilder::Component | amplifyuibuilder:UpdateComponent | "EnvironmentName": "staging", "Name": "One", "ComponentType": "Text", "Properties": {}, "Variants": [], "Overrides": {}, "BindingProperties": {}
+            AWS::AmplifyUIBuilder::Form | amplifyuibuilder:UpdateForm | "EnvironmentName": "staging", "Name": "One", "DataType": {"DataSourceType": "DataStore", "DataTypeName": "Post"}, "FormActionType": "create", "SchemaVersion": "1.0", "Fields": {}, "Style": {}, "SectionalElements": {}
+            AWS::AmplifyUIBuilder::Theme | amplifyuibuilder:UpdateTheme | "EnvironmentName": "staging", "Name": "One", "Values": []
+            """)
+    void anAmplifyResourceGetsOtherTagsOnlyFromWhoMayUpdateIt(String type, String update, String properties) {
+        String service = update.substring(0, update.indexOf(':'));
+        String tag = service + ":TagResource";
+        String tags = "amplify".equals(service) ? team("red") : ", \"Tags\": {\"team\": \"red\"}";
+        deploy("CreateStack", root, amplify(type, properties), "CREATE_COMPLETE");
+
+        assertUpdateRefused(amplify(type, properties + tags), update, allow(tag));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(tag, update)), amplify(type, properties + tags),
+                "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private static String amplify(String type, String properties) {
+        return "AWS::Amplify::App".equals(type) ? resource(type, properties) : """
+                {"Resources": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "one"}},
+                  "Resource": {"Type": "%s", "Properties": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, %s}}}}"""
+                .formatted(type, properties);
+    }
+
     @Test
     void theInstancesOfAStackSetChangeWithoutAnUpdateOfTheStackSet() {
         EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",

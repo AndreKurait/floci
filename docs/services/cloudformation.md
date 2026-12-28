@@ -998,6 +998,10 @@ are all it may need, more than one request takes, so Floci asks for less:
   the tags. For a change of the instances alone [CloudFormation sends
   none](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-cloudformation/blob/7245f76daea80cbd14a8ebdb9abaa4a3751c0245/aws-cloudformation-stackset/src/main/java/software/amazon/cloudformation/stackset/util/Comparator.java#L30-L62),
   unless the template has a `TemplateURL`.
+- AWS's handlers of [`AWS::Amplify::App`](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-amplify/blob/db95308f97793925e4390f547265f76f5bc2a688/aws-amplify-app/src/main/java/software/amazon/amplify/app/UpdateHandler.java),
+  `AWS::Amplify::Branch` and the three `AWS::AmplifyUIBuilder` types send the whole resource with each update, so a
+  change of the tags alone needs `amplify:UpdateApp`, `amplify:UpdateBranch`, or `UpdateComponent`, `UpdateForm` or
+  `UpdateTheme` of `amplifyuibuilder` too, and so does its rollback.
 - They are asked for on the resource as far as the template and the stack name it, with the condition keys of the
   request that the template gives, and on a resource of EC2 with the tags and other keys it has there. Something in a
   resource names that one, as a named query does the workgroup its deletion needs the right on. What neither tells,
