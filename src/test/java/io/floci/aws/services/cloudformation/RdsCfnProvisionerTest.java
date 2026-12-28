@@ -5243,12 +5243,14 @@ class RdsCfnProvisionerTest {
         assertEquals(Map.of("env", "prod", "team", "hand"), stored);
     }
 
-    /** The previous properties are then those of the refused update, which never got to its tags. */
+    /** The previous properties then have those of the refused update beside them, which never got to its tags. */
     @Test
     void theTagsOfARefusedUpdateAreSetByTheNextOne() {
         Created created = createInstanceHolding(DEV_TAGS, DEV);
+        StackResource left = created.resource();
+        left.getAttributes().put("__FlociHandlerUndoOwed", "true");
 
-        updateInstance(created.updatedBy(created.resource(), PROD_TAGS), PROD_TAGS);
+        updateInstance(created.updatedBy(left, PROD_TAGS), PROD_TAGS);
 
         assertEquals(PROD, stored);
     }
