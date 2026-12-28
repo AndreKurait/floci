@@ -50,3 +50,37 @@ def test_the_reference_namespaces_are_every_one_of_the_vendored_index(tmp_path):
     index.write_text(json.dumps({"serviceNamespaces": ["a2c", "s3"]}))
     assert s.reference_namespaces(index) == ("a2c", "s3")
     assert {"a2c", "s3", "s3-object-lambda"} <= set(s.reference_namespaces())
+
+
+def written(tmp_path, signed: dict[str, dict]) -> tuple:
+    """The catalog, a vendored table authorizing `monitoring` under `cloudwatch`, and routes whose models sign the
+    operations `signed` gives elsewhere."""
+    catalog = tmp_path / "ResolvedServiceCatalog.java"
+    catalog.write_text(CATALOG, encoding="utf-8")
+    authorized = tmp_path / "iam-authorized-actions.json"
+    authorized.write_text(json.dumps({"scopeNamespaces": {"monitoring": "cloudwatch"}}), encoding="utf-8")
+    routes = tmp_path / "rest-routes.json"
+    routes.write_text(json.dumps({"models": {client: {"credentialScope": scope, "signedElsewhere": elsewhere}
+                                             for client, (scope, elsewhere) in signed.items()}}), encoding="utf-8")
+    return catalog, authorized, routes
+
+
+def test_a_scope_is_read_as_the_namespace_the_vendored_table_authorizes_it_under(tmp_path):
+    assert s.served_namespaces(*written(tmp_path, {})) == ("cloudwatch", "s3", "s3express", "sqs")
+
+
+def test_a_name_a_served_client_signs_an_operation_for_is_read_and_an_unserved_clients_is_not(tmp_path):
+    signed = {"s3": ("s3", {"WriteGetObjectResponse": "s3-object-lambda"}),
+              "other": ("other", {"Elsewhere": "unserved-elsewhere"})}
+    assert s.served_namespaces(*written(tmp_path, signed)) == ("cloudwatch", "s3", "s3-object-lambda", "s3express",
+                                                               "sqs")
+
+
+def test_the_served_namespaces_are_those_the_catalog_serves():
+    served = s.served_namespaces()
+    assert {"sqs", "s3", "s3express", "s3-object-lambda", "cloudwatch", "iot", "dynamodb"} <= set(served)
+    assert "monitoring" not in served
+
+
+def test_each_served_name_the_service_reference_does_not_have_says_why():
+    assert set(s.served_namespaces()) - set(s.reference_namespaces()) == set(s.UNLISTED_SERVED)

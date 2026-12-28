@@ -21,6 +21,12 @@ every service-linked role's ARN does, the page warning "Do not try to guess the 
     https://docs.aws.amazon.com/autoscaling/application/userguide/
     application-auto-scaling-service-linked-roles.html
 
+And the EC2 user guide's page on EC2 Fleet names a role without the principal trusting it, "The
+AWSServiceRoleForEC2Fleet role grants the EC2 Fleet permission to request, launch, terminate, and tag
+instances on your behalf". The sentence is copied with its role; service_linked_roles.py finds the principal.
+
+    https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-prerequisites.html
+
 A page may instead say only that its service creates a role it names, and give the role's ARN in its example
 policies, as DynamoDB's global tables page does:
 
@@ -91,6 +97,8 @@ SERVICES_TABLE = DOCS + "IAM/latest/UserGuide/reference_aws-services-that-work-w
 SERVICES_TABLE_COLUMN = "Service-linked roles"
 ARN_REFERENCE = DOCS + "autoscaling/application/userguide/application-auto-scaling-service-linked-roles.html"
 ARN_REFERENCE_HEADING = "Service-linked role ARN reference"
+# The pages naming a role without its principal, which no table links and whose titles do not say so.
+GRANT_PAGES = (DOCS + "AWSEC2/latest/UserGuide/ec2-fleet-prerequisites.html",)
 WORKERS = 4
 
 # A page of a guide's table of contents that may state a role: titled or named after IAM, roles,
@@ -142,6 +150,8 @@ TRUST_RES = (
                rf"(?: service principal| service)? to assume the role"),
     re.compile(rf"{LEAD}This role includes a trust policy to allow the {PRINCIPALS} service to assume the role"),
 )
+GRANT_RE = re.compile(rf"The (?P<role>{ROLE}) role grants [^.\n]{{1,80}} permission to [^.\n]{{1,200}} on your "
+                      rf"behalf\.")
 ROLE_RE = re.compile(ROLE)
 PRINCIPAL_RE = re.compile(PRINCIPAL)
 # A sentence saying a service creates a role it names, stating no principal: the DynamoDB developer guide's global
@@ -181,6 +191,9 @@ def text(fragment: str) -> str:
 # Marks the start of a heading in a page's body while it is turned into text, its level after it.
 HEADING_MARK = "\x01"
 HEADING_MARK_RE = re.compile(HEADING_MARK + "([1-6])")
+# A sentence giving a policy to a role other than the section's own ("Network Firewall uses a separate service-linked
+# role with the managed policy AWSNetworkFirewallIGWServiceRolePolicy"): the policy is not the section's role's.
+OTHER_ROLE_RE = re.compile(r"(?i)\b(?:a|an)\s+(?:separate|another|different|other)\s+service[- ]linked\s+role\b")
 
 
 def prose_lines(page: str) -> list[tuple[str, int]]:
@@ -292,7 +305,8 @@ def created_statements(page: str, body: str, marks: list[tuple[int, int]], polic
 
 def statements(page: str, policies: re.Pattern) -> list[dict]:
     """Each trust statement of a page: the sentence as it stands, the roles and principals it names, and each
-    sentence of its section naming a service-role policy. A statement's section is the part of the page under its
+    sentence of its section naming a service-role policy, unless the sentence gives it to a separate role. A
+    statement's section is the part of the page under its
     heading, down to the next heading of its level or above, or, where several statements share it, the part from
     the statement to the next, the first's from the heading. Then each role the page says its service creates and
     whose ARN it gives, stating no trust for it (`created_statements`)."""
@@ -317,6 +331,8 @@ def statements(page: str, policies: re.Pattern) -> list[dict]:
         for policy in policies.finditer(body, section_start, section_end):
             entry = {"policy": policy.group("policy"),
                      "sentence": sentence(body, policy.start(), policy.end())}
+            if OTHER_ROLE_RE.search(entry["sentence"]):
+                continue
             if entry not in named:
                 named.append(entry)
         statement = {
@@ -330,6 +346,14 @@ def statements(page: str, policies: re.Pattern) -> list[dict]:
         read.append(statement)
     stated = {role for statement in read for role in statement["roles"]}
     return read + created_statements(page, body, marks, policies, stated)
+
+
+def granted_roles(url: str, page: str) -> list[dict]:
+    """Each sentence of a page saying what a role grants its service, with the role; ValueError when it has none."""
+    read = [{"sentence": match.group(0), "role": match.group("role")} for match in GRANT_RE.finditer(prose(page))]
+    if not read:
+        raise ValueError(f"{url} no longer says what a service-linked role grants")
+    return read
 
 
 def table_rows(table: str) -> list[list[tuple[str, str]]]:
@@ -478,7 +502,7 @@ def discover(fetch) -> list[str]:
     return pages
 
 
-def build(pages: dict[str, str | None], arn_page: str, catalog: str) -> dict:
+def build(pages: dict[str, str | None], arn_page: str, catalog: str, grant_pages: dict[str, str]) -> dict:
     """The vendored file's content from the pages read: those stating a role, in URL order."""
     policies = policy_re(service_role_policies(catalog))
     stated = {}
@@ -487,7 +511,8 @@ def build(pages: dict[str, str | None], arn_page: str, catalog: str) -> dict:
             read = statements(pages[url], policies)
             if read:
                 stated[url] = read
-    return {"pages": stated, "arnReference": {"page": ARN_REFERENCE, "rows": arn_reference(arn_page)}}
+    return {"pages": stated, "arnReference": {"page": ARN_REFERENCE, "rows": arn_reference(arn_page)},
+            "granted": {url: granted_roles(url, page) for url, page in sorted(grant_pages.items())}}
 
 
 def dropped(vendored: dict, built: dict) -> list[str]:
@@ -529,11 +554,10 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
             urls = discover(fetch)
             urls.extend(url for url in sorted(vendored["pages"]) if url not in urls)
         pages = fetch_many(urls, fetch)
-        arn_page = fetch(ARN_REFERENCE)
+        built = build(pages, fetch(ARN_REFERENCE), catalog, {url: fetch(url) for url in GRANT_PAGES})
     except (OSError, ValueError) as e:
         print(f"error: could not read AWS's service-linked role documentation ({e})", file=sys.stderr)
         return 2
-    built = build(pages, arn_page, catalog)
     if args.verify:
         gone = sorted(url for url in urls if pages[url] is None)
         if gone or {key: vendored[key] for key in built} != built:
@@ -541,6 +565,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
                              if vendored["pages"].get(url) != built["pages"].get(url))
             if vendored["arnReference"] != built["arnReference"]:
                 changed.append(ARN_REFERENCE)
+            changed.extend(url for url, read in built["granted"].items() if vendored["granted"].get(url) != read)
             print(f"error: {shown(args.output)} no longer says what AWS's documentation does "
                   f"({', '.join(changed)}): run make slr-docs-fetch", file=sys.stderr)
             return 1

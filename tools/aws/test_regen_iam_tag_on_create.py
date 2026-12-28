@@ -5,11 +5,14 @@ Run with: pytest tools/aws -q  (or: make iam-tag-on-create-test)
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
 
+import regen_iam_request_resources as resources_module
 import regen_iam_tag_on_create as r
+from served_namespaces import served_namespaces
 
 
 def reference(namespace: str, operations: dict[str, list[str]], clients: dict[str, list[str]] | None = None,
@@ -54,8 +57,8 @@ TAG_SHAPES = {
 @pytest.fixture
 def corrections(monkeypatch, tmp_path):
     """No vendored sources at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "REQUEST_TAG_ACTION_SOURCES", "QUERY_SERVICES",
-                 "MEASURED_ON_OPERATION", "GUIDE_TAGGING_FETCHERS", "NOT_READ"):
+    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "MADE_TAG_SOURCES", "REQUEST_TAG_ACTION_SOURCES",
+                 "QUERY_SERVICES", "MEASURED_ON_OPERATION", "GUIDE_TAGGING_FETCHERS", "NOT_READ"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
     descriptions(monkeypatch, tmp_path)
@@ -566,6 +569,54 @@ def test_an_unmeasured_operation_cannot_claim_the_operation_scope(corrections):
     assert r.validate(document) == ["svc:A tagging scope differs from MEASURED_ON_OPERATION"]
 
 
+def granting(tmp_path, monkeypatch, *resources, effect="Allow", condition=None):
+    path = tmp_path / "policies.json"
+    path.write_text(json.dumps({"Example": {"Statement": [
+        {"Effect": effect, "Action": "svc:TagResource", "Resource": list(resources),
+         **({"Condition": condition} if condition else {})}]}}), encoding="utf-8")
+    monkeypatch.setattr(r, "MANAGED_POLICIES", path)
+
+
+def things(uri):
+    served = model({"CreateThing": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES})
+    served["operations"]["CreateThing"]["http"] = {"method": "POST", "requestUri": uri}
+    return {"svc": served}
+
+
+def test_a_creates_tags_are_checked_on_the_path_of_its_request_a_managed_policy_grants(tmp_path, monkeypatch):
+    granting(tmp_path, monkeypatch, "arn:aws:svc:*:*:/things", "arn:aws:svc:*:*:thing/*")
+    on = "arn:${Partition}:svc:${Region}:${Account}:/things"
+
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), things("/things"))["taggedOn"] == {"arn": on}
+    # Another path, another action, and one no request names are of no use.
+    assert "taggedOn" not in r.entry_for("svc:CreateThing", upstream("svc:TagResource"), things("/others"))
+    assert "taggedOn" not in r.entry_for("svc:CreateThing", upstream("svc:TagThing"), things("/things"))
+
+
+def test_the_tags_of_the_resource_the_policy_asks_for_are_those_of_the_request(tmp_path, monkeypatch):
+    granting(tmp_path, monkeypatch, "arn:aws:svc:*:*:/things", condition={"StringEquals": {
+        "aws:RequestTag/team": "metrics", "aws:ResourceTag/team": "metrics"}})
+
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), things("/things"))["taggedOn"] == {
+        "arn": "arn:${Partition}:svc:${Region}:${Account}:/things", "tagKeys": ["aws:ResourceTag/"]}
+
+
+@pytest.mark.parametrize("arn, effect", [("arn:aws:svc:*:*:/*", "Allow"), ("*", "Allow"),
+                                         ("arn:aws:svc:*:*:/things", "Deny")])
+def test_a_wider_grant_or_a_deny_does_not_say_where_a_creates_tags_are_checked(tmp_path, monkeypatch, arn, effect):
+    granting(tmp_path, monkeypatch, arn, effect=effect)
+
+    assert "taggedOn" not in r.entry_for("svc:CreateThing", upstream("svc:TagResource"), things("/things"))
+
+
+def test_an_arn_no_managed_policy_grants_the_tagging_action_on_is_refused(corrections):
+    on = "arn:${Partition}:svc:${Region}:${Account}:/things"
+    document = good_document()
+    document["operations"]["svc:A"]["taggedOn"] = {"arn": on}
+    assert r.validate(document) == [f"svc:A has its tags checked on {{'arn': {on!r}}}, no path with the keys a managed "
+                                    f"policy grants its tagging action on"]
+
+
 @pytest.mark.parametrize("evidence", [
     "",
     "The parent grant succeeded.",
@@ -710,6 +761,61 @@ def test_a_document_gives_the_request_s_tags_only_the_keys_its_source_names(corr
     assert r.validate(document) == [problem.format(["svc:ThingTag/"])]
     del document["operations"]["svc:A"]["requestTagKeys"]
     assert r.validate(document) == [problem.format([])]
+
+
+def made_tag_source(corrections, tmp_path, operation: str = "svc:StartChanges", entity: str = "ItemTags"):
+    """A vendored source granted for svc, saying which members hold the tags of what a request makes."""
+    path = tmp_path / "svc-changes.json"
+    path.write_text(json.dumps({"changes": {"action": operation, "tags": {
+        "key": "aws:ResourceTag/", "entity": entity, "made": "Tags"}}}), encoding="utf-8")
+    corrections.setattr(r, "MADE_TAG_SOURCES", {"svc": path})
+
+
+CHANGE_SHAPES = {**TAG_SHAPES, "ChangeList": {"type": "list", "member": {"shape": "Change"}},
+                 "Change": structure(Kind="String", ItemTags="TagList")}
+CHANGES = {"svc": model({"StartChanges": "In"}, {
+    **CHANGE_SHAPES, "In": structure(Name="String", Changes="ChangeList", Tags="TagList")})}
+
+
+def test_the_tags_each_entry_gives_what_it_makes_are_read_where_a_guide_says_so(corrections, tmp_path):
+    given = upstream("svc:TagResource", request_tags=True)
+    own = {"member": "Tags[]", "key": "Key", "value": "Value"}
+    # A structure's tags are something else's until a page says whose they are.
+    assert r.entry_for("svc:StartChanges", given, CHANGES)["tags"] == [own]
+    made_tag_source(corrections, tmp_path)
+    # A client whose model lacks the operation gives nothing.
+    entry = r.entry_for("svc:StartChanges", given, {**CHANGES, "other": model({"CreateThing": "In"}, {"In": structure()})})
+    assert entry == {"tagging": ["svc:TagResource"], "requestTags": True, "madeTagKeys": ["aws:ResourceTag/"],
+                     "tags": [{"member": "Changes[].ItemTags[]", "key": "Key", "value": "Value"}, own]}
+    write_models(tmp_path, CHANGES)
+    document = r.build([reference("svc", {"StartChanges": ["svc:TagResource"]},
+                                  keys={"StartChanges": ["aws:RequestTag/${TagKey}", "aws:ResourceTag/${TagKey}"]})],
+                       "test", tmp_path, "botocore test")
+    assert document["operations"]["svc:StartChanges"] == entry
+    assert r.validate(document) == []
+    assert r.derive(document, tmp_path) == []
+    del document["operations"]["svc:StartChanges"]["madeTagKeys"]
+    assert r.validate(document) == ["svc:StartChanges gives what it makes its tags as [], not the key MADE_TAG_SOURCES "
+                                    "gives an operation whose own action takes the request's tags"]
+
+
+def test_a_guide_naming_members_the_request_does_not_carry_fails(corrections, tmp_path):
+    given = upstream("svc:TagResource", request_tags=True)
+    made_tag_source(corrections, tmp_path, entity="OtherTags")
+    with pytest.raises(ValueError, match="makes in OtherTags, which 0 lists of its request carry"):
+        r.entry_for("svc:StartChanges", given, CHANGES)
+    made_tag_source(corrections, tmp_path)
+    untagged = {"svc": model({"StartChanges": "In"}, {**CHANGE_SHAPES, "In": structure(Changes="ChangeList")})}
+    with pytest.raises(ValueError, match="gives the tags of what it makes in Tags, which this file does not read"):
+        r.entry_for("svc:StartChanges", given, untagged)
+
+
+def test_a_guide_s_key_the_reference_does_not_give_the_action_fails(corrections, tmp_path):
+    write_models(tmp_path, CHANGES)
+    made_tag_source(corrections, tmp_path)
+    with pytest.raises(ValueError, match="MADE_TAG_SOURCES gives svc:StartChanges aws:ResourceTag/, which the reference"):
+        r.build([reference("svc", {"StartChanges": ["svc:TagResource"]},
+                           keys={"StartChanges": ["aws:RequestTag/${TagKey}"]})], "test", tmp_path, "botocore test")
 
 
 def request_tag_action_source(corrections, tmp_path, prefix: str = "svc:req-tag/"):
@@ -927,6 +1033,18 @@ def test_an_operation_removing_tags_is_read_for_the_keys_it_lists_beside_any_tag
     assert r.entry_for("svc:UntagThing", upstream(request_tags=True), untag(Tags="TagList", TagKeys="KeyList")) == {
         "tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}],
         "tagKeys": [{"member": "TagKeys[]"}]}
+
+
+def test_an_operation_whose_own_action_grants_nothing_is_checked_as_the_actions_the_reference_names():
+    named = {"tags": "elasticbeanstalk:AddTags", "tagKeys": "elasticbeanstalk:RemoveTags"}
+    assert r.checked_as("elasticbeanstalk:UpdateTagsForResource") == named
+    assert r.checked_as("elasticbeanstalk:AddTags") is None
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert r.validate(document) == []
+    entry = document["operations"]["elasticbeanstalk:UpdateTagsForResource"]
+    for wrong in ({"tags": named["tagKeys"], "tagKeys": named["tags"]}, None):
+        entry["checkedAs"] = wrong
+        assert any("is checked as" in problem for problem in r.validate(document))
 
 
 def test_a_list_of_tag_keys_is_read_in_the_body_or_the_query_string_by_the_name_it_goes_by_there(corrections):
@@ -1244,7 +1362,6 @@ def test_a_header_member_documented_as_a_query_string_tag_set_is_read_from_its_h
         "tagging": ["svc:TagThing"], "requestTags": True, "requestTagNames": TYPED_NAMES, "notRead": r.NO_TAGS}
 
 
-
 def test_a_header_tag_set_is_read_in_each_of_the_words_aws_documents_it_with():
     # IoT's CreateTopicRule documents its `tags` header as a query string in other words than S3's, its `&` escaped.
     iot = ("<p>Metadata which can be used to manage the topic rule.</p> <note> <p>For URI Request parameters use "
@@ -1317,6 +1434,31 @@ def test_a_built_document_validates_and_matches_botocore(corrections, tmp_path):
     assert document["namespaces"] == {"svc": ["svc"]}
     assert document["otherNamespaces"] == ["elsewhere"]
     assert json.loads(r.render(document)) == document
+
+
+def test_partial_coverage_keeps_only_qualified_operations_and_round_trips(corrections, tmp_path):
+    corrections.setattr(r, "PARTIAL_NAMESPACES", {"svc": ["CreateThing"]})
+    write_models(tmp_path, SIMPLE)
+    docs = [reference("svc", {"CreateThing": ["svc:TagResource"], "CreateOther": ["svc:TagResource"]})]
+    document = r.build(docs, "test", tmp_path, "botocore test")
+    assert document["partialNamespaces"] == {"svc": ["CreateThing"]}
+    assert set(document["operations"]) == {"svc:CreateThing"}
+    assert r.validate(document) == []
+    assert r.derive(document, tmp_path) == []
+    assert json.loads(r.render(document)) == document
+    assert r.verify_against(document, r.tag_on_create_operations(docs)) == ([], [])
+    del document["operations"]["svc:CreateThing"]
+    assert r.verify_against(document, r.tag_on_create_operations(docs)) == ([], ["svc:CreateThing"])
+
+
+@pytest.mark.parametrize("partial", [
+    [], {"other": ["A"]}, {"svc": []}, {"svc": ["A", "A"]},
+    {"svc": ["A", "B", "C"]}, {"svc": ["A", "B", "C", "D", "E", "F"]},
+])
+def test_partial_coverage_cannot_hide_missing_or_unqualified_operations(partial):
+    document = good_document()
+    document["partialNamespaces"] = partial
+    assert any("partialNamespaces" in problem for problem in r.validate(document))
 
 
 def test_a_hand_edited_member_does_not_match_botocore(corrections, tmp_path):
@@ -1574,6 +1716,7 @@ def test_the_vendored_file_is_well_formed():
     assert r.stale_namespaces(document) == []
     operations = document["operations"]
     assert operations["sqs:CreateQueue"] == {"tagging": ["sqs:TagQueue"], "requestTags": True,
+                                             "made": {"own": ["queue"], "tagged": ["queue"]},
                                              "tags": [{"member": "tags{}", "query": "Tag{}", "queryNumbering": {
                                                  "flattened": True, "key": "Key", "value": "Value"}}]}
     assert operations["kms:CreateKey"]["tags"] == [{"member": "Tags[]", "key": "TagKey", "value": "TagValue"}]
@@ -1582,7 +1725,28 @@ def test_the_vendored_file_is_well_formed():
                                                         "value": "Value", "resourceType": "ResourceType",
                                                         "queryNumbering": {"flattened": True},
                                                         "modelPath": "TagSpecifications[item].Tags[item]"}],
+                                              "requestTagTypes": operations["ec2:RunInstances"]["requestTagTypes"],
                                               "sharedKeys": {"ec2:CreateTags": ["ec2:Region"]}}
+    # A launch takes the request's tags on what it makes, not on what it uses, and a subnet's create not on its VPC.
+    both = ["aws:RequestTag/", "aws:TagKeys"]
+    assert {kind for kind, keys in operations["ec2:RunInstances"]["requestTagTypes"].items() if keys} == {
+        "instance", "network-interface", "secondary-interface", "spot-instances-request", "volume"}
+    assert operations["ec2:CreateSubnet"]["requestTagTypes"] == {"ipam-pool": [], "subnet": both, "vpc": []}
+    assert operations["ram:CreateResourceShare"]["requestTagTypes"] == {
+        "customer-managed-permission": ["aws:TagKeys"], "permission": ["aws:TagKeys"], "resource-share": both}
+    assert "requestTagTypes" not in operations["route53:ChangeTagsForResource"]
+    # What a create makes has its tags as its own, where AWS gives its actions the key there.
+    assert operations["states:CreateStateMachine"]["made"] == {"own": ["statemachine"], "tagged": ["statemachine"]}
+    assert operations["cloudwatch:PutMetricAlarm"]["made"] == {"own": ["alarm"], "tagged": ["alarm"], "mayExist": True}
+    assert operations["kms:CreateKey"]["made"] == {"tagged": ["key"]}
+    assert operations["elasticloadbalancing:CreateListener"]["made"] == {
+        "tagged": ["listener/app", "listener/gwy", "listener/net"],
+        "taggedKeys": ["elasticloadbalancing:ResourceTag/"]}
+    assert operations["elasticloadbalancing:CreateLoadBalancer"]["made"]["own"] == [
+        "loadbalancer", "loadbalancer/app/", "loadbalancer/gwy/", "loadbalancer/net/"]
+    assert operations["guardduty:CreateDetector"]["made"] == {"tagged": ["detector"]}
+    for unmade in ("ec2:CreateVpc", "s3:CreateBucket", "aps:CreateWorkspace", "states:TagResource", "sts:AssumeRole"):
+        assert "made" not in operations[unmade]
     # sts:TagSession takes the transitive tag keys an AssumeRole names, as the reference gives both actions the key.
     assert operations["sts:AssumeRole"]["sharedKeys"] == {
         "sts:TagSession": ["sts:RequestContextProviders", "sts:TransitiveTagKeys"]}
@@ -1594,7 +1758,8 @@ def test_the_vendored_file_is_well_formed():
                                           "tags": [{"member": "Tags{}", "query": "Tag{}", "queryNumbering": {
                                               "flattened": True, "key": "Key", "value": "Value"}}]}
     assert operations["elasticbeanstalk:CreateApplication"] == {
-        "tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+        "tagging": [], "requestTags": True, "made": {"own": ["application"]},
+        "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
     assert operations["cloudwatch:TagResource"]["tagging"] == []
     # Glue's TagsToAdd, "Tags to add to this resource."
     assert operations["glue:TagResource"]["tags"] == [{"member": "TagsToAdd{}"}]
@@ -1606,8 +1771,10 @@ def test_the_vendored_file_is_well_formed():
     assert operations["lambda:UntagResource"]["tagKeys"] == [{"member": "tagKeys[]", "location": "querystring"}]
     assert operations["glue:UntagResource"]["tagKeys"] == [{"member": "TagsToRemove[]"}]
     assert operations["iam:UntagRole"]["tagKeys"] == [{"member": "TagKeys[]"}]
+    # The Service Authorization Reference says its own action grants nothing, and names the two that do.
     assert operations["elasticbeanstalk:UpdateTagsForResource"] == {
-        "tagging": [], "requestTags": True, "tags": [{"member": "TagsToAdd[]", "key": "Key", "value": "Value"}],
+        "tagging": [], "requestTags": True,
+        "checkedAs": {"tags": "elasticbeanstalk:AddTags", "tagKeys": "elasticbeanstalk:RemoveTags"}, "tags": [{"member": "TagsToAdd[]", "key": "Key", "value": "Value"}],
         "tagKeys": [{"member": "TagsToRemove[]"}]}
     assert operations["ecs:CreateGateway"]["tags"] == [
         {"member": "tags[]", "key": "key", "value": "value"}]
@@ -1619,11 +1786,13 @@ def test_the_vendored_file_is_well_formed():
     assert document["namespaces"]["es"] == ["es", "opensearch"]
     for operation in ("es:CreateDomain", "es:CreateElasticsearchDomain"):
         assert operations[operation] == {"tagging": ["es:AddTags"], "requestTags": True,
+                                         "made": {"own": ["domain"], "tagged": ["domain"]},
                                          "tags": [{"member": "TagList[]", "key": "Key", "value": "Value"}]}
     # "To assign tags when you create a log group, you must have either the logs:TagResource or logs:TagLogGroup
     # permission."
     assert operations["logs:CreateLogGroup"] == {"tagging": ["logs:TagResource", "logs:TagLogGroup"],
                                                  "requestTags": True, "anyTagging": True,
+                                                 "made": {"own": ["log-group"], "tagged": ["log-group"]},
                                                  "tags": [{"member": "tags{}"}]}
     # A security profile's AllowedAccessControlTags are "The list of tags that a security profile uses to restrict
     # access to resources", and an IPAM pool's AllocationResourceTag "Tags that are required for resources that use
@@ -1638,6 +1807,23 @@ def test_the_vendored_file_is_well_formed():
     assert operations["rds:CreateDataGroup"]["tagging"] == ["rds:AddTagsToDataGroup", "rds:AddTagsToResource"]
     assert operations["rds:CreateDataGroup"]["anyResource"] is True
     assert operations["rds:CreateDataGroup"]["tags"] == [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]
+
+
+def test_cloudfront_xml_reads_wrapped_tags_and_structured_payload():
+    m = model({"CreateKeyValueStore": "In", "CreateDistributionWithTags": "Payload"}, {
+        "In": structure(Tags="Tags"),
+        "Payload": {"type": "structure", "payload": "Config", "members": {"Config": {"shape": "In"}}},
+        "Tags": structure(Items="XmlTags"),
+        "XmlTags": {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}},
+        **TAG_SHAPES,
+    }, protocol="rest-xml")
+    m["metadata"]["endpointPrefix"] = "cloudfront"
+    expected = ([{"member": "Tags.Items[Tag]", "key": "Key", "value": "Value", "named": "Tags"}], None)
+    assert r.tag_members(m, "CreateKeyValueStore") == expected
+    assert r.tag_members(m, "CreateDistributionWithTags") == expected
+    assert not r.named_otherwise(r.naming(expected[0][0]))
+    assert r.named_otherwise("ResourceTags.Items[Tag]")
+    assert r.named_otherwise("Items[Tag]")
 
 
 def test_cloudfront_xml_emits_wrapped_tags_in_operation_entry(corrections):
@@ -1797,6 +1983,212 @@ def test_a_tagging_action_takes_the_keys_of_the_request_the_reference_gives_both
     # names; a key one action takes alone is not shared.
     assert found["svc:AssumeThing"]["sharedKeys"] == {"svc:TagThing": ["svc:Transitive"]}
     assert "sharedKeys" not in found["svc:PutPlain"]
+
+
+def test_the_reference_says_which_resource_types_of_a_create_take_the_request_s_tags():
+    both = ["aws:RequestTag/${TagKey}", "aws:TagKeys"]
+    document = reference("svc", {name: ["svc:TagResource"] for name in (
+        "CreatePart", "CreateShare", "CreateThing", "TagThing", "PutBoth")})
+    actions = {action["Name"]: action for action in document["Actions"]}
+    document["Resources"] = [{"Name": "part", "ConditionKeys": both}, {"Name": "whole"}]
+    # The type's own keys stand where the action's row gives none.
+    actions["CreatePart"]["Resources"] = [{"Name": "part"}, {"Name": "whole"}]
+    actions["CreateShare"].update(ActionConditionKeys=["aws:TagKeys"], Resources=[
+        {"Name": "part", "ConditionKeys": ["aws:RequestTag/${TagKey}"]}, {"Name": "whole"}])
+    # A key of the action itself is taken on every resource, and an action that only tags tags what it names.
+    actions["CreateThing"].update(ActionConditionKeys=both, Resources=[{"Name": "part"}, {"Name": "whole"}])
+    actions["TagThing"].update(Annotations={"Properties": {"IsTaggingOnly": True}},
+                               Resources=[{"Name": "part"}, {"Name": "whole"}])
+    # Another action the operation is authorized by, taking none of the tags, says nothing of the one that does.
+    document["Operations"][-1]["AuthorizedActions"] += [{"Service": "svc", "Name": "CreateThing"},
+                                                       {"Service": "svc", "Name": "Attach"}]
+    document["Actions"] = [action for name, action in actions.items() if name != "PutBoth"] + [
+        {"Name": "Attach", "Resources": [{"Name": "other", "ConditionKeys": []}]}]
+    found = r.tag_on_create_operations([document])
+    assert {operation: entry["requestTagTypes"] for operation, entry in found.items()
+            if "requestTagTypes" in entry} == {
+        "svc:CreatePart": {"part": ["aws:RequestTag/", "aws:TagKeys"], "whole": []},
+        "svc:CreateShare": {"part": ["aws:RequestTag/", "aws:TagKeys"], "whole": ["aws:TagKeys"]}}
+    assert found["svc:PutBoth"]["requestTags"] is True
+
+
+def with_types(document: dict, types: object) -> dict:
+    document["operations"]["svc:E"]["requestTagTypes"] = types
+    return document
+
+
+def test_a_document_s_types_taking_the_request_s_tags_differ(corrections):
+    both = ["aws:RequestTag/", "aws:TagKeys"]
+    assert r.validate(with_types(good_document(), {"part": both, "whole": []})) == []
+    for types in ({"part": both, "whole": both}, {"part": both}, {}, {"whole": [], "part": both}, ["part"],
+                  {"part": ["aws:TagKeys", "aws:RequestTag/"], "whole": []},
+                  {"part": ["aws:RequestTag"], "whole": []}):
+        assert any("takes the request's tags on" in p for p in r.validate(with_types(good_document(), types)))
+    untaken = with_types(good_document(), {"part": both, "whole": []})
+    untaken["operations"]["svc:C"]["requestTagTypes"] = {"part": both, "whole": []}
+    assert any(p.startswith("svc:C takes the request's tags on") for p in r.validate(untaken))
+
+
+def test_verify_fails_where_the_reference_gives_other_types_the_request_s_tags(corrections):
+    document = with_types(good_document(), {"part": ["aws:TagKeys"], "whole": []})
+    upstream = {operation: {"tagging": r.all_tagging(entry), "createAction": entry.get("createAction", False),
+                            "requestTags": entry.get("requestTags", False), "clients": ["svc"],
+                            **({"requestTagTypes": entry["requestTagTypes"]} if "requestTagTypes" in entry else {})}
+                for operation, entry in document["operations"].items()}
+    assert r.verify_against(document, upstream) == ([], [])
+    upstream["svc:E"] = {**upstream["svc:E"], "requestTagTypes": {}}
+    untrue, _added = r.verify_against(document, upstream)
+    assert untrue == ["AWS's own action for svc:E takes the request's tags on every resource type alike, not on "
+                      "{'part': ['aws:TagKeys'], 'whole': []}"]
+
+
+RESOURCE_TAG = "aws:ResourceTag/${TagKey}"
+
+
+def made_in(document: dict) -> dict[str, dict]:
+    return {operation: entry["made"] for operation, entry in r.tag_on_create_operations([document]).items()
+            if "made" in entry}
+
+
+def test_the_reference_says_which_types_a_create_makes_have_its_tags_as_their_own():
+    both = ["aws:RequestTag/${TagKey}", "aws:TagKeys"]
+    creates = ("CreateThing", "PutThing", "CopyThing", "CopyThingToRegion", "CreateThingV2", "CreatePart",
+               "CreateBox", "CreateLid", "DeleteThing")
+    document = reference("svc", {name: ["svc:TagResource"] for name in creates}, keys={name: both for name in creates})
+    document["Resources"] = [
+        {"Name": name, "ConditionKeys": [RESOURCE_TAG], "ARNFormats": [f"arn:${{Partition}}:svc:::{path}"]}
+        for name, path in (("thing", "thing/${ThingName}"), ("thing-part", "thing/${ThingName}/part/${PartId}"),
+                           ("part", "part/${PartId}"), ("box", "box/${BoxId}"), ("lid", "lid/${LidId}"))]
+    document["Resources"][3]["ConditionKeys"] = []
+    actions = {action["Name"]: action for action in document["Actions"]}
+    actions["TagResource"]["Resources"] = [{"Name": "thing"}, {"Name": "part"}, {"Name": "box"},
+                                           {"Name": "lid", "ConditionKeys": [RESOURCE_TAG]}]
+    for name in ("CreateThing", "PutThing", "CopyThing", "CopyThingToRegion", "DeleteThing"):
+        actions[name]["Resources"] = [{"Name": "thing"}]
+    # An own action acting on another type alone says nothing of the one it makes, which the tagging action takes.
+    actions["CreatePart"]["Resources"] = [{"Name": "thing"}]
+    # The key isn't the box's, and the own action takes other keys on the lid.
+    actions["CreateBox"]["Resources"] = [{"Name": "box"}]
+    actions["CreateLid"]["Resources"] = [{"Name": "lid", "ConditionKeys": ["svc:Colour"]}]
+    thing = {"own": ["thing"], "tagged": ["thing"]}
+    assert made_in(document) == {"svc:CreateThing": thing, "svc:PutThing": {**thing, "mayExist": True},
+                                 "svc:CopyThing": {**thing, "namesExisting": True},
+                                 "svc:CopyThingToRegion": {**thing, "namesExisting": True},
+                                 "svc:CreateThingV2": {"tagged": ["thing"]}, "svc:CreatePart": {"tagged": ["part"]}}
+    # Its own action taking none of the request's tags, the reference doesn't say that it reads them.
+    actions["CreateThing"]["ActionConditionKeys"] = []
+    assert made_in(document)["svc:CreateThing"] == {"tagged": ["thing"]}
+
+
+def test_a_service_s_own_keys_for_the_tags_are_those_of_the_type_made_that_its_actions_take(monkeypatch):
+    both = ["aws:RequestTag/${TagKey}", "aws:TagKeys"]
+    creates = ("CreateThing", "CreatePart")
+    document = reference("svc", {name: ["svc:TagResource"] for name in creates}, keys={name: both for name in creates})
+    own = "svc:ThingTag/${TagKey}"
+    document["Resources"] = [
+        {"Name": name, "ConditionKeys": [RESOURCE_TAG, own], "ARNFormats": [f"arn:${{Partition}}:svc:::{name}/${{Id}}"]}
+        for name in ("thing", "part")]
+    actions = {action["Name"]: action for action in document["Actions"]}
+    actions["TagResource"]["Resources"] = [{"Name": "thing"}, {"Name": "part"}]
+    actions["CreateThing"]["Resources"] = [{"Name": "thing"}]
+    # The own action takes the global key alone on the part.
+    actions["CreatePart"]["Resources"] = [{"Name": "part", "ConditionKeys": [RESOURCE_TAG]}]
+    # The request table gives the part no key of the service's own.
+    monkeypatch.setattr(r, "_service_tag_keys", lambda: {"svc": {"thing": ["svc:ThingTag/"], "part": []}})
+    monkeypatch.setattr(r, "_policies_on_tags", lambda: [])
+    made = {"own": ["thing"], "tagged": ["thing"], "ownKeys": ["svc:ThingTag/"], "taggedKeys": ["svc:ThingTag/"]}
+    assert made_in(document) == {"svc:CreateThing": made, "svc:CreatePart": {"own": ["part"], "tagged": ["part"]}}
+    monkeypatch.setattr(r, "_service_tag_keys", lambda: {"svc": {"thing": [], "part": ["svc:ThingTag/"]}})
+    assert made_in(document)["svc:CreatePart"] == {"own": ["part"], "tagged": ["part"],
+                                                   "taggedKeys": ["svc:ThingTag/"]}
+    # A policy grants them where one statement allows the create and its tagging action under the key alone.
+    monkeypatch.setattr(r, "_service_tag_keys", lambda: {"svc": {"thing": ["svc:ThingTag/"]}})
+    for actions_allowed, keys, granted in (({"svc:creatething", "svc:tagresource"}, {"svc:thingtag/"}, True),
+                                           ({"svc:creatething"}, {"svc:thingtag/"}, False),
+                                           ({"svc:tagresource"}, {"svc:thingtag/"}, False),
+                                           ({"svc:creatething", "svc:tagresource"}, {"aws:requesttag/"}, False)):
+        policies = [(frozenset(actions_allowed), frozenset(keys))]
+        monkeypatch.setattr(r, "_policies_on_tags", lambda policies=policies: policies)
+        assert made_in(document)["svc:CreateThing"] == {**made, **({"keysGranted": True} if granted else {})}
+
+
+def test_aws_s_managed_policies_grant_two_creates_under_the_service_s_own_key():
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    granted = {name for name, entry in operations.items() if entry.get("made", {}).get("keysGranted")}
+    assert granted == {"iam:CreateRole", "secretsmanager:CreateSecret"}
+    policies = r._policies_on_tags()
+    editor = {"secretsmanager:createsecret", "secretsmanager:getsecretvalue", "secretsmanager:tagresource"}
+    assert (frozenset(editor), frozenset({"secretsmanager:resourcetag/"})) in policies
+    # A negated operator and one with `IfExists` hold for a request without the key.
+    assert not any(r.REQUIRING_RE.match(operator) for operator in (
+        "StringNotEquals", "StringNotLike", "StringEqualsIfExists", "Null", "ForAllValues:StringEquals", "Bool"))
+
+
+def test_a_create_checked_on_a_resource_there_already_says_so():
+    """`namesExisting` stands wherever a create without a mark for what it makes in each request is checked on a
+    resource of that type by an ARN or a member naming another, as the request-resources table has it, over the
+    namespaces Floci serves."""
+    served = set(served_namespaces())
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    resources = json.loads(resources_module.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    existing = set()
+    for operation, entry in operations.items():
+        checked = resources.get(operation, [])
+        rows = checked if isinstance(checked, list) else checked["resources"]
+        name = operation.split(":")[1]
+        if operation.split(":")[0] not in served or "made" not in entry or r.EXISTING_RE.match(name) or r.COPYING_RE.match(name) \
+                or any(row.get("made") and not row.get("when") for row in rows):
+            continue
+        if isinstance(checked, dict) and checked.get("makes"):
+            continue
+        kinds = {*entry["made"].get("own", []), *entry["made"].get("tagged", [])}
+        for row in rows:
+            named = [row["arn"]] if "arn" in row else [str(member) for member in row.get("fill", {}).values()]
+            if kinds & set(row.get("types") or [row.get("type")]) and (
+                    "arn" in row or any(re.search(r"(^|\.)(Source|Parent|Existing|Original)", name) for name in named)):
+                existing.update((operation, name) for name in named if name in r.NAMING_EXISTING.get(operation, name))
+    assert existing == set(r.NAMING_EXISTING.items())
+    assert all(operations[operation]["made"]["namesExisting"] is True for operation in r.NAMING_EXISTING)
+
+
+def test_a_document_s_made_types_are_ones_its_actions_take_the_tags_of(corrections):
+    def problems(operation: str, made: object, **fields) -> list[str]:
+        document = good_document()
+        document["operations"][operation].update(made=made, **fields)
+        return [problem for problem in r.validate(document) if problem.startswith(f"{operation} makes")]
+
+    assert problems("svc:A", {"own": ["thing"], "tagged": ["part", "thing"], "mayExist": True}) == []
+    assert problems("svc:D", {"tagged": ["thing"], "namesExisting": True}) == []
+    assert problems("svc:E", {"own": ["thing"]}) == []
+    keys = {"ownKeys": ["svc:ThingTag/"], "taggedKeys": ["svc:ThingTag/", "svc:thing-tag/"]}
+    assert problems("svc:A", {"own": ["thing"], "tagged": ["thing"], **keys, "keysGranted": True}) == []
+    for wrong in ({"taggedKeys": ["svc:ThingTag/"]}, {"ownKeys": []}, {"ownKeys": "svc:ThingTag/"},
+                  {"ownKeys": ["svc:ThingTag"]}, {"ownKeys": ["aws:ResourceTag/"]}, {"keysGranted": True},
+                  {"ownKeys": ["svc:b/", "svc:a/"]}, {"ownKeys": ["svc:a/"], "keysGranted": False}):
+        assert problems("svc:A", {"own": ["thing"], **wrong}), wrong
+    for operation, made in (("svc:A", {}), ("svc:A", {"mayExist": True}), ("svc:A", {"own": []}), ("svc:A", ["thing"]),
+                            ("svc:A", {"own": ["thing", "part"]}), ("svc:A", {"own": ["thing"], "mayExist": False}),
+                            ("svc:A", {"own": ["thing"], "namesExisting": "yes"}),
+                            ("svc:A", {"own": ["thing"], "other": ["part"]}), ("svc:D", {"own": ["thing"]}),
+                            ("svc:E", {"tagged": ["thing"]}), ("svc:C", {"tagged": ["thing"]})):
+        assert problems(operation, made), (operation, made)
+    assert problems("svc:A", {"own": ["thing"]}, requestTagNames={"tag": "svc:RequestTag/", "keys": "svc:TagKeys"})
+
+
+def test_verify_fails_where_the_reference_gives_other_made_types(corrections):
+    document = good_document()
+    document["operations"]["svc:D"]["made"] = {"tagged": ["thing"]}
+    upstream = {operation: {"tagging": r.all_tagging(entry), "createAction": entry.get("createAction", False),
+                            "requestTags": entry.get("requestTags", False), "clients": ["svc"],
+                            **({"made": entry["made"]} if "made" in entry else {})}
+                for operation, entry in document["operations"].items()}
+    # An operation whose tags the file doesn't read says nothing of what it makes with them.
+    upstream["svc:C"]["made"] = {"tagged": ["thing"]}
+    assert r.verify_against(document, upstream) == ([], [])
+    del upstream["svc:D"]["made"]
+    untrue, _added = r.verify_against(document, upstream)
+    assert untrue == ["AWS's actions for svc:D take the tags of what it makes on none of its types, not on "
+                      "{'tagged': ['thing']}"]
 
 
 def test_an_entry_carries_the_shared_keys_and_check_reads_them_back(corrections):

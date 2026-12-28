@@ -36,8 +36,10 @@ import regen_bedrock_shapes
 import regen_cloudcontrol_shapes
 import regen_codeartifact_shapes
 import regen_cognito_identity_shapes
+import regen_cognito_shapes
 import regen_control_catalog_shapes
 import regen_cur_shapes
+import regen_ce_shapes
 import regen_detective_shapes
 import regen_dynamodb_shapes
 import regen_dynamodbstreams_shapes
@@ -53,6 +55,7 @@ import regen_mwaa_shapes
 import regen_rum_shapes
 import regen_sagemaker_endpoint_config_shapes
 import regen_sagemaker_runtime_shapes
+import regen_sagemaker_shapes
 import regen_secretsmanager_shapes
 import regen_servicequotas_shapes
 import regen_ssm_shapes
@@ -65,6 +68,7 @@ import regen_identitystore_shapes
 import regen_cloudfront_keyvaluestore_shapes
 import regen_cloudmap_shapes
 import regen_config_shapes
+import regen_glue_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
 import regen_kms_shapes
@@ -568,6 +572,8 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_iam_shapes.prepare}),
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {"extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
+    (regen_cognito_shapes, "cognito-idp/2016-04-18", "cognito-request-shapes.json",
+     {"prepare": regen_cognito_shapes.prepare}),
     (regen_acm_shapes, "acm/2015-12-08", "acm-request-shapes.json", {"prepare": regen_acm_shapes.prepare}),
     (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),
     (regen_identitystore_shapes, "identitystore/2020-06-15", "identitystore-request-shapes.json", {}),
@@ -598,6 +604,8 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_kinesisanalytics_shapes.prepare}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
+    (regen_ce_shapes, "ce/2017-10-25", "ce-request-shapes.json", {}),
+    (regen_glue_shapes, "glue/2017-03-31", "glue-request-shapes.json", {"prepare": regen_glue_shapes.prepare}),
     (regen_sagemaker_endpoint_config_shapes, "sagemaker/2017-07-24", "sagemaker-endpoint-config-request-shapes.json",
      {"prepare": regen_sagemaker_endpoint_config_shapes.async_inference_only}),
     (regen_sagemaker_runtime_shapes, "sagemaker-runtime/2017-05-13", "sagemaker-runtime-request-shapes.json",
@@ -702,15 +710,19 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
 
 
 @pytest.mark.parametrize("script", [
-    regen_apigateway_documentation_shapes, regen_ecr_shapes, regen_iam_shapes, regen_logs_delivery_shapes,
+    regen_apigateway_documentation_shapes, regen_cloudfront_keyvaluestore_shapes,
+    regen_ecr_shapes, regen_iam_shapes, regen_logs_delivery_shapes, regen_payment_cryptography_shapes,
     regen_resource_groups_shapes, regen_sts_shapes,
     regen_apigateway_stage_shapes,
     regen_securityhub_shapes,
     regen_kinesis_shapes,
     regen_config_shapes,
     regen_rekognition_shapes,
+    regen_sagemaker_shapes,
     regen_athena_shapes,
     regen_amp_shapes,
+    regen_ce_shapes,
+    regen_glue_shapes,
     regen_cur_shapes,
     regen_stepfunctions_shapes,
     regen_scheduler_shapes,
@@ -721,6 +733,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_lambda_microvm_shapes,
     regen_lambda_event_source_mapping_shapes,
     regen_account_shapes,
+    regen_cognito_shapes,
     regen_acm_shapes,
     regen_bcm_data_exports_shapes,
     regen_identitystore_shapes,
@@ -824,7 +837,9 @@ def test_securityhub_shapes_keep_modelled_findings_and_filter_constraints():
     assert shapes["AwsSecurityFinding"]["members"]["ProductFields"] == "FieldMap"
     assert shapes["FindingProviderFields"]["members"]["RelatedFindings"] == "RelatedFindingList"
     assert shapes["RelatedFinding"]["required"] == ["ProductArn", "Id"]
-    assert "Double" not in shapes
+    kinds = shapes["AwsSecurityFindingFilters"]["members"]
+    assert {kinds[name] for name in ("Title", "ResourceTags", "Confidence", "UpdatedAt", "NetworkSourceIpV4")} == {
+        "StringFilterList", "MapFilterList", "NumberFilterList", "DateFilterList", "IpFilterList"}
 
 
 def test_rekognition_shapes_keep_constraints_and_leave_image_bytes_to_the_image_validator():

@@ -67,7 +67,7 @@
           },
           {
             "policy": "EC2FastLaunchServiceRolePolicy",
-            "sentence": "IAM \u2013 Allows EC2 Fast Launch to create the EC2FastLaunchServiceRolePolicy service-linked role, to get and use instance profiles whose name contains ec2fastlaunch, and to launch instances on your behalf using the instance profile from your launch template."
+            "sentence": "IAM – Allows EC2 Fast Launch to create the EC2FastLaunchServiceRolePolicy service-linked role, to get and use instance profiles whose name contains ec2fastlaunch, and to launch instances on your behalf using the instance profile from your launch template."
           },
           {
             "policy": "EC2FastLaunchServiceRolePolicy",
@@ -120,7 +120,20 @@
         "principals": [
           "organizations.ec2.amazonaws.com"
         ],
-        "policies": []
+        "policies": [
+          {
+            "policy": "AWSEC2OrganizationsServiceRolePolicy",
+            "sentence": "The role permissions policy named AWSEC2OrganizationsServiceRolePolicy allows Amazon EC2 to complete the following actions on the specified resources:"
+          },
+          {
+            "policy": "AWSEC2OrganizationsServiceRolePolicy",
+            "sentence": "To view the permissions for this policy, see AWSEC2OrganizationsServiceRolePolicy in the AWS Managed Policy Reference."
+          },
+          {
+            "policy": "AWSEC2OrganizationsServiceRolePolicy",
+            "sentence": "For more information about this policy and updates to it, see AWS managed policy: AWSEC2OrganizationsServiceRolePolicy."
+          }
+        ]
       }
     ],
     "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-service-linked-roles.html": [
@@ -530,7 +543,16 @@
         "principals": [
           "route53healthchecks.amazonaws.com"
         ],
-        "policies": []
+        "policies": [
+          {
+            "policy": "Route53PrivateHealthChecksServiceRolePolicy",
+            "sentence": "The role uses the AWS managed policy Route53PrivateHealthChecksServiceRolePolicy."
+          },
+          {
+            "policy": "Route53PrivateHealthChecksServiceRolePolicy",
+            "sentence": "For information about the policy's permissions, see Route53PrivateHealthChecksServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
       }
     ],
     "https://docs.aws.amazon.com/acm/latest/userguide/acm-slr.html": [
@@ -552,7 +574,16 @@
         "principals": [
           "inventory.acm.amazonaws.com"
         ],
-        "policies": []
+        "policies": [
+          {
+            "policy": "CertificateManagerInventoryServiceRolePolicy",
+            "sentence": "The role uses the AWS managed policy CertificateManagerInventoryServiceRolePolicy."
+          },
+          {
+            "policy": "CertificateManagerInventoryServiceRolePolicy",
+            "sentence": "For the full policy document and its version history, see CertificateManagerInventoryServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
       },
       {
         "sentence": "The AWSServiceRoleForCertificateManagerOrganizationManagement service-linked role trusts the following service to assume the role: management.acm.amazonaws.com",
@@ -562,7 +593,16 @@
         "principals": [
           "management.acm.amazonaws.com"
         ],
-        "policies": []
+        "policies": [
+          {
+            "policy": "CertificateManagerOrganizationManagementServiceRolePolicy",
+            "sentence": "The role uses the AWS managed policy CertificateManagerOrganizationManagementServiceRolePolicy."
+          },
+          {
+            "policy": "CertificateManagerOrganizationManagementServiceRolePolicy",
+            "sentence": "For the full policy document and its version history, see CertificateManagerOrganizationManagementServiceRolePolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
       }
     ],
     "https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/using-service-linked-roles.html": [
@@ -652,7 +692,7 @@
         "policies": [
           {
             "policy": "AWSServiceRoleForAmazonQDeveloper",
-            "sentence": "Amazon Q Developer uses the service-linked role named AWSServiceRoleForAmazonQDeveloper \u2013 This role grants permissions to Amazon Q to access data in your account to calculate billing, provides access to create and access security reports in Amazon CodeGuru, and emit data to CloudWatch."
+            "sentence": "Amazon Q Developer uses the service-linked role named AWSServiceRoleForAmazonQDeveloper – This role grants permissions to Amazon Q to access data in your account to calculate billing, provides access to create and access security reports in Amazon CodeGuru, and emit data to CloudWatch."
           },
           {
             "policy": "AWSServiceRoleForAmazonQDeveloper",
@@ -719,7 +759,7 @@
         "policies": [
           {
             "policy": "AWSServiceRoleForAmazonQDeveloper",
-            "sentence": "Amazon Q Developer uses the service-linked role named AWSServiceRoleForAmazonQDeveloper \u2013 This role grants permissions to Amazon Q to access data in your account to calculate billing, provides access to create and access security reports in Amazon CodeGuru, and emit data to CloudWatch."
+            "sentence": "Amazon Q Developer uses the service-linked role named AWSServiceRoleForAmazonQDeveloper – This role grants permissions to Amazon Q to access data in your account to calculate billing, provides access to create and access security reports in Amazon CodeGuru, and emit data to CloudWatch."
           },
           {
             "policy": "AWSServiceRoleForAmazonQDeveloper",
@@ -1407,7 +1447,16 @@
         "principals": [
           "actions.budgets.amazonaws.com"
         ],
-        "policies": []
+        "policies": [
+          {
+            "policy": "AWSBudgetsActionExecutionPolicy",
+            "sentence": "The role permissions policy, AWSBudgetsActionExecutionPolicy, allows Budgets to complete the following actions in your organization in AWS Organizations:"
+          },
+          {
+            "policy": "AWSBudgetsActionExecutionPolicy",
+            "sentence": "To view the full permissions details of the service-linked role AWSBudgetsActionExecutionPolicy, see AWSBudgetsActionExecutionPolicy in the AWS Managed Policy Reference Guide."
+          }
+        ]
       }
     ],
     "https://docs.aws.amazon.com/cost-management/latest/userguide/cost-optimization-hub-SLR.html": [
@@ -1485,7 +1534,7 @@
         "policies": [
           {
             "policy": "AWSUserAttributeCostAllocationPolicy",
-            "sentence": "AWS managed policy (AWSUserAttributeCostAllocationPolicy) \u2013 Provides additional permissions to the service to fetch the service-linked role for internal usage."
+            "sentence": "AWS managed policy (AWSUserAttributeCostAllocationPolicy) – Provides additional permissions to the service to fetch the service-linked role for internal usage."
           },
           {
             "policy": "AWSUserAttributeCostAllocationPolicy",
@@ -2193,7 +2242,7 @@
     ],
     "https://docs.aws.amazon.com/health/latest/ug/using-service-linked-roles.html": [
       {
-        "sentence": "AWSServiceRoleForHealth_Organizations \u2013 This role trusts the AWS Health (health.amazonaws.com) to assume the role",
+        "sentence": "AWSServiceRoleForHealth_Organizations – This role trusts the AWS Health (health.amazonaws.com) to assume the role",
         "roles": [
           "AWSServiceRoleForHealth_Organizations"
         ],
@@ -2208,7 +2257,7 @@
         ]
       },
       {
-        "sentence": "AWSServiceRoleForHealth_EventProcessor \u2013 This role trusts the AWS Health service principal (event-processor.health.amazonaws.com) to assume the role",
+        "sentence": "AWSServiceRoleForHealth_EventProcessor – This role trusts the AWS Health service principal (event-processor.health.amazonaws.com) to assume the role",
         "roles": [
           "AWSServiceRoleForHealth_EventProcessor"
         ],
@@ -2223,14 +2272,19 @@
         ]
       },
       {
-        "sentence": "AWSServiceRoleForTagsHealth \u2013 This role trusts the AWS Health service principal (tags.health.amazonaws.com) to assume the role",
+        "sentence": "AWSServiceRoleForTagsHealth – This role trusts the AWS Health service principal (tags.health.amazonaws.com) to assume the role",
         "roles": [
           "AWSServiceRoleForTagsHealth"
         ],
         "principals": [
           "tags.health.amazonaws.com"
         ],
-        "policies": []
+        "policies": [
+          {
+            "policy": "TagsHealthServiceRolePolicy",
+            "sentence": "Attached to this role is the TagsHealthServiceRolePolicy AWS managed policy."
+          }
+        ]
       }
     ],
     "https://docs.aws.amazon.com/imagebuilder/latest/userguide/image-builder-service-linked-role.html": [
@@ -2510,7 +2564,16 @@
         "principals": [
           "agentcore-payments.marketplace.amazonaws.com"
         ],
-        "policies": []
+        "policies": [
+          {
+            "policy": "AWSMarketplaceAgenticCommerceServiceRolePolicy",
+            "sentence": "The AWSMarketplaceAgenticCommerceServiceRolePolicy policy grants AWS Marketplace permission to perform the following groups of actions:"
+          },
+          {
+            "policy": "AWSMarketplaceAgenticCommerceServiceRolePolicy",
+            "sentence": "To view the full policy, see AWSMarketplaceAgenticCommerceServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
       }
     ],
     "https://docs.aws.amazon.com/marketplace/latest/buyerguide/buyer-service-linked-role-procurement.html": [
@@ -2676,7 +2739,7 @@
         "policies": [
           {
             "policy": "AWSMigrationHubOrchestratorServiceRolePolicy",
-            "sentence": "Migration Hub Orchestrator uses the service-linked role named AWSServiceRoleForMigrationHubOrchestrator and associates it with the AWSMigrationHubOrchestratorServiceRolePolicy IAM policy \u2013 Provides access to AWS Migration Hub and AWS Application Discovery Service."
+            "sentence": "Migration Hub Orchestrator uses the service-linked role named AWSServiceRoleForMigrationHubOrchestrator and associates it with the AWSMigrationHubOrchestratorServiceRolePolicy IAM policy – Provides access to AWS Migration Hub and AWS Application Discovery Service."
           },
           {
             "policy": "AWSMigrationHubOrchestratorServiceRolePolicy",
@@ -2709,7 +2772,7 @@
         "policies": [
           {
             "policy": "AWSMigrationHubStrategyServiceRolePolicy",
-            "sentence": "Strategy Recommendations uses the service-linked role named AWSServiceRoleForMigrationHubStrategy and associates it with AWSMigrationHubStrategyServiceRolePolicy IAM policy \u2013 Provides access to AWS Migration Hub and AWS Application Discovery Service."
+            "sentence": "Strategy Recommendations uses the service-linked role named AWSServiceRoleForMigrationHubStrategy and associates it with AWSMigrationHubStrategyServiceRolePolicy IAM policy – Provides access to AWS Migration Hub and AWS Application Discovery Service."
           },
           {
             "policy": "AWSMigrationHubStrategyServiceRolePolicy",
@@ -2922,7 +2985,16 @@
         "principals": [
           "partnercentral-account.amazonaws.com"
         ],
-        "policies": []
+        "policies": [
+          {
+            "policy": "AWSPartnerCentralAccountManagementServiceRolePolicy",
+            "sentence": "With the role permissions policy named AWSPartnerCentralAccountManagementServiceRolePolicy, your AWS partner development team can create, update, and cancel your business plans, and manage your plan items, submission tasks, and attachments."
+          },
+          {
+            "policy": "AWSPartnerCentralAccountManagementServiceRolePolicy",
+            "sentence": "For details about the permissions in this policy, see AWSPartnerCentralAccountManagementServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
       }
     ],
     "https://docs.aws.amazon.com/pcs/latest/userguide/service-linked-roles.html": [
@@ -3446,7 +3518,7 @@
         "policies": [
           {
             "policy": "AWSServiceRoleForAWSTransform",
-            "sentence": "AWS Transform uses the service-linked role named AWSServiceRoleForAWSTransform \u2013 This Service-Linked Role provides AWS Transform with the ability to provide usage information."
+            "sentence": "AWS Transform uses the service-linked role named AWSServiceRoleForAWSTransform – This Service-Linked Role provides AWS Transform with the ability to provide usage information."
           },
           {
             "policy": "AWSServiceRoleForAWSTransform",
@@ -3925,6 +3997,14 @@
         "arn": "arn:aws:iam::{012345678910}:role/aws-service-role/custom-resource.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_CustomResource",
         "principal": "custom-resource.application-autoscaling.amazonaws.com",
         "role": "AWSServiceRoleForApplicationAutoScaling_CustomResource"
+      }
+    ]
+  },
+  "granted": {
+    "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-prerequisites.html": [
+      {
+        "sentence": "The AWSServiceRoleForEC2Fleet role grants the EC2 Fleet permission to request, launch, terminate, and tag instances on your behalf.",
+        "role": "AWSServiceRoleForEC2Fleet"
       }
     ]
   }
