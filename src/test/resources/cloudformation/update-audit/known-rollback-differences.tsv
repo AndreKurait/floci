@@ -26,7 +26,6 @@ EMRStudio	ab	emr-studios.subnetIds[] = <id>	UpdateStudio takes no subnet away
 EksClusterOneWay	ab	eks-clusters.version	the version of a cluster is not lowered
 EndpointServicePayer	ab	ec2-vpc-endpoint-services.payerResponsibility	written out as the default a resource has that never named it
 Fleet	both	ec2-fleets	a fleet keeps an entry for each of its changes
-GuardDutyMalwareProtectionPlan	both	guardduty-malware-protection-plans	an empty map for none
 IAMServerCertificate	both	iam-server-certificates.formerArns	Floci keeps the ARNs that a certificate had
 IoTPolicy	both	[iot-policies.versions[].document.Statement[].Action = iot:Connect, iot-policies.versions[].document.Statement[].Action = iot:Publish, iot-policies.versions[].document.Statement[].Effect = Allow, iot-policies.versions[].document.Statement[].Resource = *, iot-policies.versions[].document.Version = 2012-10-17]	the versions of the update and its rollback stay
 LambdaMicrovmImage	both	lambda-microvm-images.latestActiveImageVersion	the update and its rollback each make a new version
