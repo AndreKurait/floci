@@ -12,6 +12,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Requires of who makes a group launch from a launch template that they may launch from it themselves, as the Auto
@@ -19,7 +20,8 @@ import java.util.Map;
  * {@code StartInstanceRefresh} APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch
  * template that is the latest or default version at that time before proceeding with the request." The launches after
  * it are the service-linked role's. An update or a refresh is checked for the launch template it names, and for the
- * group's own where that is at its latest or default version. A launch configuration needs no such right. With IAM
+ * group's own where that is at its latest or default version. An update that gives the group nothing but other sizes
+ * is not checked, as {@code SetDesiredCapacity} is not. A launch configuration needs no such right. With IAM
  * enforcement off nothing is checked.
  *
  * @see AutoScalingLaunchRequests
@@ -29,6 +31,9 @@ public class AutoScalingLaunchAccess {
 
     /** What a refresh gives its group, under the names a group's own request gives them. */
     private static final String DESIRED = "DesiredConfiguration.";
+    /** All that an update has which changes no more than the sizes of its group. */
+    private static final Set<String> SIZES = Set.of("Action", "Version", "AutoScalingGroupName", "MinSize", "MaxSize",
+            "DesiredCapacity");
 
     private final ForwardedRequestAuthorizer requests;
     private final AutoScalingService autoScaling;
@@ -60,6 +65,9 @@ public class AutoScalingLaunchAccess {
         return switch (action) {
             case "CreateAutoScalingGroup" -> placed(AutoScalingLaunchRequests.of(request, ""), request, null);
             case "UpdateAutoScalingGroup" -> {
+                if (SIZES.containsAll(request.keySet())) {
+                    yield List.of();
+                }
                 AutoScalingGroup group = group(request, region);
                 List<Template> named = AutoScalingLaunchRequests.of(request, "");
                 yield placed(!named.isEmpty() || request.getFirst("LaunchConfigurationName") != null ? named

@@ -13,11 +13,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.autoscaling.model.AutoScalingException;
 import software.amazon.awssdk.services.autoscaling.model.CreateAutoScalingGroupRequest;
 import software.amazon.awssdk.services.autoscaling.model.LaunchTemplateOverrides;
+import software.amazon.awssdk.services.autoscaling.model.UpdateAutoScalingGroupRequest;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateTagSpecificationRequest;
 import software.amazon.awssdk.services.ec2.model.RequestLaunchTemplateData;
@@ -224,9 +227,10 @@ class AutoScalingLaunchTemplateIamIntegrationTest {
                         .iamInstanceProfile(profile -> profile.name(group)).build()));
 
                 assertRefused("iam:PassRole", () -> caller(allow(RUN, "*")).updateAutoScalingGroup(r -> r
-                        .autoScalingGroupName(group).maxSize(2)));
+                        .autoScalingGroupName(group).maxSize(2).vpcZoneIdentifier(subnet)));
                 caller(allow(RUN, "*"), allow("iam:PassRole", "arn:aws:iam::" + ACCOUNT + ":role/" + group))
-                        .updateAutoScalingGroup(r -> r.autoScalingGroupName(group).maxSize(2));
+                        .updateAutoScalingGroup(r -> r.autoScalingGroupName(group).maxSize(2)
+                                .vpcZoneIdentifier(subnet));
             } finally {
                 iam.removeRoleFromInstanceProfile(r -> r.instanceProfileName(group).roleName(group));
                 iam.deleteInstanceProfile(r -> r.instanceProfileName(group));
@@ -257,11 +261,40 @@ class AutoScalingLaunchTemplateIamIntegrationTest {
     void anUpdateOfAGroupAtItsTemplatesLatestVersionNeedsTheRightToLaunchFromIt() {
         create(admin, r -> r.launchTemplate(from -> from.launchTemplateId(template).version("$Latest")));
         AutoScalingClient caller = caller();
-        assertRefused(RUN, () -> caller.updateAutoScalingGroup(r -> r.autoScalingGroupName(group).maxSize(2)));
+        Consumer<UpdateAutoScalingGroupRequest.Builder> placing = r -> r.autoScalingGroupName(group).maxSize(2)
+                .vpcZoneIdentifier(subnet);
+        assertRefused(RUN, () -> caller.updateAutoScalingGroup(placing));
 
         admin.updateAutoScalingGroup(r -> r.autoScalingGroupName(group).launchTemplate(from -> from
                 .launchTemplateId(template).version("1")));
-        caller.updateAutoScalingGroup(r -> r.autoScalingGroupName(group).maxSize(2));
+        caller.updateAutoScalingGroup(placing);
+    }
+
+    /** As SetDesiredCapacity needs none. Anything more that the update has is checked, whatever it is. */
+    @ParameterizedTest
+    @ValueSource(strings = {"$Latest", "$Default", ""})
+    void anUpdateOfNothingButTheSizesNeedsNoRightToLaunch(String version) {
+        create(admin, r -> r.launchTemplate(from -> from.launchTemplateId(template)
+                .version(version.isEmpty() ? null : version)));
+        AutoScalingClient caller = caller();
+
+        caller.updateAutoScalingGroup(r -> r.autoScalingGroupName(group).minSize(0).maxSize(3).desiredCapacity(0));
+        caller.setDesiredCapacity(r -> r.autoScalingGroupName(group).desiredCapacity(0));
+
+        List<Consumer<UpdateAutoScalingGroupRequest.Builder>> more = List.of(
+                r -> r.defaultCooldown(60),
+                r -> r.vpcZoneIdentifier(otherSubnet),
+                r -> r.newInstancesProtectedFromScaleIn(true),
+                r -> r.launchTemplate(from -> from.launchTemplateId(template).version("$Default")),
+                r -> r.launchTemplate(from -> from.launchTemplateId(template)));
+        for (Consumer<UpdateAutoScalingGroupRequest.Builder> with : more) {
+            assertRefused(RUN, () -> caller.updateAutoScalingGroup(r -> {
+                r.autoScalingGroupName(group).maxSize(4);
+                with.accept(r);
+            }));
+        }
+        assertEquals(3, admin.describeAutoScalingGroups(r -> r.autoScalingGroupNames(group)).autoScalingGroups()
+                .getFirst().maxSize());
     }
 
     @Test

@@ -5842,8 +5842,13 @@ floci populates:
   value "takes precedence"; only the template's need `ec2:CreateTags`. The call is made for the
   caller, so `aws:ViaAWSService` is true. An update or a refresh that names no launch template is checked for the
   group's own where the group is at its latest or default version; the guide says nothing of a group at a numbered
-  one. A launch configuration needs none of this, nor do the launches the group makes later, which use the
-  service-linked role. A stack's `AWS::AutoScaling::AutoScalingGroup` is checked the same way.
+  one. An `UpdateAutoScalingGroup` with nothing but the group's name, `MinSize`, `MaxSize` and `DesiredCapacity` is
+  not checked, as `SetDesiredCapacity` is not. The guide does not mention such an update. In [AWS's evaluation
+  suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/autoscaling__iam/check_tag_scoped_update_of_a_group_tagged_outside_the_scope_rejected.py)
+  a role that may do nothing but `autoscaling:UpdateAutoScalingGroup` changes the `MaxSize` of a group at `$Latest`.
+  A launch configuration needs none of this, nor do the launches the group makes later, which use the
+  service-linked role. A stack's `AWS::AutoScaling::AutoScalingGroup` is checked for the launch templates its template
+  names, also by an update that changes only its sizes.
 - A launch template named by its name: botocore documents a `LaunchTemplateId` and a `LaunchTemplateName` beside it in
   one structure as given instead of each other ("You must specify either the launch template ID or the launch template
   name, but not both"), so `RunInstances` naming its template by `LaunchTemplate.LaunchTemplateName` is checked on the
