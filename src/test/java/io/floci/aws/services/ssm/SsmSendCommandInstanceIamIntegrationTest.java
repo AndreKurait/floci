@@ -1,19 +1,14 @@
 package io.floci.aws.services.ssm;
 
-import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
-import io.floci.aws.testutil.AwsRequestSigner;
-import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -23,31 +18,24 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ssm.SsmClient;
-import software.amazon.awssdk.services.ssm.model.GetCommandInvocationResponse;
 import software.amazon.awssdk.services.ssm.model.TargetNotConnectedException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
-import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 /**
  * Under IAM enforcement {@code SendCommand} is checked on the instances its {@code InstanceIds} name as well as on its
- * document, so a policy that names one instance, or a tag of it, decides for that instance.
+ * document, so a policy that names one instance, or a tag of it, decides for that instance. Whose container a command
+ * runs in is {@link SsmDirectCommandRegionIamIntegrationTest}'s.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -67,13 +55,7 @@ class SsmSendCommandInstanceIamIntegrationTest {
     URI endpoint;
 
     @Inject
-    Ec2Service ec2Service;
-
-    @Inject
     SsmCommandService commands;
-
-    @InjectMock
-    DockerClient docker;
 
     @Test
     void aDocumentAndInstanceGrantCanSendTheCommand() throws Exception {
@@ -179,72 +161,6 @@ class SsmSendCommandInstanceIamIntegrationTest {
         }
     }
 
-    /**
-     * The request is checked on the instance's ARN in the request's Region, and the instance is in another one. A grant
-     * for the checked ARN alone does not run the command there, and a Deny on the ARN of the instance is not passed by.
-     */
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void aCommandDoesNotRunInTheContainerOfAnInstanceOfAnotherRegion(boolean deniedThere) throws Exception {
-        String instance = fixture().instance();
-        runsIn("container-1", instance);
-        SsmClient admin = client("test", "test", Region.US_WEST_2);
-        cleanup.register(admin::close);
-        List<Map<String, Object>> policy = deniedThere
-                ? List.of(grant("Allow", "*"), grant("Deny", INSTANCE + instance))
-                : List.of(grant("Allow", "arn:aws:ssm:us-west-2:*:document/AWS-RunShellScript"),
-                        grant("Allow", "arn:aws:ec2:us-west-2:000000000000:instance/" + instance));
-        try (SignedIamUsers.User user = user(policy);
-             SsmClient actor = client(user.accessKeyId(), user.secretAccessKey(), Region.US_WEST_2);
-             SsmClient local = client(user.accessKeyId(), user.secretAccessKey())) {
-            denied(() -> shell(local, instance));
-            String command = shell(actor, instance);
-            cleanup.register(() -> admin.cancelCommand(request -> request.commandId(command)));
-
-            // It waits for an agent in the Region of the request, and the instance's agent asks in its own.
-            assertEquals("Pending", invocation(admin, command, instance).statusAsString());
-            assertEquals(List.of(), messages("us-east-1", instance).getList("Messages"));
-            assertEquals(1, messages("us-west-2", instance).getList("Messages").size());
-            verify(docker, never()).execCreateCmd(any());
-        }
-    }
-
-    @Test
-    void aCommandRunsInTheContainerOfAnInstanceOfItsRegion() throws Exception {
-        Fixture fixture = fixture();
-        runsIn("container-1", fixture.instance());
-        try (SignedIamUsers.User user = user(List.of(
-                grant("Allow", "arn:aws:ssm:us-east-1:*:document/AWS-RunShellScript"),
-                grant("Allow", INSTANCE + fixture.instance())));
-             SsmClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-            String command = shell(actor, fixture.instance());
-            await().untilAsserted(() -> assertEquals("reached container-1",
-                    invocation(fixture.admin(), command, fixture.instance()).standardErrorContent()));
-        }
-    }
-
-    /** Gives {@code instance}, one of us-east-1, the running container {@code container}. A command in it fails. */
-    private void runsIn(String container, String instance) {
-        ec2Service.findInstanceForAccount("000000000000", "us-east-1", instance).orElseThrow()
-                .setDockerContainerId(container);
-        when(docker.execCreateCmd(container)).thenThrow(new IllegalStateException("reached " + container));
-    }
-
-    private static String shell(SsmClient actor, String instance) {
-        return actor.sendCommand(request -> request.documentName("AWS-RunShellScript").instanceIds(instance)
-                .parameters(Map.of("commands", List.of("true")))).command().commandId();
-    }
-
-    private static GetCommandInvocationResponse invocation(SsmClient client, String command, String instance) {
-        return client.getCommandInvocation(request -> request.commandId(command).instanceId(instance));
-    }
-
-    /** What the agent of {@code instance} is given when it asks in {@code region}. */
-    private JsonPath messages(String region, String instance) throws Exception {
-        return agentCall("ec2messages", region, "AmazonSSMMessageDeliveryService.GetMessages",
-                Map.of("Destination", instance));
-    }
-
     private Fixture fixture() throws Exception {
         String name = "send-command-iam-" + UUID.randomUUID();
         SsmClient admin = client("test", "test");
@@ -270,14 +186,6 @@ class SsmSendCommandInstanceIamIntegrationTest {
         RequestScopes.runAs("000000000000", "us-east-1", () -> commands.updateInstanceInformation(
                 MAPPER.createObjectNode().put("InstanceId", instanceId).put("AgentName", "amazon-ssm-agent")
                         .put("AgentVersion", "3.3.5700.0").put("PlatformType", "Linux"), "us-east-1"));
-    }
-
-    private JsonPath agentCall(String service, String region, String target, Map<String, String> request)
-            throws Exception {
-        byte[] body = MAPPER.writeValueAsString(request).getBytes(StandardCharsets.UTF_8);
-        return given().filter(AwsRequestSigner.signedAs("test", "test", service).inRegion(region).signingContentType())
-                .header("X-Amz-Target", target).contentType("application/x-amz-json-1.1").body(body)
-                .post(endpoint).then().statusCode(200).extract().jsonPath();
     }
 
     private String send(Fixture fixture, SsmClient actor, String... instances) {

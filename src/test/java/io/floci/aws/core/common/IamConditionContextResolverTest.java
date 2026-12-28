@@ -3565,7 +3565,7 @@ class IamConditionContextResolverTest {
         Map<String, List<String>> firstTags = reading.resourceTags("ssm:SendCommand", first);
         assertEquals(List.of("first"), firstTags.get("ssm:resourceTag/Team"));
         assertEquals(List.of("first"), firstTags.get("aws:ResourceTag/Team"));
-        assertEquals(List.of("first"), firstTags.get("ec2:ResourceTag/Team"));
+        assertFalse(firstTags.containsKey("ec2:ResourceTag/Team"));
         String policy = """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"ssm:SendCommand","Resource":"*",
@@ -3700,7 +3700,12 @@ class IamConditionContextResolverTest {
     void anInstancesTagsAreReadUnderTheKeysOfTheActionsService() {
         AccountAwareStorageBackend<List<Tag>> tags = AccountAwareStorageBackend.inMemory("123456789012");
         tags.putForAccount("123456789012", "us-east-1::i-0123456789abcdef0", List.of(new Tag("Finance", "WebServer")));
-        IamConditionContextResolver stored = resolverWithStoredEc2Tags(tags);
+        AccountAwareStorageBackend<io.floci.aws.services.ec2.model.Instance> instances =
+                AccountAwareStorageBackend.inMemory("123456789012");
+        io.floci.aws.services.ec2.model.Instance running = new io.floci.aws.services.ec2.model.Instance();
+        running.setInstanceId("i-0123456789abcdef0");
+        instances.putForAccount("123456789012", "us-east-1::i-0123456789abcdef0", running);
+        IamConditionContextResolver stored = resolverWithStoredEc2Tags(tags, instances);
         String instance = "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0";
         for (String action : List.of("ssm:SendCommand", "ssm:StartSession")) {
             assertEquals(Map.of("aws:ResourceTag/Finance", List.of("WebServer"),
