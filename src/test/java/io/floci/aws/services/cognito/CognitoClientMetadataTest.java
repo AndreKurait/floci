@@ -36,7 +36,7 @@ class CognitoClientMetadataTest {
         handler.handle(action, mapper.readTree(body), "us-east-1");
 
         List<Invocation> invocations = mockingDetails(service).getInvocations().stream()
-                .filter(invocation -> !"refuseBlockedUserContext".equals(invocation.getMethod().getName()))
+                .filter(invocation -> !invocation.getMethod().getName().startsWith("refuseBlocked"))
                 .toList();
         assertEquals(1, invocations.size());
         Object[] arguments = invocations.getFirst().getArguments();

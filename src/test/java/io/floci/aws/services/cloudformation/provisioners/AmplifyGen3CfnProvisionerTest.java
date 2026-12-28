@@ -14,6 +14,8 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -23,6 +25,8 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -32,9 +36,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** {@code AWS::AmplifyGen3::*} against the real service on in-memory storage. */
@@ -205,6 +212,108 @@ class AmplifyGen3CfnProvisionerTest {
         update(custom, qa(logs.formatted("DISABLED")));
 
         assertFalse(custom.getAttributes().containsKey(attribute));
+    }
+
+    /** An update was asked for the right of what the template changes alone, and what others changed stays. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void updateWritesOnlyWhatTheTemplateChangesOfAnEnvironment(boolean ofTheApp) {
+        String name = ofTheApp ? "production" : "qa";
+        if (!ofTheApp) {
+            create(APP, app(PLAIN));
+        }
+        UnaryOperator<String> template = settings -> ofTheApp
+                ? app("\"ProductionEnvironment\":{" + ROLE + settings + "}," + PREVIEW) : qa(settings);
+        String settings = ",\"EnvironmentRolePermissionMode\":\"%s\",\"EnvironmentVariables\":[%s]";
+        StackResource resource = create(ofTheApp ? APP : ENVIRONMENT,
+                template.apply(settings.formatted("SCOPED", variable("A", "1") + "," + variable("B", "1"))));
+        service.putVariables("shop", name, MAPPER.readTree(
+                "{\"EnvironmentVariables\":[" + variable("A", "2") + "," + variable("C", "2") + "]}"), REGION);
+        clearInvocations(service);
+
+        update(resource, template.apply(settings.formatted("FULL", variable("A", "1") + "," + variable("B", "1"))));
+
+        verify(service, never()).putVariables(any(), any(), any(), any());
+        assertEquals(Map.of("A", "2", "B", "1", "C", "2"), variables(name));
+        assertEquals("FULL", environment(name).settings().get("EnvironmentRolePermissionMode").stringValue());
+
+        service.updateEnvironment("shop", name,
+                MAPPER.readTree("{\"EnvironmentRolePermissionMode\":\"SCOPED\"}"), REGION);
+        clearInvocations(service);
+        update(resource, template.apply(settings.formatted("FULL", variable("A", "3"))));
+
+        verify(service, never()).updateEnvironment(any(), any(), any(), any());
+        verify(service, never()).updateApp(any(), any(), any());
+        assertEquals(Map.of("A", "3", "C", "2"), variables(name));
+        assertEquals("SCOPED", environment(name).settings().get("EnvironmentRolePermissionMode").stringValue());
+    }
+
+    @Test
+    void updateOfAnAppsWebSettingsLeavesItsRepository() {
+        String source = ",\"SourceConfig\":{\"GitHubSource\":{\"RepositoryUrl\":\"https://github.com/o/%s\","
+                + "\"ProductionBranch\":\"main\"}}";
+        String web = ",\"Web\":{\"BuildConfig\":{\"InstallCommand\":\"npm ci\",\"BuildCommand\":\"%s\","
+                + "\"OutputDirectory\":\"dist\"}}";
+        StackResource app = create(APP, app(PLAIN + source.formatted("old") + web.formatted("make")));
+        service.updateApp("shop", MAPPER.readTree("{" + source.formatted("outside").substring(1)
+                .replace(",\"ProductionBranch\":\"main\"", "") + "}"), REGION);
+
+        update(app, app(PLAIN + source.formatted("old") + web.formatted("build")));
+
+        JsonNode settings = service.getApp("shop", REGION).settings();
+        assertEquals("https://github.com/o/outside", settings.at("/SourceConfig/GitHubSource/RepositoryUrl").asString());
+        assertEquals("build", settings.at("/Web/BuildConfig/BuildCommand").asString());
+    }
+
+    /** Its environments would keep settings of a backend that is gone. */
+    @Test
+    void appKeepsItsBackendAsLongAsAnEnvironmentHasSettingsOfIt() {
+        String production = "\"ProductionEnvironment\":{" + ROLE
+                + ",\"Backend\":{\"Database\":{\"BackupRetentionDays\":3}}}," + PREVIEW;
+        StackResource app = create(APP, app(production + ",\"Backend\":{}"));
+        Gen3App before = service.getApp("shop", REGION);
+
+        assertThrows(AwsException.class, () -> update(app, app(production)));
+
+        assertEquals(before, service.getApp("shop", REGION));
+    }
+
+    private static String variable(String key, String value) {
+        return "{\"Key\":\"" + key + "\",\"Value\":\"" + value + "\",\"Type\":\"PLAINTEXT\"}";
+    }
+
+    private Map<String, String> variables(String name) {
+        return environment(name).variables().entrySet().stream()
+                .collect(Collectors.toMap(Map.Entry::getKey, variable -> variable.getValue().value()));
+    }
+
+    /** A variable that the template has as before may have been changed since, or taken away. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void updatePutsAndDeletesOnlyTheVariablesTheTemplateChanges(boolean ofTheApp) {
+        if (!ofTheApp) {
+            create(APP, app(PLAIN));
+        }
+        String name = ofTheApp ? "production" : "qa";
+        UnaryOperator<String> template = variables -> ofTheApp ? app("\"ProductionEnvironment\":{" + ROLE
+                + ",\"EnvironmentVariables\":[" + variables + "]}," + PREVIEW)
+                : qa(",\"EnvironmentVariables\":[" + variables + "]");
+        StackResource resource = create(ofTheApp ? APP : ENVIRONMENT, template.apply(variable("A", "1") + ","
+                + variable("B", "1") + "," + variable("C", "1") + "," + variable("D", "1")));
+        service.putVariables("shop", name, MAPPER.readTree("{\"EnvironmentVariables\":["
+                + variable("A", "outside") + "," + variable("E", "outside") + "]}"), REGION);
+        service.deleteVariables("shop", name, List.of("B", "D"), REGION);
+
+        clearInvocations(service);
+        update(resource, template.apply(variable("A", "1") + "," + variable("B", "1")));
+        verify(service, never()).putVariables(any(), any(), any(), any());
+        verify(service).deleteVariables("shop", name, List.of("C"), REGION);
+        assertEquals(Map.of("A", "outside", "E", "outside"), variables(name));
+
+        clearInvocations(service);
+        update(resource, template.apply(variable("A", "1") + "," + variable("B", "2") + "," + variable("F", "2")));
+        verify(service, never()).deleteVariables(any(), any(), any(), any());
+        assertEquals(Map.of("A", "outside", "B", "2", "E", "outside", "F", "2"), variables(name));
     }
 
     @Test

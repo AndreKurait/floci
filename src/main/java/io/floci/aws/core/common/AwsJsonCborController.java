@@ -6,8 +6,10 @@ import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
 import io.floci.aws.services.dynamodb.DynamoDbRequestShapes;
 import io.floci.aws.services.dynamodb.DynamoDbStreamsJsonHandler;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Handler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kinesis.KinesisJsonHandler;
 import io.floci.aws.services.marketplace.MarketplaceEntitlementController;
+import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingJsonHandler;
 import io.floci.aws.services.sns.SnsJsonHandler;
 import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.stepfunctions.StepFunctionsJsonHandler;
@@ -84,6 +86,7 @@ public class AwsJsonCborController {
     private final MarketplaceEntitlementController marketplaceEntitlementController;
     private final EventBridgeV2Handler eventBridgeV2Handler;
     private final TranslateJsonHandler translateJsonHandler;
+    private final ResourceGroupsTaggingJsonHandler resourceGroupsTaggingJsonHandler;
 
     @Inject
     public AwsJsonCborController(ObjectMapper objectMapper, ResolvedServiceCatalog catalog,
@@ -97,6 +100,7 @@ public class AwsJsonCborController {
                                  MarketplaceEntitlementController marketplaceEntitlementController,
                                  EventBridgeV2Handler eventBridgeV2Handler,
                                  TranslateJsonHandler translateJsonHandler,
+                                 ResourceGroupsTaggingJsonHandler resourceGroupsTaggingJsonHandler,
                                  AwsJsonController jsonController, AwsJson11Controller json11Controller) {
         this.objectMapper = objectMapper;
         this.catalog = catalog;
@@ -113,6 +117,7 @@ public class AwsJsonCborController {
         this.marketplaceEntitlementController = marketplaceEntitlementController;
         this.eventBridgeV2Handler = eventBridgeV2Handler;
         this.translateJsonHandler = translateJsonHandler;
+        this.resourceGroupsTaggingJsonHandler = resourceGroupsTaggingJsonHandler;
     }
 
 
@@ -477,12 +482,17 @@ public class AwsJsonCborController {
                         yield dynamoDbStreamsJsonHandler.handle(action, request, region);
                     }
                     DynamoDbRequestShapes.check(action, request);
-                    yield dynamoDbJsonHandler.handleCallerRequest(action, request, region);
+                    yield dynamoDbJsonHandler.handle(action, request, region,
+                            Caller.signer(AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo)));
                 }
-                case "sqs" -> sqsJsonHandler.handle(action, request, region);
-                case "sns" -> snsJsonHandler.handle(action, request, region);
-                case "kinesis" -> kinesisJsonHandler.handle(action, request, region);
-                case "states" -> sfnJsonHandler.handle(action, request, region,
+                case "sqs" -> sqsJsonHandler.handle(action, request, region,
+                        AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
+                case "sns" -> snsJsonHandler.handle(action, request, region,
+                        AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
+                case "kinesis" -> kinesisJsonHandler.handle(action, request, region,
+                        Caller.signer(AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo)));
+                case "states" -> sfnJsonHandler.handle(action,
+                        StepFunctionsJsonHandler.withTraceHeader(action, request, httpHeaders), region,
                         AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
                 case "monitoring" -> cloudWatchMetricsJsonHandler.handle(action, request, region);
                 default -> throw new AwsException("UnknownOperationException", "Unknown operation: " + target, 404);
@@ -552,12 +562,17 @@ public class AwsJsonCborController {
                     yield dynamoDbStreamsJsonHandler.handle(operation, request, region);
                 }
                 DynamoDbRequestShapes.check(operation, request);
-                yield dynamoDbJsonHandler.handleCallerRequest(operation, request, region);
+                yield dynamoDbJsonHandler.handle(operation, request, region,
+                        Caller.signer(AwsJson11Controller.requestAuthorization(headers, uriInfo)));
             }
-            case "sqs" -> sqsJsonHandler.handle(operation, request, region);
-            case "sns" -> snsJsonHandler.handle(operation, request, region);
-            case "kinesis" -> kinesisJsonHandler.handle(operation, request, region);
-            case "states" -> sfnJsonHandler.handle(operation, request, region,
+            case "sqs" -> sqsJsonHandler.handle(operation, request, region,
+                    AwsJson11Controller.requestAuthorization(headers, uriInfo));
+            case "sns" -> snsJsonHandler.handle(operation, request, region,
+                    AwsJson11Controller.requestAuthorization(headers, uriInfo));
+            case "kinesis" -> kinesisJsonHandler.handle(operation, request, region,
+                    Caller.signer(AwsJson11Controller.requestAuthorization(headers, uriInfo)));
+            case "states" -> sfnJsonHandler.handle(operation,
+                    StepFunctionsJsonHandler.withTraceHeader(operation, request, headers), region,
                     AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "monitoring" -> cloudWatchMetricsJsonHandler.handle(operation, request, region);
             case "marketplace" -> descriptor.cborSdkServiceIds().contains(serviceId)
@@ -566,6 +581,8 @@ public class AwsJsonCborController {
             case "eventsv2" -> eventBridgeV2Handler.handle(operation, request, region,
                     AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "translate" -> translateJsonHandler.handleCbor(operation, request, region);
+            case "tagging" -> resourceGroupsTaggingJsonHandler.handle(operation, request, region,
+                    AwsJson11Controller.requestAuthorization(headers, uriInfo));
             default -> dispatchJson(serviceId, operation, request, region, headers, uriInfo);
         };
     }
@@ -599,10 +616,10 @@ public class AwsJsonCborController {
 
     /** The timestamp members a service's responses carry under names {@link #isTimestampField} does not match. */
     private Set<String> timestampMembers(String serviceId) {
-        return catalog.byCborSdkServiceId(serviceId)
+        boolean eventBridgeV2 = catalog.byCborSdkServiceId(serviceId)
                 .filter(descriptor -> "eventsv2".equals(descriptor.externalKey()))
-                .map(descriptor -> EventBridgeV2Handler.TIMESTAMP_MEMBERS)
-                .orElse(Set.of());
+                .isPresent();
+        return eventBridgeV2 ? EventBridgeV2Handler.TIMESTAMP_MEMBERS : RpcV2CborTimestamps.of(serviceId);
     }
 
     private Response cborUnknownOperationError(String message, HttpHeaders httpHeaders) {

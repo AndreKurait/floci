@@ -2,6 +2,7 @@ package io.floci.aws.services.xray;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.xray.model.XrayGroup;
@@ -64,7 +65,7 @@ public class XrayGroupService {
             throw XrayService.validation("An account can have at most " + MAX_GROUPS + " groups in a Region");
         }
         Map<String, String> tags = request.hasNonNull("Tags") ? XrayService.tags(request.path("Tags")) : Map.of();
-        if (tags.size() > XrayService.MAX_TAGS) {
+        if (SystemTags.counted(tags) > XrayService.MAX_TAGS) {
             throw XrayService.validation("The resultant tag set must not have more than " + XrayService.MAX_TAGS
                     + " user tags.");
         }

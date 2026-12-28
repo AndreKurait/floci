@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -45,6 +46,7 @@ import java.util.function.Supplier;
  * points at. A prefix domain has no distribution of its own in Floci, so for one the attribute is
  * empty rather than the literal {@code LogicalId.CloudFrontDistribution} an unset attribute yields.
  * {@code Routing} (regional failover) is accepted and ignored; nothing in the emulator fails over.
+ * A replaced domain is deleted from the pool it still names, once the update commits.
  */
 @ApplicationScoped
 public class CognitoCfnProvisioner implements CfnResourceProvisioner {
@@ -56,6 +58,16 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
     private static final String USER_POOL = "AWS::Cognito::UserPool";
     private static final String USER_POOL_CLIENT = "AWS::Cognito::UserPoolClient";
     private static final String USER_POOL_DOMAIN = "AWS::Cognito::UserPoolDomain";
+
+    /** The properties of a user pool that an update changes without UpdateUserPool, each by actions of its own. */
+    private static final String[] POOL_NOT_UPDATED = {"EmailAuthenticationMessage", "EmailAuthenticationSubject",
+            "EnabledMfas", "UserPoolTags", "WebAuthnFactorConfiguration", "WebAuthnRelyingPartyID",
+            "WebAuthnUserVerification"};
+    /** What {@link #applyEnabledMfas} makes the factors of a user pool from, by SetUserPoolMfaConfig. */
+    private static final List<String> POOL_FACTORS = List.of("EmailAuthenticationMessage",
+            "EmailAuthenticationSubject", "EnabledMfas", "MfaConfiguration");
+    /** What the SMS factor of a user pool shares with the pool, which UpdateUserPool changes. */
+    private static final List<String> POOL_SMS = List.of("SmsAuthenticationMessage", "SmsConfiguration");
 
     /**
      * Serialises the existence check and the create of a client whose id is derived from its name.
@@ -93,9 +105,11 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                 provisionUserPoolClient(r, props, ctx);
                 ReplacementCleanup.record(r, ctx, attributesBefore);
             }
-            // The domain replaces and removes its predecessor within the provision itself, since the
-            // domain name is unique across pools, so it keeps no cleanup record.
-            case USER_POOL_DOMAIN -> provisionUserPoolDomain(r, props, ctx);
+            // The dispatcher records a replaced domain: replacement-policy.tsv has it as engine.
+            case USER_POOL_DOMAIN -> {
+                r.getAttributes().remove(CfnRollback.COGNITO_UPDATE_SNAPSHOT_ATTR);
+                provisionUserPoolDomain(r, props, ctx);
+            }
             default -> throw new IllegalStateException("CognitoCfnProvisioner cannot handle " + r.getResourceType());
         }
     }
@@ -173,16 +187,12 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
      * A replacement is undone through the cleanup record, and an in-place update of a pool or a
      * client from the snapshot taken before it. With neither, a pool or client provision failed
      * before it changed anything, since its update call is preceded by the snapshot, so there is
-     * nothing to undo. A domain keeps no snapshot: its in-place update is still reported as not
-     * rolled back.
+     * nothing to undo.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
-        }
-        if (USER_POOL_DOMAIN.equals(resource.getResourceType())) {
-            return false;
         }
         // The snapshot is spent only once the restore succeeded: a restore that throws leaves it in
         // place for the next attempt instead of reporting a rollback that never happened.
@@ -191,17 +201,26 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         try {
-            if (USER_POOL.equals(resource.getResourceType())) {
-                cognitoService.restoreUserPoolSettings(MAPPER.readValue(raw, UserPool.class));
-            } else {
-                cognitoService.restoreUserPoolClientSettings(MAPPER.readValue(raw, UserPoolClient.class));
+            switch (resource.getResourceType()) {
+                case USER_POOL -> cognitoService.restoreUserPoolSettings(MAPPER.readValue(raw, UserPool.class));
+                case USER_POOL_DOMAIN ->
+                        cognitoService.restoreUserPoolDomain(MAPPER.readValue(raw, UserPoolDomain.class));
+                default -> cognitoService.restoreUserPoolClientSettings(MAPPER.readValue(raw, UserPoolClient.class));
             }
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the Cognito update snapshot for "
                     + resource.getLogicalId(), e);
         }
+        if (USER_POOL.equals(resource.getResourceType())) {
+            MovedTags.restore(resource, this::tagCalls);
+        }
         resource.getAttributes().remove(CfnRollback.COGNITO_UPDATE_SNAPSHOT_ATTR);
         return true;
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> cognitoService.listTagsForResource(arn),
+                keys -> cognitoService.untagResource(arn, keys), tags -> cognitoService.tagResource(arn, tags));
     }
 
     private static void snapshot(StackResource r, Object settings) {
@@ -232,14 +251,27 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         }
 
         boolean enabledMfasManaged = declaresEnabledMfas(props, ctx) || ctx.previouslyDeclared("EnabledMfas");
+        Predicate<String> left = property -> ctx.leaves(USER_POOL, props, property);
+        boolean setsMfas = enabledMfasManaged && !POOL_FACTORS.stream().allMatch(left);
         UserPool pool;
         if (ctx.isUpdate()) {
             req.put("UserPoolId", ctx.priorPhysicalId());
             snapshot(r, cognitoService.userPoolSettings(ctx.priorPhysicalId()));
+            putDefaultsOfDroppedSettings(req, ctx);
+            Object mode = req.get("MfaConfiguration");
+            if (ctx.leavesAllBut(USER_POOL, props, POOL_NOT_UPDATED)) {
+                // The tags and the factors have actions of their own, so the settings stay as they are.
+                req.keySet().retainAll(Set.of("UserPoolId"));
+            }
+            req.remove("UserPoolTags");
             if (enabledMfasManaged) {
-                // The MFA mode goes out together with its factors in applyEnabledMfas, so the pool
-                // never pairs the new mode with the old factors.
                 req.remove("MfaConfiguration");
+                // Required MFA goes out together with its factors in applyEnabledMfas, so the pool never pairs
+                // it with the old factors. Any other mode goes out here too: a pool takes one-time passwords as
+                // a first factor only once it no longer requires MFA.
+                if (setsMfas && !"ON".equals(mode)) {
+                    req.put("MfaConfiguration", mode == null ? "OFF" : mode);
+                }
             }
             pool = cognitoService.updateUserPool(req, ctx.region());
         } else {
@@ -254,15 +286,44 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         // mints tokens with, so a template wiring it into a JWT authorizer validates locally.
         r.getAttributes().put("ProviderName", AwsEndpoints.host("cognito-idp", ctx.region()) + "/" + pool.getId());
         r.getAttributes().put("ProviderURL", cognitoService.getIssuer(pool.getId()));
-        if (enabledMfasManaged) {
-            // The pool is already created or updated here, so a refused MFA configuration has to
+        boolean keepsFactors = enabledMfasManaged && !setsMfas && !POOL_SMS.stream().allMatch(left);
+        if (setsMfas || keepsFactors || ctx.isUpdate()) {
+            // The pool is already created or updated here, so a refused MFA configuration or tag has to
             // undo that: a new pool is deleted, an updated one gets its snapshot back.
             String poolId = pool.getId();
             CfnRollback.guarded(r, ctx, !ctx.isUpdate(),
                     () -> delete(USER_POOL, poolId, ctx.region()),
                     () -> rollbackUpdate(r),
-                    () -> applyEnabledMfas(poolId, props, ctx));
+                    () -> {
+                        if (keepsFactors) {
+                            giveSmsFactorItsSender(pool);
+                        } else if (setsMfas) {
+                            applyEnabledMfas(poolId, props, ctx);
+                        }
+                        if (ctx.isUpdate()) {
+                            MovedTags.move(r, tags == null ? Map.of() : tags, ctx, pool.getArn(), this::tagCalls);
+                        }
+                    });
         }
+    }
+
+    /**
+     * AWS, on UpdateUserPool: "If you don't provide a value for an attribute, Amazon Cognito sets it to its
+     * default value." The service here keeps a setting the request leaves out, so one the template no longer has is
+     * sent with the value of a new pool. One the stack never declared is left out, and stays.
+     */
+    private static void putDefaultsOfDroppedSettings(Map<String, Object> req, ProvisionContext ctx) {
+        UserPool fresh = new UserPool();
+        Map<String, Object> defaults = Map.of(
+                "AdminCreateUserConfig", fresh.getAdminCreateUserConfig(),
+                "AutoVerifiedAttributes", fresh.getAutoVerifiedAttributes(),
+                "LambdaConfig", fresh.getLambdaConfig(),
+                "Policies", fresh.getPolicies());
+        defaults.forEach((name, value) -> {
+            if (ctx.previouslyDeclared(name)) {
+                req.putIfAbsent(name, value);
+            }
+        });
     }
 
     private static boolean declaresEnabledMfas(JsonNode props, ProvisionContext ctx) {
@@ -301,6 +362,14 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                 ? JsonNodes.asText(resolved.path("MfaConfiguration")) : null;
         cognitoService.replaceUserPoolMfaConfig(poolId, mfaConfiguration, softwareTokenEnabled,
                 smsMfaConfiguration, emailMfaConfiguration);
+    }
+
+    /** The SMS factor of a pool whose factors the update leaves takes the message and the sender the pool has now. */
+    private void giveSmsFactorItsSender(UserPool pool) {
+        if (pool.getSmsMfaConfiguration() != null && !"OFF".equals(pool.getMfaConfiguration())) {
+            cognitoService.replaceUserPoolMfaConfig(pool.getId(), pool.getMfaConfiguration(),
+                    pool.getSoftwareTokenMfaEnabled(), null, pool.getEmailMfaConfiguration());
+        }
     }
 
     private static void putIfText(Map<String, Object> target, String key, JsonNode value) {
@@ -351,14 +420,21 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         if (prior != null && Objects.equals(userPoolId, prior.getUserPoolId())
                 && generateSecret == prior.isGenerateSecret()) {
             snapshot(r, cognitoService.userPoolClientSettings(userPoolId, prior.getClientId()));
+            List<String> identityProviders = supportedIdentityProviders;
+            if (identityProviders.isEmpty()) {
+                // Null is the default, COGNITO, for a list the template dropped. One it never had stays as it is.
+                identityProviders = ctx.previouslyDeclared("SupportedIdentityProviders")
+                        ? null : prior.getSupportedIdentityProviders();
+            }
             client = cognitoService.updateUserPoolClient(
                     userPoolId, prior.getClientId(), clientName, allowedOAuthFlowsUserPoolClient,
                     allowedOAuthFlows, allowedOAuthScopes, analyticsConfiguration, callbackURLs,
                     defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
                     logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
-                    supportedIdentityProviders, tokenValidityUnits, writeAttributes,
+                    identityProviders, tokenValidityUnits, writeAttributes,
                     refreshTokenRotation, enableTokenRevocation, authSessionValidity, propagateUserContext);
         } else {
+            ctx.requireCreate(r, props, prior != null);
             Supplier<UserPoolClient> create = () -> cognitoService.createUserPoolClient(
                     userPoolId, clientName, generateSecret, allowedOAuthFlowsUserPoolClient,
                     allowedOAuthFlows, allowedOAuthScopes, analyticsConfiguration, callbackURLs,
@@ -404,7 +480,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         Integer managedLoginVersion = resolveManagedLoginVersion(props, ctx);
 
         // Domain and UserPoolId are createOnly in the schema: a change to either replaces the
-        // domain, and the prior one is removed once the new one exists. Domain names are unique
+        // domain, and the prior one is deleted once the update commits. Domain names are unique
         // across pools, so a change to UserPoolId alone fails on the create, as it does on AWS,
         // where CloudFormation also creates the replacement before deleting the original. Anything
         // else, a renewed certificate or another managed login version, is applied in place so the
@@ -412,12 +488,11 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         UserPoolDomain existing = ctx.isUpdate() ? findExisting(ctx.priorPhysicalId()) : null;
         UserPoolDomain provisioned;
         if (existing != null && ctx.reusesPriorEntity(domain) && userPoolId.equals(existing.getUserPoolId())) {
+            snapshot(r, existing);
             provisioned = cognitoService.updateUserPoolDomain(domain, userPoolId, customDomainConfig, managedLoginVersion);
         } else {
+            ctx.requireCreate(r, props, existing != null);
             provisioned = cognitoService.createUserPoolDomain(domain, userPoolId, customDomainConfig, managedLoginVersion);
-            if (existing != null) {
-                deleteDomain(existing.getDomain(), existing.getUserPoolId());
-            }
         }
         r.setPhysicalId(domain);
         // Recorded so delete can name the owning pool: DeleteUserPoolDomain needs both.

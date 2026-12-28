@@ -10,6 +10,7 @@ import tools.jackson.databind.JsonNode;
 import java.net.URI;
 import java.util.Base64;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -73,6 +74,23 @@ class CognitoUiCustomizationIntegrationTest {
         assertEquals(shared, get(poolId, clientId));
     }
 
+    /** The developer guide's class names, and its statements that CSS must not have. */
+    @Test
+    void cssForAnythingButTheClassesOfThePagesIsRefusedAndChangesNothing() throws Exception {
+        String poolId = createPool("");
+        createDomain(poolId, 1);
+        JsonNode before = set(poolId, "\"CSS\":\"/* the app's { */ .submitButton-customizable:hover, "
+                + ".label-customizable { color: blue; }\"");
+        for (String css : List.of("@import url(x.css);", ".other { color: red; }", "body { color: red; }",
+                ".label-customizable { color: red;", "red")) {
+            cognitoAction("SetUICustomization", "{\"UserPoolId\":\"" + poolId + "\",\"CSS\":\"" + css + "\"}")
+                    .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        }
+        cognitoAction("SetUICustomization", "{\"UserPoolId\":\"" + poolId + "\",\"ClientId\":\"none\"}")
+                .then().statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        assertEquals(before, get(poolId, "ALL"));
+    }
+
     @Test
     void theLogoIsServedAtItsUrlAndASetWithoutOneRemovesIt() throws Exception {
         String poolId = createPool("");
@@ -105,7 +123,7 @@ class CognitoUiCustomizationIntegrationTest {
 
     @Test
     void theClassicPagesCarryTheBrandingAndManagedLoginDoesNot() throws Exception {
-        String css = CSS + " </style><script>alert(1)</script></STYLE><script>alert(2)</script>";
+        String css = CSS + " /* </style><script>alert(1)</script></STYLE><script>alert(2)</script> */";
         for (int version : new int[] {1, 2}) {
             String poolId = createPool("");
             String clientId = createClient(poolId, CODE_CLIENT);

@@ -27,7 +27,7 @@ import java.util.Optional;
  * The IP address ranges need none: an address in {@code BlockedIPRangeList} cannot sign up or sign in while threat
  * protection is in {@code ENFORCED} mode.
  */
-final class CognitoRiskConfigurations {
+public final class CognitoRiskConfigurations {
 
     private final CognitoService service;
     private final CognitoMessageDispatcher messageDispatcher;
@@ -42,13 +42,17 @@ final class CognitoRiskConfigurations {
         this.clock = clock;
     }
 
-    /** Replaces the settings whole; a request that names none removes them. */
-    RiskConfiguration set(JsonNode request) {
+    /**
+     * Replaces the settings whole; a request that names none removes them. The user pool needs threat protection on,
+     * as the model gives the operation {@code UserPoolAddOnNotEnabledException}.
+     */
+    public RiskConfiguration set(JsonNode request) {
         CognitoRequestShapes.check("SetRiskConfiguration", request);
         String poolId = JsonNodes.asText(request.path("UserPoolId"));
         String clientId = JsonNodes.asText(request.path("ClientId"), null);
         JsonNode modeled = CognitoRequestShapes.modeled("SetRiskConfigurationRequest", request);
         UserPool pool = service.describeUserPool(poolId);
+        CognitoService.requireThreatProtection(pool);
         if (clientId != null) {
             service.describeUserPoolClient(poolId, clientId);
         }
@@ -61,43 +65,81 @@ final class CognitoRiskConfigurations {
                 clock.instant().getEpochSecond());
         boolean sets = configuration.compromisedCredentials() != null || configuration.accountTakeover() != null
                 || configuration.exceptions() != null;
-        RiskConfiguration stored = sets ? configuration : null;
+        put(poolId, clientId, sets ? configuration : null);
+        return configuration;
+    }
+
+    /** Gives the app client or, with a null {@code clientId}, the user pool {@code configuration}, null for none. */
+    public void put(String poolId, String clientId, RiskConfiguration configuration) {
         if (clientId == null) {
             service.changeUserPool(poolId, changed -> {
-                changed.setRiskConfiguration(stored);
+                changed.setRiskConfiguration(configuration);
                 return changed;
             });
         } else {
             service.changeUserPoolClient(poolId, clientId, changed -> {
-                changed.setRiskConfiguration(stored);
+                changed.setRiskConfiguration(configuration);
                 return changed;
             });
         }
-        return configuration;
     }
 
     /** The settings of the request's client or user pool itself, empty for a client that uses the user pool's. */
     Optional<RiskConfiguration> describe(JsonNode request) {
         CognitoRequestShapes.check("DescribeRiskConfiguration", request);
         String poolId = JsonNodes.asText(request.path("UserPoolId"));
-        String clientId = JsonNodes.asText(request.path("ClientId"), null);
+        CognitoService.requireThreatProtection(service.describeUserPool(poolId));
+        return find(poolId, JsonNodes.asText(request.path("ClientId"), null));
+    }
+
+    /** What the app client itself has or, with a null {@code clientId}, the user pool. */
+    public Optional<RiskConfiguration> find(String poolId, String clientId) {
         return Optional.ofNullable(clientId == null
                 ? service.describeUserPool(poolId).getRiskConfiguration()
                 : service.describeUserPoolClient(poolId, clientId).getRiskConfiguration());
     }
 
-    /** Whether {@code address} is always blocked in the settings that apply to {@code client}. */
-    static boolean blocks(UserPool pool, UserPoolClient client, String address) {
-        if (address == null || !CognitoService.signInEventsEnabled(pool)
-                || !"ENFORCED".equals(pool.getUserPoolAddOns().get("AdvancedSecurityMode"))) {
-            return false;
-        }
+    /**
+     * Whether {@code address} is always blocked in the settings that apply to {@code client}. An address that is not
+     * known, or cannot be read, is blocked where the settings have a range to block: it may be in one.
+     */
+    static boolean blocks(UserPool pool, UserPoolClient client, String address, boolean customAuthentication) {
         RiskConfiguration configuration = client.getRiskConfiguration() != null
                 ? client.getRiskConfiguration() : pool.getRiskConfiguration();
-        return configuration != null && configuration.exceptions() != null
-                && configuration.exceptions().blockedIpRanges() != null
-                && configuration.exceptions().blockedIpRanges().stream()
-                        .anyMatch(range -> CidrCanonicalizer.contains(range, address));
+        if (configuration == null || configuration.exceptions() == null
+                || configuration.exceptions().blockedIpRanges() == null
+                || configuration.exceptions().blockedIpRanges().isEmpty() || !enforced(pool, customAuthentication)) {
+            return false;
+        }
+        String plain = withoutZone(address);
+        return !readable(plain) || configuration.exceptions().blockedIpRanges().stream()
+                .anyMatch(range -> CidrCanonicalizer.contains(range, plain));
+    }
+
+    /**
+     * Whether the threat protection of the kind of sign-in is in full-function mode. Custom authentication may have a
+     * mode of its own, {@code CustomAuthMode}; without one it is taken to be enforced as the rest is.
+     */
+    private static boolean enforced(UserPool pool, boolean customAuthentication) {
+        if (!"PLUS".equals(pool.getUserPoolTier()) || pool.getUserPoolAddOns() == null) {
+            return false;
+        }
+        Object mode = pool.getUserPoolAddOns().get("AdvancedSecurityMode");
+        if (customAuthentication
+                && pool.getUserPoolAddOns().get("AdvancedSecurityAdditionalFlows") instanceof Map<?, ?> flows
+                && flows.get("CustomAuthMode") != null) {
+            mode = flows.get("CustomAuthMode");
+        }
+        return "ENFORCED".equals(mode);
+    }
+
+    private static String withoutZone(String address) {
+        int zone = address == null ? -1 : address.indexOf('%');
+        return zone < 0 ? address : address.substring(0, zone);
+    }
+
+    private static boolean readable(String address) {
+        return address != null && CidrCanonicalizer.canonicalize(address + "/0").isPresent();
     }
 
     private static RiskExceptions exceptions(JsonNode requested) {
@@ -127,8 +169,9 @@ final class CognitoRiskConfigurations {
     }
 
     /**
-     * Refuses a notification sender that is not an SES identity of the user pool's account, or that SES has not
-     * verified. AWS also reads the identity's sending authorization policy first, which Floci does not.
+     * Refuses a notification sender that is not an SES identity of the user pool's account, whose Region or sending
+     * authorization policy does not let Cognito send from it ({@link CognitoSesIdentityAccess#checkIdentity}), or that
+     * SES has not verified.
      */
     private void requireNotificationSender(UserPool pool, JsonNode sourceArn) {
         if (!sourceArn.isString()) {
@@ -139,6 +182,7 @@ final class CognitoRiskConfigurations {
                 || !AwsArnUtils.parse(arn).accountId().equals(AwsArnUtils.accountOrDefault(pool.getArn(), null))) {
             throw new AwsException("NotAuthorizedException", "Email arn does not belong to your account.", 400);
         }
+        service.requireSesIdentity("NotifyConfiguration", arn, pool.getArn());
         if (messageDispatcher != null && !messageDispatcher.isVerifiedSender(arn, pool)) {
             throw new AwsException("CodeDeliveryFailureException", "Cognito received the following error from Amazon "
                     + "SES when attempting to send email: Email address is not verified. The following identities "

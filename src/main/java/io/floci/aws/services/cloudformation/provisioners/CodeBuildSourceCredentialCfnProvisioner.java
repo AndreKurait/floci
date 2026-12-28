@@ -35,6 +35,10 @@ public class CodeBuildSourceCredentialCfnProvisioner implements CfnResourceProvi
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(resource);
         }
+        // Imported again it would bring back, under another ARN, one that was deleted outside the stack.
+        if (!ctx.writes(TYPE, props) && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes())) {
+            return;
+        }
         String serverType = required(ctx, props, "ServerType");
         String authType = required(ctx, props, "AuthType");
         String token = required(ctx, props, "Token");
@@ -43,10 +47,10 @@ public class CodeBuildSourceCredentialCfnProvisioner implements CfnResourceProvi
                 .anyMatch(credential -> credential.getArn().equals(resource.getPhysicalId())
                         && credential.getServerType().equals(serverType)
                         && credential.getAuthType().equals(authType));
-        String arn = codeBuild.importSourceCredentials(ctx.region(), ctx.accountId(), token, serverType, authType,
-                overwrites).getArn();
-        resource.setPhysicalId(arn);
-        resource.getAttributes().put("Arn", arn);
+        InPlaceCfnLifecycle.create(TYPE, serverType + "/" + authType, "ResourceAlreadyExistsException",
+                () -> resource.setPhysicalId(codeBuild.importSourceCredentials(ctx.region(), ctx.accountId(), token,
+                        serverType, authType, overwrites).getArn()));
+        resource.getAttributes().put("Arn", resource.getPhysicalId());
         // replacement-policy.tsv gives this type to the engine, which records a replacement once this returns.
     }
 

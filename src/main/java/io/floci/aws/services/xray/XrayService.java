@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.xray.model.SamplingRule;
@@ -423,7 +424,7 @@ public class XrayService implements Resettable {
         SamplingRule requested = parseRule(requireObject(request.path("SamplingRule"), "SamplingRule"));
         if (request.path("Tags").isArray()) {
             Map<String, String> tags = tags(request.path("Tags"));
-            if (tags.size() > MAX_TAGS) {
+            if (SystemTags.counted(tags) > MAX_TAGS) {
                 throw validation("A sampling rule takes at most " + MAX_TAGS + " tags.");
             }
             requested.setTags(tags);
@@ -469,6 +470,7 @@ public class XrayService implements Resettable {
         Integer priority = update.has("Priority") ? requiredInt(update, "Priority") : null;
         Double fixedRate = update.has("FixedRate") ? requiredRate(update, "FixedRate") : null;
         Integer reservoirSize = update.has("ReservoirSize") ? requiredInt(update, "ReservoirSize") : null;
+        String resourceArn = update.has("ResourceARN") ? requiredText(update, "ResourceARN") : null;
         Map<String, String> attributes =
                 update.has("Attributes") ? optionalStringMap(update, "Attributes") : null;
         Map<String, String> matchers = new LinkedHashMap<>();
@@ -488,6 +490,9 @@ public class XrayService implements Resettable {
         if (reservoirSize != null) {
             updated.setReservoirSize(reservoirSize);
         }
+        if (resourceArn != null) {
+            updated.setResourceArn(resourceArn);
+        }
         matchers.forEach((member, value) -> setMatcher(updated, member, value));
         if (attributes != null) {
             updated.setAttributes(attributes);
@@ -495,6 +500,15 @@ public class XrayService implements Resettable {
         updated.setModifiedAt(Instant.now().getEpochSecond());
         rules.put(storageKey(region, updated.getRuleName()), updated);
         return updated;
+    }
+
+    /** Puts back {@code former}, the rule as it was before an update, with the tags it has now. */
+    public void restoreSamplingRule(SamplingRule former, String region) {
+        synchronized (lockFor(region)) {
+            String key = storageKey(region, former.getRuleName());
+            rules.get(key).ifPresent(current -> former.setTags(current.copy().getTags()));
+            rules.put(key, former);
+        }
     }
 
     /** The stored rule an update names, refusing the synthesised Default one it cannot change. */
@@ -516,7 +530,7 @@ public class XrayService implements Resettable {
         if (arn.isEmpty()) {
             throw validation("RuleName or RuleARN is required.");
         }
-        return arn.substring(arn.lastIndexOf('/') + 1);
+        return AwsArnUtils.afterLastSlash(arn);
     }
 
     public SamplingRule deleteSamplingRule(JsonNode request, String region) {
@@ -617,16 +631,16 @@ public class XrayService implements Resettable {
     }
 
     /** The tags IAM reads for the sampling rule an ARN names, in the ARN's own account and Region. */
-    Map<String, String> storedTags(String arn) {
+    public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("sampling-rule/")) {
+        if (!parsed.resource().startsWith(XrayResourceType.SAMPLING_RULE.prefix())) {
             return groups.storedTags(parsed);
         }
         return AccountAwareStorageBackend.readInAccount(rules, parsed.accountId(),
-                        storageKey(parsed.region(), parsed.resource().substring("sampling-rule/".length())))
+                        storageKey(parsed.region(), parsed.resource().substring(XrayResourceType.SAMPLING_RULE.prefix().length())))
                 .filter(rule -> arn.equals(rule.getRuleArn()))
                 .map(SamplingRule::getTags)
                 .orElse(Map.of());
@@ -646,7 +660,7 @@ public class XrayService implements Resettable {
     }
 
     static void requireTagsWithinLimit(Map<String, String> tags, String resource) {
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw new AwsException("TooManyTagsException",
                     "A " + resource + " takes at most " + MAX_TAGS + " tags.", 400);
         }
@@ -654,14 +668,16 @@ public class XrayService implements Resettable {
 
     /** The tags a request lists, refused whole when one breaks the limits AWS documents for them. */
     static Map<String, String> tags(JsonNode list) {
-        if (!list.isArray() || list.size() > MAX_TAGS_PER_CALL) {
+        if (!list.isArray() || SystemTags.counted(list) > MAX_TAGS_PER_CALL) {
             throw validation("Tags must be a list of at most " + MAX_TAGS_PER_CALL + " tags.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : list) {
             JsonNode key = tag.path("Key");
             JsonNode value = tag.path("Value");
-            if (!isString(key, 1, 128) || key.stringValue().startsWith("aws:") || !isString(value, 0, 256)) {
+            if (!isString(key, 1, 128)
+                    || key.stringValue().startsWith("aws:") && !SystemTags.given(key.stringValue())
+                    || !isString(value, 0, 256)) {
                 throw validation("Each tag needs a Key of 1 to 128 characters that does not begin with aws:"
                         + " and a Value of at most 256.");
             }
@@ -717,7 +733,7 @@ public class XrayService implements Resettable {
 
     private String samplingRuleArn(String ruleName, String region) {
         return AwsArnUtils.Arn.of(SERVICE, region, rules.accountId(),
-                "sampling-rule/" + ruleName).toString();
+                XrayResourceType.SAMPLING_RULE.prefix() + ruleName).toString();
     }
 
     private SamplingRule parseRule(JsonNode rule) {

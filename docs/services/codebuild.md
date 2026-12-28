@@ -3,6 +3,7 @@
 Floci implements the CodeBuild API — stored-state management plus real build execution inside Docker containers.
 
 **Protocol:** JSON 1.1 — `POST /` with `X-Amz-Target: CodeBuild_20161006.<Action>`
+**Smithy RPC v2 CBOR:** `POST /service/CodeBuild_20161006/operation/<Action>` with `smithy-protocol: rpc-v2-cbor`, which the service model lists first
 
 **ARN formats:**
 
@@ -71,11 +72,35 @@ Floci implements the CodeBuild API — stored-state management plus real build e
 | `ListSourceCredentials` | Returns stored credential metadata (no tokens) |
 | `DeleteSourceCredentials` | Removes source credentials by ARN |
 
+### CloudFormation
+
+A stack makes [`AWS::CodeBuild::ReportGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codebuild-reportgroup.html) and
+[`AWS::CodeBuild::SourceCredential`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codebuild-sourcecredential.html).
+`Ref` returns the ARN of either. A credential fails when the account has one for its `ServerType` and `AuthType`, so a
+stack never takes the place of one it did not make. A new `Token` updates it in place, and a new `ServerType` or
+`AuthType` replaces it. `DeleteReports` is ignored, and `Username` is not stored.
+
+`AWS::CodeBuild::Project` applies `Triggers` as the project's webhook, and `Visibility` with `ResourceAccessRole`; a
+template that drops them removes the webhook and makes the project private. As on AWS, a stack whose GitHub project asks
+for a webhook fails without a credential, so make the project depend on it.
+
+Another `Name` [replaces](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codebuild-project.html)
+an `AWS::CodeBuild::Project`: the new project is made first, and the former one is deleted once the update is done. The
+update fails when a project has that name, and leaves that one as it is. A rollback deletes only the project the update
+made.
+
+The rollback of a stack update gives the project back as the update found it, with its tags. A project that was deleted
+in the meantime is not made again, and one that was made under its name since is left as it is: the stack then ends in
+`UPDATE_ROLLBACK_FAILED`. A webhook that the update removed comes back with a new secret.
+
 ### Images
 
 | Operation | Notes |
 |---|---|
 | `ListCuratedEnvironmentImages` | Returns a static list of standard CodeBuild images for AL2 and Ubuntu |
+
+An operation above that takes a project, a build or a report group refuses a request without its name, ID or ARN with
+`InvalidInputException`, and so does `ImportSourceCredentials` without its `token`, `serverType` or `authType`.
 
 ## Build Execution Model
 
@@ -85,11 +110,19 @@ Each `StartBuild` call:
 2. Starts a container with the working directories pre-created
 3. Injects source files into the container via `docker cp` (`NO_SOURCE` builds skip this step)
 4. Executes buildspec phases sequentially inside the container via `docker exec`
-5. Streams phase output to CloudWatch Logs under `/aws/codebuild/<project>`
+5. Streams phase output to CloudWatch Logs under `/aws/codebuild/<project>`, or where the project's `logsConfig` says
 6. Extracts artifact files from the container via `docker cp` and uploads them to S3 if `artifacts.type=S3`
 7. Marks the build complete with `SUCCEEDED`, `FAILED`, or `STOPPED`
 
 Source injection and artifact extraction both use the Docker API's archive copy endpoints — no bind mounts are required. This works correctly when Floci itself runs inside a Docker container (Docker-in-Docker).
+
+### Logs (`logsConfig`)
+
+A build's log goes where the [`cloudWatchLogs`](https://docs.aws.amazon.com/codebuild/latest/APIReference/API_CloudWatchLogsConfig.html)
+of its project's `logsConfig` says, or of the `logsConfigOverride` its `StartBuild` names in its place: into the group
+`groupName`, in a stream whose name starts with `streamName` and a slash, and nowhere in CloudWatch Logs when `status` is
+`DISABLED`; the output is then in Floci's own log alone. The build returns the settings it runs with as
+`logs.cloudWatchLogs`, and a retry has those of the build it retries. `s3Logs` is kept with the project but not applied.
 
 ### VPC (`vpcConfig`)
 
@@ -128,9 +161,43 @@ How the session reaches the build depends on the Docker network the build joins,
 - **On a user-defined network**, the session is served the way CodeBuild serves it: the build gets `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` and none of `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_CONTAINER_CREDENTIALS_FULL_URI` or `AWS_CONTAINER_AUTHORIZATION_TOKEN`, and the AWS SDKs and CLI read the role's credentials at `http://169.254.170.2$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, with no code change. Floci serves that address with the same credentials server and per-network proxy container ECS task roles use (see [ECS](ecs.md#task-iam-role-credentials)), and gives the build's container its own address in `169.254.0.0/16` so it can reach it. Reads near expiry return a fresh session at the same path, and the path answers nothing once the build has ended.
 - **On Docker's default bridge**, where no container can hold a link-local address, the same session is handed as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, so the build still runs as the role; these keys are not renewed during the build, and they expire after `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS` (6 hours by default), which a build on the bridge should not outlive.
 
-A build whose project's role does not exist in its account fails in `PROVISIONING`, before its first command, with `CLIENT_ERROR` and the message CodeBuild gives, `CodeBuild is not authorized to perform: sts:AssumeRole on <role ARN>`. A build on a user-defined network whose endpoint cannot be served, as where the Docker runtime does not honour link-local addresses, is handed its session as the three keys instead, with a warning. A variable of any of these names that the project, the buildspec or `StartBuild` sets still reaches the build.
+A build whose role does not exist in its project's account fails in `PROVISIONING`, before its first command, with `CLIENT_ERROR` and the message CodeBuild gives, `CodeBuild is not authorized to perform: sts:AssumeRole on <role ARN>`. A build on a user-defined network whose endpoint cannot be served, as where the Docker runtime does not honour link-local addresses, is handed its session as the three keys instead, with a warning. A variable of any of these names that the project, the buildspec or `StartBuild` sets still reaches the build.
 
-Unlike CodeBuild, Floci does not evaluate the role's trust policy: a role that does not trust `codebuild.amazonaws.com` is still assumed.
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, Floci also evaluates the role's trust policy as CodeBuild does: a role that does not allow `codebuild.amazonaws.com` to assume it for the project, its `aws:SourceArn` and `aws:SourceAccount` conditions included, fails the build the same way, with the same message. With enforcement off, Floci does not evaluate the trust policy: a role that does not trust `codebuild.amazonaws.com` is still assumed.
+
+## Image pulls under IAM enforcement
+
+With IAM enforcement on, a build whose image is in a private ECR repository pulls it as the build's
+`imagePullCredentialsType` says. `CODEBUILD`, the default, pulls as CodeBuild's own service principal: the repository
+policy must allow `codebuild.amazonaws.com` (with the project's ARN as `aws:SourceArn` if it conditions on it)
+`ecr:GetDownloadUrlForLayer`, `ecr:BatchGetImage` and `ecr:BatchCheckLayerAvailability`. `SERVICE_ROLE` pulls with
+the project's `serviceRole`, as it was when the build started and which must trust `codebuild.amazonaws.com` and hold those permissions and
+`ecr:GetAuthorizationToken`, as the repository policy requires. A build whose pull is not allowed, or whose repository or image
+is missing, ends `FAILED`, its `PROVISIONING` phase failing with a `CLIENT_ERROR` that carries the reason, and its image is not taken from the local image cache. Images outside ECR are unaffected.
+
+## Build logs under IAM enforcement
+
+With IAM enforcement on, a build's log is written as its `serviceRole`, which needs `logs:CreateLogStream` and
+`logs:PutLogEvents`, and `logs:CreateLogGroup` where the log group does not exist, as in
+[the policy CodeBuild gives the role](https://docs.aws.amazon.com/codebuild/latest/userguide/setting-up-service-role.html).
+A build whose role may not create the group or the stream ends `FAILED` before its container is created, its
+`PROVISIONING` phase failing with `ACCESS_DENIED` and the reason (which phase fails on AWS is not measured). A line the
+role may not write is left out of CloudWatch Logs. A project whose `logsConfig` turns CloudWatch Logs off needs none of
+this.
+
+## Buildspec secrets under IAM enforcement
+
+With IAM enforcement on, the `env.parameter-store` and `env.secrets-manager` variables of a buildspec are read as the
+build's service role, which must trust `codebuild.amazonaws.com` and be allowed `ssm:GetParameters` on each parameter and
+`secretsmanager:GetSecretValue` on each secret, by its own policies and by the resource policy of the parameter or secret.
+A secret is named as the [buildspec reference](https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html)
+has it, `<secret-id>:<json-key>:<version-stage>:<version-id>`, and one of another account by its ARN. A variable that
+cannot be read, because the role may not read it or because it does not exist, fails the build in its `DOWNLOAD_SOURCE`
+phase with a `CLIENT_ERROR`, as CodeBuild's
+[troubleshooting page](https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html) describes for a
+parameter: "Parameter does not exist". With enforcement off, no role is checked, and a variable that cannot be read is
+left out of the build. A secret or `SecureString` parameter under a customer managed key also needs `kms:Decrypt` on the
+key.
 
 ## Buildspec Support
 
@@ -146,9 +213,18 @@ When `artifacts.type=S3`, collected files are uploaded to the configured S3 buck
 
 Floci collects artifacts only from the source directory it copies out of the build container, `$CODEBUILD_SRC_DIR`. As in the [buildspec reference](https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html), `base-directory` is relative to the original build location and each `files` entry is relative to it or to the base directory. An absolute path or glob pattern, or one that climbs out of the source directory (through `..` or a symbolic link), fails the `UPLOAD_ARTIFACTS` phase with `CLIENT_ERROR`, and the build ends `FAILED`. Every entry is checked, even when the base directory is missing or nothing matches. To publish a file from elsewhere in the container, copy it under the source directory in a build command.
 
-## CloudFormation
+## S3 source and artifacts under IAM enforcement
 
-`AWS::CodeBuild::Project` applies `Triggers` as the project's webhook, and `Visibility` with `ResourceAccessRole`; a template that drops them removes the webhook and makes the project private. `AWS::CodeBuild::SourceCredential` imports a real source credential, and `Ref` returns its ARN. A new `Token` updates it in place, a new `ServerType` or `AuthType` replaces it, and `Username` is not stored. As on AWS, a stack whose GitHub project asks for a webhook fails without a credential, so make the project depend on it.
+With IAM enforcement on, a build reads an S3 source and writes S3 artifacts as the project's service role, in the
+project's account, which must trust `codebuild.amazonaws.com`. As in the policy the
+[user guide](https://docs.aws.amazon.com/codebuild/latest/userguide/setting-up-service-role.html) gives that role, it
+needs `s3:GetObject` on the source object and `s3:PutObject` on each artifact object, by its own policies and by the
+bucket's policy. An object encrypted with an AWS KMS key also needs the role allowed to use the key. A role that is
+refused fails the build in its `DOWNLOAD_SOURCE` phase or its `UPLOAD_ARTIFACTS` phase, with S3's `AccessDenied` message.
+
+`StartBuild` may name another service role (`serviceRoleOverride`, by ARN or by name) or another artifact key
+(`encryptionKeyOverride`) for one build. The build then runs as that role, and its artifacts are encrypted under that key,
+instead of the project's. `RetryBuild` starts the new build with the role and key of the build it retries.
 
 ## IAM Condition Keys
 
