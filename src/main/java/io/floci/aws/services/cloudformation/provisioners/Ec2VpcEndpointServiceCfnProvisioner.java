@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -12,6 +13,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +31,12 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
     private static final String PERMISSIONS = "AWS::EC2::VPCEndpointServicePermissions";
     private static final String NOT_FOUND = "InvalidVpcEndpointServiceId.NotFound";
     private static final String MODIFY = "ec2:ModifyVpcEndpointServiceConfiguration";
+    private static final String MODIFY_PERMISSIONS = "ec2:ModifyVpcEndpointServicePermissions";
+    /**
+     * Who had been allowed on the service an update moves the permissions to, until that is done: another resource of
+     * the stack may have said so. A create keeps it in {@link CfnRollback#CREATE_UNDO_SNAPSHOT_ATTR}.
+     */
+    private static final String TAKEOVER_ATTR = "__FlociEndpointPermissionsTakeover";
     private static final String DECLARED_TAG_KEYS_ATTR = "__FlociDeclaredTagKeys";
 
     private final Ec2PrivateLinkService privateLink;
@@ -182,24 +190,128 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
         if (serviceId == null) {
             throw new AwsException("ValidationError", "Property ServiceId cannot be empty.", 400);
         }
-        String prior = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
+        r.getAttributes().remove(TAKEOVER_ATTR);
+        boolean another = !ctx.isUpdate() || !serviceId.equals(ctx.priorPhysicalId());
+        VpcEndpointServiceConfiguration held = privateLink.describeOne(ctx.region(), serviceId);
         List<String> principals = ctx.resolveStringList(props, "AllowedPrincipals");
         List<String> attachmentPrincipals = ctx.resolveStringList(props, "TransitGatewayAttachmentAllowedPrincipals");
-        if (serviceId.equals(prior)) {
+        if (!another) {
             // A list the update leaves stays as it is: it may have been changed outside the stack since.
-            VpcEndpointServiceConfiguration held = privateLink.describeOne(ctx.region(), serviceId);
             principals = ctx.leaves(PERMISSIONS, props, "AllowedPrincipals")
                     ? principals(held.getAllowedPrincipals()) : principals;
             attachmentPrincipals = ctx.leaves(PERMISSIONS, props, "TransitGatewayAttachmentAllowedPrincipals")
                     ? principals(held.getTransitGatewayAttachmentPrincipals()) : attachmentPrincipals;
         }
+        ObjectNode before = permissions(held);
         // The dispatcher records those of another service: replacement-policy.tsv has them as engine.
         privateLink.replaceAllPermissions(ctx.region(), serviceId, principals, attachmentPrincipals);
         r.setPhysicalId(serviceId);
+        CfnWrittenPolicy.claim(r.getAttributes(), List.of(key(serviceId)),
+                permissions(principals, attachmentPrincipals).toString());
+        if (another && !before.equals(permissions(List.of(), List.of()))) {
+            r.getAttributes().put(ctx.isUpdate() ? TAKEOVER_ATTR : CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR,
+                    before.put("ServiceId", serviceId).toString());
+            ctx.undoneBy(r, MODIFY_PERMISSIONS, JsonNodeFactory.instance.objectNode().put("ServiceId", serviceId));
+        }
+    }
+
+    /** What a claim of the permissions of a service names: not the service, which any resource may name. */
+    private static String key(String serviceId) {
+        return "ec2:VpcEndpointServicePermissions:" + serviceId;
+    }
+
+    private static ObjectNode permissions(VpcEndpointServiceConfiguration service) {
+        return permissions(principals(service.getAllowedPrincipals()),
+                principals(service.getTransitGatewayAttachmentPrincipals()));
+    }
+
+    /** The same for the same principals, in whatever order they are named. */
+    private static ObjectNode permissions(List<String> principals, List<String> attachmentPrincipals) {
+        ObjectNode permissions = JsonNodeFactory.instance.objectNode();
+        principals.stream().distinct().sorted().forEach(permissions.putArray("AllowedPrincipals")::add);
+        attachmentPrincipals.stream().distinct().sorted()
+                .forEach(permissions.putArray("TransitGatewayAttachmentAllowedPrincipals")::add);
+        return permissions;
+    }
+
+    /** The permissions that the rolled back create of the resource wrote over are those of the service again. */
+    @Override
+    public boolean undoTakeover(StackResource resource, String region) {
+        if (!resource.getAttributes().containsKey(CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR)) {
+            return false;
+        }
+        giveBackOrDelete(resource, CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR, resource.getResourceType(),
+                resource.getPhysicalId(), region);
+        return true;
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        try {
+            return ReplacementCleanup.rollback(resource, (type, physicalId, region) ->
+                    giveBackOrDelete(resource, TAKEOVER_ATTR, type, physicalId, region));
+        } catch (RuntimeException failure) {
+            if (resource.getAttributes().containsKey(TAKEOVER_ATTR)) {
+                // What the service had before the update is not back.
+                ReplacementCleanup.failRollback(resource);
+            }
+            throw failure;
+        }
+    }
+
+    /** Gives the service the permissions that {@code record} has of it, and otherwise deletes what the stack made. */
+    private void giveBackOrDelete(StackResource resource, String record, String resourceType, String physicalId,
+                                  String region) {
+        JsonNode before = CfnRollback.updateSnapshot(resource, record);
+        if (before == null || !physicalId.equals(CfnRollback.snapshotText(before, "ServiceId"))) {
+            delete(resourceType, physicalId, region);
+            return;
+        }
+        CfnDeletes.safeDelete("VPC endpoint service permissions", physicalId,
+                () -> privateLink.replaceAllPermissions(region, physicalId, texts(before.path("AllowedPrincipals")),
+                        texts(before.path("TransitGatewayAttachmentAllowedPrincipals"))), NOT_FOUND);
+        resource.getAttributes().remove(record);
+    }
+
+    private static List<String> texts(JsonNode list) {
+        return list.valueStream().map(JsonNodes::asText).toList();
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return completeUpdate(resource, List.of());
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
+        resource.getAttributes().remove(TAKEOVER_ATTR);
+        return ReplacementCleanup.complete(resource, (type, physicalId, region) ->
+                delete(type, physicalId, region, CfnWrittenPolicy.attributesOf(peers)));
+    }
+
+    @Override
+    public UpdateCleanupResult completeDeleteCleanup(StackResource resource, Collection<StackResource> peers) {
+        return completeUpdate(resource, peers);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(TAKEOVER_ATTR);
+        ReplacementCleanup.clear(resource);
+    }
+
+    @Override
+    public void delete(StackResource resource, String region, Collection<StackResource> peers) {
+        delete(resource.getResourceType(), resource.getPhysicalId(), region, CfnWrittenPolicy.attributesOf(peers));
     }
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
+        delete(resourceType, physicalId, region, List.of());
+    }
+
+    /** @param peers the attributes of the other resources of the stack: permissions that one of them wrote stay */
+    private void delete(String resourceType, String physicalId, String region, List<Map<String, String>> peers) {
         if (SERVICE.equals(resourceType)) {
             CfnDeletes.safeDelete("VPC endpoint service", physicalId, () -> {
                 List<Ec2PrivateLinkService.Unsuccessful> failed = privateLink.delete(region, List.of(physicalId));
@@ -208,13 +320,10 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
                 }
             }, NOT_FOUND);
         } else if (PERMISSIONS.equals(resourceType)) {
-            revokeAll(physicalId, region);
+            CfnWrittenPolicy.clearUnlessClaimed("VPC endpoint service permissions", physicalId, key(physicalId), peers,
+                    () -> permissions(privateLink.describeOne(region, physicalId)).toString(),
+                    () -> privateLink.replaceAllPermissions(region, physicalId, List.of(), List.of()), NOT_FOUND);
         }
-    }
-
-    private void revokeAll(String serviceId, String region) {
-        CfnDeletes.safeDelete("VPC endpoint service permissions", serviceId,
-                () -> privateLink.replaceAllPermissions(region, serviceId, List.of(), List.of()), NOT_FOUND);
     }
 
     private static String blankToNull(String value) {

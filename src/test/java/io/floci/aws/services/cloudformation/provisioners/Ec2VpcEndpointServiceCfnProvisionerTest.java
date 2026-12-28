@@ -10,6 +10,7 @@ import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
+import io.floci.aws.services.ec2.model.VpcEndpointServicePermission;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -28,6 +29,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -55,6 +57,18 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
         when(privateLink.create(any(), any(Ec2PrivateLinkService.ServiceSpec.class))).thenReturn(service);
         when(privateLink.describeOne(REGION, SERVICE_ID)).thenReturn(service);
         return service;
+    }
+
+    private VpcEndpointServiceConfiguration service(String principal) {
+        VpcEndpointServiceConfiguration service = service();
+        allow(service, principal);
+        return service;
+    }
+
+    private static void allow(VpcEndpointServiceConfiguration service, String principal) {
+        VpcEndpointServicePermission permission = new VpcEndpointServicePermission();
+        permission.setPrincipal(principal);
+        service.setAllowedPrincipals(List.of(permission));
     }
 
     private static JsonNode props(String json) {
@@ -156,6 +170,7 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
     /** The update may still fail, so the service keeps its permissions until that is done. */
     @Test
     void permissionsThatMoveToAnotherServiceAreRevokedAfterwardsWhereTheyMayBe() {
+        service();
         StackResource moved = movedPermissions();
 
         assertEquals("CREATE_COMPLETE", moved.getStatus(), moved.getStatusReason());
@@ -174,6 +189,7 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
 
     @Test
     void permissionsThatMovedToAnotherServiceAreThoseOfTheOldOneAgainAfterARollback() {
+        service();
         StackResource moved = movedPermissions();
 
         assertTrue(dispatcher(MODIFY_PERMISSIONS, SERVICE_ARN + SERVICE_ID)
@@ -182,6 +198,68 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
         assertEquals("vpce-svc-old", moved.getPhysicalId());
         verify(privateLink).replaceAllPermissions(REGION, SERVICE_ID, List.of(), List.of());
         verify(privateLink, never()).replaceAllPermissions(eq(REGION), eq("vpce-svc-old"), any(), any());
+    }
+
+    /** Those that another resource of the stack had given the service, or anyone else. */
+    @Test
+    void theServiceThatPermissionsMovedToHasItsFormerOnesAgainAfterARollback() {
+        service("arn:aws:iam::111122223333:root");
+        StackResource moved = movedPermissions();
+        CfnResourceDispatcher allowed = dispatcher(MODIFY_PERMISSIONS, SERVICE_ARN + SERVICE_ID);
+
+        AwsException refused = assertThrows(AwsException.class, () -> dispatcher(MODIFY_PERMISSIONS,
+                SERVICE_ARN + "vpce-svc-old").rollbackUpdate(moved, REGION, event -> { }));
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertEquals(SERVICE_ID, moved.getPhysicalId());
+
+        List<String> former = List.of("arn:aws:iam::111122223333:root");
+        doThrow(new AwsException("InternalError", "Not now", 500)).doNothing()
+                .when(privateLink).replaceAllPermissions(REGION, SERVICE_ID, former, List.of());
+        assertThrows(AwsException.class, () -> allowed.rollbackUpdate(moved, REGION, event -> { }));
+        assertTrue(allowed.rollbackUpdate(moved, REGION, event -> { }));
+
+        assertEquals("vpce-svc-old", moved.getPhysicalId());
+        verify(privateLink, times(2)).replaceAllPermissions(REGION, SERVICE_ID, former, List.of());
+        verify(privateLink, never()).replaceAllPermissions(REGION, SERVICE_ID, List.of(), List.of());
+        assertFalse(moved.getAttributes().containsKey("__FlociEndpointPermissionsTakeover"));
+    }
+
+    @Test
+    void permissionsThatAreCreatedOverOthersGiveThemBackUntilTheStackIsDone() {
+        service("arn:aws:iam::111122223333:root");
+        StackResource undone = createdPermissions();
+        StackResource committed = createdPermissions();
+
+        assertTrue(provisioner.undoTakeover(undone, REGION));
+        verify(privateLink).replaceAllPermissions(REGION, SERVICE_ID, List.of("arn:aws:iam::111122223333:root"),
+                List.of());
+
+        assertTrue(CfnRollback.commitCreate(committed));
+        assertFalse(provisioner.undoTakeover(committed, REGION));
+    }
+
+    /** Another resource of the stack that names the service keeps it only with what it wrote there. */
+    @Test
+    void deletingPermissionsLeavesThoseAnotherResourceOfTheStackWrote() {
+        VpcEndpointServiceConfiguration service = service();
+        StackResource peer = createdPermissions();
+        StackResource former = ProvisionContexts.resource("AWS::EC2::VPCEndpointServicePermissions", "Former");
+        former.setPhysicalId(SERVICE_ID);
+
+        allow(service, "*");
+        provisioner.delete(former, REGION, List.of(peer));
+        verify(privateLink, never()).replaceAllPermissions(REGION, SERVICE_ID, List.of(), List.of());
+
+        allow(service, "arn:aws:iam::111122223333:root");
+        provisioner.delete(former, REGION, List.of(peer));
+        verify(privateLink).replaceAllPermissions(REGION, SERVICE_ID, List.of(), List.of());
+    }
+
+    private StackResource createdPermissions() {
+        StackResource resource = ProvisionContexts.resource("AWS::EC2::VPCEndpointServicePermissions", "Permissions");
+        provisioner.provision(resource, props("{\"ServiceId\": \"" + SERVICE_ID + "\", "
+                + "\"AllowedPrincipals\": [\"*\"]}"), ProvisionContexts.standalone(null, null));
+        return resource;
     }
 
     private StackResource movedPermissions() {
@@ -209,6 +287,7 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
 
     @Test
     void permissionsKeepTheTransitGatewayAttachmentPrincipalsBesideTheAllowedOnes() {
+        service();
         StackResource resource = ProvisionContexts.resource("AWS::EC2::VPCEndpointServicePermissions", "Permissions");
 
         provisioner.provision(resource, props("{\"ServiceId\": \"" + SERVICE_ID + "\", "
@@ -223,6 +302,7 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
 
     @Test
     void permissionsWithoutTheAttachmentPrincipalsClearThem() {
+        service();
         StackResource resource = ProvisionContexts.resource("AWS::EC2::VPCEndpointServicePermissions", "Permissions");
 
         provisioner.provision(resource, props("{\"ServiceId\": \"" + SERVICE_ID + "\", "

@@ -283,12 +283,8 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
                 String first = outputs.get("ServiceRef");
                 String second = outputs.get("OtherRef");
 
-                ObjectNode failing = movedTemplate(stack, "Other");
-                ObjectNode later = ((ObjectNode) failing.path("Resources")).putObject("Later");
-                later.put("Type", "AWS::EC2::Instance").put("DependsOn", "Permissions");
-                later.putObject("Properties").putObject("LaunchTemplate")
-                        .put("LaunchTemplateId", "lt-0123456789abcdef0").put("Version", "1");
-                cfn.updateStack(r -> r.stackName(stack).templateBody(failing.toString()).parameters(parameters));
+                cfn.updateStack(r -> r.stackName(stack)
+                        .templateBody(failing(movedTemplate(stack, "Other"), "Permissions")).parameters(parameters));
                 assertEquals(first, outputs(CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_ROLLBACK_COMPLETE"))
                         .get("PermissionsRef"));
                 assertEquals(List.of(principal), principals(ec2, first));
@@ -305,6 +301,103 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
                 cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(stack));
             }
         }
+    }
+
+    /** Each service has the permissions the template names last, whichever of the two moves first. */
+    @Test
+    void permissionsThatChangePlacesAreThoseOfTheOtherServiceAndGoBackAfterAFailedUpdate() {
+        String stack = "vpce-swap-" + UUID.randomUUID().toString().substring(0, 8);
+        String one = "arn:aws:iam::111122223333:root";
+        String two = "arn:aws:iam::444455556666:root";
+        List<Parameter> parameters = List.of(parameter("Acceptance", "true"), parameter("Principal", one),
+                parameter("Marker", "one"));
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
+                Region.US_EAST_1);
+             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
+            cfn.createStack(r -> r.stackName(stack).templateBody(twoPermissions(stack, "Service", "Other", two)
+                    .toString()).parameters(parameters));
+            try {
+                Map<String, String> outputs = outputs(CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE"));
+                String first = outputs.get("ServiceRef");
+                String second = outputs.get("OtherRef");
+                assertEquals(List.of(one), principals(ec2, first));
+                assertEquals(List.of(two), principals(ec2, second));
+
+                ObjectNode swapped = twoPermissions(stack, "Other", "Service", two);
+                cfn.updateStack(r -> r.stackName(stack).templateBody(failing(swapped, "Permissions", "Twin"))
+                        .parameters(parameters));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(List.of(one), principals(ec2, first));
+                assertEquals(List.of(two), principals(ec2, second));
+
+                cfn.updateStack(r -> r.stackName(stack).templateBody(swapped.toString()).parameters(parameters));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
+                assertEquals(List.of(two), principals(ec2, first));
+                assertEquals(List.of(one), principals(ec2, second));
+            } finally {
+                cfn.deleteStack(r -> r.stackName(stack));
+                cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(stack));
+            }
+        }
+    }
+
+    /** A resource an update adds for the service of one it removes: the new one has it, unless the update fails. */
+    @Test
+    void permissionsThatTakeTheServiceOfRemovedOnesStayAndGiveItBackAfterAFailedUpdate() {
+        String stack = "vpce-taken-" + UUID.randomUUID().toString().substring(0, 8);
+        String one = "arn:aws:iam::111122223333:root";
+        String two = "arn:aws:iam::444455556666:root";
+        List<Parameter> parameters = List.of(parameter("Acceptance", "true"), parameter("Principal", one),
+                parameter("Marker", "one"));
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
+                Region.US_EAST_1);
+             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
+            cfn.createStack(r -> r.stackName(stack).templateBody(movedTemplate(stack, "Service").toString())
+                    .parameters(parameters));
+            try {
+                String service = outputs(CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE")).get("ServiceRef");
+
+                ObjectNode added = twoPermissions(stack, "Other", "Service", two);
+                ((ObjectNode) added.path("Resources")).remove("Permissions");
+                ((ObjectNode) added.path("Outputs")).remove("PermissionsRef");
+                cfn.updateStack(r -> r.stackName(stack).templateBody(failing(added, "Twin")).parameters(parameters));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(List.of(one), principals(ec2, service));
+
+                cfn.updateStack(r -> r.stackName(stack).templateBody(added.toString()).parameters(parameters));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
+                assertEquals(List.of(two), principals(ec2, service));
+
+                ((ObjectNode) added.path("Resources")).remove("Twin");
+                cfn.updateStack(r -> r.stackName(stack).templateBody(added.toString()).parameters(parameters));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
+                assertEquals(List.of(), principals(ec2, service));
+            } finally {
+                cfn.deleteStack(r -> r.stackName(stack));
+                cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(stack));
+            }
+        }
+    }
+
+    /** The template with permissions of both services: the second ones allow {@code principal}. */
+    private static ObjectNode twoPermissions(String name, String service, String twinService, String principal) {
+        ObjectNode root = movedTemplate(name, service);
+        ObjectNode twin = ((ObjectNode) root.path("Resources")).putObject("Twin")
+                .put("Type", "AWS::EC2::VPCEndpointServicePermissions").putObject("Properties");
+        twin.putObject("ServiceId").put("Ref", twinService);
+        twin.putArray("AllowedPrincipals").add(principal);
+        return root;
+    }
+
+    /** {@code template} with a resource that cannot be made once those of {@code after} are done. */
+    private static String failing(ObjectNode template, String... after) {
+        ObjectNode failing = template.deepCopy();
+        ObjectNode later = ((ObjectNode) failing.path("Resources")).putObject("Later")
+                .put("Type", "AWS::EC2::Instance");
+        List.of(after).forEach(later.putArray("DependsOn")::add);
+        later.putObject("Properties").putObject("LaunchTemplate")
+                .put("LaunchTemplateId", "lt-0123456789abcdef0").put("Version", "1");
+        return failing.toString();
     }
 
     /** The template with a second service, and the permissions of the one that {@code service} names. */
