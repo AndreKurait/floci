@@ -4,17 +4,20 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.UUID;
 
+import static io.floci.aws.testing.EnforcementFixtures.presignedQuery;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
  * The bucket owner condition covers every object operation and most bucket operations, not only PutObject:
  * a request whose {@code x-amz-expected-bucket-owner} is not the bucket's owner is refused with 403 AccessDenied.
- * Requests here are unsigned, so the bucket's owner is the default account.
+ * Requests here are unsigned, or presigned with a key of the default account, so the bucket's owner is the default
+ * account.
  */
 @QuarkusTest
 class S3ExpectedBucketOwnerIntegrationTest {
@@ -182,6 +185,64 @@ class S3ExpectedBucketOwnerIntegrationTest {
         .queryParam("partNumber", 1).queryParam("uploadId", uploadId)
         .when().put("/" + bucket + "/big.bin")
         .then().statusCode(200);
+    }
+
+    /** The Go and JavaScript SDKs' presigners move the header into the URL's query. */
+    @ParameterizedTest
+    @CsvSource({"GET,/k.txt", "HEAD,/k.txt", "PUT,/k.txt", "DELETE,/k.txt", "GET,''", "PUT,?tagging", "DELETE,''"})
+    void aPresignedUrlThatExpectsAnotherOwnerIsRefusedAndChangesNothing(String method, String path) {
+        String bucket = createBucket("owner-presigned");
+        putObject(bucket, "k.txt", "body");
+
+        given().urlEncodingEnabled(false).when()
+                .request(method, presigned("/" + bucket + path, EXPECTED, OTHER)).then().statusCode(403);
+        given().urlEncodingEnabled(false).when().get(presigned("/" + bucket + "/k.txt", EXPECTED, "not-an-account"))
+                .then().statusCode(400).body("Error.Code", equalTo("InvalidBucketOwnerAWSAccountID"));
+
+        given().urlEncodingEnabled(false).when().get(presigned("/" + bucket + "/k.txt", EXPECTED, OWNER))
+                .then().statusCode(200).body(equalTo("body"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aPresignedCopyChecksTheOwnerOfItsSourceBucketToo(boolean part) {
+        String bucket = createBucket("owner-presigned-copy");
+        putObject(bucket, "src.txt", "source");
+        String copy = "/" + bucket + "/dst.txt";
+        if (part) {
+            copy += "?partNumber=1&uploadId=" + startUpload(copy);
+        }
+
+        given().urlEncodingEnabled(false).header("x-amz-copy-source", "/" + bucket + "/src.txt")
+                .when().put(presigned(copy, SOURCE_EXPECTED, OTHER)).then().statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"))
+                .body("Error.Resource", equalTo("/" + bucket + "/src.txt"));
+        given().when().head("/" + bucket + "/dst.txt").then().statusCode(404);
+        given().urlEncodingEnabled(false).header("x-amz-copy-source", "/" + bucket + "/src.txt")
+                .when().put(presigned(copy, SOURCE_EXPECTED, OWNER)).then().statusCode(200);
+    }
+
+    /**
+     * The signature's own parameters name no sub-resource, whether the owner is sent as a header or beside them. In
+     * us-east-1 the owner may create the bucket again.
+     */
+    @Test
+    void aPresignedCreateBucketIgnoresTheExpectedOwner() {
+        String bucket = createBucket("owner-presigned-create");
+
+        given().urlEncodingEnabled(false).when().put(presigned("/" + bucket, EXPECTED, OTHER))
+                .then().statusCode(200);
+        given().urlEncodingEnabled(false).header(EXPECTED, OTHER)
+                .when().put("/" + bucket + "?" + presignedQuery("test", "s3")).then().statusCode(200);
+    }
+
+    private static String presigned(String path, String name, String value) {
+        return path + (path.contains("?") ? "&" : "?") + presignedQuery("test", "s3") + "&" + name + "=" + value;
+    }
+
+    private static String startUpload(String object) {
+        return given().when().post(object + "?uploads").then().statusCode(200)
+                .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
     }
 
     @Test
