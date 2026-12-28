@@ -1969,7 +1969,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             if (!tags.isEmpty()) {
                 req.put("tags", tags);
             }
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior != null);
             vpcLinkId = apiGatewayV2Service.createVpcLink(region, req).getVpcLinkId();
         }
         r.setPhysicalId(vpcLinkId);

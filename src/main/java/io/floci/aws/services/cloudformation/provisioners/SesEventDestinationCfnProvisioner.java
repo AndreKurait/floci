@@ -67,7 +67,7 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
 
         boolean replacement = prior == null || !prior.equals(target);
         if (replacement) {
-            ctx.requireCreate(resource, properties);
+            ctx.requireCreate(resource, properties, prior != null);
         }
         deletePending(resource);
         ObjectNode snapshot = ctx.isUpdate() ? snapshot(resource, prior, target, ctx) : null;

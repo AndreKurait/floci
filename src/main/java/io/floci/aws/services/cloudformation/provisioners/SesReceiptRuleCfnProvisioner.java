@@ -77,7 +77,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
         Identity target = new Identity(ruleSet, name);
         boolean replacement = prior == null || !prior.equals(target);
         if (replacement) {
-            ctx.requireCreate(resource, properties);
+            ctx.requireCreate(resource, properties, prior != null);
         }
         deletePending(resource);
         ObjectNode snapshot = null;

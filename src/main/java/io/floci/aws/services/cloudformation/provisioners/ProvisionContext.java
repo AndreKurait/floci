@@ -283,11 +283,16 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      * @param standing whether the resource still has the entity that the new one takes the place of
      */
     void requireCreate(StackResource resource, JsonNode props, boolean standing) {
+        requireReplacement(resource, standing);
+        requireCreate(resource, props);
+    }
+
+    /** The part of {@link #requireCreate(StackResource, JsonNode, boolean)} that asks for no permission. */
+    void requireReplacement(StackResource resource, boolean standing) {
         if (refusesReplacement && standing && isUpdate()) {
             resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
             throw CfnExceptions.replacementRefused();
         }
-        requireCreate(resource, props);
     }
 
     /**

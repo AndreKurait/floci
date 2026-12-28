@@ -73,6 +73,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         boolean updatesEntity = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), before);
         boolean reuse = updatesEntity && immutable.equals(readProperties(resource));
         Map<String, String> tags = ctx.resolveTags(resolved, "Tags");
+        ctx.requireReplacement(resource, updatesEntity && !reuse);
         switch (resource.getResourceType()) {
             case "AWS::S3Vectors::VectorBucket" -> provisionBucket(resource, resolved, tags, reuse, updatesEntity, ctx);
             case "AWS::S3Vectors::Index" -> provisionIndex(resource, resolved, tags, reuse, updatesEntity, ctx);
