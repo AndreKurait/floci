@@ -34,7 +34,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -54,9 +53,8 @@ import java.util.Map;
 public class LambdaMicrovmsController {
 
     /**
-     * The memory tier an image gets when the request names none. The service
-     * reports {@code resources} on the create response even though nothing in
-     * the request or in the CloudFormation resource type sets it.
+     * The memory tier an image gets when the request names none, which the
+     * service reports in {@code resources} all the same.
      */
     private static final int DEFAULT_MEMORY_MIB = 2048;
 
@@ -98,7 +96,7 @@ public class LambdaMicrovmsController {
                 text(request, "baseImageArn"),
                 text(request, "buildRoleArn"),
                 codeArtifact.isMissingNode() ? null : text(codeArtifact, "uri"),
-                text(request, "description"), text(request, "baseImageVersion"), runtimeSettings(request),
+                text(request, "description"), text(request, "baseImageVersion"), RuntimeSettings.of(request),
                 mapMember(request, "tags"), text(request, "kmsKeyIdentifier"));
         return Response.status(201).entity(imageNode(image, ImageShape.CREATE)).build();
     }
@@ -138,7 +136,7 @@ public class LambdaMicrovmsController {
         MicrovmImage image = service.updateImage(region, imageIdentifier,
                 text(request, "baseImageArn"), text(request, "buildRoleArn"),
                 updArtifact.isMissingNode() ? null : text(updArtifact, "uri"),
-                text(request, "description"), text(request, "baseImageVersion"), runtimeSettings(request),
+                text(request, "description"), text(request, "baseImageVersion"), RuntimeSettings.of(request),
                 text(request, "kmsKeyIdentifier"));
         return Response.ok(imageNode(image, ImageShape.UPDATE, activeBefore)).build();
     }
@@ -387,9 +385,6 @@ public class LambdaMicrovmsController {
             node.putObject("codeArtifact").put("uri", image.codeArtifactUri);
             node.put("imageVersion", image.versions.get(image.versions.size() - 1).imageVersion);
             putKmsKey(node, image.kmsKeyIdentifier);
-            // Neither is settable — not by the request, not by the
-            // CloudFormation resource type. The service fills them in.
-            node.putArray("resources").addObject().put("minimumMemoryInMiB", DEFAULT_MEMORY_MIB);
             putRuntimeSettings(node, regionOf(image.imageArn), image.runtimeSettings);
         }
 
@@ -420,32 +415,15 @@ public class LambdaMicrovmsController {
         node.put("buildRoleArn", buildSpec.buildRoleArn());
         node.putObject("codeArtifact").put("uri", buildSpec.codeArtifactUri());
         putKmsKey(node, buildSpec.kmsKeyIdentifier());
-        // A version's description is its own and nothing sets it. It stays null
-        // even once the parent image has one, which is why it cannot simply be
-        // read off the image.
-        node.putNull("description");
+        // The version's own, as recorded: a later update describes the version it makes.
+        node.put("description", version.description);
         node.putNull("stateReason");
         // A version sends tags as null, unlike the image Get which sends an
         // object. Recorded.
         node.putNull("tags");
-        node.putArray("resources").addObject().put("minimumMemoryInMiB", DEFAULT_MEMORY_MIB);
         putRuntimeSettings(node, regionOf(image.imageArn),
                 version.runtimeSettings != null ? version.runtimeSettings : RuntimeSettings.defaults());
         return node;
-    }
-
-    private RuntimeSettings runtimeSettings(JsonNode request) {
-        JsonNode logging = request.path("logging");
-        List<String> architectures = new ArrayList<>();
-        for (JsonNode cpu : request.path("cpuConfigurations")) {
-            architectures.add(JsonNodes.asText(cpu.path("architecture")));
-        }
-        return new RuntimeSettings(
-                request.hasNonNull("egressNetworkConnectors")
-                        ? listMember(request, "egressNetworkConnectors") : null,
-                text(logging.path("cloudWatch"), "logGroup"), logging.hasNonNull("disabled"),
-                mapMember(request, "environmentVariables"),
-                listMember(request, "additionalOsCapabilities"), architectures);
     }
 
     private Map<String, String> mapMember(JsonNode request, String name) {
@@ -463,8 +441,14 @@ public class LambdaMicrovmsController {
                 "INTERNET_EGRESS");
         if (settings.loggingDisabled()) {
             node.putObject("logging").putObject("disabled");
-        } else if (settings.logGroup() != null) {
-            node.putObject("logging").putObject("cloudWatch").put("logGroup", settings.logGroup());
+        } else if (settings.logGroup() != null || settings.logStream() != null) {
+            node.putObject("logging").putObject("cloudWatch").put("logGroup", settings.logGroup())
+                    .put("logStream", settings.logStream());
+        }
+        node.putArray("resources").addObject().put("minimumMemoryInMiB",
+                settings.minimumMemoryInMiB() != null ? settings.minimumMemoryInMiB() : DEFAULT_MEMORY_MIB);
+        if (settings.hooks() != null) {
+            node.set("hooks", objectMapper.valueToTree(settings.hooks()));
         }
         if (!settings.environmentVariables().isEmpty()) {
             ObjectNode environment = node.putObject("environmentVariables");

@@ -1,7 +1,10 @@
 package io.floci.aws.services.lambdamicrovms;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -17,6 +20,8 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -65,6 +70,8 @@ public class LambdaMicrovmsService implements ResourceProvider {
     private static final String CONNECTOR_RESOURCE = LambdaResourceType.NETWORK_CONNECTOR.prefix();
     /** The name or id a tag target's image or connector resource carries: no version qualifier. */
     private static final Pattern TAGGED_NAME = Pattern.compile("[a-zA-Z0-9-_]+");
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final RegionResolver regionResolver;
     private final StorageFactory storageFactory;
@@ -118,7 +125,10 @@ public class LambdaMicrovmsService implements ResourceProvider {
     @RegisterForReflection
     public record RuntimeSettings(List<String> egressNetworkConnectors, String logGroup, boolean loggingDisabled,
                                   Map<String, String> environmentVariables, List<String> additionalOsCapabilities,
-                                  List<String> architectures) {
+                                  List<String> architectures,
+                                  @JsonInclude(JsonInclude.Include.NON_NULL) String logStream,
+                                  @JsonInclude(JsonInclude.Include.NON_NULL) Integer minimumMemoryInMiB,
+                                  @JsonInclude(JsonInclude.Include.NON_NULL) LifecycleHooks hooks) {
         public RuntimeSettings {
             egressNetworkConnectors = egressNetworkConnectors == null ? null : List.copyOf(egressNetworkConnectors);
             environmentVariables = environmentVariables == null ? Map.of() : Map.copyOf(environmentVariables);
@@ -127,7 +137,29 @@ public class LambdaMicrovmsService implements ResourceProvider {
         }
 
         public static RuntimeSettings defaults() {
-            return new RuntimeSettings(null, null, false, Map.of(), List.of(), List.of());
+            return new RuntimeSettings(null, null, false, null, null, null, null, null, null);
+        }
+
+        /** The settings {@code request}, a CreateMicrovmImage or an UpdateMicrovmImage, builds a version with. */
+        public static RuntimeSettings of(JsonNode request) {
+            JsonNode logging = request.path("logging");
+            JsonNode cloudWatch = logging.path("cloudWatch");
+            List<String> architectures = new ArrayList<>();
+            for (JsonNode cpu : request.path("cpuConfigurations")) {
+                architectures.add(JsonNodes.asText(cpu.path("architecture")));
+            }
+            return new RuntimeSettings(
+                    member(request, "egressNetworkConnectors", new TypeReference<List<String>>() {}),
+                    JsonNodes.asText(cloudWatch.path("logGroup"), null), logging.hasNonNull("disabled"),
+                    member(request, "environmentVariables", new TypeReference<Map<String, String>>() {}),
+                    member(request, "additionalOsCapabilities", new TypeReference<List<String>>() {}), architectures,
+                    JsonNodes.asText(cloudWatch.path("logStream"), null),
+                    member(request.path("resources").path(0), "minimumMemoryInMiB", new TypeReference<Integer>() {}),
+                    member(request, "hooks", new TypeReference<LifecycleHooks>() {}));
+        }
+
+        private static <T> T member(JsonNode request, String name, TypeReference<T> type) {
+            return request.hasNonNull(name) ? MAPPER.convertValue(request.get(name), type) : null;
         }
     }
 
@@ -171,6 +203,9 @@ public class LambdaMicrovmsService implements ResourceProvider {
         public final List<MicrovmBuild> builds = new ArrayList<>();
         public BuildSpec buildSpec;
         public RuntimeSettings runtimeSettings;
+        /** The image's description at the time of the build; null for a version stored before it was kept. */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public String description;
     }
 
     @RegisterForReflection
@@ -258,6 +293,7 @@ public class LambdaMicrovmsService implements ResourceProvider {
         version.updatedAt = version.createdAt;
         version.buildSpec = BuildSpec.from(image);
         version.runtimeSettings = image.runtimeSettings;
+        version.description = image.description;
         // A version is built once per Graviton generation the service targets,
         // newest first. Recorded live: two builds per version, not one.
         for (String generation : CHIPSET_GENERATIONS) {
