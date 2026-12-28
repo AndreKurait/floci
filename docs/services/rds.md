@@ -742,9 +742,9 @@ RDS documents for `CreateDBInstance` and `CreateDBInstanceReadReplica`. A same-R
 otherwise takes its source's groups, but only in the source's VPC: in another VPC it gets that VPC's
 default group. A modify that moves an instance to another VPC without naming groups puts it on the
 new VPC's default group, since the old VPC's groups cannot go with it. A cluster member's groups are
-its cluster's, so it keeps none and `DescribeDBInstances` reports its cluster's groups. It reports the
-VPC's default group for an instance that keeps none otherwise, such as a member of a cluster that has
-no groups or an instance stored before these defaults, and `sg-00000000` only when its VPC is unknown. A CloudFormation update checks its groups against the VPC it leaves the instance in
+its cluster's, so `DescribeDBInstances` reports those, whatever the member's own request named. It
+reports the VPC's default group for an instance that has none otherwise, such as a member of a cluster
+without groups or an instance stored before these defaults, and `sg-00000000` only when its VPC is unknown. A CloudFormation update checks its groups against the VPC it leaves the instance in
 before it changes anything, and a rollback leaves the groups of an instance the update moved to
 another VPC, which it does not move back.
 

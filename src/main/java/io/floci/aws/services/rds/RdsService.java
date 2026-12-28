@@ -5661,9 +5661,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * The groups describe reports for an instance that keeps none: an Aurora member reports its
-     * cluster's groups, and otherwise, or for one stored before RDS gave one, the default security
-     * group of its VPC. No group when its VPC is unknown or gone.
+     * The groups describe reports for a cluster's member, which are the cluster's, and for an instance
+     * that keeps none, as one stored before RDS gave one: the default security group of its VPC, a
+     * member's too when its cluster has none. No group when its VPC is unknown or gone.
      */
     public List<String> defaultVpcSecurityGroupIds(DbInstance instance) {
         if (!isBlank(instance.getDbClusterIdentifier())) {
