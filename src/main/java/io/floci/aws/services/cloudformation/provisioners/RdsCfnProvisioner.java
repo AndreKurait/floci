@@ -1113,7 +1113,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * {@code ctx} with what {@code instance} has for each setting that the previous template declared with a value that
-     * no longer resolves, as one of a deleted parameter. CloudFormation has the values of the previous deployment, so
+     * no longer resolves, as one of a deleted parameter for which the stack kept none
+     * ({@link CfnDynamicReferences#resolveDeployed}). CloudFormation has the values of the previous deployment, so
      * that is not this update's to fail. Nothing stands in for a gone value that says whether the instance is replaced
      * ({@code StorageEncrypted}, {@code KmsKeyId}, {@code AvailabilityZone}, {@link #DB_INSTANCE_SOURCES}): an update
      * that compares it fails before it changes anything. The password has {@link #previousPassword}.

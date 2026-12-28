@@ -1729,12 +1729,14 @@ public class CloudFormationService implements ResourceProvider {
      * Keeps, for the next update to compare against, what each dynamic reference in the template
      * the stack now has resolves to, keyed as {@link ComparedTemplate} hands them over. Run when an
      * operation commits, so one that fails and rolls back records nothing and the stack keeps what
-     * its last deployment recorded; a reference the template no longer has is dropped.
+     * its last deployment recorded; a reference the template no longer has is dropped. The values of plain SSM
+     * parameters are kept as they are too, for {@link #previousDeployment}.
      */
     private void recordDynamicReferenceDigests(Stack stack, JsonNode template, String region) {
         Set<String> unresolvable = new HashSet<>();
         UnaryOperator<String> current = currentDynamicReferences(stack, region, unresolvable);
         Map<String, String> digests = new LinkedHashMap<>();
+        Map<String, String> plainParameters = new LinkedHashMap<>(stableSsmReferenceValues(stack));
         try {
             comparedTemplate(template, deployedParameters(stack), stack, region, value -> {
                 String digest = current.apply(value);
@@ -1742,6 +1744,7 @@ public class CloudFormationService implements ResourceProvider {
                 if (!unresolvable.contains(digest)) {
                     digests.put(value, digest);
                 }
+                plainParameters.putAll(dynamicReferences.plainParameters(value, region));
                 return digest;
             });
         } catch (AwsException e) {
@@ -1749,8 +1752,10 @@ public class CloudFormationService implements ResourceProvider {
             LOG.warnv("Stack {0}: recording no dynamic reference digests; the template did not resolve: {1}",
                     stack.getStackName(), e.getMessage());
             digests.clear();
+            plainParameters.clear();
         }
         stack.replaceDynamicReferenceDigests(digests);
+        stack.replaceSsmReferenceValues(plainParameters);
     }
 
     /**
@@ -5069,10 +5074,14 @@ public class CloudFormationService implements ResourceProvider {
             recoveredAttributes.forEach((logicalId, recovered) ->
                     resourceAttrs.put(logicalId, recovered.getAttributes()));
 
+            Map<String, String> stableParameters = stableSsmReferenceValues(stack);
+            UnaryOperator<String> dynamicReferenceValue =
+                    value -> dynamicReferences.resolveDeployed(value, region, stableParameters);
             BiFunction<Map<String, String>, Map<String, Map<String, String>>, CloudFormationTemplateEngine> engineFor =
                     (ids, attributes) -> deploymentEngine(stack, region, accountId, resolvedParams, ids, attributes,
                             conditions, mappings, parameterTypes, resources, identity,
-                            isCreate && stack.isDisableRollback()).withStackTagKeys(operationTags.keySet());
+                            isCreate && stack.isDisableRollback(), dynamicReferenceValue)
+                            .withStackTagKeys(operationTags.keySet());
             // What the previous template resolved to under the deployment it ran in, over the state
             // the update started from; null when that deployment is not known.
             CloudFormationTemplateEngine previousEngine = previous.engine();
@@ -5464,7 +5473,7 @@ public class CloudFormationService implements ResourceProvider {
                     accountId, region, stack.getStackName(),
                     stack.getStackId(), resolvedParams, physicalIds, resourceAttrs, conditions, mappings, objectMapper,
                     exportResolver(accountId, region),
-                    value -> dynamicReferences.resolveDynamicReferences(value, region, false),
+                    dynamicReferenceValue,
                     (name, output, outputRegion, roleArn) ->
                             resolveStackOutput(accountId, name, output, outputRegion, roleArn, identity),
                     parameterTypes,
@@ -6492,6 +6501,15 @@ public class CloudFormationService implements ResourceProvider {
                 ? resolveSsmParameters(template, given, region) : new LinkedHashMap<>(stable.resolvedParameters());
     }
 
+    /**
+     * What the {@code {{resolve:ssm:...}}} references had in the state a rollback goes back to, for those whose
+     * parameter is gone. Empty for any other operation: a template that is new to the stack needs the parameter.
+     */
+    private static Map<String, String> stableSsmReferenceValues(Stack stack) {
+        StackUpdateSnapshot stable = isRollingBack(stack) ? stack.getLastStableState() : null;
+        return stable == null || stable.ssmReferenceValues() == null ? Map.of() : stable.ssmReferenceValues();
+    }
+
     /** RollbackStack's {@code RetainExceptOnCreate}, for what was created since the last stable state. */
     private static void deleteCreatedResourcesToo(Stack stack) {
         Set<String> stable = stack.getLastStableState() == null ? Set.of()
@@ -6822,6 +6840,10 @@ public class CloudFormationService implements ResourceProvider {
         digests.keySet().removeIf(value -> reached.stream().anyMatch(logicalId ->
                 updated.path(logicalId).toString().contains(StringNode.valueOf(value).toString())));
         stack.replaceDynamicReferenceDigests(digests);
+        Map<String, String> plainParameters = stack.ssmReferenceValuesSnapshot();
+        plainParameters.keySet().removeIf(reference -> reached.stream().anyMatch(logicalId ->
+                updated.path(logicalId).toString().contains(reference)));
+        stack.replaceSsmReferenceValues(plainParameters);
     }
 
     private JsonNode resolvedDefinitions(JsonNode template, Map<String, String> params, Stack stack, String region) {
@@ -7390,9 +7412,10 @@ public class CloudFormationService implements ResourceProvider {
         Map<String, Map<String, String>> attributes = new LinkedHashMap<>();
         collectResourceReferences(previousState.resources(), physicalIds, attributes);
         attributes.replaceAll((logicalId, resourceAttributes) -> new HashMap<>(resourceAttributes));
+        Map<String, String> plainParameters = Objects.requireNonNullElse(previousState.ssmReferenceValues(), Map.of());
         CloudFormationTemplateEngine engine = deploymentEngine(stack, region, accountId, params, physicalIds, attributes,
                 conditions, templateMappings(template), parameterTypes(template), template.path("Resources"), identity,
-                false);
+                false, value -> dynamicReferences.resolveDeployed(value, region, plainParameters));
         return new PreviousDeployment(previousResources(template, conditions, engine), engine,
                 template.path("Mappings"), DeployedTemplate.left(template));
     }
@@ -7487,11 +7510,24 @@ public class CloudFormationService implements ResourceProvider {
                                                           Map<String, JsonNode> mappings,
                                                           Map<String, String> parameterTypes, JsonNode resources,
                                                           ExecutionIdentity identity, boolean retainFailedResources) {
+        return deploymentEngine(stack, region, accountId, params, ids, attributes, conditions, mappings, parameterTypes,
+                resources, identity, retainFailedResources,
+                value -> dynamicReferences.resolveDynamicReferences(value, region, false));
+    }
+
+    private CloudFormationTemplateEngine deploymentEngine(Stack stack, String region, String accountId,
+                                                          Map<String, String> params, Map<String, String> ids,
+                                                          Map<String, Map<String, String>> attributes,
+                                                          Map<String, Boolean> conditions,
+                                                          Map<String, JsonNode> mappings,
+                                                          Map<String, String> parameterTypes, JsonNode resources,
+                                                          ExecutionIdentity identity, boolean retainFailedResources,
+                                                          UnaryOperator<String> dynamicReferenceValue) {
         return new CloudFormationTemplateEngine(
                 accountId, region, stack.getStackName(),
                 stack.getStackId(), params, ids, attributes, conditions, mappings, objectMapper,
                 exportResolver(accountId, region),
-                value -> dynamicReferences.resolveDynamicReferences(value, region, false),
+                dynamicReferenceValue,
                 (name, output, outputRegion, roleArn) ->
                         resolveStackOutput(accountId, name, output, outputRegion, roleArn, identity),
                 parameterTypes,
@@ -7636,7 +7672,8 @@ public class CloudFormationService implements ResourceProvider {
                 stack.tagsSnapshot(),
                 false,
                 stack.getImportedExports(),
-                null);
+                null,
+                stack.ssmReferenceValuesSnapshot());
     }
 
     private Map<String, StackResource> copyResources(

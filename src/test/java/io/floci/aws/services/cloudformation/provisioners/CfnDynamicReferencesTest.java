@@ -5,6 +5,10 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnReadAccess;
 import io.floci.aws.services.ssm.SessionParameterReader.ParameterValue;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -123,6 +127,77 @@ class CfnDynamicReferencesTest {
         assertTrue(CfnDynamicReferences.holdsDynamicReference("a {{resolve:ssm:/p}} b"));
         assertEquals("plain", references.resolveDynamicReferences("plain", REGION, false));
 
+        verifyNoMoreInteractions(reads);
+    }
+
+    @Test
+    void aGoneParameterOfTheDeployedTemplateHasTheValueThatWasKept() {
+        when(reads.parameter("/app/name", true, REGION))
+                .thenThrow(new AwsException("ParameterNotFound", "gone", 400));
+        when(reads.parameterVersion("/app/name", 2, REGION))
+                .thenThrow(new AwsException("ParameterVersionNotFound", "gone", 400));
+        when(reads.parameter("/app/other", true, REGION)).thenReturn(new ParameterValue("String", "now"));
+        Map<String, String> kept = Map.of("{{resolve:ssm:/app/name}}", "a$1", "{{resolve:ssm:/app/name:2}}", "second",
+                "{{resolve:ssm:/app/other}}", "then");
+
+        assertEquals("a$1-second-now", references.resolveDeployed(
+                "{{resolve:ssm:/app/name}}-{{resolve:ssm:/app/name:2}}-{{resolve:ssm:/app/other}}", REGION, kept));
+    }
+
+    @Test
+    void aGoneParameterForWhichNothingWasKeptFails() {
+        when(reads.parameter("/app/name", true, REGION))
+                .thenThrow(new AwsException("ParameterNotFound", "gone", 400));
+        String reference = "{{resolve:ssm:/app/name}}";
+
+        assertEquals("ParameterNotFound", assertThrows(AwsException.class,
+                () -> references.resolveDeployed(reference, REGION, Map.of())).getErrorCode());
+        assertEquals("ParameterNotFound", assertThrows(AwsException.class,
+                () -> references.resolveDynamicReferences(reference, REGION, false)).getErrorCode());
+    }
+
+    /** A kept value is no way round a policy that denies the parameter, nor round what else refuses the read. */
+    @ParameterizedTest
+    @ValueSource(strings = {"AccessDeniedException", "InvalidKeyId", "ThrottlingException"})
+    void aRefusedReadOfTheDeployedTemplateIsNotAnsweredWithTheKeptValue(String code) {
+        String reference = "{{resolve:ssm:/app/name}}";
+        when(reads.parameter("/app/name", true, REGION)).thenThrow(new AwsException(code, "refused", 400));
+
+        assertEquals(code, assertThrows(AwsException.class,
+                () -> references.resolveDeployed(reference, REGION, Map.of(reference, "then"))).getErrorCode());
+    }
+
+    @Test
+    void nothingKeptAnswersForASecretReference() {
+        String secure = "{{resolve:ssm-secure:/app/password}}";
+        String secret = "{{resolve:secretsmanager:db:SecretString}}";
+        when(reads.secretString("db", null, null, REGION))
+                .thenThrow(new AwsException("ParameterNotFound", "gone", 400));
+        Map<String, String> kept = Map.of(secure, "one", secret, "two");
+
+        assertEquals("ValidationError", assertThrows(AwsException.class,
+                () -> references.resolveDeployed(secure, REGION, kept)).getErrorCode());
+        assertThrows(AwsException.class, () -> references.resolveDeployed(secret, REGION, kept));
+    }
+
+    @Test
+    void onlyThePlainParametersOfAValueAreToBeKept() {
+        when(reads.parameter("/app/name", true, REGION)).thenReturn(new ParameterValue("StringList", "a,b"));
+        when(reads.parameterVersion("/app/name", 2, REGION)).thenReturn(new ParameterValue("String", "second"));
+        when(reads.parameter("/app/secured", true, REGION)).thenReturn(new ParameterValue("SecureString", "secret-1"));
+        when(reads.parameter("/app/denied", true, REGION))
+                .thenThrow(new AwsException("AccessDeniedException", "refused", 400));
+
+        assertEquals(Map.of("{{resolve:ssm:/app/name}}", "a,b", "{{resolve:ssm:/app/name:2}}", "second"),
+                references.plainParameters("x {{resolve:ssm:/app/name}} {{resolve:ssm:/app/name:2}}"
+                        + " {{resolve:ssm:/app/secured}} {{resolve:ssm:/app/denied}}"
+                        + " {{resolve:ssm-secure:/app/password}} {{resolve:secretsmanager:db:SecretString}}", REGION));
+
+        // Neither secret was even read.
+        verify(reads).parameter("/app/name", true, REGION);
+        verify(reads).parameterVersion("/app/name", 2, REGION);
+        verify(reads).parameter("/app/secured", true, REGION);
+        verify(reads).parameter("/app/denied", true, REGION);
         verifyNoMoreInteractions(reads);
     }
 }

@@ -1898,9 +1898,17 @@ change set reads its `AWS::Include` fragments from S3 and applies the SAM transf
 stack's parameter values. The same comparison decides which resources a change set modifies.
 
 What each dynamic reference resolved to is kept on the stack when an operation completes, as an
-HMAC-SHA256 under a random key of the stack's own, so no resolved value is stored. An update that
-fails and rolls back keeps the values of the last deployment. A stack set instance whose stack has
-nothing to change is left as it is and succeeds, and the change set that found it so is not kept.
+HMAC-SHA256 under a random key of the stack's own. An update that fails and rolls back keeps the
+values of the last deployment. A stack set instance whose stack has nothing to change is left as it
+is and succeeds, and the change set that found it so is not kept.
+
+The value of a `{{resolve:ssm:...}}` reference is kept as it is too, so that an update, its rollback
+and `RollbackStack` still know what the previous template resolved to once the parameter or its version
+is deleted. AWS doesn't document what CloudFormation keeps here, so this is Floci's choice. A parameter
+that still exists is read again, and one that the update's own template reads has to exist. No value of an
+`ssm-secure` or `secretsmanager` reference is kept. A stack that was last deployed by a version of Floci
+without these values has none until its next update completes, and there is never one for a
+reference whose text contains an attribute or the ID of a resource.
 
 For a resource type in the create-only table, the `Replacement` of a modified resource comes from
 the resolved values, not the template text. A dynamic reference on either side is compared through
