@@ -231,9 +231,14 @@ Supported `SubmitJob` fields:
 - `retryStrategy.attempts`, [`retryStrategy.evaluateOnExit`](#retries)
 - `consumableResourcePropertiesOverride`
 - [`dependsOn`](#job-dependencies)
+- `shareIdentifier`, `schedulingPriorityOverride`, `propagateTags`
 - `tags`
 
 `containerOverrides.command` replaces the job-definition command. Command entries like `Ref::inputKey` are resolved from the merged parameter map before execution. Submit-time environment overrides merge over job-definition environment variables, and a resource requirement replaces the job definition's of the same type.
+
+As [AWS's page](https://docs.aws.amazon.com/batch/latest/APIReference/API_SubmitJob.html) says, a job for a queue with a
+scheduling policy must have a `shareIdentifier`, and one for another queue can't. `ListJobs` finds jobs by it with the
+`SHARE_IDENTIFIER` filter. Shares, priorities and `propagateTags` are returned and have no effect in Floci.
 
 Jobs move through these local statuses:
 
@@ -316,7 +321,9 @@ normally runs to completion, while `TerminateJob` stops all running nodes. A nat
 does not yet preempt the remaining nodes (see Limitations). `DescribeJobs`/queue-level `ListJobs`
 return one entry for the whole
 job (with `nodeProperties`, no per-node `container`); pass `multiNodeJobId` to `ListJobs` for a
-one-entry-per-node breakdown with each node's own `container` and `nodeProperties.nodeIndex`.
+one-entry-per-node breakdown with each node's own `container` and `nodeProperties.nodeIndex`. A node's `jobId` is
+`<job-id>#<index>`, [which `DescribeJobs` takes](https://docs.aws.amazon.com/batch/latest/userguide/multi-node-parallel-jobs.html)
+to return that node's `container` and `nodeDetails`.
 Use `maxResults` and `nextToken` to page this breakdown, with up to 1,000 nodes per page.
 The final page omits `nextToken`.
 `containerOverrides` and array jobs are not supported on MNP job definitions; use `nodeOverrides`
