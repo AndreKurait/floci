@@ -166,7 +166,7 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
                 write.run();
             }
             if (arn != null && !ctx.leavesTags(r)) {
-                retag(arn, region, owned, tags);
+                retag(arn, region, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags));
             }
         }, () -> unchanged(r, arn, tags, owned, ctx));
     }

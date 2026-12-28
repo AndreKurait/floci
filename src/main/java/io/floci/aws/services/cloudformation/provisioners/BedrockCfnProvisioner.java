@@ -73,7 +73,8 @@ public class BedrockCfnProvisioner implements CfnResourceProvisioner {
                 CfnRollback.putTagSnapshot(snapshot, touchedKeys, existingTags);
                 resource.getAttributes().put(PRIOR_TAGS, snapshot.toString());
                 CfnRollback.guarded(resource, ctx, false, () -> { }, () -> restoreTags(resource), () -> {
-                    reconcileTags(existing.getInferenceProfileArn(), previouslyManagedTagKeys, tags, ctx.region());
+                    reconcileTags(existing.getInferenceProfileArn(),
+                            MovedTags.dropped(previouslyManagedTagKeys, tags), ctx.givenTags(resource, tags), ctx.region());
                     publish(resource, bedrockService.getApplicationInferenceProfile(
                             existing.getInferenceProfileId(), ctx.region()));
                 });

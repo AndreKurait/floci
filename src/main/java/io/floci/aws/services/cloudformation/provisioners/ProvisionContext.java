@@ -210,6 +210,20 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         return holder != null && !changes.written().contains(holder);
     }
 
+    /**
+     * Those of the tags {@code wanted}, which the template has, that the update gives {@code resource}: none where it
+     * only takes others away. It was asked for no right to give one then, so it leaves a tag that was changed outside
+     * the stack as it is.
+     */
+    Map<String, String> givenTags(StackResource resource, Map<String, String> wanted) {
+        return onlyTakesTags(resource) ? Map.of() : wanted;
+    }
+
+    /** Whether the update is known to take tags of {@code resource} away and to give it none. */
+    boolean onlyTakesTags(StackResource resource) {
+        return handlerWork != null && handlerWork.onlyTakesTags() && tagHolder(resource) != null;
+    }
+
     /** Whether the update is known to change the tags of {@code resource} and nothing else. */
     boolean changesTagsAlone(StackResource resource) {
         String holder = tagHolder(resource);
@@ -457,6 +471,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     void requireUntag(StackResource resource) {
         if (handlerWork != null && isUpdate()) {
             handlerWork.requireUntag(resource, this);
+        }
+    }
+
+    /** Requires what giving back tags that were changed outside the stack needs, for an update that does. */
+    void requireTag(StackResource resource) {
+        if (handlerWork != null && isUpdate()) {
+            handlerWork.requireTag(resource, this);
         }
     }
 

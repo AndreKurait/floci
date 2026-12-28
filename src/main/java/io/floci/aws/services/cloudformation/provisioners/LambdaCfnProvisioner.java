@@ -187,7 +187,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             func = updateLambdaFunction(region, existing, desired, r, leavesCode(ctx, props),
                     ctx.restoresPrevious(), codeEdited(ctx, props));
             if (!ctx.leaves(FUNCTION, props, "Tags")) {
-                reconcileTags(func.getFunctionArn(), templateTagKeys(r, ctx), desired.tags());
+                reconcileTags(func.getFunctionArn(), MovedTags.dropped(templateTagKeys(r, ctx), desired.tags()),
+                        ctx.givenTags(r, desired.tags()));
             }
         }
 

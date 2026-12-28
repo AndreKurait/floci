@@ -111,6 +111,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         });
         when(context.resolveTags(any(), anyString())).thenAnswer(inv ->
                 ProvisionContext.resolveTags(inv.getArgument(0), inv.getArgument(1), engine));
+        when(context.givenTags(any(), any())).thenAnswer(inv -> inv.getArgument(1));
         when(context.resolveStringList(any(), anyString())).thenAnswer(inv -> {
             JsonNode props = inv.getArgument(0);
             String propName = inv.getArgument(1);

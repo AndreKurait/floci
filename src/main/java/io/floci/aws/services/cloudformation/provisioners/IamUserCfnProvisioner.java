@@ -279,7 +279,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             if (createdUser ? !tags.isEmpty() : !ctx.leavesTags(r)) {
-                changeTags(resolvedUserName, userId, tags, MovedTags.owned(r, ctx), tagsBefore, tagChanges);
+                changeTags(resolvedUserName, userId, tags, createdUser ? tags : ctx.givenTags(r, tags),
+                        MovedTags.owned(r, ctx), tagsBefore, tagChanges);
                 MovedTags.record(r, tags);
             }
             // Last, so the one write that can be refused for the password alone (the account's password
@@ -367,15 +368,17 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Gives the user the tags {@code desired} in place of those the stack gave it, {@code owned}, and records what that
-     * replaces and writes after each call. A tag given outside the stack stays.
+     * Gives the user those of the tags {@code desired} that the update gives, {@code given}, in place of those the
+     * stack gave it, {@code owned}, and records what that replaces and writes after each call. A tag given outside the
+     * stack stays.
      */
-    private void changeTags(String userName, String userId, Map<String, String> desired, Set<String> owned,
-                            Map<String, String> before, Map<String, String> written) {
+    private void changeTags(String userName, String userId, Map<String, String> desired,
+                            Map<String, String> given, Set<String> owned, Map<String, String> before,
+                            Map<String, String> written) {
         iam.withVerifiedUser(userName, userId, user -> {
             Map<String, String> live = new HashMap<>(user.getTags());
             Map<String, String> updates = new HashMap<>();
-            desired.forEach((key, value) -> {
+            given.forEach((key, value) -> {
                 if (!value.equals(live.get(key))) {
                     updates.put(key, value);
                 }

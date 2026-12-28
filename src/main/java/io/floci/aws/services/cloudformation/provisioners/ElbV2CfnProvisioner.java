@@ -593,8 +593,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 ObjectNode snapshot = MAPPER.createObjectNode();
                 Ec2Tags.snapshotOwned(snapshot, owned, tags, current, r.getAttributes().get(TAG_KEYS_ATTR));
                 r.getAttributes().put(TAGS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-                CfnRollback.reconcileTags(owned, tags, keys -> elbV2Service.removeTags(arn, keys),
-                        added -> elbV2Service.addTags(arn, added));
+                CfnRollback.reconcileTags(MovedTags.dropped(owned, tags), ctx.givenTags(r, tags),
+                        keys -> elbV2Service.removeTags(arn, keys), added -> elbV2Service.addTags(arn, added));
             }
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);

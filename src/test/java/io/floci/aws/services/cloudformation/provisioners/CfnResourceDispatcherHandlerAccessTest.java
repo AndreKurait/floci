@@ -61,6 +61,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     private boolean finishes;
     private boolean requiresItsRequests;
     private boolean leavesName;
+    private Map<String, String> given;
 
     @Test
     void aCreateThatIsNotAllowedNeverReachesTheProvisioner() {
@@ -197,6 +198,29 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertThrows(AwsException.class, () -> rollback(allowed(TAG), changed));
         assertThrows(AwsException.class, () -> rollback(allowed(UNTAG), changed));
         rollback(allowed(TAG, UNTAG), changed);
+    }
+
+    /** It was asked for no right to give one, so a tag that was changed outside the stack stays as it is. */
+    @Test
+    void anUpdateThatOnlyTakesATagAwayGivesNoOther() {
+        type = "AWS::AutoScaling::AutoScalingGroup";
+        String both = tags(PROPAGATED, OTHER_TAG);
+
+        updateTags(both, tags(PROPAGATED));
+        assertEquals(Map.of(), given);
+        updateTags(tags(PROPAGATED), both);
+        assertEquals(Map.of("team", "red", "cost", "1"), given);
+        updateTags(both, tags(PROPAGATED.replace("true", "false")));
+        assertEquals(Map.of("team", "red"), given);
+    }
+
+    /** An update as of a stack, which says what it changes. */
+    private void updateTags(String prior, String properties) {
+        JsonNode before = mapper.readTree(prior);
+        JsonNode after = mapper.readTree(properties);
+        assertAllowed(dispatcher(allowed("autoscaling:CreateOrUpdateTags", "autoscaling:DeleteTags")).provision(
+                "Group", type, after, engine(), REGION, ACCOUNT, "stack", "one", Map.of("Name", "one"), event -> { },
+                before, PropertyChanges.between(type, true, before, after)));
     }
 
     /** Whether the instances of a group get a tag is part of the tag, which is given again to change it. */
@@ -883,6 +907,7 @@ class CfnResourceDispatcherHandlerAccessTest {
                 leavesName = ctx.leaves(type, properties, "Name");
                 resource.setPhysicalId(name);
                 resource.getAttributes().put("Name", name);
+                given = ctx.givenTags(resource, ctx.resolveTags(properties, "Tags"));
                 if (failing) {
                     throw new AwsException("WAFInternalErrorException", "Half way", 500);
                 }

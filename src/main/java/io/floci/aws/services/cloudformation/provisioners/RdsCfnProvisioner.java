@@ -732,7 +732,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 CfnStackTags.templateKeys(r.getResourceType(), ctx.priorProperties(), ctx.priorEngine()));
         removed.addAll(recorded.keySet());
         removed.removeAll(declared.keySet());
-        Map<String, String> set = new TreeMap<>(declared);
+        Map<String, String> set = new TreeMap<>(ctx.givenTags(r, declared));
         if (!ctx.writesAll()) {
             set.entrySet().removeAll(recorded.entrySet());
         }

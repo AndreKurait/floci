@@ -383,8 +383,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 reconcileInstanceSettings(region, prior, writtenMonitoring, writtenCheck, writtenEbs, writtenBehavior,
                         dropped);
                 if (tagsBefore != null) {
-                    Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(), ownedTags, desiredTags,
-                            currentTags);
+                    Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(),
+                            MovedTags.dropped(ownedTags, desiredTags), ctx.givenTags(r, desiredTags), currentTags);
                 }
                 joins.make(region, prior.getInstanceId(), joining, failure -> couldNotUndo(r, failure));
                 putOrRemove(r, DECLARED_JOINS_ATTR, Ec2InstanceJoins.written(joinsAfter));

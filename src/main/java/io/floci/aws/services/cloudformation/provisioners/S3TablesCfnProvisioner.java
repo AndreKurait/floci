@@ -291,8 +291,9 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
     /** Asks for the requests that take the tags of a bucket or table from {@code current} to {@code desired}. */
     static void requireTags(StackResource r, String arn, Map<String, String> current, Map<String, String> desired,
                             ProvisionContext ctx) {
-        tagging(arn, current, desired, (operation, request) -> ctx.requireUpdateCall(r, operation, request));
-        tagging(arn, desired, current, (operation, request) -> ctx.undoneBy(r, operation, request));
+        Map<String, String> after = MovedTags.after(r, current, desired, ctx);
+        tagging(arn, current, after, (operation, request) -> ctx.requireUpdateCall(r, operation, request));
+        tagging(arn, after, current, (operation, request) -> ctx.undoneBy(r, operation, request));
     }
 
     private static void tagging(String arn, Map<String, String> current, Map<String, String> desired,

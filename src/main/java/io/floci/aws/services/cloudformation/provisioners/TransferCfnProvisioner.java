@@ -24,6 +24,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -121,7 +122,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                                 endpointDetails, identityProviderType, identityProviderDetails, loggingRole,
                                 securityPolicyName, existing.getSettings().mergedWith(settings));
                 if (!ctx.leavesTags(resource)) {
-                    reconcileTags(server.getArn(), managedTagKeys(previousTemplateTagKeys), tags);
+                    reconcileTags(server.getArn(), MovedTags.dropped(managedTagKeys(previousTemplateTagKeys), tags),
+                            ctx.givenTags(resource, tags));
                 }
             } catch (RuntimeException failure) {
                 if (!ctx.mayUndo(resource)) {
@@ -227,7 +229,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         return arn.resource().substring(TransferResourceType.SERVER.prefix().length());
     }
 
-    private void reconcileTags(String arn, List<String> managedKeys, Map<String, String> desired) {
+    private void reconcileTags(String arn, Collection<String> managedKeys, Map<String, String> desired) {
         List<String> staleTags = managedKeys.stream().filter(key -> !desired.containsKey(key)).toList();
         if (!staleTags.isEmpty()) {
             transferService.untagResource(arn, staleTags);
@@ -353,7 +355,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                 reconcileSshKeys(user, sshKeys, managedSshKeys);
             }
             if (!ctx.leavesTags(resource)) {
-                reconcileUserTags(user.getArn(), tags, previousTemplateTagKeys);
+                reconcileTags(user.getArn(), MovedTags.dropped(managedTagKeys(previousTemplateTagKeys), tags),
+                        ctx.givenTags(resource, tags));
             }
             return user;
         } catch (RuntimeException failure) {
@@ -477,10 +480,6 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                 transferService.importSshPublicKey(serverIdOf(user), user.getUserName(), body);
             }
         }
-    }
-
-    private void reconcileUserTags(String arn, Map<String, String> desired, String previousTemplateTagKeys) {
-        reconcileTags(arn, managedTagKeys(previousTemplateTagKeys), desired);
     }
 
     private static String serverIdOf(User user) {

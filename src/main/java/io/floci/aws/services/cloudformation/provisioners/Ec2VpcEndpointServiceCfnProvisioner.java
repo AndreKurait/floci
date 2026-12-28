@@ -85,7 +85,8 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
             }
             if (!ctx.leavesTags(r)) {
                 Ec2Tags.reconcileOwned(ec2Service, region, ctx.priorPhysicalId(),
-                        Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), tags);
+                        MovedTags.dropped(Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), tags),
+                        ctx.givenTags(r, tags));
             }
             service = privateLink.describeOne(region, ctx.priorPhysicalId());
         } else {

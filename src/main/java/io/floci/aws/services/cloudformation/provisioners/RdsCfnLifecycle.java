@@ -87,7 +87,7 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
                 change.run();
             }
             if (!ctx.leavesTags(r)) {
-                retag(arn, owned, tags);
+                retag(arn, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags));
             }
         });
     }
@@ -95,18 +95,13 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
     private void restore(JsonNode snapshot) {
         String arn = restoreSettings(JsonNodes.asText(snapshot.path("name")), JsonNodes.asText(snapshot.path("region")),
                 snapshot);
-        retag(arn, texts(snapshot.path("touched")), CfnRollback.snapshotTags(snapshot));
+        Map<String, String> tags = CfnRollback.snapshotTags(snapshot);
+        retag(arn, MovedTags.dropped(texts(snapshot.path("touched")), tags), tags);
     }
 
-    private void retag(String arn, Iterable<String> managed, Map<String, String> desired) {
-        List<String> dropped = new ArrayList<>();
-        managed.forEach(key -> {
-            if (!desired.containsKey(key)) {
-                dropped.add(key);
-            }
-        });
-        if (!dropped.isEmpty() || !desired.isEmpty()) {
-            rds().replaceTags(arn, desired, dropped);
+    private void retag(String arn, Set<String> dropped, Map<String, String> given) {
+        if (!dropped.isEmpty() || !given.isEmpty()) {
+            rds().replaceTags(arn, given, List.copyOf(dropped));
         }
     }
 

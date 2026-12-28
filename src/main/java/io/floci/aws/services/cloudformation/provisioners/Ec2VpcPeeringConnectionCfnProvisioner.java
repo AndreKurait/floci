@@ -119,7 +119,8 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
             settleOptions(region, id, role, accepterDns, requesterDns);
             if (!ctx.leavesTags(r)) {
-                Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, currentTags);
+                Ec2Tags.reconcileOwned(ec2, region, id, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags),
+                        currentTags);
             }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         });

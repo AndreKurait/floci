@@ -1251,8 +1251,9 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             Set<String> keys = tags.stream().map(tag -> tag.get("Key")).collect(Collectors.toSet());
             List<String> dropped = parseTags(prior.path("HostedZoneTags")).stream().map(tag -> tag.get("Key"))
                     .filter(key -> !keys.contains(key)).toList();
-            if ((createdHere || !ctx.leavesTags(resource)) && (!tags.isEmpty() || !dropped.isEmpty())) {
-                route53Service.changeTagsForResource(Route53ResourceType.HOSTED_ZONE.stem(), id, tags, dropped);
+            List<Map<String, String>> given = !createdHere && ctx.onlyTakesTags(resource) ? List.of() : tags;
+            if ((createdHere || !ctx.leavesTags(resource)) && (!given.isEmpty() || !dropped.isEmpty())) {
+                route53Service.changeTagsForResource(Route53ResourceType.HOSTED_ZONE.stem(), id, given, dropped);
             }
         });
         ReplacementCleanup.record(resource, ctx, attributesBefore, replacing);

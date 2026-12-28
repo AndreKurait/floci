@@ -209,7 +209,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
                 verifiedPermissions.putSchema(schemaRequest(policyStoreId, EMPTY_SCHEMA), region);
             }
             if (!leavesTags) {
-                reconcileTags(current.arn(), touched, tags, region);
+                reconcileTags(current.arn(), MovedTags.dropped(touched, tags), ctx.givenTags(r, tags), region);
             }
         });
         return updated[0];

@@ -122,7 +122,8 @@ public class IamOidcProviderCfnProvisioner implements CfnResourceProvisioner {
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
-                () -> settle(current.getArn(), desired, managed, CfnRollback.valuesOf(tags, managed)));
+                () -> settle(current.getArn(), desired, MovedTags.dropped(managed, tags),
+                        ctx.givenTags(r, CfnRollback.valuesOf(tags, managed))));
     }
 
     private void restore(StackResource r, JsonNode snapshot) {

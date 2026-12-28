@@ -156,7 +156,8 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                 snapshot.set("targets", MAPPER.valueToTree(deployed));
                 r.getAttributes().put(CfnRollback.STACK_SET_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
                 requireSuccess(stackSets.updateStackSetResource(name, templateBody, parameters, capabilities,
-                        ctx.leavesTags(r) ? stackSet.getTags() : tags, description,
+                        ctx.leavesTags(r) ? stackSet.getTags() : MovedTags.after(r, stackSet.getTags(), tags, ctx),
+                        description,
                         optionalBoolean(autoDeployment, "Enabled", ctx),
                         optionalBoolean(autoDeployment, "RetainStacksOnAccountRemoval", ctx),
                         optionalBoolean(props.path("ManagedExecution"), "Active", ctx),

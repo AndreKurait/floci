@@ -538,6 +538,7 @@ public class CfnResourceDispatcher {
         JsonNode given = CfnStackTags.merged(resource.getResourceType(), properties, ownTags, ctx.engine());
         Map<String, String> tags = MovedTags.given(resource, given, ctx);
         Map<String, String> before = new HashMap<>(resource.getAttributes());
+        ctx.handlerWork().noteTags(resource, ctx);
         try {
             SystemTags.during(ownTags.keySet(), () -> owner.provision(resource, given, ctx));
         } catch (RuntimeException e) {

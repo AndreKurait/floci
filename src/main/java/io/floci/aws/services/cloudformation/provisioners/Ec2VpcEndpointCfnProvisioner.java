@@ -145,7 +145,8 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
                     without(groups, held.getSecurityGroupIds()), without(held.getSecurityGroupIds(), groups),
                     policy, resetsPolicy, privateDns, List.of(), addressType, false, dns));
             if (!ctx.leavesTags(r)) {
-                Ec2Tags.reconcileOwned(ec2Service, region, id, owned, tags, currentTags);
+                Ec2Tags.reconcileOwned(ec2Service, region, id, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags),
+                        currentTags);
             }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         });

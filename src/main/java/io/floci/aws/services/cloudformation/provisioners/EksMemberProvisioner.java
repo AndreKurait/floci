@@ -204,7 +204,7 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
                 settings.run();
             }
             if (!ctx.leavesTags(r)) {
-                retag(arn, touched, tags, current, ctx.region());
+                retag(arn, MovedTags.dropped(touched, tags), ctx.givenTags(r, tags), current, ctx.region());
             }
         });
     }

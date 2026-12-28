@@ -113,7 +113,7 @@ public class ElastiCacheParameterGroupCfnProvisioner implements CfnResourceProvi
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
             elastiCache.updateCacheParameterGroup(name, description, parameters, dropped);
             if (!leavesTags) {
-                retag(name, arn, region, owned, tags);
+                retag(name, arn, region, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags));
                 Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
             }
         });

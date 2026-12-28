@@ -58,10 +58,12 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
         Optional<InsightRule> present = inPlace ? service.find(name, ctx.region()) : Optional.empty();
         Optional<InsightRule> held = present.filter(rule -> ctx.changesTagsAlone(resource));
         boolean leavesTags = present.isPresent() && ctx.leavesTags(resource);
+        Map<String, String> given = present.isEmpty() ? desiredTags
+                : leavesTags ? Map.of() : ctx.givenTags(resource, desiredTags);
         InsightRule rule = service.putOwned(name, held.map(InsightRule::definition).orElse(definition),
                 held.map(InsightRule::state).orElse(state),
                 held.map(InsightRule::applyOnTransformedLogs).orElse(Boolean.valueOf(transformed)),
-                leavesTags ? Map.of() : desiredTags, leavesTags ? Set.of() : ownedTags, owner, inPlace, previous -> {
+                given, leavesTags ? Set.of() : MovedTags.dropped(ownedTags, desiredTags), owner, inPlace, previous -> {
                     if (inPlace) {
                         ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region())
                                 .put("name", name).put("owner", owner);

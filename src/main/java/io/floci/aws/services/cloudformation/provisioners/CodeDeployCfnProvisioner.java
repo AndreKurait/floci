@@ -553,7 +553,7 @@ private void updateTagsInPlace(StackResource r, ProvisionContext ctx, String nam
         Ec2Tags.snapshotOwned(snapshot, owned, desired, current, r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreTags(snapshot),
-                () -> reconcileTags(arn, Ec2Tags.touched(owned, desired), desired));
+                () -> reconcileTags(arn, MovedTags.dropped(owned, desired), ctx.givenTags(r, desired)));
     }
 
 private boolean applicationExists(String region, String name) {

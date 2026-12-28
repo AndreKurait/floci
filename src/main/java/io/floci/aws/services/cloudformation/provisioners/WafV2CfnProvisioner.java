@@ -400,9 +400,10 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
     static void requireTags(StackResource resource, String resourceArn, Map<String, String> held,
                             Map<String, String> desired, ProvisionContext ctx) {
         Map<String, String> current = MovedTags.touched(held, MovedTags.owned(resource, ctx), desired);
-        tagging(resourceArn, current, desired,
+        Map<String, String> after = MovedTags.after(resource, current, desired, ctx);
+        tagging(resourceArn, current, after,
                 (operation, request) -> ctx.requireUpdateCall(resource, operation, request));
-        tagging(resourceArn, desired, current, (operation, request) -> ctx.undoneBy(resource, operation, request));
+        tagging(resourceArn, after, current, (operation, request) -> ctx.undoneBy(resource, operation, request));
     }
 
     private static void tagging(String resourceArn, Map<String, String> current, Map<String, String> desired,
