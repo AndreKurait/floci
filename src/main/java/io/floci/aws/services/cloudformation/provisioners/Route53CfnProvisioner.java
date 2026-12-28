@@ -1196,8 +1196,12 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode prior = createdHere || ctx.priorProperties() == null ? MAPPER.createObjectNode()
                 : ctx.priorEngine().resolveNode(ctx.priorProperties());
+        // Networks the update leaves are not given again: one may have been taken away outside the stack since.
+        boolean leavesNetworks = !createdHere && ctx.leaves(HOSTED_ZONE, props, "VPCs");
         if (!createdHere) {
-            requireNetworks(resource, id, vpcs, prior, ctx);
+            if (!leavesNetworks) {
+                requireNetworks(resource, id, vpcs, prior, ctx);
+            }
             if (ctx.isUpdate()) {
                 snapshotZone(resource, id);
             }
@@ -1215,7 +1219,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             }
         }, () -> restoreZone(resource), () -> {
             if (!createdHere) {
-                updateZone(id, comment, vpcs, prior);
+                updateZone(id, comment, leavesNetworks ? null : vpcs, prior);
                 updateTierAndFeatures(resource, id, tier, features, prior, ctx);
             } else if (!features.equals(Route53ZoneFeatures.Change.NONE)) {
                 ctx.requireUpdateCall(resource, UPDATE_FEATURES, MAPPER.createObjectNode().put("HostedZoneId", id));
@@ -1291,11 +1295,15 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Gives a zone that stays the template's comment and networks. A comment or a network that no template of the stack
-     * declared is left alone. The new networks come first, since a private zone must keep one.
+     * declared is left alone, as are all networks where {@code vpcs} is null. The new networks come first, since a
+     * private zone must keep one.
      */
     private void updateZone(String id, String comment, List<VpcAssociation> vpcs, JsonNode prior) {
         if (!Objects.equals(comment, JsonNodes.asText(prior.path("HostedZoneConfig").path("Comment"), null))) {
             route53Service.updateHostedZoneComment(id, comment);
+        }
+        if (vpcs == null) {
+            return;
         }
         for (VpcAssociation vpc : vpcs) {
             route53Service.associateVpcWithHostedZone(id, vpc, comment);
