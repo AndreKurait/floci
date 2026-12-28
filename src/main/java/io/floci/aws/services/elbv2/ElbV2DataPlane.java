@@ -2928,7 +2928,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 context.next();
                 return;
             }
-            listener = direct == null ? resolveAlias(routing, publicAlias(host)) : routing.listeners().get(direct);
+            // The only lookup of this request, so it may draw among weighted records.
+            listener = direct == null ? resolveAlias(routing, route53 == null ? null : route53.drawPublicAlias(host))
+                    : routing.listeners().get(direct);
         }
         if (listener == null || !listener.http()) {
             context.next();
