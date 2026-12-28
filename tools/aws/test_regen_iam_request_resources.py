@@ -7386,6 +7386,33 @@ def test_a_name_for_a_new_resource_does_not_select_an_existing_id():
     assert r.with_documented("svc:CreateWidget", ["widget"], formats, models, [resource]) == [resource]
 
 
+def test_a_further_list_of_the_shape_of_a_filled_id_names_more_of_its_type():
+    # EC2's CreateNatGateway: `SecondaryAllocationIds` and each `AvailabilityZoneAddresses[].AllocationIds` beside
+    # `AllocationId`, all of the shape `AllocationId`.
+    models = {"ec2": {"metadata": {"apiVersion": "2016-11-15", "protocol": "ec2"},
+                      "operations": {"CreateNatGateway": {"input": {"shape": "In"}}},
+                      "shapes": {"AllocationId": {"type": "string"}, "String": {"type": "string"},
+                                 "Ids": {"type": "list", "member": {"shape": "AllocationId"}},
+                                 "Zone": {"type": "structure", "members": {"AvailabilityZone": {"shape": "String"},
+                                                                          "AllocationIds": {"shape": "Ids"}}},
+                                 "Zones": {"type": "list", "member": {"shape": "Zone"}},
+                                 "In": {"type": "structure", "members": {
+                                     "AllocationId": {"shape": "AllocationId"}, "SubnetId": {"shape": "String"},
+                                     "SecondaryAllocationIds": {"shape": "Ids"},
+                                     "AvailabilityZoneAddresses": {"shape": "Zones"}}}}}}
+    first = {"type": "elastic-ip", "fill": {"AllocationId": "AllocationId"}, "apis": ["ec2/2016-11-15"]}
+    subnet = {"type": "subnet", "fill": {"SubnetId": "SubnetId"}}
+    named = r.with_further_lists([first, subnet], "ec2:CreateNatGateway", models)
+    assert named == [first, subnet,
+                     {**first, "fill": {"AllocationId": "AvailabilityZoneAddresses[].AllocationIds[]"}},
+                     {**first, "fill": {"AllocationId": "SecondaryAllocationIds[]"}}]
+    assert r.with_further_lists(named, "ec2:CreateNatGateway", models) == named
+    # Another namespace's lists are read by its own rules, and a shape not named as the variable names no resource.
+    assert r.with_further_lists([first], "svc:CreateNatGateway", models) == [first]
+    other = {"type": "elastic-ip", "fill": {"PublicIp": "AllocationId"}}
+    assert r.with_further_lists([other], "ec2:CreateNatGateway", models) == [other]
+
+
 def test_paired_added_and_removed_id_lists_both_name_acted_on_resources():
     formats = {"security-group": "arn:${Partition}:ec2:${Region}:${Account}:security-group/${SecurityGroupId}"}
     named = members("AddSecurityGroupIds[]", "RemoveSecurityGroupIds[]")

@@ -5087,7 +5087,9 @@ security group separately. The generated EC2 Query names preserve SDK list seria
 the new elastic IP and any supplied address pool; its created resource type is derived
 from botocore's operation description and returned allocation ID. `ec2:CreateNatGateway`
 checks the new gateway and each supplied subnet, elastic IP and VPC separately, including
-stored ownership tags on its existing parents.
+stored ownership tags on its existing parents. The elastic IPs are the first one, the secondary
+ones and those of each Availability Zone. `ec2:CreateVpcEndpoint` and `ec2:ModifyVpcEndpoint` check
+each subnet of the request, also one that only a `SubnetConfiguration` names.
 
 The network mutation operations include subnet attribute updates, route
 creation/replacement/deletion and association, gateway attachment/detachment,

@@ -1968,6 +1968,77 @@ class IamRequestResourceEnforcementIntegrationTest {
         tagResource(user, openId).statusCode(200);
     }
 
+    /**
+     * CreateNatGateway names the Elastic IPs beside its first in {@code SecondaryAllocationId} and, for a regional
+     * gateway, in each {@code AvailabilityZoneAddress}: it is checked on each of them.
+     */
+    @Test
+    void aNatGatewayIsCheckedOnEachElasticIpItNames() {
+        String action = "ec2:CreateNatGateway";
+        String vpc = vpcOf("10.241.0.0/16");
+        String subnet = subnetOf(vpc, "10.241.1.0/24");
+        String first = elasticIp();
+        String second = elasticIp();
+        String kept = elasticIp();
+        User user = user("res-nat-addresses");
+        user.policy(allowOn(action, "*") + ","
+                + denyOn(action, "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":elastic-ip/" + kept));
+
+        admitted(natGateway(user, subnet, first).formParam("SecondaryAllocationId.1", second));
+        refused(natGateway(user, subnet, kept).post("/").then(), action);
+        refused(natGateway(user, subnet, first).formParam("SecondaryAllocationId.1", kept).post("/").then(), action);
+        refused(natGateway(user, subnet, first).formParam("SecondaryAllocationId.1", second)
+                .formParam("SecondaryAllocationId.2", kept).post("/").then(), action);
+        refused(user.query("ec2", action.substring(4)).formParam("Version", "2016-11-15").formParam("VpcId", vpc)
+                .formParam("AvailabilityMode", "regional").formParam("DryRun", "true")
+                .formParam("AvailabilityZoneAddress.1.AvailabilityZone", REGION + "a")
+                .formParam("AvailabilityZoneAddress.1.AllocationId.1", first)
+                .formParam("AvailabilityZoneAddress.2.AvailabilityZone", REGION + "b")
+                .formParam("AvailabilityZoneAddress.2.AllocationId.1", second)
+                .formParam("AvailabilityZoneAddress.2.AllocationId.2", kept).post("/").then(), action);
+    }
+
+    /** An endpoint is checked on a subnet that only its {@code SubnetConfiguration} names. */
+    @Test
+    void aVpcEndpointIsCheckedOnTheSubnetsOfItsSubnetConfigurations() {
+        String vpc = vpcOf("10.242.0.0/16");
+        String open = subnetOf(vpc, "10.242.1.0/24");
+        String kept = subnetOf(vpc, "10.242.2.0/24");
+        String keptArn = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":subnet/" + kept;
+        User user = user("res-endpoint-subnets");
+        user.policy(allowOn("ec2:*", "*") + "," + denyOn("ec2:CreateVpcEndpoint", keptArn) + ","
+                + denyOn("ec2:ModifyVpcEndpoint", keptArn));
+
+        admitted(vpcEndpoint(user, vpc).formParam("SubnetConfiguration.1.SubnetId", open));
+        refused(vpcEndpoint(user, vpc).formParam("SubnetConfiguration.1.SubnetId", kept).post("/").then(),
+                "ec2:CreateVpcEndpoint");
+        refused(vpcEndpoint(user, vpc).formParam("SubnetId.1", open).formParam("SubnetConfiguration.1.SubnetId", open)
+                .formParam("SubnetConfiguration.2.SubnetId", kept).post("/").then(), "ec2:CreateVpcEndpoint");
+
+        String endpoint = adminEc2("CreateVpcEndpoint").formParam("VpcId", vpc)
+                .formParam("ServiceName", "com.amazonaws." + REGION + ".sqs").formParam("VpcEndpointType", "Interface")
+                .formParam("PrivateDnsEnabled", "false").formParam("SubnetId.1", open).post("/").then()
+                .statusCode(200).extract().path("CreateVpcEndpointResponse.vpcEndpoint.vpcEndpointId");
+        cleanup.register(() -> adminEc2("DeleteVpcEndpoints").formParam("VpcEndpointId.1", endpoint).post("/").then()
+                .statusCode(200));
+        refused(user.query("ec2", "ModifyVpcEndpoint").formParam("Version", "2016-11-15")
+                .formParam("VpcEndpointId", endpoint).formParam("SubnetConfiguration.1.SubnetId", kept).post("/")
+                .then(), "ec2:ModifyVpcEndpoint");
+    }
+
+    /** A dry run of a public NAT gateway in {@code subnet} on {@code allocation}. */
+    private static RequestSpecification natGateway(User user, String subnet, String allocation) {
+        return user.query("ec2", "CreateNatGateway").formParam("Version", "2016-11-15").formParam("SubnetId", subnet)
+                .formParam("AllocationId", allocation).formParam("DryRun", "true");
+    }
+
+    /** A dry run of an interface endpoint for SQS in {@code vpc}, its subnets not given yet. */
+    private static RequestSpecification vpcEndpoint(User user, String vpc) {
+        return user.query("ec2", "CreateVpcEndpoint").formParam("Version", "2016-11-15").formParam("VpcId", vpc)
+                .formParam("ServiceName", "com.amazonaws." + REGION + ".sqs").formParam("VpcEndpointType", "Interface")
+                .formParam("PrivateDnsEnabled", "false").formParam("DryRun", "true");
+    }
+
     /** A launch is checked on the group it takes from its launch template too, which also names it either way. */
     @Test
     void aLaunchIsCheckedOnThePlacementGroupOfItsTemplate() {

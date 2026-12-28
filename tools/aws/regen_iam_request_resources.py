@@ -225,6 +225,10 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   path its service's `RunInstances` does (RequestSpotInstances' `LaunchSpecification.KeyName`,
   `LaunchSpecification.SecurityGroupIds[]` and `LaunchSpecification.NetworkInterfaces[].Groups[]`), and so does each of
   a list of them (RequestSpotFleet's);
+- a further list of an `ID_TARGETS` namespace's request whose elements, or a field of whose structures, hold the
+  botocore shape of the id a type is filled by names more of that type (CreateNatGateway's `SecondaryAllocationIds[]`
+  and `AvailabilityZoneAddresses[].AllocationIds[]` beside `AllocationId`, CreateVpcEndpoint's
+  `SubnetConfigurations[].SubnetId` beside `SubnetIds[]`);
 - the id a create answers beside another type's ARN is that type's (`RunJobFlow`: `JobFlowId`, `ClusterArn`), an
   account id member fills a type's `AccountId`, a member qualified by the type's name fills it first
   (`SnapshotClusterIdentifier` for a snapshot), and a variable the reference names `ResourceId` is the type's own
@@ -5010,6 +5014,55 @@ def with_entry_identifiers(resources: list[dict], formats: dict[str, str], ident
     return found
 
 
+def with_further_lists(resources: list[dict], operation: str, models: dict[str, dict]) -> list[dict]:
+    """The resources, and each further list of an `ID_TARGETS` namespace's request that names more of a type its rows
+    fill by its id: a list whose elements hold the botocore shape of that id (CreateNatGateway's
+    `SecondaryAllocationIds[]` beside `AllocationId`, both an `AllocationId`), or a list of structures with a field
+    that holds it, or a list of it (`AvailabilityZoneAddresses[].AllocationIds[]`, CreateVpcEndpoint's
+    `SubnetConfigurations[].SubnetId` beside `SubnetIds[]`). The operation acts on each of them, so each is checked.
+    Only an id shape named as the type's variable is read, which a rule's peer group is not
+    (`ReferencedGroupId`)."""
+    if namespace_of(operation) not in ID_TARGETS:
+        return resources
+    held = _paths_by_shape(models, operation.split(":", 1)[1])
+    named = {path for resource in resources for path in (resource.get("fill") or {}).values()}
+    further = []
+    for resource in resources:
+        fill = resource.get("fill") or {}
+        if not resource.keys() <= {"type", "fill", "apis"} or len(fill) != 1:
+            continue
+        (variable, path), = fill.items()
+        shape = next((shape for shape, paths in held.items() if path in paths), None)
+        if shape is None or kind_of(shape) != "id" or stem(shape) != stem(variable):
+            continue
+        for other in sorted(held[shape]):
+            if "[]" in other and other not in named:
+                named.add(other)
+                further.append({**resource, "fill": {variable: other}})
+    return resources + further
+
+
+def _paths_by_shape(models: dict[str, dict], operation: str) -> dict[str, set[str]]:
+    """The paths of the request's strings and lists of strings, at its top and in the structures of its top-level lists,
+    by the botocore shape each string holds."""
+    found: dict[str, set[str]] = {}
+    for model in models.values():
+        shapes, spec = model["shapes"], model["operations"].get(operation, {})
+        if "input" not in spec:
+            continue
+        for name, member in shapes[spec["input"]["shape"]].get("members", {}).items():
+            fields = {name: member["shape"]}
+            if shapes[member["shape"]]["type"] == "list":
+                element = shapes[member["shape"]]["member"]["shape"]
+                if shapes[element]["type"] == "structure":
+                    fields = {f"{name}[].{field}": given["shape"] for field, given in shapes[element]["members"].items()}
+            for path, held in fields.items():
+                way = _strings(model, shapes[held])
+                if way is not None:
+                    found.setdefault(shapes[held]["member"]["shape"] if way else held, set()).add(path + way)
+    return found
+
+
 def with_batch_entries(resources: list[dict], operation: str, action: str, types: list[str],
                        formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
     """The resources of an operation checked as the action of another operation of its namespace
@@ -7296,6 +7349,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = routed
     else:
         resources = by_client(operation, models, lambda read: read_resources(operation, types, formats, read), formats)
+        resources = with_further_lists(resources, operation, models)
         resources = with_batch_entries(resources, operation, upstream["action"], types, formats, models)
         resources = with_documented_creation(resources, operation, types, formats, models)
         resources = with_made(resources, operation, formats, models)
