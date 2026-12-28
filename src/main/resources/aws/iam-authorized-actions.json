@@ -6310,6 +6310,34 @@
           "callerPolicyWhenChained": false
         }
       ],
+      "GetColumnStatisticsForPartition": [
+        {
+          "action": "glue:GetPartition",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetColumnStatisticsForTable": [
+        {
+          "action": "glue:GetTable",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateColumnStatisticsForPartition": [
+        {
+          "action": "glue:UpdatePartition",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateColumnStatisticsForTable": [
+        {
+          "action": "glue:UpdateTable",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
       "UpdateTable": [
         {
           "action": "glue:PassConnection",
@@ -7372,6 +7400,15 @@
           "types": [
             "Index"
           ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "sagemaker": {
+      "InvokeEndpointWithResponseStream": [
+        {
+          "action": "sagemaker:InvokeEndpoint",
+          "always": true,
           "callerPolicyWhenChained": false
         }
       ]

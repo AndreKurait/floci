@@ -3664,7 +3664,12 @@ where `ActionConfiguration.AlarmTagsPropagation.Enabled` is true, and so does a 
 `sts:SetWebIdentityTokenScope` for a `Scope`. A sentence saying the operation requires
 a list of actions gives each on every request, where the operation is, or on `*` where the Service Reference gives the
 action no resource type: CloudFront's `CopyDistribution` needs `cloudfront:GetDistribution` on the distribution it
-copies and `cloudfront:CreateDistribution` on `*` ("This API operation requires the following IAM permissions"). An
+copies and `cloudfront:CreateDistribution` on `*` ("This API operation requires the following IAM permissions"). So
+does one naming a single action of another name: Glue's `GetColumnStatisticsForTable`,
+`UpdateColumnStatisticsForTable`, `GetColumnStatisticsForPartition` and `UpdateColumnStatisticsForPartition` need
+`glue:GetTable`, `glue:UpdateTable`, `glue:GetPartition` and `glue:UpdatePartition` ("The Identity and Access Management
+(IAM) permission required for this operation is GetTable"), and SageMaker's `InvokeEndpointWithResponseStream` needs
+`sagemaker:InvokeEndpoint` ("your IAM permissions must allow the sagemaker:InvokeEndpoint action"). An
 entry saying none of these is not read ("Permission to retrieve cluster information", `dsql:GetCluster`): the Aurora
 DSQL guide's policy allowing a user to create clusters grants `dsql:CreateCluster` without the actions such entries
 list beside it. A guide's

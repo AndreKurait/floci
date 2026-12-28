@@ -7,6 +7,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -23,6 +24,7 @@ import static org.hamcrest.Matchers.not;
  * A request member whose documentation says that its caller needs a permission beside the operation's own ("If you
  * specify an overrideAlarmConfiguration, you need the UpdateDeploymentGroup IAM permission when calling
  * CreateDeployment.") is refused without it, and the same request without the member needs the operation's own alone.
+ * An operation whose documentation says so of every request is refused without it whatever the request gives.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -110,6 +112,39 @@ class RequestMemberPermissionsIamIntegrationTest {
                 + EnforcementFixtures.statement("Allow", permission, "*"));
         query(having, service, version, action).formParam(member, value).when().post("/").then()
                 .body(not(containsString("not authorized")));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            GetColumnStatisticsForTable | glue:GetTable \
+            | {"DatabaseName":"db","TableName":"rows","ColumnNames":["id"]}
+            UpdateColumnStatisticsForTable | glue:UpdateTable \
+            | {"DatabaseName":"db","TableName":"rows","ColumnStatisticsList":[]}
+            GetColumnStatisticsForPartition | glue:GetPartition \
+            | {"DatabaseName":"db","TableName":"rows","PartitionValues":["one"],"ColumnNames":["id"]}
+            UpdateColumnStatisticsForPartition | glue:UpdatePartition \
+            | {"DatabaseName":"db","TableName":"rows","PartitionValues":["one"],"ColumnStatisticsList":[]}
+            """)
+    void anOperationThatNeedsAPermissionOfAnotherNameIsRefusedWithoutIt(String operation, String permission,
+                                                                        String body) {
+        String own = EnforcementFixtures.statement("Allow", "glue:" + operation, "*");
+        json(user(own), "glue", "AWSGlue." + operation, body).when().post("/").then().statusCode(400)
+                .body(containsString("is not authorized to perform: " + permission));
+        json(user(own + "," + EnforcementFixtures.statement("Allow", permission, "*")), "glue",
+                "AWSGlue." + operation, body).when().post("/").then().body(not(containsString("not authorized")));
+    }
+
+    @Test
+    void aStreamedInvocationNeedsThePermissionOfOneThatIsNot() {
+        String own = EnforcementFixtures.statement("Allow", "sagemaker:InvokeEndpointWithResponseStream", "*");
+        String path = "/endpoints/one/invocations-response-stream";
+        given().contentType("application/json").header("Authorization", auth(user(own), "sagemaker")).body("{}")
+                .when().post(path).then().statusCode(403)
+                .body(containsString("is not authorized to perform: sagemaker:InvokeEndpoint on resource: "));
+        String having = user(own + "," + EnforcementFixtures.statement("Allow", "sagemaker:InvokeEndpoint",
+                "arn:aws:sagemaker:" + REGION + ":" + ACCOUNT + ":endpoint/one"));
+        given().contentType("application/json").header("Authorization", auth(having, "sagemaker")).body("{}")
+                .when().post(path).then().body(not(containsString("not authorized")));
     }
 
     private String user(String statements) {

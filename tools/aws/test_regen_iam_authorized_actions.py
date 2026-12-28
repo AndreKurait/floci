@@ -6975,6 +6975,26 @@ def test_a_required_permission_is_checked_on_any_resource_without_a_type_and_unr
          "callerPolicyWhenChained": False}]}}
 
 
+@pytest.mark.parametrize("sentence", [
+    "The Identity and Access Management (IAM) permission required for this operation is <code>GetTable</code>.",
+    "Before you can use this operation, your IAM permissions must allow the <code>glue:GetTable</code> action.",
+    "The IAM principal invoking this operation must have the <code>glue:GetTable</code> permission."])
+def test_the_one_permission_an_operations_documentation_requires_is_needed_on_every_request(sentence):
+    document, models = copy_document("GetColumnStatisticsForTable", ("GetTable", "GetTables"))
+    model = json.loads(json.dumps(models["cloudfront"]).replace("cloudfront", "glue"))
+    model["operations"]["GetColumnStatisticsForTable"]["documentation"] = f"<p>Retrieves statistics.</p> <p>{sentence}</p>"
+    document = json.loads(json.dumps(document).replace("cloudfront", "glue"))
+    assert r.documented_companions([document], {"glue": model}) == {"glue": {"GetColumnStatisticsForTable": [
+        {"action": "glue:GetTable", "always": True, "callerPolicyWhenChained": False}]}}
+
+
+def test_a_required_permission_of_another_service_is_not_read():
+    document, models = copy_document(items=("GetDistribution",))
+    models["cloudfront"]["operations"]["CopyDistribution"]["documentation"] = (
+        "<p>The IAM principal invoking this operation must have the <code>s3:GetDistribution</code> permission.</p>")
+    assert r.documented_companions([document], models) == {}
+
+
 def test_a_required_permission_naming_no_action_fails_the_generation():
     document, models = copy_document(items=("GetDistribution", "the distribution's origin"))
     with pytest.raises(ValueError, match="lists 'the distribution's origin' among the IAM permissions"):

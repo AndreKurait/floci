@@ -9550,6 +9550,13 @@ REQUIRED_TO_RE = re.compile(r"(?:^|\. )(?P<action>[A-Z][A-Za-z]+) permission is 
 REQUIRES_ALL_RE = re.compile(r"This API operation requires the following IAM permissions:\s*(?:</p>)?\s*"
                              r"<ul>(?P<list>.*?)</ul>", re.S)
 REQUIRES_ITEM_RE = re.compile(r"<li>(?P<item>.*?)</li>", re.S)
+# A sentence of the operation's saying every request of it needs one action of another name ("The Identity and Access
+# Management (IAM) permission required for this operation is GetTable.", "Before you can use this operation, your IAM
+# permissions must allow the sagemaker:InvokeEndpoint action.", "The IAM principal invoking this operation must have the
+# ecr:BatchGetImage permission.").
+REQUIRES_ONE_RE = re.compile(r"\b(?:permission required for this operation is|Before you can use this operation, your IAM "
+                             r"permissions must allow the|The IAM principal invoking this operation must have the) "
+                             r"(?P<action>(?:[a-z0-9-]+:)?[A-Z][A-Za-z0-9]+)\b")
 # botocore's documentation of a request member naming an action, with the closed list of those a principal can be
 # granted by it (`resource_policy_actions`: Signer's AddProfilePermission, "You can designate the following actions to an
 # account."), and an item of the list opening with its action.
@@ -9964,7 +9971,8 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
     cluster": step 3.2). An entry naming no member ("Permission to retrieve cluster information") says no when, and
     one placed on neither is left unread. And a sentence saying every request of the operation needs each action of
     a list ("This API operation requires the following IAM permissions:", CloudFront's CopyDistribution:
-    GetDistribution, CreateDistribution), each needed on every request, where the operation is (`always`), or on `*`
+    GetDistribution, CreateDistribution), or one of another name ("The Identity and Access Management (IAM) permission
+    required for this operation is GetTable", Glue's GetColumnStatisticsForTable), each needed on every request, where the operation is (`always`), or on `*`
     where the reference gives the action no type (`anyResource`), and left unread where it gives the action only types
     the operation's own action is not given. A path the
     request does not hold, or a list's entry naming no action, fails the generation: botocore's documentation names a
@@ -9986,6 +9994,9 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
                         raise ValueError(f"botocore's documentation of {namespace}:{name} lists '{each}' among the "
                                          f"IAM permissions it requires, which names no action")
                     every.add(f"{namespace}:{each}")
+            for sentence in REQUIRES_ONE_RE.finditer(plain):
+                each = sentence["action"]
+                every.add(each if ":" in each else f"{namespace}:{each}")
             for entry in REQUIRED_ENTRY_RE.finditer(text):
                 body = _plain(entry["body"])
                 when = WHEN_SPECIFYING_RE.match(body)
@@ -10043,8 +10054,8 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
                     {"action": action, "member": path, "held": path, "types": types,
                      "callerPolicyWhenChained": False})
         for action in sorted(every - set(triggers)):
-            each = action.split(":", 1)[1]
-            if each not in listed or _tagging(actions, each) or action in already:
+            service, each = action.split(":", 1)
+            if service != namespace or each not in listed or _tagging(actions, each) or action in already:
                 continue
             # Checked where the operation is, on its own resources of the action's types (step 3.1), or on `*` where
             # the reference gives the action none, as `member_flag_companions` places its actions; one whose types the
