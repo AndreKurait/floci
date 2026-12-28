@@ -563,16 +563,18 @@ public class CodePipelineService implements StoredResourceArns {
     private ObjectNode updatePipeline(JsonNode request, String region, String account) {
         JsonNode declaration = request.get("pipeline");
         String name = validatePipelineDeclaration(declaration);
-        CodePipelinePipeline pipeline = requirePipeline(account, region, name);
-        int version = pipeline.getVersion() == null ? 1 : pipeline.getVersion() + 1;
-        pipeline.setVersion(version);
-        pipeline.setUpdated(now());
-        pipeline.setDeclaration(normalizeDeclaration(declaration, version));
-        initializeTransitions(pipeline);
-        String pollLockKey = pipelineLockKey(account, region, name);
-        sourcePollLocks.withLock(pollLockKey, () -> {
-            putPipeline(pipeline);
-            resetSourcePollingBaselines(pipeline);
+        // The store hands out the pipeline itself, so it changes only under the lock: a poll that saw the new source
+        // beside the revision of the old one would start the pipeline, though no source changed.
+        CodePipelinePipeline pipeline = sourcePollLocks.withLock(pipelineLockKey(account, region, name), () -> {
+            CodePipelinePipeline stored = requirePipeline(account, region, name);
+            int version = stored.getVersion() == null ? 1 : stored.getVersion() + 1;
+            stored.setVersion(version);
+            stored.setUpdated(now());
+            stored.setDeclaration(normalizeDeclaration(declaration, version));
+            initializeTransitions(stored);
+            putPipeline(stored);
+            resetSourcePollingBaselines(stored);
+            return stored;
         });
         ObjectNode response = mapper.createObjectNode();
         response.set("pipeline", pipeline.getDeclaration());
