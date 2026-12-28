@@ -177,6 +177,7 @@ class AthenaForwardAccessTest {
     @Test
     void aDuckDbWorkGroupsTableIsWrittenAsTheCallersForwardAccessSessionAndNeverAsTheAccount() {
         service.createWorkGroup(AthenaSidecarQueryRunner.workGroupRequest("duck", "DuckDB"), REGION);
+        when(s3.bucketExists("athena-results")).thenReturn(true);
         when(glue.getTable("default", "copied")).thenThrow(new AwsException("EntityNotFoundException", "none", 400));
         List<String> checked = new CopyOnWriteArrayList<>();
         when(enforcement.serviceRequestCheck(eq("athena.amazonaws.com"), any())).thenReturn((action, resource) -> {
