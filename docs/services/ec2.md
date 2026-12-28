@@ -2829,15 +2829,6 @@ The request retains that resolved ID, so deleting and recreating a template unde
 name cannot redirect an authorized mutation to the replacement. `CreateLaunchTemplate`
 authorizes a new template's ARN and preserves the duplicate-name error for an existing name.
 
-Deleting versions updates `$Latest` to the highest surviving version. New versions receive numbers
-above every previously issued version, including deleted versions, and the counter survives restart.
-
-`ModifyLaunchTemplate` honors `DryRun` for requests by template ID or name. A valid
-dry run returns `DryRunOperation` with HTTP 412 and leaves the default version,
-latest version, and stored launch data unchanged.
-Exactly one of `LaunchTemplateId` and `LaunchTemplateName` is required, including
-on a dry run; missing or conflicting selectors fail before any state changes.
-
 #### Launch template data members
 
 These members of `RequestLaunchTemplateData` are stored and read back unchanged by
