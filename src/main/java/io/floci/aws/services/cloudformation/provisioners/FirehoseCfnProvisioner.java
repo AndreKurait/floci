@@ -153,9 +153,8 @@ public class FirehoseCfnProvisioner extends UntaggedCfnLifecycle {
                 if (!ctx.leaves(TYPE, props, ENCRYPTION)) {
                     reconcileEncryption(name, props, ctx);
                 }
-                if (!ctx.leavesTags(r)) {
-                    reconcileTags(name, existing, tags);
-                }
+                // UpdateDestination carries no tags.
+                MovedTags.move(r, props, ctx, name, this::tagCalls);
             });
         } else {
             ctx.requireCreate(r, props);
@@ -205,7 +204,9 @@ public class FirehoseCfnProvisioner extends UntaggedCfnLifecycle {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return undoUpdate(resource);
+        boolean undone = undoUpdate(resource);
+        MovedTags.restore(resource, this::tagCalls);
+        return undone;
     }
 
     private String create(String name, DeliveryStreamDescription.S3Destination s3, RedshiftDestination redshift,
@@ -337,29 +338,17 @@ public class FirehoseCfnProvisioner extends UntaggedCfnLifecycle {
         return value.isNull() ? value : StringNode.valueOf(text);
     }
 
-    /**
-     * UpdateDestination carries no tags, so on the update path the template's Tags are driven to
-     * their desired state through TagDeliveryStream and UntagDeliveryStream, the two calls the
-     * registry schema's update handler declares. A key the template dropped is untagged rather than
-     * left over from the previous revision.
-     */
-    private void reconcileTags(String name, DeliveryStreamDescription existing,
-                               List<DeliveryStreamDescription.Tag> desired) {
-        Map<String, String> desiredByKey = new LinkedHashMap<>();
-        for (DeliveryStreamDescription.Tag tag : desired) {
-            desiredByKey.put(tag.getKey(), tag.getValue());
-        }
-        Map<String, String> current = new LinkedHashMap<>();
-        for (DeliveryStreamDescription.Tag tag : existing.getTags()) {
-            current.put(tag.getKey(), tag.getValue());
-        }
-        List<String> stale = ProvisionContext.staleTagKeys(current, desiredByKey);
-        if (!stale.isEmpty()) {
-            firehoseService.untagDeliveryStream(name, stale);
-        }
-        if (!desired.isEmpty()) {
-            firehoseService.tagDeliveryStream(name, desired);
-        }
+    private MovedTags.Calls tagCalls(String name, String region) {
+        return new MovedTags.Calls(() -> tags(firehoseService.describeDeliveryStream(name)),
+                keys -> firehoseService.untagDeliveryStream(name, keys),
+                tags -> firehoseService.tagDeliveryStream(name, tags.entrySet().stream()
+                        .map(tag -> new DeliveryStreamDescription.Tag(tag.getKey(), tag.getValue())).toList()));
+    }
+
+    private static Map<String, String> tags(DeliveryStreamDescription stream) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        stream.getTags().forEach(tag -> tags.put(tag.getKey(), tag.getValue()));
+        return tags;
     }
 
     /**
