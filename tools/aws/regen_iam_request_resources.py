@@ -7272,23 +7272,19 @@ def namespace_id_prefixes(namespace: str, models: dict[str, dict],
 
 
 def patterned_id_prefixes(models: dict[str, dict], kinds: Iterable[str]) -> dict[str, str]:
-    """Disjoint leading id prefixes from named model shapes, removing a narrower type's alternatives.
-
-    SSM's InstanceId accepts both EC2 and managed ids, while ManagedInstanceId identifies the narrower type.
-    Only anchored literal hyphen prefixes are understood; an ambiguous type is not guessed, and one whose shape
-    anchors none is not read by id.
-    """
+    """The id prefix of each type whose id shape in the model (`InstanceId`, `ManagedInstanceId`) has a pattern that
+    anchors a literal one, a narrower type's prefixes removed from a wider one's: SSM's `InstanceId` accepts both EC2
+    and managed-node ids, and `ManagedInstanceId` the managed nodes'. A type left with no single prefix is refused,
+    never guessed; one whose shape anchors none is not read by id."""
     found = {}
     for kind in kinds:
-        patterns = {model["shapes"].get(_shape_name(kind) + "Id", {}).get("pattern", "")
-                    for model in models.values()}
+        patterns = {model["shapes"].get(_shape_name(kind) + "Id", {}).get("pattern", "") for model in models.values()}
         prefixes = {prefix for pattern in patterns for prefix in re.findall(r"\^([a-z][a-z0-9]*-)", pattern)}
         if prefixes:
             found[kind] = prefixes
     result = {}
     for kind, prefixes in found.items():
-        narrower = set().union(*(other for name, other in found.items()
-                                 if name != kind and other < prefixes))
+        narrower = set().union(*(other for name, other in found.items() if name != kind and other < prefixes))
         distinct = prefixes - narrower
         if len(distinct) != 1:
             raise ValueError(f"{kind}: model id pattern has no unambiguous prefix")
@@ -7304,7 +7300,8 @@ def id_targets(operation: str, types: list[str], formats: dict[str, str], models
     the action acts on, or else the request's list of whatever resources it acts on (`Resources`, of the tagging
     calls). None when the request has neither, and the ordinary rules read it. A prefix only the vendored API
     reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list, never a typed list.
-    Outside `ID_TARGETS` the types are those whose id shape gives a prefix (`patterned_id_prefixes`)."""
+    Outside `ID_TARGETS` the types are those whose id shape gives a prefix (`patterned_id_prefixes`), and a list of
+    their ids stands beside what else the request names (`SendCommand`'s `InstanceIds`, beside its document)."""
     if known is None:
         known = namespace_id_prefixes(namespace_of(operation), models)
     if known is None:

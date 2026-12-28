@@ -1,11 +1,11 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.rds.RdsService;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -17,13 +17,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The {@code Parameters} of a {@code DBParameterGroup} or {@code DBClusterParameterGroup}. An update sets
- * the ones the template changed and resets the ones it dropped, so a parameter set outside the stack stays. What each
- * parameter it touched held before is kept on the resource until the update settles, for a rollback.
+ * The {@code Parameters} of a {@code DBParameterGroup} or {@code DBClusterParameterGroup}. An update resets the ones
+ * the template dropped and sets the ones the group holds another value of, so a parameter set outside the stack stays.
+ * What each parameter it touched held before is kept on the resource until the update settles, for a rollback.
  */
 final class RdsCfnParameters {
 
     static final String UNDO_ATTR = "__FlociRdsParametersUndo";
+    /** Upstream Floci's record of the same update, on a stack that it stored before the rollback was done. */
+    static final String UPSTREAM_UNDO_ATTR = "__FlociDbParameterGroupSnapshot";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The operations of one of the two kinds of group, on a group of one name and region. */
@@ -86,33 +88,60 @@ final class RdsCfnParameters {
 
     /** The parameters a template declares, each value as the text RDS takes. */
     static Map<String, String> declared(JsonNode parameters, CloudFormationTemplateEngine engine) {
-        Map<String, String> declared = new LinkedHashMap<>();
         JsonNode resolved = parameters == null ? null : engine.resolveNodeOmittingNoValue(parameters);
-        if (resolved != null && resolved.isObject()) {
-            resolved.properties().forEach(entry -> {
-                if (!entry.getValue().isNull()) {
-                    declared.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
+        return resolved != null && resolved.isObject() ? values(resolved) : new LinkedHashMap<>();
+    }
+
+    private static Map<String, String> values(JsonNode resolved) {
+        Map<String, String> values = new LinkedHashMap<>();
+        resolved.properties().forEach(entry -> {
+            if (!entry.getValue().isNull()) {
+                values.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
+            }
+        });
+        return values;
+    }
+
+    /** The template's {@code Parameters}, or null when it has none; anything but a map is refused. */
+    static Map<String, String> ofTemplate(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode parameters = props == null ? null : props.get("Parameters");
+        JsonNode resolved = parameters == null ? null : engine.resolveNodeOmittingNoValue(parameters);
+        if (resolved == null || resolved.isNull() || resolved.isMissingNode()) {
+            return null;
+        }
+        if (!resolved.isObject()) {
+            throw new AwsException("ValidationError", "Parameters must be a map of parameter names to values", 400);
+        }
+        return values(resolved);
+    }
+
+    /**
+     * Moves a kept group from what the previous template declared to {@code template}, null for one without
+     * {@code Parameters}. As the AWS handlers do, a DB parameter group then keeps them all, and gets back a declared
+     * value that was changed outside the stack with every update; a DB cluster parameter group does so only when the
+     * template's parameters change, and keeps a dropped one whose value was changed outside the stack.
+     */
+    static void update(StackResource r, Group group, String name, String region, Map<String, String> before,
+                       Map<String, String> template) {
+        boolean cluster = r.getResourceType().endsWith("::DBClusterParameterGroup");
+        Map<String, String> held = group.parameters();
+        Map<String, String> declared = template == null ? Map.of() : template;
+        Map<String, String> changed = new LinkedHashMap<>();
+        List<String> dropped = new ArrayList<>();
+        if (!cluster || !declared.equals(before)) {
+            changed.putAll(declared);
+            changed.entrySet().removeAll(held.entrySet());
+            before.forEach((parameter, value) -> {
+                boolean keeps = cluster ? !value.equals(held.get(parameter)) : template == null;
+                if (!declared.containsKey(parameter) && !keeps) {
+                    dropped.add(parameter);
                 }
             });
         }
-        return declared;
-    }
-
-    /** Moves a kept group from what the previous template declared to what this one does. */
-    static void update(StackResource r, Group group, String name, String region, Map<String, String> before,
-                       Map<String, String> declared) {
-        Map<String, String> changed = new LinkedHashMap<>();
-        declared.forEach((parameter, value) -> {
-            if (!value.equals(before.get(parameter))) {
-                changed.put(parameter, value);
-            }
-        });
-        List<String> dropped = before.keySet().stream().filter(parameter -> !declared.containsKey(parameter)).toList();
         ObjectNode undo = MAPPER.createObjectNode().put("name", name).put("region", region);
         ObjectNode restore = undo.putObject("restore");
         ObjectNode methods = undo.putObject("applyMethods");
         ArrayNode absent = undo.putArray("absent");
-        Map<String, String> held = group.parameters();
         List<String> touched = new ArrayList<>(changed.keySet());
         touched.addAll(dropped);
         for (String parameter : touched) {
@@ -124,25 +153,22 @@ final class RdsCfnParameters {
             }
         }
         r.getAttributes().put(UNDO_ATTR, undo.toString());
-        if (!changed.isEmpty()) {
-            group.modify(changed, null);
-        }
         if (!dropped.isEmpty()) {
             group.reset(dropped);
+        }
+        if (!changed.isEmpty()) {
+            group.modify(changed, null);
         }
     }
 
     /** Puts back what {@link #update} changed; false when the resource's update did not keep its group. */
     static boolean rollback(RdsService rds, StackResource r) {
-        String saved = r.getAttributes().get(UNDO_ATTR);
-        if (saved == null) {
-            return false;
+        JsonNode undo = CfnRollback.updateSnapshot(r, UNDO_ATTR);
+        if (undo == null) {
+            undo = upstreamUndo(r);
         }
-        JsonNode undo;
-        try {
-            undo = MAPPER.readTree(saved);
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Could not read the saved parameters of " + r.getLogicalId(), e);
+        if (undo == null) {
+            return false;
         }
         Group group = group(rds, r.getResourceType(), JsonNodes.asText(undo.path("name")),
                 JsonNodes.asText(undo.path("region")));
@@ -155,8 +181,28 @@ final class RdsCfnParameters {
         if (!absent.isEmpty()) {
             group.reset(absent);
         }
-        r.getAttributes().remove(UNDO_ATTR);
+        dropUndo(r);
         return true;
+    }
+
+    static void dropUndo(StackResource r) {
+        r.getAttributes().remove(UNDO_ATTR);
+        r.getAttributes().remove(UPSTREAM_UNDO_ATTR);
+    }
+
+    /** {@link #UPSTREAM_UNDO_ATTR} in the form of {@link #UNDO_ATTR}, or null when the resource has none. */
+    private static JsonNode upstreamUndo(StackResource r) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(r, UPSTREAM_UNDO_ATTR);
+        if (snapshot == null) {
+            return null;
+        }
+        Map<String, String> held = CfnRollback.snapshotTags(snapshot);
+        ObjectNode undo = MAPPER.createObjectNode().put("name", r.getPhysicalId())
+                .put("region", CfnRollback.snapshotText(snapshot, "region"));
+        undo.set("restore", snapshot.path("tags"));
+        ArrayNode absent = undo.putArray("absent");
+        Ec2Tags.touchedKeys(snapshot).stream().filter(parameter -> !held.containsKey(parameter)).forEach(absent::add);
+        return undo;
     }
 
     static Map<String, String> texts(JsonNode object) {

@@ -594,11 +594,11 @@ notes:
   AWS::EC2::Subnet: 'another `Ipv6CidrBlock` takes the place of the old one in place, a dropped one is taken away, and both fail while an interface has an address in the old one; `EnableDns64`, `EnableLniAtDeviceIndex` and `PrivateDnsNameOptionsOnLaunch` are applied on create and on update in place, a dropped one staying as it is, and a failed update puts them back; `Ipv6Native` and `OutpostArn` are stored with the subnet and a change replaces it, an Outpost being recorded and not looked up; its blocks may come out of IPAM pools that plan the space of its VPC, and another pool or netmask length replaces the subnet'
   AWS::EC2::Route: "`InstanceId`, `NetworkInterfaceId` and `TransitGatewayId` are targets, checked as `CreateRoute` checks them: a transit gateway needs an available attachment in the route table's VPC, so the route names the attachment in `DependsOn`; `VpcEndpointId` must name an endpoint that exists, is described as the route's gateway and turns the route to `blackhole` when the endpoint is deleted; `CarrierGatewayId`, `LocalGatewayId`, `CoreNetworkArn` and `OdbNetworkArn` are stored and described as given, not looked up, and no traffic is routed through them"
   AWS::ApplicationAutoScaling::ScalableTarget: '`ScheduledActions` are accepted and not run; Floci has no scheduled scaling'
+  AWS::RDS::DBParameterGroup: '`Parameters` are applied on create, and an update resets the ones the template drops, keeping parameters set outside the stack; a template without `Parameters` resets none'
+  AWS::RDS::DBClusterParameterGroup: '`Parameters` are applied on create, and an update resets the ones the template drops, keeping parameters set or changed outside the stack'
   AWS::RDS::DBInstance: starts a real container
   AWS::RDS::DBCluster: starts a real container
   AWS::RDS::DBSubnetGroup: '`DBSubnetGroupDescription`, `SubnetIds` and `Tags` update in place'
-  AWS::RDS::DBParameterGroup: '`Parameters` applied on create and update; an update resets the ones it drops'
-  AWS::RDS::DBClusterParameterGroup: '`Parameters` applied on create and update; an update resets the ones it drops'
   AWS::RDS::DBProxy: 'another name, engine family, subnet list or network type makes a new proxy, which needs another `DBProxyName`; everything else updates in place'
   AWS::RDS::DBProxyEndpoint: '`VpcSecurityGroupIds` and `Tags` update in place; another proxy, subnet list or network type makes a new endpoint, which needs another `DBProxyEndpointName`; a changed `TargetRole` is refused'
   AWS::RDS::DBProxyTargetGroup: 'configures the proxy''s `default` group; updates in place, and moves to the new proxy''s group when `DBProxyName` changes'

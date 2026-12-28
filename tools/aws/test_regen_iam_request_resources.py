@@ -5053,6 +5053,31 @@ def test_id_targets_reject_unknown_types_ambiguous_prefixes_and_malformed_member
         assert r.validate(invalid), (field, value)
 
 
+def test_mixed_json_targets_keep_the_named_document_and_derive_disjoint_prefixes():
+    ssm = model({"SendCommand": {"DocumentName": "String", "InstanceIds": "Strings"}}, "json")
+    ssm["shapes"]["InstanceId"] = {"type": "string", "pattern": r"(^i-(\w{8}|\w{17})$)|(^mi-\w{17}$)"}
+    ssm["shapes"]["ManagedInstanceId"] = {"type": "string", "pattern": r"(^mi-[0-9a-f]{17}$)"}
+    formats = {"document": "arn:${Partition}:ssm:${Region}:${Account}:document/${DocumentName}",
+               "instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
+               "managed-instance": "arn:${Partition}:ssm:${Region}:${Account}:managed-instance/${InstanceId}"}
+    upstream = {"action": "ssm:SendCommand", "types": list(formats)}
+    entry = r.entry_for("ssm:SendCommand", upstream, formats, {"ssm": ssm})
+    assert entry["resources"] == [{"type": "document", "fill": {"DocumentName": "DocumentName"}}]
+    assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceIds",
+                                "prefixes": {"instance": "i-", "managed-instance": "mi-"}}
+    ssm["shapes"]["InstanceId"]["pattern"] = r"(^i-\w{17}$)|(^other-\w{17}$)"
+    with pytest.raises(ValueError, match="unambiguous"):
+        r.entry_for("ssm:SendCommand", upstream, formats, {"ssm": ssm})
+
+
+def test_send_command_checks_the_instances_it_names_beside_its_document():
+    entry = json.loads(r.OUTPUT.read_text())["operations"]["ssm:SendCommand"]
+    assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceIds",
+                                "prefixes": {"instance": "i-", "managed-instance": "mi-"}}
+    assert {"type": "document", "fill": {"DocumentName": "DocumentName"}, "apis": ["json/2014-11-06"]} \
+        in entry["resources"]
+
+
 @pytest.mark.parametrize("operation", [
     "GetLandingZone", "UpdateLandingZone", "DeleteLandingZone", "ResetLandingZone",
     "GetBaseline", "GetEnabledBaseline", "UpdateEnabledBaseline", "ResetEnabledBaseline", "DisableBaseline",

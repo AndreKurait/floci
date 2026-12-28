@@ -79,6 +79,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -1866,6 +1867,106 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any(), anyMap());
         verify(rdsService, never()).deleteDbSubnetGroup(any(), any());
         assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void parametersThatAreNoMapAreRefusedBeforeTheGroupIsCreated() {
+        StackResource r = provision("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
+                 "Parameters":["max_connections"]}
+                """);
+
+        assertEquals("Parameters must be a map of parameter names to values", r.getStatusReason());
+        verify(rdsService, never()).createDbParameterGroup(any(), any(), any(), anyMap(), any());
+    }
+
+    @Test
+    void aNewParameterGroupWhoseParametersAreRefusedIsDeletedAndTheRenamedOneKept() {
+        when(rdsService.createDbParameterGroup(any(), any(), any(), anyMap(), any())).thenReturn(
+                new DbParameterGroup("new-pg", "postgres16", "params"));
+        when(rdsService.modifyDbParameterGroup(any(), any(), any(), any()))
+                .thenThrow(new AwsException("InvalidParameterValue", "refused", 400));
+
+        StackResource r = provisionExisting("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"new-pg","Family":"postgres16","Description":"params",
+                 "Parameters":{"max_connections":"300"}}
+                """, "us-east-1", "old-pg", Map.of());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService).deleteDbParameterGroup("new-pg", "us-east-1");
+        verify(rdsService, never()).deleteDbParameterGroup("old-pg", "us-east-1");
+    }
+
+    @Test
+    void aFailedParameterUpdatePutsBackTheParametersItReset() {
+        when(rdsService.modifyDbParameterGroup("my-pg", Map.of("max_connections", "300"), null, "us-east-1"))
+                .thenThrow(new AwsException("InvalidParameterValue", "refused", 400));
+
+        StackResource r = replaceWorkMemWithMaxConnections();
+
+        InOrder calls = inOrder(rdsService);
+        calls.verify(rdsService).resetDbParameterGroup("my-pg", false, List.of("work_mem"), "us-east-1");
+        calls.verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"),
+                Map.of("work_mem", "immediate"), "us-east-1");
+        assertFalse(r.getAttributes().containsKey("__FlociRdsParametersUndo"));
+    }
+
+    @Test
+    void aParameterRestoreThatFailedIsRetriedWhenTheRollbackIsContinued() {
+        when(rdsService.modifyDbParameterGroup(any(), any(), any(), any()))
+                .thenThrow(new AwsException("InternalFailure", "write failed", 500));
+        StackResource r = replaceWorkMemWithMaxConnections();
+        clearInvocations(rdsService);
+        doReturn(null).when(rdsService).modifyDbParameterGroup(any(), any(), any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"),
+                Map.of("work_mem", "immediate"), "us-east-1");
+        verify(rdsService).resetDbParameterGroup("my-pg", false, List.of("max_connections"), "us-east-1");
+        assertFalse(r.getAttributes().containsKey("__FlociRdsParametersUndo"));
+    }
+
+    /** Upstream Floci keeps the parameters that its update changed in a record of its own. */
+    @ParameterizedTest
+    @ValueSource(strings = {"DBParameterGroup", "DBClusterParameterGroup"})
+    void theRollbackOfAnUpdateThatUpstreamFlociBeganPutsTheParametersBack(String kind) {
+        StackResource r = new StackResource();
+        r.setLogicalId("Pg");
+        r.setResourceType("AWS::RDS::" + kind);
+        r.setPhysicalId("my-pg");
+        r.getAttributes().put("__FlociDbParameterGroupParameters", "{\"work_mem\":\"4096\"}");
+        r.getAttributes().put("__FlociDbParameterGroupSnapshot", """
+                {"region":"eu-west-1","touched":["work_mem","max_connections"],"tags":{"work_mem":"4096"},
+                 "tagKeys":"{\\"work_mem\\":\\"4096\\"}"}""");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        if (kind.equals("DBParameterGroup")) {
+            verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"), Map.of(), "eu-west-1");
+            verify(rdsService).resetDbParameterGroup("my-pg", false, List.of("max_connections"), "eu-west-1");
+        } else {
+            verify(rdsService).modifyDbClusterParameterGroup("my-pg", Map.of("work_mem", "4096"), Map.of(),
+                    "eu-west-1");
+            verify(rdsService).resetDbClusterParameterGroup("my-pg", false, List.of("max_connections"), "eu-west-1");
+        }
+        assertFalse(r.getAttributes().containsKey("__FlociDbParameterGroupSnapshot"));
+        assertFalse(provisioner.rollbackUpdate(r));
+    }
+
+    /** An update, expected to fail, from {@code work_mem=4096} to {@code max_connections=300}. */
+    private StackResource replaceWorkMemWithMaxConnections() {
+        DbParameterGroup group = new DbParameterGroup("my-pg", "postgres16", "params");
+        group.getParameters().put("work_mem", "4096");
+        when(rdsService.getDbParameterGroup("my-pg", "us-east-1")).thenReturn(group);
+        String template = """
+                {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
+                 "Parameters":{"%s":"%s"}}""";
+        StackResource r = dispatcherAllowing("rds:*").provision("Pg", "AWS::RDS::DBParameterGroup",
+                props(template.formatted("max_connections", "300")), engine(), "us-east-1", "000000000000", "my-stack",
+                "my-pg", Map.of(), event -> { }, props(template.formatted("work_mem", "4096")), null, null, engine());
+        assertEquals("CREATE_FAILED", r.getStatus());
+        return r;
     }
 
     @Test
