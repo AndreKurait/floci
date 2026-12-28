@@ -3805,8 +3805,10 @@ deleted or its delete failed.
 A resource fails with `<physical id> already exists in stack <stack ARN>` when the entity it names
 already belongs to another logical ID of the stack, for example after a logical ID is renamed while
 `TableName` stays. Nothing is written, and the stack rolls back. The names an update moves away
-from or removes stay taken until it ends, also with `DeletionPolicy: Retain`. AWS refuses some of
-these templates earlier, before the deployment starts.
+from or removes stay taken until it ends, also with `DeletionPolicy: Retain`. So two
+`AWS::S3::BucketPolicy` cannot change buckets, and two `AWS::EC2::VPCEndpointServicePermissions` cannot
+change services, in one update: one update frees the name, the next takes it. For some types AWS and
+Floci refuse such a template earlier, before the deployment starts.
 
 Floci compares the type's primary identifier in AWS's resource schema. It does not check:
 
@@ -3815,8 +3817,8 @@ Floci compares the type's primary identifier in AWS's resource schema. It does n
 - `AWS::Scheduler::Schedule` and `AWS::Batch::JobDefinition`
 - an identifier property that is omitted or does not resolve, except `EventBusName` of
   `AWS::Events::EventBusPolicy`, which then means the `default` bus
-- an identifier behind a dynamic reference (`{{resolve:...}}`) whose value changed since the last
-  deployment
+- an identifier behind a `{{resolve:secretsmanager:...}}` reference whose value changed since the last
+  deployment. The value a `{{resolve:ssm:...}}` reference had is kept, so that one is checked
 - an entity an earlier update removed from the template and failed to delete
 - another stack
 

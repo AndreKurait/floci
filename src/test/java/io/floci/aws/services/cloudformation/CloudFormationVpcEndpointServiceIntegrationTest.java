@@ -12,21 +12,25 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.cloudformation.model.Parameter;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.AllowedPrincipal;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.PermissionType;
 import software.amazon.awssdk.services.ec2.model.ServiceConfiguration;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -303,47 +307,13 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
         }
     }
 
-    /** Each service has the permissions the template names last, whichever of the two moves first. */
-    @Test
-    void permissionsThatChangePlacesAreThoseOfTheOtherServiceAndGoBackAfterAFailedUpdate() {
-        String stack = "vpce-swap-" + UUID.randomUUID().toString().substring(0, 8);
-        String one = "arn:aws:iam::111122223333:root";
-        String two = "arn:aws:iam::444455556666:root";
-        List<Parameter> parameters = List.of(parameter("Acceptance", "true"), parameter("Principal", one),
-                parameter("Marker", "one"));
-        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
-                Region.US_EAST_1);
-             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
-            cfn.createStack(r -> r.stackName(stack).templateBody(twoPermissions(stack, "Service", "Other", two)
-                    .toString()).parameters(parameters));
-            try {
-                Map<String, String> outputs = outputs(CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE"));
-                String first = outputs.get("ServiceRef");
-                String second = outputs.get("OtherRef");
-                assertEquals(List.of(one), principals(ec2, first));
-                assertEquals(List.of(two), principals(ec2, second));
-
-                ObjectNode swapped = twoPermissions(stack, "Other", "Service", two);
-                cfn.updateStack(r -> r.stackName(stack).templateBody(failing(swapped, "Permissions", "Twin"))
-                        .parameters(parameters));
-                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_ROLLBACK_COMPLETE");
-                assertEquals(List.of(one), principals(ec2, first));
-                assertEquals(List.of(two), principals(ec2, second));
-
-                cfn.updateStack(r -> r.stackName(stack).templateBody(swapped.toString()).parameters(parameters));
-                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
-                assertEquals(List.of(two), principals(ec2, first));
-                assertEquals(List.of(one), principals(ec2, second));
-            } finally {
-                cfn.deleteStack(r -> r.stackName(stack));
-                cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(stack));
-            }
-        }
-    }
-
-    /** A resource an update adds for the service of one it removes: the new one has it, unless the update fails. */
-    @Test
-    void permissionsThatTakeTheServiceOfRemovedOnesStayAndGiveItBackAfterAFailedUpdate() {
+    /**
+     * AWS makes a replacement before it deletes what it replaces, and a create refuses what exists: permissions of a
+     * service that others of the stack have are not taken in the same update, whether these move or go.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void permissionsOfAServiceThatOthersOfTheStackHaveAreRefused(boolean swaps) {
         String stack = "vpce-taken-" + UUID.randomUUID().toString().substring(0, 8);
         String one = "arn:aws:iam::111122223333:root";
         String two = "arn:aws:iam::444455556666:root";
@@ -352,31 +322,93 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
                 Region.US_EAST_1);
              Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
-            cfn.createStack(r -> r.stackName(stack).templateBody(movedTemplate(stack, "Service").toString())
-                    .parameters(parameters));
+            ObjectNode before = swaps ? twoPermissions(stack, "Service", "Other", two)
+                    : movedTemplate(stack, "Service");
+            cfn.createStack(r -> r.stackName(stack).templateBody(before.toString()).parameters(parameters));
             try {
-                String service = outputs(CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE")).get("ServiceRef");
+                Stack created = CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE");
+                String first = outputs(created).get("ServiceRef");
+                String second = outputs(created).get("OtherRef");
+                List<String> ofTheSecond = swaps ? List.of(two) : List.of();
 
-                ObjectNode added = twoPermissions(stack, "Other", "Service", two);
-                ((ObjectNode) added.path("Resources")).remove("Permissions");
-                ((ObjectNode) added.path("Outputs")).remove("PermissionsRef");
-                cfn.updateStack(r -> r.stackName(stack).templateBody(failing(added, "Twin")).parameters(parameters));
+                ObjectNode taking = twoPermissions(stack, "Other", "Service", two);
+                if (!swaps) {
+                    withoutPermissions(taking);
+                }
+                cfn.updateStack(r -> r.stackName(stack).templateBody(taking.toString()).parameters(parameters));
                 CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_ROLLBACK_COMPLETE");
-                assertEquals(List.of(one), principals(ec2, service));
+                List<String> refused = cfn.describeStackEvents(r -> r.stackName(stack)).stackEvents().stream()
+                        .map(StackEvent::resourceStatusReason)
+                        .filter(reason -> reason != null && reason.contains("already exists")).toList();
+                assertFalse(refused.isEmpty());
+                assertTrue(refused.stream().allMatch(reason -> Set.of(first, second).stream()
+                        .anyMatch(id -> reason.equals(id + " already exists in stack " + created.stackId()))),
+                        refused.toString());
+                assertEquals(List.of(one), principals(ec2, first));
+                assertEquals(ofTheSecond, principals(ec2, second));
 
-                cfn.updateStack(r -> r.stackName(stack).templateBody(added.toString()).parameters(parameters));
+                ObjectNode none = movedTemplate(stack, "Service");
+                withoutPermissions(none);
+                cfn.updateStack(r -> r.stackName(stack).templateBody(none.toString()).parameters(parameters));
                 CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
-                assertEquals(List.of(two), principals(ec2, service));
-
-                ((ObjectNode) added.path("Resources")).remove("Twin");
-                cfn.updateStack(r -> r.stackName(stack).templateBody(added.toString()).parameters(parameters));
+                assertEquals(List.of(), principals(ec2, first));
+                assertEquals(List.of(), principals(ec2, second));
+                cfn.updateStack(r -> r.stackName(stack).templateBody(taking.toString()).parameters(parameters));
                 CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
-                assertEquals(List.of(), principals(ec2, service));
+                assertEquals(List.of(two), principals(ec2, first));
+                assertEquals(swaps ? List.of(one) : List.of(), principals(ec2, second));
             } finally {
                 cfn.deleteStack(r -> r.stackName(stack));
                 cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(stack));
             }
         }
+    }
+
+    /** The service comes from a secret that has changed, so the stack does not see that the permissions move. */
+    @Test
+    void permissionsTakenThroughASecretAreThoseOfTheOthersAfterTheRollback() {
+        String stack = "vpce-secret-" + UUID.randomUUID().toString().substring(0, 8);
+        String one = "arn:aws:iam::111122223333:root";
+        String two = "arn:aws:iam::444455556666:root";
+        List<Parameter> parameters = List.of(parameter("Acceptance", "true"), parameter("Principal", one),
+                parameter("Marker", "one"));
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
+                Region.US_EAST_1);
+             SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), ACCOUNT,
+                     Region.US_EAST_1);
+             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1)) {
+            ObjectNode template = twoPermissions(stack, "Service", "Other", two);
+            cfn.createStack(r -> r.stackName(stack).templateBody(template.toString()).parameters(parameters));
+            try {
+                Map<String, String> outputs = outputs(CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE"));
+                String first = outputs.get("ServiceRef");
+                String second = outputs.get("OtherRef");
+                secrets.createSecret(r -> r.name(stack).secretString(first));
+                ((ObjectNode) template.path("Resources").path("Permissions").path("Properties"))
+                        .put("ServiceId", "{{resolve:secretsmanager:" + stack + "}}");
+                cfn.updateStack(r -> r.stackName(stack).templateBody(template.toString()).parameters(parameters));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE");
+                secrets.putSecretValue(r -> r.secretId(stack).secretString(second));
+
+                cfn.updateStack(r -> r.stackName(stack).templateBody(failing(template, "Permissions", "Twin"))
+                        .parameters(parameters));
+                CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_ROLLBACK_COMPLETE");
+
+                assertTrue(cfn.describeStackEvents(r -> r.stackName(stack)).stackEvents().stream()
+                        .anyMatch(event -> "Permissions".equals(event.logicalResourceId())
+                                && second.equals(event.physicalResourceId())), "the permissions did not move");
+                assertEquals(List.of(one), principals(ec2, first));
+                assertEquals(List.of(two), principals(ec2, second));
+            } finally {
+                cfn.deleteStack(r -> r.stackName(stack));
+                cfn.waiter().waitUntilStackDeleteComplete(r -> r.stackName(stack));
+            }
+        }
+    }
+
+    private static void withoutPermissions(ObjectNode template) {
+        ((ObjectNode) template.path("Resources")).remove("Permissions");
+        ((ObjectNode) template.path("Outputs")).remove("PermissionsRef");
     }
 
     /** The template with permissions of both services: the second ones allow {@code principal}. */
