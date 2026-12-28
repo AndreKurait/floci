@@ -2987,7 +2987,8 @@
   },
   "RDSDBCluster": {
     "type": "AWS::RDS::DBCluster",
-    "fixed": {"Engine": "aurora-postgresql", "MasterUsername": "dbadmin", "MasterUserPassword": "password123"},
+    "fixed": {"Engine": "aurora-postgresql", "MasterUsername": "dbadmin", "MasterUserPassword": "password123", "DBSubnetGroupName": {"Ref": "N"}},
+    "extra": {"N": {"Type": "AWS::RDS::DBSubnetGroup", "Properties": {"DBSubnetGroupDescription": "n", "SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}},
     "a": {},
     "b": {"BackupRetentionPeriod": 7, "EnableIAMDatabaseAuthentication": true, "PreferredMaintenanceWindow": "sun:05:00-sun:06:00", "PreferredBackupWindow": "03:00-04:00", "EnableCloudwatchLogsExports": ["postgresql"], "VpcSecurityGroupIds": ["@{SgBId}"], "AssociatedRoles": [{"RoleArn": "@{RoleAArn}", "FeatureName": "s3Import"}]}
   },
