@@ -426,7 +426,9 @@ class CloudFormationRdsDbInstanceIntegrationTest {
 
             stack.update(withSettings(settings.formatted("false", 2), true), "UPDATE_ROLLBACK_COMPLETE");
 
-            assertEquals(List.of(true, 1), List.of(instance(id).publiclyAccessible(), instance(id).promotionTier()));
+            // DescribeDBInstances has the promotion tier of a cluster's member alone.
+            assertEquals(List.of(true, 1), List.of(instance(id).publiclyAccessible(),
+                    rdsService.getDbInstance(id).getPromotionTier()));
             assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
         }
     }
