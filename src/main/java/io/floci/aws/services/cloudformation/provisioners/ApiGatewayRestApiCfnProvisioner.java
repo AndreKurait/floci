@@ -38,6 +38,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -2134,30 +2135,64 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String stageName = JsonNodes.asText(snapshot.path("stageName"));
         String movedFrom = CfnRollback.snapshotText(snapshot, "movedFromApiId");
         if (movedFrom != null) {
-            deleteLocation(STAGE, stageName, new Location(apiId, stageName, STAGE_KIND), region);
-            ObjectNode recorded = objectMapper.createObjectNode();
-            recorded.set(stageName, locationNode(new Location(movedFrom, stageName, STAGE_KIND)));
-            resource.getAttributes().put(LOCATIONS_ATTR, recorded.toString());
-            ReplacementCleanup.rollback(resource, (type, physicalId, regionName) -> { });
+            StackResource made = stageOn(resource, apiId, stageName);
+            UndeletedReplacement.undo(resource, made, () -> {
+                resource.getAttributes().put(LOCATIONS_ATTR,
+                        stageOn(resource, movedFrom, stageName).getAttributes().get(LOCATIONS_ATTR));
+                ReplacementCleanup.rollback(resource, (type, physicalId, regionName) -> { });
+                resource.getAttributes().remove(STAGE_SNAPSHOT_ATTR);
+                resource.getAttributes().remove(STAGE_CLEANUP_ATTR);
+            }, () -> deleteEntity(made, stageName, region));
+            return true;
+        }
+        Map<String, String> fields = new HashMap<>();
+        if (snapshot.has("stagePatch")) {
+            snapshot.path("stagePatch").properties().forEach(entry ->
+                    fields.put(entry.getKey(), entry.getValue().stringValue(null)));
         } else {
-            Map<String, String> fields = new HashMap<>();
-            if (snapshot.has("stagePatch")) {
-                snapshot.path("stagePatch").properties().forEach(entry -> fields.put(entry.getKey(), entry.getValue().stringValue(null)));
-            } else {
-                fields.put("/deploymentId", CfnRollback.snapshotText(snapshot, "deploymentId"));
-                fields.put("/description", CfnRollback.snapshotText(snapshot, "description"));
-            }
-            apiGatewayService.restoreStage(region, apiId, stageName, fields);
-            if (snapshot.has("tags")) {
-                Map<String, String> tags = new LinkedHashMap<>();
-                snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-                reconcileStageTags(region, apiId, stageName,
-                        new LinkedHashMap<>(apiGatewayService.getStageTags(region, apiId, stageName)), tags);
-            }
+            fields.put("/deploymentId", CfnRollback.snapshotText(snapshot, "deploymentId"));
+            fields.put("/description", CfnRollback.snapshotText(snapshot, "description"));
+        }
+        apiGatewayService.restoreStage(region, apiId, stageName, fields);
+        if (snapshot.has("tags")) {
+            Map<String, String> tags = new LinkedHashMap<>();
+            snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+            reconcileStageTags(region, apiId, stageName,
+                    new LinkedHashMap<>(apiGatewayService.getStageTags(region, apiId, stageName)), tags);
         }
         resource.getAttributes().remove(STAGE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(STAGE_CLEANUP_ATTR);
         return true;
+    }
+
+    @Override
+    public Optional<StackResource> undoDeletes(StackResource resource) {
+        JsonNode snapshot = STAGE.equals(resource.getResourceType())
+                ? CfnRollback.updateSnapshot(resource, STAGE_SNAPSHOT_ATTR) : null;
+        return snapshot == null || CfnRollback.snapshotText(snapshot, "movedFromApiId") == null ? Optional.empty()
+                : Optional.of(stageOn(resource, JsonNodes.asText(snapshot.path("apiId")),
+                        JsonNodes.asText(snapshot.path("stageName"))));
+    }
+
+    @Override
+    public Optional<StackResource> owedDelete(StackResource resource) {
+        ObjectNode moved = readStageCleanup(resource);
+        return moved == null || CfnLifecycleRecords.retained(resource, moved) ? Optional.empty()
+                : Optional.of(stageOn(resource, JsonNodes.asText(moved.path("restApiId")),
+                        JsonNodes.asText(moved.path("name"))));
+    }
+
+    @Override
+    public void forgetOwedDelete(StackResource resource) {
+        resource.getAttributes().remove(STAGE_CLEANUP_ATTR);
+    }
+
+    /** The stage of {@code resource} on the REST API {@code apiId}. */
+    private StackResource stageOn(StackResource resource, String apiId, String stageName) {
+        ObjectNode location = objectMapper.createObjectNode();
+        location.set(stageName, locationNode(new Location(apiId, stageName, STAGE_KIND)));
+        return UndeletedReplacement.of(resource, stageName, Map.of("RestApiId", apiId, "StageName", stageName),
+                Map.of(LOCATIONS_ATTR, location.toString()));
     }
 
     /** Resolves an optional property, falling back to {@code defaultValue} when absent or blank. */

@@ -3848,6 +3848,10 @@ a failed delete leads to. The rollback still fails where the replacement keeps s
 that takes the place of the one attached before, a schedule moved to another group, or a policy written over one that
 another function or bucket had.
 
+A log stream, a pipe, an SES receipt rule or event destination, an API stage moved to another REST API and a state
+machine stay with the stack in the other direction too: one that an update replaced and three attempts could not delete
+goes with the next update or with the stack.
+
 The same goes for a resource that the failed update had added. When everything else is back, one that the rollback
 cannot delete does not fail it: it stays in the stack as `DELETE_FAILED` with the reason. The next update deletes it
 before anything else, and tries once more in its cleanup, and the delete of the stack deletes it, too. An update whose

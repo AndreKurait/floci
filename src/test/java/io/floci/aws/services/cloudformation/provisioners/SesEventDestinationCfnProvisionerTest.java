@@ -38,7 +38,7 @@ class SesEventDestinationCfnProvisionerTest {
             new SesEventDestinationCfnProvisioner(configurationSets);
 
     @Test
-    void failedReplacementRollbackRetriesBeforeTheNextUpdateUsesTheRestoredPhysicalId() {
+    void aReplacementThatARollbackCannotDeleteIsLeftToTheStack() {
         StackResource resource = resource();
         provisioner.provision(resource, properties("first", "old", false), context(null));
         provisioner.provision(resource, properties("second", "new", true), context("old"));
@@ -46,17 +46,21 @@ class SesEventDestinationCfnProvisionerTest {
 
         doThrow(new AwsException("InternalFailure", "retry deletion", 500)).doNothing()
                 .when(configurationSets).deleteEventDestination("second", "new", REGION);
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
-        assertTrue(provisioner.requiresUpdateRecovery(resource));
-        assertEquals("new", resource.getPhysicalId());
+        assertTrue(provisioner.rollbackUpdate(resource));
+        assertFalse(provisioner.requiresUpdateRecovery(resource));
+        assertEquals("old", resource.getPhysicalId());
+        assertEquals("old", resource.getAttributes().get("Id"));
+        StackResource left = UndeletedReplacement.take(resource).orElseThrow();
+        assertEquals("new", left.getPhysicalId());
+        assertEquals("retry deletion", left.getStatusReason());
+        provisioner.delete(left, REGION);
 
         EventDestination previous = new EventDestination();
         previous.setName("old");
         previous.setMatchingEventTypes(List.of("SEND"));
         when(configurationSets.getEventDestinations("first", REGION)).thenReturn(List.of(previous));
 
-        // The stack can still pass the failed replacement's id as the prior id on this call.
-        provisioner.provision(resource, properties("first", "old", true), context("new"));
+        provisioner.provision(resource, properties("first", "old", true), context("old"));
 
         assertEquals("old", resource.getPhysicalId());
         assertEquals("old", resource.getAttributes().get("Id"));

@@ -1013,6 +1013,17 @@ public class CfnResourceDispatcher {
         }
     }
 
+    /**
+     * Has the stack take over what the provisioner's own record owes and could not be deleted for {@code reason}, which
+     * no later update would find there ({@link UndeletedReplacement#take}).
+     */
+    public void leaveOwedDelete(StackResource resource, String reason) {
+        registry.forType(resource.getResourceType()).ifPresent(owner -> owner.owedDelete(resource).ifPresent(owed -> {
+            owner.forgetOwedDelete(resource);
+            UndeletedReplacement.leave(resource, owed, reason);
+        }));
+    }
+
     /** As {@link #completeDeleteCleanup(StackResource, String)}, with the {@link #claimingPeers} of the resource. */
     public UpdateCleanupResult completeDeleteCleanup(StackResource resource, String region,
                                                      Collection<StackResource> peers) {

@@ -5659,6 +5659,7 @@ public class CloudFormationService implements ResourceProvider {
         // whose delete failed is tried once more after the replacement cleanup, as an entity
         // a replacement displaced can still use it: an old load balancer on a subnet the same
         // update removed.
+        List<StackResource> undeleted = stack.undeletedResourcesSnapshot();
         List<StackResource> removed = removedOrConditionFalseResources(stack, resources, conditions, region);
         List<StackResource> retried = deleteRemovedOrConditionFalseResources(stack, resources, conditions, region);
         // A resource now gone from the stack can still owe a delete a skipped rollback left,
@@ -5674,7 +5675,7 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         cleanupFailures.addAll(displacedFailures);
-        cleanupFailures.addAll(deleteUndeleted(stack, region));
+        cleanupFailures.addAll(deleteUndeleted(stack, undeleted, region));
         if (rollingBack) {
             commitCreates(stack, region);
         }
@@ -6209,7 +6210,7 @@ public class CloudFormationService implements ResourceProvider {
                     pending.remove(resource);
                     continue;
                 }
-                if (result.attempts() < 3) {
+                if (result.attempts() < UpdateCleanupResult.MAX_ATTEMPTS) {
                     continue;
                 }
 
@@ -6225,6 +6226,8 @@ public class CloudFormationService implements ResourceProvider {
                         resource.getResourceType(),
                         "DELETE_FAILED",
                         reason);
+                dispatcher.leaveOwedDelete(resource, reason);
+                takeUndeleted(stack, resource);
                 if (deleting.test(resource)) {
                     dispatcher.clearDeleteCleanup(resource);
                 } else {
@@ -6909,12 +6912,11 @@ public class CloudFormationService implements ResourceProvider {
                 stack.getResources().remove(resource.getLogicalId());
             }
         }
-        deleteUndeleted(stack, region);
+        deleteUndeleted(stack, stack.undeletedResourcesSnapshot(), region);
     }
 
-    /** Tries once to delete what a rollback could not, where the stack has no place for that any more. */
-    private List<UpdateCleanupFailure> deleteUndeleted(Stack stack, String region) {
-        List<StackResource> undeleted = stack.undeletedResourcesSnapshot();
+    /** Tries once to delete what a rollback or a cleanup could not, where the stack has no place for that any more. */
+    private List<UpdateCleanupFailure> deleteUndeleted(Stack stack, List<StackResource> undeleted, String region) {
         putDependentsFirst(undeleted);
         List<UpdateCleanupFailure> failures = new ArrayList<>();
         for (StackResource resource : undeleted) {
@@ -7321,13 +7323,20 @@ public class CloudFormationService implements ResourceProvider {
         List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
         boolean undone = peers.isEmpty() ? dispatcher.rollbackUpdate(resource, region, progress)
                 : dispatcher.rollbackUpdate(resource, region, progress, peers);
-        UndeletedReplacement.take(resource).ifPresent(replacement -> {
-            addEvent(stack, resource.getLogicalId(), replacement.getPhysicalId(), resource.getResourceType(),
-                    "DELETE_FAILED", replacement.getStatusReason());
-            leaveUndeleted(stack, replacement, replacement.getStatusReason(), region);
-            stack.getUndeletedResources().add(replacement);
-        });
+        takeUndeleted(stack, resource).ifPresent(replacement -> addEvent(stack, resource.getLogicalId(),
+                replacement.getPhysicalId(), resource.getResourceType(), "DELETE_FAILED",
+                replacement.getStatusReason()));
         return undone;
+    }
+
+    /** Takes over what the resource's provisioner made or replaced and could not delete. */
+    private Optional<StackResource> takeUndeleted(Stack stack, StackResource resource) {
+        Optional<StackResource> undeleted = UndeletedReplacement.take(resource);
+        undeleted.ifPresent(left -> {
+            leaveUndeleted(stack, left, left.getStatusReason(), stack.getRegion());
+            stack.getUndeletedResources().add(left);
+        });
+        return undeleted;
     }
 
     /** Stores that the resource is owed no rollback any more, so one that a restart cuts off does not repeat it. */

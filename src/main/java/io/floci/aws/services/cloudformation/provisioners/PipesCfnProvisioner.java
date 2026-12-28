@@ -18,6 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -237,17 +238,23 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Undoes a rename: the resource names the prior pipe again and the replacement this update
      * created is deleted, so the failed update leaves nothing behind. The prior pipe is only read,
-     * never written: the rename displaced it without changing it.
+     * never written: the rename displaced it without changing it. A pipe standing under the new name
+     * whose creation time is not the one recorded when this update created it belongs to someone
+     * else, so the rollback refuses and leaves both pipes where they are rather than guess.
+     *
+     * <p>{@code UpdateReplacePolicy: Retain} does not reach this delete. It governs the resource a
+     * committed replacement displaces, which here is the prior pipe, and this path keeps that pipe
+     * either way by making it the resource's physical id again. The replacement is a resource this
+     * update created, which a rollback removes like any other.
      *
      * <p>The rename cleanup is spent here. It owes a delete only once the stack update commits, and
      * a rollback is the update never committing, so leaving it on the resource would put the pipe
      * this rollback just restored on the next cleanup's delete list.
      *
-     * <p>The resource names the prior pipe and the cleanup is spent before the delete is attempted,
-     * because that delete can fail and its failure leaves the provisioner. A resource still naming
-     * the replacement, with the cleanup still on it, is one the next update deletes the prior pipe
-     * for, which is the pipe this rollback exists to keep. The delete failing therefore leaves the
-     * replacement and the prior pipe standing, and the stack deletes the replacement later.
+     * <p>The resource names the prior pipe and the cleanup is spent before the delete is attempted, and a delete that
+     * may not be made or fails leaves that so: the stack takes over the replacement and deletes it later. A resource
+     * still naming the replacement, with the cleanup still on it, is one the next update deletes the prior pipe for,
+     * which is the pipe this rollback exists to keep.
      */
     private void restoreRenamedPipe(StackResource resource, JsonNode cleanup) {
         String priorPipeName = JsonNodes.asText(cleanup.path("priorPipeName"), null);
@@ -257,60 +264,66 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Cannot roll back resource " + resource.getLogicalId()
                     + ": the pipe " + priorPipeName + " it was renamed from is no longer on file.");
         }
-        String replacementPipeName = resource.getPhysicalId();
-        resource.setPhysicalId(priorPipeName);
-        resource.getAttributes().put("Arn", priorPipe.getArn());
-        resource.getAttributes().remove(CfnRollback.PIPE_RENAME_CLEANUP_ATTR);
-        deleteReplacementThisUpdateCreated(resource, replacementPipeName, cleanup, region);
-    }
-
-    /**
-     * Deletes the pipe the failed update created under the new name, and only that one. A pipe
-     * standing under that name whose creation time is not the one recorded when this update created
-     * it belongs to someone else, so the rollback refuses and leaves both pipes where they are
-     * rather than guess.
-     *
-     * <p>{@code UpdateReplacePolicy: Retain} does not reach this delete. It governs the resource a
-     * committed replacement displaces, which here is the prior pipe, and this path keeps that pipe
-     * either way by making it the resource's physical id again. The replacement is a resource this
-     * update created, which a rollback removes like any other.
-     *
-     * <p>The replacement is named by the caller: the resource already points at the prior pipe by
-     * the time this runs, so its physical id no longer holds the name to delete.
-     */
-    private void deleteReplacementThisUpdateCreated(StackResource resource,
-                                                    String replacementPipeName, JsonNode cleanup,
-                                                    String region) {
-        Pipe replacement = pipeOnFile(replacementPipeName, region);
-        if (replacement == null) {
-            // Already deleted out of band: there is nothing left to remove and nothing to identify.
-            return;
-        }
-        long createdAtEpochMilli = JsonNodes.asLong(cleanup.path("replacementCreatedAtEpochMilli"), -1);
-        if (replacement.getCreationTime() == null
-                || replacement.getCreationTime().toEpochMilli() != createdAtEpochMilli) {
-            throw new IllegalStateException("Refusing to delete pipe " + replacementPipeName
+        StackResource replacement = renamed(resource, cleanup);
+        Pipe pipe = pipeOnFile(replacement.getPhysicalId(), region);
+        Runnable restore = () -> {
+            resource.setPhysicalId(priorPipeName);
+            resource.getAttributes().put("Arn", priorPipe.getArn());
+            resource.getAttributes().remove(CfnRollback.PIPE_RENAME_CLEANUP_ATTR);
+        };
+        if (pipe != null && !isThatOf(replacement, pipe)) {
+            restore.run();
+            throw new IllegalStateException("Refusing to delete pipe " + replacement.getPhysicalId()
                     + " while rolling back resource " + resource.getLogicalId()
                     + ": it was not created by this stack update, so both pipes are left as they are.");
         }
-        try {
-            pipesService.deletePipe(replacementPipeName, region);
-        } catch (RuntimeException failure) {
-            StackResource left = new StackResource();
-            left.setPhysicalId(replacementPipeName);
-            left.getAttributes().put("Arn", replacement.getArn());
-            left.getAttributes().put(CREATED_ATTR, Long.toString(createdAtEpochMilli));
-            UndeletedReplacement.leave(resource, left, failure);
-        }
+        UndeletedReplacement.undo(resource, replacement, restore, () -> {
+            // One that is not there was deleted out of band.
+            if (pipe != null) {
+                pipesService.deletePipe(replacement.getPhysicalId(), region);
+            }
+        });
+    }
+
+    @Override
+    public Optional<StackResource> undoDeletes(StackResource resource) {
+        return Optional.ofNullable(renameCleanup(resource)).map(cleanup -> renamed(resource, cleanup));
+    }
+
+    /** The pipe the update created under the new name, told from another of that name by when it was created. */
+    private static StackResource renamed(StackResource resource, JsonNode cleanup) {
+        return createdAt(resource, resource.getPhysicalId(), cleanup.path("replacementCreatedAtEpochMilli"));
+    }
+
+    private static StackResource createdAt(StackResource resource, String pipeName, JsonNode epochMilli) {
+        return UndeletedReplacement.of(resource, pipeName, Map.of(),
+                Map.of(CREATED_ATTR, Long.toString(JsonNodes.asLong(epochMilli, -1))));
+    }
+
+    @Override
+    public Optional<StackResource> owedDelete(StackResource resource) {
+        String priorPipeName = updateCleanupPhysicalId(resource);
+        return priorPipeName == null || priorPipeName.equals(resource.getPhysicalId()) ? Optional.empty()
+                : Optional.of(createdAt(resource, priorPipeName,
+                        renameCleanup(resource).path("priorCreatedAtEpochMilli")));
+    }
+
+    @Override
+    public void forgetOwedDelete(StackResource resource) {
+        clearUpdate(resource);
+    }
+
+    private static boolean isThatOf(StackResource resource, Pipe pipe) {
+        return pipe.getCreationTime() != null && Long.toString(pipe.getCreationTime().toEpochMilli())
+                .equals(resource.getAttributes().get(CREATED_ATTR));
     }
 
     /** Leaves alone a pipe that was made under the name of one a rollback had left. */
     @Override
     public void delete(StackResource resource, String region) {
-        String created = resource.getAttributes().get(CREATED_ATTR);
-        Pipe pipe = created == null ? null : pipeOnFile(resource.getPhysicalId(), region);
-        if (pipe != null && pipe.getCreationTime() != null
-                && !created.equals(Long.toString(pipe.getCreationTime().toEpochMilli()))) {
+        Pipe pipe = resource.getAttributes().containsKey(CREATED_ATTR)
+                ? pipeOnFile(resource.getPhysicalId(), region) : null;
+        if (pipe != null && pipe.getCreationTime() != null && !isThatOf(resource, pipe)) {
             LOG.warnv("Left pipe {0} in place: the stack did not create it", resource.getPhysicalId());
             return;
         }
@@ -391,26 +404,30 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
             throw failure;
         }
         if (preservedPriorPipe != null) {
-            recordRenamedPriorPipe(r, priorPhysicalId, pipe, ctx.region());
+            recordRenamedPriorPipe(r, priorPhysicalId, preservedPriorPipe, pipe, ctx.region());
         }
         return pipe;
     }
 
     /**
      * Records the pipe this rename displaced, with the region that addresses it, the attempt count
-     * {@link #completeUpdate} carries across its retries, and the moment the replacement was
+     * {@link #completeUpdate} carries across its retries, and the moment each of the two was
      * created, which is how {@link #rollbackUpdate} tells the pipe this run created from one that
-     * already stood under the same name.
+     * already stood under the same name, and a later delete the displaced one from a pipe made since.
      */
-    private void recordRenamedPriorPipe(StackResource r, String priorPhysicalId, Pipe replacement,
+    private void recordRenamedPriorPipe(StackResource r, String priorPhysicalId, Pipe prior, Pipe replacement,
                                         String region) {
         ObjectNode cleanup = objectMapper.createObjectNode();
         cleanup.put("priorPipeName", priorPhysicalId);
         cleanup.put("region", region);
         cleanup.put("cleanupAttempts", 0);
-        cleanup.put("replacementCreatedAtEpochMilli", replacement.getCreationTime() == null
-                ? -1 : replacement.getCreationTime().toEpochMilli());
+        cleanup.put("priorCreatedAtEpochMilli", epochMilli(prior));
+        cleanup.put("replacementCreatedAtEpochMilli", epochMilli(replacement));
         r.getAttributes().put(CfnRollback.PIPE_RENAME_CLEANUP_ATTR, cleanup.toString());
+    }
+
+    private static long epochMilli(Pipe pipe) {
+        return pipe.getCreationTime() == null ? -1 : pipe.getCreationTime().toEpochMilli();
     }
 
     @Override

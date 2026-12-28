@@ -387,6 +387,29 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * What {@link #completeUpdate} and {@link #completeDeleteCleanup} delete by a record of the provisioner's own: what
+     * an update replaced, as {@link #delete(StackResource, String)} takes it. Empty, the default, where there is none
+     * or {@link ReplacementCleanup} has the record, and where {@code UpdateReplacePolicy} keeps it.
+     */
+    default Optional<StackResource> owedDelete(StackResource resource) {
+        return Optional.empty();
+    }
+
+    /** Drops the record of {@link #owedDelete}, once the stack has taken over what it names to delete it later. */
+    default void forgetOwedDelete(StackResource resource) {
+        // ReplacementCleanup keeps its own until the entity is gone.
+    }
+
+    /**
+     * What {@link #rollbackUpdate} deletes by a record of the provisioner's own, through
+     * {@link UndeletedReplacement#undo}: the entity the update made in the place of another. Empty, the default, where
+     * there is none or {@link ReplacementCleanup} has the record.
+     */
+    default Optional<StackResource> undoDeletes(StackResource resource) {
+        return Optional.empty();
+    }
+
+    /**
      * Whether this update replaced the physical entity, so the stack has cleanup pending and enters
      * UPDATE_COMPLETE_CLEANUP_IN_PROGRESS. The default checks for recorded displaced entities.
      */

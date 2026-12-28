@@ -53,7 +53,7 @@ public final class ReplacementCleanup {
 
     private static final Logger LOG = Logger.getLogger(ReplacementCleanup.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final int MAX_ATTEMPTS = 3;
+    private static final int MAX_ATTEMPTS = UpdateCleanupResult.MAX_ATTEMPTS;
     /** On an entity owed a delete: what {@link CfnEntityIdentities} tells it by. */
     private static final String IDENTITY = "identity";
     /** The same for the replacement of the update being run, which nothing lists while it is the live entity. */

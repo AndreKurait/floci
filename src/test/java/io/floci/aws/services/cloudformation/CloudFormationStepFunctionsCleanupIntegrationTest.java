@@ -121,7 +121,7 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
                 .when(stepFunctionsService)
                 .deleteStateMachineIfRevisionMatches(eq(oldArn), anyString());
         deleteStack(stackName);
-        stepFunctionsService.deleteStateMachine(oldArn);
+        assertStateMachineMissing(oldArn);
     }
 
     /**
