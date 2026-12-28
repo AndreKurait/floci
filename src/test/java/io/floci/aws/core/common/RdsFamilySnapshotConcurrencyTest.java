@@ -89,6 +89,9 @@ class RdsFamilySnapshotConcurrencyTest {
                 assertFalse(first.isDone(), "The duplicate must be refused before the original archive completes");
                 assertEquals(400, controller.dispatch("signed", uriInfo, request("relational")).getStatus(),
                         "A refused duplicate must not release the original request's claim");
+                Response deletion = controller.dispatch("signed", uriInfo, deletion("relational"));
+                assertEquals(400, deletion.getStatus(), "A delete's final snapshot claims its name too");
+                assertTrue(deletion.getEntity().toString().contains("DBClusterSnapshotAlreadyExistsFault"));
             } finally {
                 release.countDown();
             }
@@ -120,6 +123,14 @@ class RdsFamilySnapshotConcurrencyTest {
         parameters.putSingle("Action", "CreateDBClusterSnapshot");
         parameters.putSingle("DBClusterIdentifier", source);
         parameters.putSingle("DBClusterSnapshotIdentifier", "snapshot");
+        return parameters;
+    }
+
+    private static MultivaluedMap<String, String> deletion(String cluster) {
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
+        parameters.putSingle("Action", "DeleteDBCluster");
+        parameters.putSingle("DBClusterIdentifier", cluster);
+        parameters.putSingle("FinalDBSnapshotIdentifier", "snapshot");
         return parameters;
     }
 }

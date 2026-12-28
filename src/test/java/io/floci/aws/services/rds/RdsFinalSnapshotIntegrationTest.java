@@ -123,6 +123,45 @@ class RdsFinalSnapshotIntegrationTest {
                 : rds.describeDBClusterSnapshots().dbClusterSnapshots().size());
     }
 
+    /** The snapshots of the three services share their ARNs, so none is made under the name of another service's. */
+    @ParameterizedTest
+    @CsvSource({"docdb,aurora-postgresql", "neptune,aurora-postgresql", "aurora-postgresql,docdb",
+            "aurora-postgresql,neptune", "docdb,neptune"})
+    void aFinalSnapshotLeavesTheSnapshotsOfAnotherServiceAlone(String other, String engine) {
+        createCluster("other", other);
+        rds.createDBClusterSnapshot(request -> request.dbClusterIdentifier("other")
+                .dbClusterSnapshotIdentifier("taken"));
+        createCluster(engine);
+
+        refused("DBClusterSnapshotAlreadyExistsFault", () -> delete(false, null, "Taken"));
+
+        assertEquals("available", rds.describeDBClusters(request -> request.dbClusterIdentifier("shop")).dbClusters()
+                .getFirst().status());
+        delete(false, null, "last");
+        rds.restoreDBClusterFromSnapshot(request -> request.dbClusterIdentifier("restored").engine(other)
+                .snapshotIdentifier("taken"));
+        rds.restoreDBClusterFromSnapshot(request -> request.dbClusterIdentifier("shop").engine(engine)
+                .snapshotIdentifier("last"));
+        refused("DBClusterNotFoundFault", () -> rds.deleteDBCluster(request -> request.dbClusterIdentifier("gone")
+                .finalDBSnapshotIdentifier("taken")));
+    }
+
+    @Test
+    void aCopyLeavesTheSnapshotsOfAnotherServiceAlone() {
+        createCluster("other", "docdb");
+        createCluster("aurora-postgresql");
+        for (String cluster : List.of("other", "shop")) {
+            rds.createDBClusterSnapshot(request -> request.dbClusterIdentifier(cluster)
+                    .dbClusterSnapshotIdentifier("of-" + cluster));
+        }
+
+        refused("DBClusterSnapshotAlreadyExistsFault", () -> rds.copyDBClusterSnapshot(request ->
+                request.sourceDBClusterSnapshotIdentifier("of-shop").targetDBClusterSnapshotIdentifier("of-other")));
+
+        assertEquals("docdb", rds.describeDBClusterSnapshots(request ->
+                request.dbClusterSnapshotIdentifier("of-other")).dbClusterSnapshots().getFirst().engine());
+    }
+
     /** "If you delete a read replica or an RDS Custom instance, you must enable this setting." */
     @Test
     void aReadReplicaHasNoFinalSnapshot() {
@@ -200,8 +239,12 @@ class RdsFinalSnapshotIntegrationTest {
     }
 
     private void createCluster(String engine) {
+        createCluster("shop", engine);
+    }
+
+    private void createCluster(String id, String engine) {
         rds.createDBCluster(request -> {
-            request.dbClusterIdentifier("shop").engine(engine).copyTagsToSnapshot(true).tags(TEAM);
+            request.dbClusterIdentifier(id).engine(engine).copyTagsToSnapshot(true).tags(TEAM);
             if (!"neptune".equals(engine)) {
                 request.masterUsername("shopadmin").masterUserPassword("password123");
             }
