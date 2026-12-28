@@ -901,7 +901,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
      * {@code RequestInterval} and {@code MeasureLatency} are create-only, so an update that changes
      * one creates a new check; the displaced check is deleted once the update commits, or kept
      * under {@code UpdateReplacePolicy: Retain}, through {@link ReplacementCleanup}. An in-place
-     * update first snapshots the check's configuration and tags, so a failed stack update can put
+     * update first snapshots the check's configuration and the tags it moves, so a failed stack update can put
      * them back. {@code Ref} and {@code Fn::GetAtt HealthCheckId} are the health check id.
      */
     private void provisionHealthCheck(StackResource resource, JsonNode props, ProvisionContext ctx) {
@@ -931,7 +931,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             snapshotBeforeUpdate(resource, prior);
             try {
                 route53Service.updateHealthCheck(id, config);
-                reconcileHealthCheckTags(id, tags);
+                MovedTags.move(resource, tags, ctx, id, this::healthCheckTagCalls);
             } catch (RuntimeException failure) {
                 if (ctx.mayUndo(resource)) {
                     unwindHealthCheckUpdate(resource, id, failure);
@@ -943,7 +943,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             String callerReference = ctx.stackName() + "/" + resource.getLogicalId() + "/" + UUID.randomUUID();
             id = route53Service.createHealthCheck(callerReference, config, configNode.toString()).getId();
             try {
-                reconcileHealthCheckTags(id, tags);
+                healthCheckTagCalls(id, ctx.region()).tag().accept(tags);
             } catch (RuntimeException failure) {
                 // The check this provision created is not yet the resource's, so nothing else removes it.
                 CfnRollback.removeCreated(resource, ctx, id, failure, () -> route53Service.deleteHealthCheck(id));
@@ -968,14 +968,17 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileHealthCheckTags(String id, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(
-                route53Service.listTagsForResource(Route53ResourceType.HEALTH_CHECK.stem(), id), desired);
-        List<Map<String, String>> add = new ArrayList<>();
-        desired.forEach((key, value) -> add.add(Map.of("Key", key, "Value", value)));
-        if (!add.isEmpty() || !stale.isEmpty()) {
-            route53Service.changeTagsForResource(Route53ResourceType.HEALTH_CHECK.stem(), id, add, stale);
-        }
+    private MovedTags.Calls healthCheckTagCalls(String id, String region) {
+        String type = Route53ResourceType.HEALTH_CHECK.stem();
+        return new MovedTags.Calls(() -> route53Service.listTagsForResource(type, id),
+                keys -> route53Service.changeTagsForResource(type, id, List.of(), keys),
+                tags -> {
+                    List<Map<String, String>> add = new ArrayList<>();
+                    tags.forEach((key, value) -> add.add(Map.of("Key", key, "Value", value)));
+                    if (!add.isEmpty()) {
+                        route53Service.changeTagsForResource(type, id, add, List.of());
+                    }
+                });
     }
 
     /** The template's create-only members, as text, so a change to any of them is a replacement. */
@@ -1013,7 +1016,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         return values.toString();
     }
 
-    /** Keeps the check's configuration and tags before an in-place update changes them. */
+    /** Keeps the check's configuration before an in-place update changes it. */
     private void snapshotBeforeUpdate(StackResource resource, HealthCheck prior) {
         HealthCheckConfig config = prior.getConfig();
         ObjectNode snapshot = MAPPER.createObjectNode();
@@ -1026,8 +1029,6 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         saved.put("FullyQualifiedDomainName", config.getFullyQualifiedDomainName());
         saved.put("RequestInterval", config.getRequestInterval());
         saved.put("FailureThreshold", config.getFailureThreshold());
-        ObjectNode savedTags = snapshot.putObject("tags");
-        route53Service.listTagsForResource(Route53ResourceType.HEALTH_CHECK.stem(), prior.getId()).forEach(savedTags::put);
         resource.getAttributes().put(CfnRollback.HEALTH_CHECK_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -1504,9 +1505,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         }
         String id = JsonNodes.asText(snapshot.path("id"));
         route53Service.updateHealthCheck(id, configFromSnapshot(snapshot.path("config")));
-        Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        reconcileHealthCheckTags(id, tags);
+        MovedTags.restore(resource, this::healthCheckTagCalls);
         resource.getAttributes().remove(CfnRollback.HEALTH_CHECK_UPDATE_SNAPSHOT_ATTR);
         return true;
     }

@@ -1559,6 +1559,7 @@ class Route53CfnProvisionerTest {
         resource.setResourceType("AWS::Route53::HealthCheck");
         resource.setPhysicalId("hc-1");
 
+        TagFixtures.gave(resource, "old");
         provisioner(service).provision(resource, props, healthCheckContext("hc-1"));
 
         assertEquals("hc-1", resource.getPhysicalId());
@@ -1653,6 +1654,7 @@ class Route53CfnProvisionerTest {
         when(service.updateHealthCheck(eq("hc-1"), any())).thenReturn(prior);
         when(service.listTagsForResource("healthcheck", "hc-1")).thenReturn(Map.of("team", "web"));
         StackResource resource = existingCheck();
+        TagFixtures.gave(resource, "team");
         Route53CfnProvisioner provisioner = provisioner(service);
         JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HealthCheckConfig": {"Type": "HTTP", "IPAddress": "10.0.0.9", "Port": 8080}}""");
