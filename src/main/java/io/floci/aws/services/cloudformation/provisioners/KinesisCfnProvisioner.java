@@ -136,6 +136,7 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
         if (stream != null) {
             Settings desired = new Settings(streamMode, blankToNull(shards) == null ? null : shardCount, retention,
                     maxRecordSize, onDemand, metrics, tags, encryptionType, encryptionKeyId);
+            requireUpdate(r, name, prior, desired, props, ctx);
             Runnable update = () -> update(r, name, prior, desired, props, ctx);
             if (ctx.changesTagsAlone(r)) {
                 // Its undo puts back the tags, and leaves the settings as they are by then.
@@ -178,23 +179,20 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
                             String encryptionType, String encryptionKeyId) {
     }
 
-    private void update(StackResource r, String name, KinesisStream stream, Settings desired, JsonNode props,
-                        ProvisionContext ctx) {
-        // Each setting has an action of its own, so one the update does not change stays as it is on the stream.
+    /**
+     * What an update can be refused for before it writes anything, and so before it takes the place of an earlier one
+     * that is still to be undone.
+     */
+    private void requireUpdate(StackResource r, String name, KinesisStream stream, Settings desired, JsonNode props,
+                               ProvisionContext ctx) {
         Predicate<String> left = property -> ctx.leaves(RESOURCE_TYPE, props, property);
-        String desiredMode = left.test("StreamModeDetails") ? stream.getStreamMode()
-                : desired.streamMode() != null ? desired.streamMode() : DEFAULT_STREAM_MODE;
+        String desiredMode = mode(stream, desired, left);
         KinesisService.validateStreamMode(desiredMode);
         desired.onDemand().requireValidFor(desiredMode);
-        Map<String, String> tags = desired.tags();
         if (!left.test("Tags")) {
             Map<String, String> others = new LinkedHashMap<>(kinesisService.listTagsForStream(name, ctx.region()));
             others.keySet().removeAll(MovedTags.owned(r, ctx));
-            KinesisService.validateTagCapacity(others, tags);
-        }
-        Integer retention = desired.retention();
-        if (retention == null && ctx.previouslyDeclared("RetentionPeriodHours")) {
-            retention = DEFAULT_RETENTION_HOURS;
+            KinesisService.validateTagCapacity(others, desired.tags());
         }
         Integer warmThroughput = desired.onDemand().warmThroughputMiBps();
         // A change of the mode may give the stream its warm throughput with it.
@@ -202,17 +200,42 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
                 && !warmThroughput.equals(stream.getWarmThroughputMiBps())) {
             ctx.requireMove(r, WARM_THROUGHPUT, WARM_THROUGHPUT, streamNamed(name));
         }
-        if (retention != null && !left.test("RetentionPeriodHours")) {
-            if (retention > stream.getRetentionPeriodHours()) {
-                ctx.requireMove(r, KEEP_LONGER, KEEP_SHORTER, streamNamed(name));
-                kinesisService.increaseStreamRetentionPeriod(name, retention, ctx.region());
-            } else if (retention < stream.getRetentionPeriodHours()) {
-                ctx.requireMove(r, KEEP_SHORTER, KEEP_LONGER, streamNamed(name));
-                kinesisService.decreaseStreamRetentionPeriod(name, retention, ctx.region());
-            }
+        int retention = retention(stream, desired, left, ctx);
+        if (retention > stream.getRetentionPeriodHours()) {
+            ctx.requireMove(r, KEEP_LONGER, KEEP_SHORTER, streamNamed(name));
+        } else if (retention < stream.getRetentionPeriodHours()) {
+            ctx.requireMove(r, KEEP_SHORTER, KEEP_LONGER, streamNamed(name));
+        }
+    }
+
+    private static String mode(KinesisStream stream, Settings desired, Predicate<String> left) {
+        return left.test("StreamModeDetails") ? stream.getStreamMode()
+                : desired.streamMode() != null ? desired.streamMode() : DEFAULT_STREAM_MODE;
+    }
+
+    private static int retention(KinesisStream stream, Settings desired, Predicate<String> left,
+                                 ProvisionContext ctx) {
+        if (left.test("RetentionPeriodHours")) {
+            return stream.getRetentionPeriodHours();
+        }
+        return desired.retention() != null ? desired.retention()
+                : ctx.previouslyDeclared("RetentionPeriodHours") ? DEFAULT_RETENTION_HOURS
+                : stream.getRetentionPeriodHours();
+    }
+
+    private void update(StackResource r, String name, KinesisStream stream, Settings desired, JsonNode props,
+                        ProvisionContext ctx) {
+        // Each setting has an action of its own, so one the update does not change stays as it is on the stream.
+        Predicate<String> left = property -> ctx.leaves(RESOURCE_TYPE, props, property);
+        String desiredMode = mode(stream, desired, left);
+        int retention = retention(stream, desired, left, ctx);
+        if (retention > stream.getRetentionPeriodHours()) {
+            kinesisService.increaseStreamRetentionPeriod(name, retention, ctx.region());
+        } else if (retention < stream.getRetentionPeriodHours()) {
+            kinesisService.decreaseStreamRetentionPeriod(name, retention, ctx.region());
         }
         // Before what has the stream UPDATING, in which state it takes no tags.
-        MovedTags.move(r, tags, ctx, name, this::tagCalls);
+        MovedTags.move(r, desired.tags(), ctx, name, this::tagCalls);
         String encryptionType = desired.encryptionType();
         String encryptionKeyId = desired.encryptionKeyId();
         // Removing StreamEncryption from the template turns encryption off, as on AWS.
@@ -279,6 +302,12 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
     void undo(StackResource r) {
         super.undo(r);
         MovedTags.restore(r, this::tagCalls);
+    }
+
+    /** An update of the tags alone records nothing of the stream. One that writes more undoes itself where it fails. */
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return MovedTags.recorded(resource);
     }
 
     @Override

@@ -1161,9 +1161,9 @@ public class CfnResourceDispatcher {
 
     /** Whether the resource may have what undoes its last update, which failed or whose rollback was skipped. */
     public boolean keepsUndo(StackResource resource) {
-        return retainsFailedUpdateState(resource) || registry.forType(resource.getResourceType())
-                .map(owner -> owner.leavesUndoToTheStack(resource))
-                .orElse(false);
+        return retainsFailedUpdateState(resource) || MovedTags.recorded(resource)
+                || registry.forType(resource.getResourceType())
+                        .map(owner -> owner.leavesUndoToTheStack(resource)).orElse(false);
     }
 
     /** Has the next update write all of a resource whose failed update could not be undone. */

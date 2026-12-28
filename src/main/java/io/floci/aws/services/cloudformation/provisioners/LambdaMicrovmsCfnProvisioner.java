@@ -103,7 +103,9 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean leavesUndoToTheStack(StackResource resource) {
-        return resource.getAttributes().containsKey(CfnRollback.NETWORK_CONNECTOR_UPDATE_SNAPSHOT_ATTR);
+        return NETWORK_CONNECTOR.equals(resource.getResourceType())
+                && (resource.getAttributes().containsKey(CfnRollback.NETWORK_CONNECTOR_UPDATE_SNAPSHOT_ATTR)
+                        || MovedTags.recorded(resource));
     }
 
     @Override

@@ -697,11 +697,17 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
             AWS::ApiGatewayV2::DomainName | "DomainName": "NAME.example.com", "DomainNameConfigurations": [{"EndpointType": "REGIONAL"}] | "Tags": {"team": "red"} | apigateway:DELETE | "RoutingMode": "x" | sns:Publish | apigateway /v2/domainnames/NAME.example.com
             AWS::SNS::Topic | "TopicName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sns:UntagResource | "DisplayName": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" | sns:Publish | sns Action=ListTagsForResource&ResourceArn=PHYSICAL&Version=2010-03-31
             AWS::Batch::JobQueue | "JobQueueName": "NAME", "Priority": 1 | "Tags": {"team": "red"} | batch:UntagResource | "State": "DISABLED" | batch:UpdateJobQueue | batch /v1/tags/arn:aws:batch:us-east-1:ACCOUNT:job-queue%2FNAME
+            AWS::ApiGateway::UsagePlan | "UsagePlanName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | apigateway:DELETE | "Quota": {"Limit": 10, "Period": "x"} | sns:Publish | apigateway /usageplans/PHYSICAL
+            AWS::ApiGateway::UsagePlan | "UsagePlanName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | apigateway:DELETE | "Description": "b" | apigateway:PATCH | apigateway /usageplans/PHYSICAL
+            AWS::Lambda::NetworkConnector | "Name": "NAME", "OperatorRole": "arn:aws:iam::ACCOUNT:role/none", "Configuration": {"VpcEgressConfiguration": {"AssociatedComputeResourceTypes": ["MicroVm"], "SubnetIds": ["subnet-1"], "SecurityGroupIds": ["sg-1"], "NetworkProtocol": "IPv4"}} | "Tags": [{"Key": "team", "Value": "red"}] | lambda:UntagResource | "Tags": [{"Key": "aws:team", "Value": "a"}] | sns:Publish | lambda /2017-03-31/tags/PHYSICAL
+            AWS::Kinesis::Stream | "Name": "NAME", "ShardCount": 1 | "Tags": [{"Key": "team", "Value": "red"}] | kinesis:RemoveTagsFromStream,kinesis:UntagResource | "RetentionPeriodHours": 48 | kinesis:IncreaseStreamRetentionPeriod | kinesis Kinesis_20131202.ListTagsForStream {"StreamName": "NAME"}
+            AWS::ApiGateway::RestApi | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | apigateway:DELETE | "Description": "b" | apigateway:PATCH | apigateway /restapis/PHYSICAL
+            AWS::Cognito::UserPool | "UserPoolName": "NAME" | "UserPoolTags": {"team": "red"} | cognito-idp:UntagResource | "AutoVerifiedAttributes": ["email"] | cognito-idp:UpdateUserPool | cognito-idp AWSCognitoIdentityProviderService.ListTagsForResource {"ResourceArn": "arn:aws:cognito-idp:us-east-1:ACCOUNT:userpool/PHYSICAL"}
             """)
     void theRollbackOfAnUpdateThatWroteNothingUndoesTheOneBeforeOnlyForWhoMay(
             String type, String properties, String left, String undo, String more, String refused, String read) {
         String before = named(properties);
-        String mayNotUndo = statement("Deny", undo, "*");
+        String mayNotUndo = statement("Deny", List.of(undo.split(",")), "*");
         skipTheUndo(type, before, left, undo);
         String request = named(read).replace("PHYSICAL",
                 CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
@@ -715,7 +721,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         String reason = CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason();
         assertThat(reason,
                 startsWith("The following resource(s) are still as an earlier update left them: [Resource]."));
-        assertThat(reason, containsString("is not authorized to perform: " + undo));
+        assertThat(reason, containsString("is not authorized to perform: " + undo.split(",")[0]));
 
         deploy("UpdateStack", caller(ALL, mayNotWrite), next, "UPDATE_ROLLBACK_COMPLETE");
 
@@ -1302,11 +1308,16 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
-    /** Leaves the resource as an update made it whose caller may not undo it. */
+    /**
+     * Leaves the resource as an update made it whose caller may not undo it.
+     *
+     * @param undo the actions of which one is needed for the undo, with commas between them
+     */
     private void skipTheUndo(String type, String properties, String given, String undo) {
+        List<String> actions = List.of(undo.split(","));
         deploy("CreateStack", root, resource(type, properties), "CREATE_COMPLETE");
-        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", undo, "*")),
-                resource(type, properties + ", " + given), undo);
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", actions, "*")),
+                resource(type, properties + ", " + given), actions.getFirst());
         CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
         CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
     }
