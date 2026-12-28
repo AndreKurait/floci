@@ -9,6 +9,7 @@ import io.floci.aws.services.batch.model.BatchComputeEnvironment;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchJobDefinition;
 import io.floci.aws.services.batch.model.BatchJobQueue;
+import io.floci.aws.services.batch.model.BatchKeyValue;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
 import io.floci.aws.services.batch.model.BatchRunResult;
 import io.floci.aws.services.batch.model.BatchSchedulingPolicy;
@@ -313,6 +314,35 @@ class BatchServiceTest {
         List<BatchNodeExecution> nodes = store.get(jobId).orElseThrow().getNodeExecutions();
         assertEquals(List.of("arn:aws:iam::000000000000:role/main", "arn:aws:iam::000000000000:role/worker"),
                 nodes.stream().map(BatchNodeExecution::getExecutionRoleArn).toList());
+    }
+
+    @Test
+    void aNodeKnowsWhichOfItsVariablesTheJobGaveIt() throws Exception {
+        InMemoryStorage<String, BatchJob> store = new InMemoryStorage<>();
+        BatchService service = immediateService(store);
+        String queueArn = arrayReadyQueue(service);
+        String definitionArn = service.registerJobDefinition(json("""
+                {"jobDefinitionName":"mnp-variables","type":"multinode",
+                 "nodeProperties":{"numNodes":2,"mainNode":0,"nodeRangeProperties":[
+                  {"targetNodes":"0:1","container":{"image":"job:latest",
+                   "environment":[{"name":"LEVEL","value":"definition"}]}}]}}
+                """), REGION).path("jobDefinitionArn").asString();
+
+        String jobId = service.submitJob(json("""
+                {"jobName":"mnp-variables","jobQueue":"%s","jobDefinition":"%s",
+                 "nodeOverrides":{"nodePropertyOverrides":[{"targetNodes":"1:1","containerOverrides":{
+                  "environment":[{"name":"MODE","value":"job"}]}}]}}
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
+
+        List<BatchNodeExecution> nodes = store.get(jobId).orElseThrow().getNodeExecutions();
+        assertEquals(List.of(), names(nodes.get(0).getOverriddenEnvironment()));
+        assertEquals(List.of("LEVEL"), names(nodes.get(0).getResolvedEnvironment()));
+        assertEquals(List.of("MODE"), names(nodes.get(1).getOverriddenEnvironment()));
+        assertEquals(List.of("LEVEL", "MODE"), names(nodes.get(1).getResolvedEnvironment()));
+    }
+
+    private static List<String> names(List<BatchKeyValue> variables) {
+        return variables.stream().map(BatchKeyValue::getName).toList();
     }
 
     @Test

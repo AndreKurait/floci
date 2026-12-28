@@ -17,6 +17,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.services.batch.model.BatchContainerOverrides;
 import io.floci.aws.services.batch.model.BatchContainerProperties;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchKeyValue;
@@ -838,20 +839,25 @@ class BatchDockerRunnerTest {
     }
 
     @Test
-    void theSecretsOfAJobReplaceWhatFlociSetsAndTheJobsOwnVariablesReplaceASecret() {
+    void aSecretReplacesAVariableOfTheDefinitionAndOneTheJobIsSubmittedWithReplacesASecret() {
         BatchJobSecrets secrets = mock(BatchJobSecrets.class);
         BatchJob job = jobWithSecrets();
-        job.setResolvedEnvironment(List.of(new BatchKeyValue("MODE", "of-the-job")));
-        when(secrets.environment(job, job.getContainerProperties().getSecrets(), null))
-                .thenReturn(List.of("AWS_ACCESS_KEY_ID=of-the-secret", "MODE=of-the-secret"));
+        job.setResolvedEnvironment(List.of(new BatchKeyValue("LEVEL", "of-the-definition"),
+                new BatchKeyValue("MODE", "of-the-job")));
+        BatchContainerOverrides overrides = new BatchContainerOverrides();
+        overrides.setEnvironment(List.of(new BatchKeyValue("MODE", "of-the-job")));
+        job.setContainerOverrides(overrides);
+        when(secrets.environment(job, job.getContainerProperties().getSecrets(), null)).thenReturn(
+                List.of("AWS_ACCESS_KEY_ID=of-the-secret", "LEVEL=of-the-secret=", "MODE=of-the-secret"));
         ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
 
         BatchRunResult result = secretsRunner(pulledContainer(), builder, secrets).run(job, 1, JobSubnet.NONE);
 
         assertEquals(0, result.exitCode());
         List<String> env = environmentOf(builder);
-        assertEquals("AWS_ACCESS_KEY_ID=of-the-secret", last(env, "AWS_ACCESS_KEY_ID"));
-        assertEquals("MODE=of-the-job", last(env, "MODE"));
+        assertEquals("AWS_ACCESS_KEY_ID=of-the-secret", only(env, "AWS_ACCESS_KEY_ID"));
+        assertEquals("LEVEL=of-the-secret=", only(env, "LEVEL"));
+        assertEquals("MODE=of-the-job", only(env, "MODE"));
     }
 
     @Test
@@ -861,13 +867,19 @@ class BatchDockerRunnerTest {
         BatchNodeExecution node = node(1);
         node.setExecutionRoleArn("arn:aws:iam::000000000000:role/node");
         node.setContainerProperties(jobWithSecrets().getContainerProperties());
+        node.setResolvedEnvironment(List.of(new BatchKeyValue("TOKEN", "of-the-definition"),
+                new BatchKeyValue("MODE", "of-the-job")));
+        node.setOverriddenEnvironment(List.of(new BatchKeyValue("MODE", "of-the-job")));
         when(secrets.environment(job, node.getContainerProperties().getSecrets(),
-                "arn:aws:iam::000000000000:role/node")).thenReturn(List.of("TOKEN=of-the-node"));
+                "arn:aws:iam::000000000000:role/node"))
+                .thenReturn(List.of("TOKEN=of-the-node", "MODE=of-the-secret"));
         ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
 
         secretsRunner(pulledContainer(), builder, secrets).run(job, 1, node, JobSubnet.NONE);
 
-        assertEquals("TOKEN=of-the-node", last(environmentOf(builder), "TOKEN"));
+        List<String> env = environmentOf(builder);
+        assertEquals("TOKEN=of-the-node", only(env, "TOKEN"));
+        assertEquals("MODE=of-the-job", only(env, "MODE"));
     }
 
     @Test
@@ -927,10 +939,10 @@ class BatchDockerRunnerTest {
         return env.getValue();
     }
 
-    /** The entry of {@code name} Docker takes: the last of those with that name. */
-    private static String last(List<String> env, String name) {
-        return env.stream().filter(entry -> entry.startsWith(name + "=")).reduce((first, second) -> second)
-                .orElseThrow();
+    private static String only(List<String> env, String name) {
+        List<String> entries = env.stream().filter(entry -> entry.startsWith(name + "=")).toList();
+        assertEquals(1, entries.size(), entries.toString());
+        return entries.getFirst();
     }
 
     // Catches: a closed account's job runs on after the purge, another account's purge stops it, or a container of

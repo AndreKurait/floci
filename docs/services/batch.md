@@ -167,8 +167,8 @@ container starts. `valueFrom` is one of:
   [on AWS](https://docs.aws.amazon.com/batch/latest/userguide/specifying-sensitive-data-secrets.html).
 - The ARN of a Parameter Store parameter, or its name for one in the job's account and Region.
 
-A secret replaces a variable of the same name that Floci sets, such as `AWS_ACCESS_KEY_ID`, and a variable in
-`environment` replaces a secret. `DescribeJobs` returns the references, never the values.
+A secret replaces a variable of the same name that Floci or the job definition sets, and an `environment` override of
+`SubmitJob` replaces a secret, as in an ECS task. `DescribeJobs` returns the references, never the values.
 
 With IAM enforcement on, the values are read as the `executionRoleArn` of the job (each node range's own for a
 multi-node job), on EC2 too. The role needs the permissions that [ECS container secrets](ecs.md#container-secrets) need.

@@ -1512,6 +1512,7 @@ public class BatchService {
             execution.setResolvedCommand(resolveCommand(command, parameters));
             execution.setResolvedEnvironment(resolveEnvironment(nodeContainer.getEnvironment(),
                     nodeOverride != null ? nodeOverride.getEnvironment() : null));
+            execution.setOverriddenEnvironment(nodeOverride != null ? nodeOverride.getEnvironment() : null);
             execution.setResourceRequirements(resolveResourceRequirements(nodeContainer, nodeOverride));
             execution.setContainerProperties(overriddenContainer(nodeContainer, nodeOverride));
             execution.setConsumableResourceProperties(

@@ -178,7 +178,9 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         return runContainer(job, job.getJobId(), containerName, logs,
                 "batch:" + job.getJobName() + ":" + job.getJobId(),
                 job.getContainerImage(), "Job definition container image is missing",
-                job.getResolvedCommand(), baseEnvironment(job, attemptNumber), job.getResolvedEnvironment(),
+                job.getResolvedCommand(),
+                environment(baseEnvironment(job, attemptNumber), job.getResolvedEnvironment()),
+                job.getContainerOverrides() == null ? null : job.getContainerOverrides().getEnvironment(),
                 job.getContainerProperties(), job.getResourceRequirements(), subnet, null);
     }
 
@@ -192,7 +194,9 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         return runContainer(job, inFlightKey, containerName, logs,
                 "batch:" + job.getJobName() + ":" + job.getJobId() + ":node" + node.getNodeIndex(),
                 node.getContainerImage(), "Node " + node.getNodeIndex() + " container image is missing",
-                node.getResolvedCommand(), nodeEnvironment(job, attemptNumber, node), node.getResolvedEnvironment(),
+                node.getResolvedCommand(),
+                environment(nodeEnvironment(job, attemptNumber, node), node.getResolvedEnvironment()),
+                node.getOverriddenEnvironment(),
                 node.getContainerProperties(), node.getResourceRequirements(), subnet, node.getExecutionRoleArn());
     }
 
@@ -204,8 +208,8 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
     private BatchRunResult runContainer(BatchJob job, String inFlightKey, String containerName,
                                         Optional<BatchLogDestination> logs,
                                         String logSourceLabel, String image, String missingImageMessage,
-                                        List<String> command, List<String> flociEnvironment,
-                                        List<BatchKeyValue> ownEnvironment, BatchContainerProperties container,
+                                        List<String> command, List<String> environment,
+                                        List<BatchKeyValue> overrides, BatchContainerProperties container,
                                         List<BatchResourceRequirement> resourceRequirements, JobSubnet subnet,
                                         String executionRoleArn) {
         long startedAt = timer.currentTimeMillis();
@@ -226,11 +230,12 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                 return failed(startedAt, logStreamName, missingImageMessage);
             }
 
-            // Docker takes the last of two values of one name, so a secret replaces what Floci sets, and a variable of
-            // the job itself replaces a secret.
-            List<String> env = new ArrayList<>(flociEnvironment);
+            // The last value of a name counts, as for the container of an ECS task: a secret replaces a variable of the
+            // job definition, and a variable the job was submitted with replaces a secret.
+            List<String> env = new ArrayList<>(environment);
             env.addAll(secretEnvironment(job, container, executionRoleArn));
-            appendEnvironment(env, ownEnvironment);
+            appendEnvironment(env, overrides);
+            env = lastOfEachName(env);
             ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                     .withName(containerName)
                     .withEnv(env)
@@ -516,6 +521,20 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         env.add("AWS_BATCH_JQ_NAME=" + job.getJobQueueName());
         env.add("AWS_BATCH_CE_NAME=local");
         return env;
+    }
+
+    private List<String> environment(List<String> base, List<BatchKeyValue> resolvedEnvironment) {
+        List<String> env = new ArrayList<>(base);
+        appendEnvironment(env, resolvedEnvironment);
+        return env;
+    }
+
+    private static List<String> lastOfEachName(List<String> env) {
+        Map<String, String> byName = new LinkedHashMap<>();
+        for (String entry : env) {
+            byName.put(entry.substring(0, entry.indexOf('=')), entry);
+        }
+        return List.copyOf(byName.values());
     }
 
     private void appendEnvironment(List<String> env, List<BatchKeyValue> resolvedEnvironment) {
