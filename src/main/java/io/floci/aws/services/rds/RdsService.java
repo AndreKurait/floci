@@ -1825,7 +1825,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setOptionGroupName(instance.getOptionGroupName());
         snapshot.setStorageEncrypted(instance.isStorageEncrypted());
         snapshot.setKmsKeyId(instance.getKmsKeyId());
-        snapshot.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
+        snapshot.setTags(newSnapshotTags(tags, instance.isCopyTagsToSnapshot(), instance.getTags()));
         snapshot.setDbSnapshotArn(regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_SNAPSHOT.resource(snapshotId)));
 
         String sqlDump = "";
@@ -1844,6 +1844,20 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         putSnapshotForScope(accountId, effectiveRegion, snapshotId, snapshot);
 
         return snapshot;
+    }
+
+    /**
+     * The tags of a new snapshot: those its request gives, or else, with {@code CopyTagsToSnapshot}, those of its
+     * database. "you might supply at least one tag to the CreateDBSnapshot API operation. In these cases, RDS doesn't
+     * copy tags from the source DB instance to the new DB snapshot"
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Tagging.html).
+     */
+    private static Map<String, String> newSnapshotTags(Map<String, String> requested, boolean copies,
+                                                       Map<String, String> databaseTags) {
+        if (requested != null && !requested.isEmpty()) {
+            return new LinkedHashMap<>(requested);
+        }
+        return copies && databaseTags != null ? new LinkedHashMap<>(databaseTags) : new LinkedHashMap<>();
     }
 
     public DbSnapshot deleteDbSnapshot(String snapshotId) {
@@ -3738,7 +3752,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
 
         DbClusterSnapshot snapshot = clusterSnapshotOf(cluster, snapshotId, effectiveRegion);
-        snapshot.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
+        snapshot.setTags(newSnapshotTags(tags, cluster.isCopyTagsToSnapshot(), cluster.getTags()));
 
         String sqlDump = "";
         if (!config.services().rds().mock()) {
@@ -8218,10 +8232,64 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * restore can still use; the default removes the backups with the instance, as in AWS.
      */
     public void deleteDbInstance(String id, String region, boolean deleteAutomatedBackups) {
+        deleteDbInstance(id, region, deleteAutomatedBackups, null);
+    }
+
+    /** As {@link #deleteDbInstance(String, String, boolean)}, after a snapshot {@code finalSnapshotId} unless null. */
+    public void deleteDbInstance(String id, String region, boolean deleteAutomatedBackups, String finalSnapshotId) {
         withInstancePublication(id, region, () -> {
-            doDeleteDbInstance(id, region, deleteAutomatedBackups);
+            doDeleteDbInstance(id, region, deleteAutomatedBackups, finalSnapshotId);
             return null;
         });
+    }
+
+    /**
+     * Takes the snapshot that the delete of an instance is to leave, before anything of the instance changes: one that
+     * cannot be taken leaves the instance as it was. A delete that failed after it had taken its snapshot leaves the
+     * instance deleting, and the next one keeps that snapshot.
+     */
+    private void takeFinalSnapshot(DbInstance instance, String snapshotId, String region) {
+        String id = instance.getDbInstanceIdentifier();
+        if (instance.getStatus() == DbInstanceStatus.DELETING && instance.getDbiResourceId() != null) {
+            DbSnapshot taken = findSnapshotForScope(currentAccountId(), region, snapshotId);
+            if (taken != null && instance.getDbiResourceId().equals(taken.getDbiResourceId())) {
+                return;
+            }
+        }
+        if (standaloneStarts.containsKey(instance) || instance.getStatus() == DbInstanceStatus.CREATING
+                || instance.getStatus() == DbInstanceStatus.FAILED) {
+            throw new AwsException("InvalidDBInstanceState", "Cannot create a snapshot because the database instance "
+                    + id + " is not currently in the available state.", 400);
+        }
+        String impossible = snapshotImpossibleReason(instance);
+        if (impossible == null && instance.getStatus() == DbInstanceStatus.STOPPED
+                && instance.getContainerId() == null && !config.services().rds().mock()) {
+            impossible = "its database is stopped, and Floci copies a running one only";
+        }
+        if (impossible != null) {
+            throw new AwsException("InvalidDBInstanceState", "Could not take the final snapshot " + snapshotId
+                    + " of DB instance " + id + ", so it was not deleted: " + impossible
+                    + ". SkipFinalSnapshot deletes it without one.", 400);
+        }
+        createDbSnapshot(snapshotId, id, null, region);
+    }
+
+    /** As {@link #takeFinalSnapshot(DbInstance, String, String)}, for a cluster. */
+    private void takeFinalSnapshot(DbCluster cluster, String snapshotId, String region) {
+        String id = cluster.getDbClusterIdentifier();
+        if (cluster.getStatus() == DbInstanceStatus.DELETING && cluster.getDbClusterResourceId() != null) {
+            DbClusterSnapshot taken = findClusterSnapshotForScope(currentAccountId(), region, snapshotId);
+            if (taken != null && cluster.getDbClusterResourceId().equals(taken.getDbClusterResourceId())) {
+                return;
+            }
+        }
+        String impossible = snapshotImpossibleReason(cluster);
+        if (impossible != null) {
+            throw new AwsException("InvalidDBClusterStateFault", "Could not take the final snapshot " + snapshotId
+                    + " of DB cluster " + id + ", so it was not deleted: " + impossible
+                    + ". SkipFinalSnapshot deletes it without one.", 400);
+        }
+        createDbClusterSnapshot(snapshotId, id, null, region);
     }
 
     /**
@@ -8242,7 +8310,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
-    private synchronized void doDeleteDbInstance(String id, String region, boolean deleteAutomatedBackups) {
+    private synchronized void doDeleteDbInstance(String id, String region, boolean deleteAutomatedBackups,
+                                                 String finalSnapshotId) {
         String effectiveRegion = effectiveRegion(region);
         DbInstance instance = Optional.ofNullable(
                         findInstanceForScope(currentAccountId(), effectiveRegion, id))
@@ -8262,6 +8331,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         requireNoBlueGreenCreate(instance);
         requireNotLastOfClusterReplica(instance, effectiveRegion);
 
+        if (finalSnapshotId != null) {
+            takeFinalSnapshot(instance, finalSnapshotId, effectiveRegion);
+        }
         if (deferDeleteWhileStarting(instance, effectiveRegion, deleteAutomatedBackups)) {
             return;
         }
@@ -9562,6 +9634,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * {@code retained} automated backup behind, which RestoreDBClusterToPointInTime can still use.
      */
     public void deleteDbCluster(String id, String region, boolean deleteAutomatedBackups) {
+        deleteDbCluster(id, region, deleteAutomatedBackups, null);
+    }
+
+    /** As {@link #deleteDbCluster(String, String, boolean)}, after a snapshot {@code finalSnapshotId} unless null. */
+    public void deleteDbCluster(String id, String region, boolean deleteAutomatedBackups, String finalSnapshotId) {
         String effectiveRegion = effectiveRegion(region);
         while (true) {
             DbCluster cluster = getDbCluster(id, effectiveRegion);
@@ -9570,14 +9647,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     if (findClusterForScope(currentAccountId(), effectiveRegion, id) != cluster) {
                         continue;
                     }
-                    doDeleteDbCluster(id, region, deleteAutomatedBackups);
+                    doDeleteDbCluster(id, region, deleteAutomatedBackups, finalSnapshotId);
                     return;
                 }
             }
         }
     }
 
-    private void doDeleteDbCluster(String id, String region, boolean deleteAutomatedBackups) {
+    private void doDeleteDbCluster(String id, String region, boolean deleteAutomatedBackups,
+                                   String finalSnapshotId) {
         String effectiveRegion = effectiveRegion(region);
         DbCluster cluster = Optional.ofNullable(
                         findClusterForScope(currentAccountId(), effectiveRegion, id))
@@ -9597,6 +9675,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 "TRACKED_CLUSTER", id, regionResolver.regionOf(cluster.getDbClusterArn()))) {
             throw new AwsException("InvalidDBClusterStateFault",
                     "DB cluster " + id + " is registered with a DB proxy target group.", 400);
+        }
+        requireNoSecondaryClusters(cluster);
+        if (finalSnapshotId != null) {
+            takeFinalSnapshot(cluster, finalSnapshotId, effectiveRegion);
         }
         // Taken before the cluster changes, so a failed copy of its data leaves it as it was.
         DbClusterAutomatedBackup retained = deleteAutomatedBackups ? null
@@ -10211,10 +10293,20 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
-    /**
-     * A member cluster leaves its global cluster when deleted, except the primary while
-     * secondaries remain, which AWS refuses.
-     */
+    /** The primary cluster of a global cluster is deleted after its secondaries only. */
+    private void requireNoSecondaryClusters(DbCluster cluster) {
+        GlobalCluster global = cluster.getGlobalClusterIdentifier() == null ? null
+                : findGlobalCluster(currentAccountId(), cluster.getGlobalClusterIdentifier());
+        if (global != null && global.getMembers().size() > 1
+                && global.findMember(cluster.getDbClusterArn()).filter(GlobalClusterMember::isWriter).isPresent()) {
+            throw new AwsException("InvalidDBClusterStateFault",
+                    "DB cluster " + cluster.getDbClusterIdentifier() + " is the primary cluster of global "
+                    + "cluster " + global.getGlobalClusterIdentifier()
+                    + "; remove all secondary clusters before deleting it.", 400);
+        }
+    }
+
+    /** A member cluster leaves its global cluster when deleted; {@link #requireNoSecondaryClusters} comes before. */
     private void detachFromGlobalClusterBeforeDelete(DbCluster cluster) {
         if (cluster.getGlobalClusterIdentifier() == null) {
             return;
@@ -10229,12 +10321,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (member == null) {
             cluster.setGlobalClusterIdentifier(null);
             return;
-        }
-        if (member.isWriter() && global.getMembers().size() > 1) {
-            throw new AwsException("InvalidDBClusterStateFault",
-                    "DB cluster " + cluster.getDbClusterIdentifier() + " is the primary cluster of global "
-                    + "cluster " + global.getGlobalClusterIdentifier()
-                    + "; remove all secondary clusters before deleting it.", 400);
         }
         global.getMembers().remove(member);
         putGlobalCluster(accountId, global);

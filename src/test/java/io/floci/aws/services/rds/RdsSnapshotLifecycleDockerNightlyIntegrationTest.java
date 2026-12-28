@@ -156,9 +156,9 @@ class RdsSnapshotLifecycleDockerNightlyIntegrationTest {
 
         query("DeleteDBSnapshot").formParam("DBSnapshotIdentifier", copy)
                 .when().post("/").then().statusCode(200);
-        query("DeleteDBInstance").formParam("DBInstanceIdentifier", restored)
+        query("DeleteDBInstance").formParam("DBInstanceIdentifier", restored).formParam("SkipFinalSnapshot", "true")
                 .when().post("/").then().statusCode(200);
-        query("DeleteDBInstance").formParam("DBInstanceIdentifier", source)
+        query("DeleteDBInstance").formParam("DBInstanceIdentifier", source).formParam("SkipFinalSnapshot", "true")
                 .when().post("/").then().statusCode(200);
     }
 

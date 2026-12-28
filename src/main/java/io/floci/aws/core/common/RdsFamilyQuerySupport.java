@@ -8,6 +8,7 @@ import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.util.Collection;
+import java.util.regex.Pattern;
 
 /**
  * Query-protocol operations that RDS, DocumentDB, and Neptune answer identically, since
@@ -17,7 +18,51 @@ import java.util.Collection;
  */
 public final class RdsFamilyQuerySupport {
 
+    private static final int MAX_SNAPSHOT_IDENTIFIER_LENGTH = 255;
+    private static final Pattern SNAPSHOT_IDENTIFIER = Pattern.compile("[a-zA-Z](-?[a-zA-Z0-9])*");
+
     private RdsFamilyQuerySupport() {
+    }
+
+    /**
+     * The identifier of the snapshot that a delete of a DB instance or DB cluster takes first, or null when the
+     * request skips it. "If SkipFinalSnapshot is disabled, you must specify a value for the FinalDBSnapshotIdentifier
+     * parameter", and giving both "results in an error"
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DeleteDBCluster.html).
+     */
+    public static String finalSnapshot(MultivaluedMap<String, String> params) {
+        String identifier = params.getFirst("FinalDBSnapshotIdentifier");
+        boolean named = identifier != null && !identifier.isBlank();
+        if (skipsFinalSnapshot(params)) {
+            if (named) {
+                throw new AwsException("InvalidParameterCombination",
+                        "FinalDBSnapshotIdentifier cannot be specified when SkipFinalSnapshot is enabled.", 400);
+            }
+            return null;
+        }
+        if (!named) {
+            throw new AwsException("InvalidParameterCombination",
+                    "FinalDBSnapshotIdentifier is required unless SkipFinalSnapshot is specified.", 400);
+        }
+        if (identifier.length() > MAX_SNAPSHOT_IDENTIFIER_LENGTH
+                || !SNAPSHOT_IDENTIFIER.matcher(identifier).matches()) {
+            throw new AwsException("InvalidParameterValue", "The parameter FinalDBSnapshotIdentifier is not a valid"
+                    + " identifier. Identifiers must begin with a letter; must contain only ASCII letters, digits, and"
+                    + " hyphens; and must not end with a hyphen or contain two consecutive hyphens.", 400);
+        }
+        return identifier;
+    }
+
+    /** Whether a delete's {@code SkipFinalSnapshot} is enabled; one that is neither true nor false is refused. */
+    public static boolean skipsFinalSnapshot(MultivaluedMap<String, String> params) {
+        String skip = params.getFirst("SkipFinalSnapshot");
+        if (skip == null || "false".equalsIgnoreCase(skip)) {
+            return false;
+        }
+        if ("true".equalsIgnoreCase(skip)) {
+            return true;
+        }
+        throw new AwsException("InvalidParameterValue", "SkipFinalSnapshot must be true or false.", 400);
     }
 
     /**

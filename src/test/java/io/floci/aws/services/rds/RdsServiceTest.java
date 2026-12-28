@@ -142,6 +142,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.logging.LogRecord;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -3085,6 +3086,74 @@ class RdsServiceTest {
         verify(containerManager).createPostgresSnapshot("cont-id", "admin");
         assertTrue(service.describeDbClusterAutomatedBackups("us-east-1", null, "retry-backup",
                 List.of(), List.of(), List.of(), null, null).backups().getFirst().isDataSaved());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDeleteTakesItsFinalSnapshotFirstAndOnce(boolean standalone) {
+        InMemoryStorage<String, DbInstance> instances = spy(new InMemoryStorage<>());
+        InMemoryStorage<String, DbCluster> clusters = spy(new InMemoryStorage<>());
+        RdsService service = newService(containerManager, proxyManager, instances, clusters,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        if (standalone) {
+            service.createDbInstance("ending", "postgres", "13", "admin", "password",
+                    "dbname", "db.t3.micro", 20, false, null, null, null, null, false);
+        } else {
+            service.createDbCluster("ending", "postgres", "17.5", "admin", "password",
+                    "dbname", false, null, null, null, false);
+        }
+        when(containerManager.createPostgresSnapshot("cont-id", "admin"))
+                .thenThrow(new IllegalStateException("no space left")).thenReturn("last-dump")
+                .thenThrow(new IllegalStateException("container is gone"));
+        Executable delete = () -> {
+            if (standalone) {
+                service.deleteDbInstance("ending", "us-east-1", true, "last");
+            } else {
+                service.deleteDbCluster("ending", "us-east-1", true, "last");
+            }
+        };
+        Supplier<DbInstanceStatus> status = () -> standalone ? service.getDbInstance("ending").getStatus()
+                : service.getDbCluster("ending").getStatus();
+
+        assertTrue(assertThrows(AwsException.class, delete).getMessage().contains("no space left"));
+
+        assertEquals(DbInstanceStatus.AVAILABLE, status.get());
+        verify(containerManager, never()).stop(any());
+        verify(containerManager, never()).removeVolume(any(), any(), any());
+
+        IllegalStateException failure = new IllegalStateException("delete wrote then failed");
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            throw failure;
+        }).doCallRealMethod().when(standalone ? instances : clusters).delete("us-east-1::ending");
+        assertSame(failure, assertThrows(IllegalStateException.class, delete));
+        assertEquals(DbInstanceStatus.DELETING, status.get());
+
+        assertDoesNotThrow(delete);
+
+        verify(containerManager, times(2)).createPostgresSnapshot("cont-id", "admin");
+        assertEquals(1, standalone ? service.describeDbSnapshots("last", null).size()
+                : service.describeDbClusterSnapshots("last", null, null).size());
+    }
+
+    /** Nothing is lost without a word: a database Floci has no data of is deleted only by a request that skips it. */
+    @Test
+    void aDatabaseThatNeverStartedHasNoFinalSnapshot() {
+        InMemoryStorage<String, DbInstance> instances = new InMemoryStorage<>();
+        RdsService service = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        service.createDbInstance("empty", "postgres", "13", "admin", "password",
+                "dbname", "db.t3.micro", 20, false, null, null, null, null, false);
+        service.getDbInstance("empty").setBackendNeverStarted(true);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.deleteDbInstance("empty", "us-east-1", true, "last"));
+
+        assertEquals("InvalidDBInstanceState", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("its database never started, so it holds no data"),
+                refused.getMessage());
+        service.deleteDbInstance("empty", "us-east-1", true, null);
+        assertThrows(AwsException.class, () -> service.getDbInstance("empty"));
     }
 
     @Test

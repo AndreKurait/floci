@@ -52,7 +52,7 @@ A cluster created or modified with `EnableIAMDatabaseAuthentication` lets in onl
 | --- | --- |
 | `CreateDBCluster` | Create a Neptune cluster (tags, placement, backup, protection and log-export settings included) and start a graph database container |
 | `DescribeDBClusters` | List clusters and their connection details |
-| `DeleteDBCluster` | Stop and remove a cluster |
+| `DeleteDBCluster` | Stop and remove a cluster, after a final snapshot named `FinalDBSnapshotIdentifier` unless `SkipFinalSnapshot` is `true`; one of the two is required, [as for RDS](rds.md#final-snapshots) |
 | `ModifyDBCluster` | Update cluster settings, including deletion protection, backup retention, log exports and security groups, or rename the cluster |
 | `CreateDBClusterSnapshot` | Capture a manual snapshot of a Gremlin cluster, including its graph data |
 | `DescribeDBClusterSnapshots` | Read manual snapshot metadata by identifier, ARN or source cluster |

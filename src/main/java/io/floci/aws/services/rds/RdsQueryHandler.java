@@ -957,12 +957,31 @@ public class RdsQueryHandler {
         }
         try {
             DbInstance instance = service.getDbInstance(id, region);
-            service.deleteDbInstance(id, region, !Boolean.FALSE.equals(parseOptionalBoolean(params, "DeleteAutomatedBackups")));
+            service.deleteDbInstance(id, region,
+                    !Boolean.FALSE.equals(parseOptionalBoolean(params, "DeleteAutomatedBackups")),
+                    finalInstanceSnapshot(params, instance));
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("DeleteDBInstance", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
         }
+    }
+
+    /**
+     * The final snapshot the delete of an instance takes, or null for none. An instance of a cluster has none: the
+     * cluster keeps the data. A read replica has none either: "If you delete a read replica or an RDS Custom instance,
+     * you must enable this setting", SkipFinalSnapshot
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DeleteDBInstance.html).
+     */
+    private static String finalInstanceSnapshot(MultivaluedMap<String, String> params, DbInstance instance) {
+        if (instance.getDbClusterIdentifier() != null && !instance.getDbClusterIdentifier().isBlank()) {
+            return null;
+        }
+        if (instance.hasReadReplicaSource() && !RdsFamilyQuerySupport.skipsFinalSnapshot(params)) {
+            throw new AwsException("InvalidParameterCombination", "SkipFinalSnapshot must be enabled to delete the "
+                    + "read replica " + instance.getDbInstanceIdentifier() + ", which leaves no snapshot.", 400);
+        }
+        return RdsFamilyQuerySupport.finalSnapshot(params);
     }
 
     private Response handleModifyDbInstance(
@@ -1836,7 +1855,9 @@ public class RdsQueryHandler {
         }
         try {
             DbCluster cluster = service.getDbCluster(id, region);
-            service.deleteDbCluster(id, region, !Boolean.FALSE.equals(parseOptionalBoolean(params, "DeleteAutomatedBackups")));
+            service.deleteDbCluster(id, region,
+                    !Boolean.FALSE.equals(parseOptionalBoolean(params, "DeleteAutomatedBackups")),
+                    RdsFamilyQuerySupport.finalSnapshot(params));
             String result = dbClusterXml(cluster);
             return Response.ok(AwsQueryResponse.envelope("DeleteDBCluster", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {

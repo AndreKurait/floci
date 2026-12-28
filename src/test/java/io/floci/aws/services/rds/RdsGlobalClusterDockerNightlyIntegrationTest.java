@@ -284,9 +284,10 @@ class RdsGlobalClusterDockerNightlyIntegrationTest {
             query("DeleteDBInstance").formParam("DBInstanceIdentifier", instance)
                     .when().post("/").then().statusCode(200);
         }
-        query("DeleteDBCluster").formParam("DBClusterIdentifier", PRIMARY)
+        query("DeleteDBCluster").formParam("DBClusterIdentifier", PRIMARY).formParam("SkipFinalSnapshot", "true")
                 .when().post("/").then().statusCode(200);
         query("DeleteDBCluster", "eu-west-1").formParam("DBClusterIdentifier", SECONDARY)
+                .formParam("SkipFinalSnapshot", "true")
                 .when().post("/").then().statusCode(200);
     }
 }

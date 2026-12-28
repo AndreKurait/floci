@@ -27,7 +27,7 @@ The management API shares the RDS Query endpoint (`POST /` with an `Action=` par
 | `RestoreDBClusterFromSnapshot` | Create a new cluster holding the snapshot's data and master user, from a snapshot named by identifier or ARN. As on AWS it has no instances; add them with `CreateDBInstance`. It is encrypted when the snapshot is, with the snapshot's key, or under `KmsKeyId` when the request names one, which encrypts an unencrypted snapshot's restore as the restore guide allows. A snapshot whose archive is missing is refused with `InvalidDBClusterSnapshotStateFault` |
 | `RestoreDBClusterToPointInTime` | Create a new cluster holding the source cluster's data as it is now, its latest restorable time, read as `CreateDBClusterSnapshot` reads it. Needs `UseLatestRestorableTime=true`; a `RestoreToTime` is refused. Encryption follows the source; a `KmsKeyId` for an unencrypted source is refused |
 | `DescribeGlobalClusters` | List global clusters — always empty, as none are modeled |
-| `DeleteDBCluster` | Stop and remove a cluster (must have no instances) |
+| `DeleteDBCluster` | Stop and remove a cluster (must have no instances), after a final snapshot named `FinalDBSnapshotIdentifier` unless `SkipFinalSnapshot` is `true`; one of the two is required, [as for RDS](rds.md#final-snapshots) |
 | `ModifyDBCluster` | Update engine version or IAM auth setting, or rename the cluster |
 | `CreateDBInstance` | Add an instance to a cluster |
 | `DescribeDBInstances` | List instances |

@@ -161,7 +161,7 @@ public class NeptuneQueryHandler {
                     "DBClusterIdentifier is required.", AwsNamespaces.RDS, 400);
         }
         NeptuneCluster cluster = service.getDbCluster(id);
-        service.deleteDbCluster(id);
+        service.deleteDbCluster(id, RdsFamilyQuerySupport.finalSnapshot(params));
         return Response.ok(AwsQueryResponse.envelope("DeleteDBCluster", AwsNamespaces.RDS,
                 clusterXml(cluster))).build();
     }

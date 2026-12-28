@@ -111,7 +111,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | --- | --- |
 | `CreateDBInstance` | Start a new database instance |
 | `DescribeDBInstances` | List instances and their connection info — the list form includes DocumentDB and Neptune instances and takes an `engine` filter |
-| `DeleteDBInstance` | Stop and remove an instance |
+| `DeleteDBInstance` | Stop and remove an instance, after its [final snapshot](#final-snapshots) unless `SkipFinalSnapshot` is `true` |
 | `ModifyDBInstance` | Update instance settings, or [rename](#renaming) the instance |
 | `RebootDBInstance` | Restart a database instance |
 | `StopDBInstance` | Stop a standalone instance temporarily: an optional `DBSnapshotIdentifier` first, then its container goes away while the record, endpoint and volume stay |
@@ -155,7 +155,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DeleteDBSubnetGroup` | Delete a DB subnet group |
 | `CreateDBCluster` | Create an Aurora-compatible cluster, with a `ReplicationSourceIdentifier` as a [read replica](#read-replica-clusters) |
 | `DescribeDBClusters` | List clusters — the list form covers the RDS family, DocumentDB and Neptune clusters included, and takes an `engine` filter |
-| `DeleteDBCluster` | Delete a cluster; refused with `InvalidParameterCombination` while deletion protection is on |
+| `DeleteDBCluster` | Delete a cluster, after its [final snapshot](#final-snapshots) unless `SkipFinalSnapshot` is `true`; refused with `InvalidParameterCombination` while deletion protection is on |
 | `ModifyDBCluster` | Update cluster settings, including deletion protection, [upgrade its engine](#engine-version-of-a-db-cluster) or [rename](#renaming) the cluster |
 | `CreateDBParameterGroup` | Create a parameter group |
 | `DescribeDBParameterGroups` | List parameter groups |
@@ -1494,6 +1494,23 @@ target is seeded from a `pg_dumpall` of the source taken when the request arrive
 replicas use, so the restored data is the source's latest state whatever time in the window is
 asked for; this is also why `LatestRestorableTime` is always the current time. Only PostgreSQL
 sources are accepted.
+
+## Final snapshots
+
+`DeleteDBInstance` and `DeleteDBCluster` take a manual snapshot named `FinalDBSnapshotIdentifier` before they delete
+anything. As on AWS, a request that names none has to set `SkipFinalSnapshot` to `true`, and one that does both is
+refused; either is an `InvalidParameterCombination`. The snapshot holds the data and restores as one of `CreateDBSnapshot`
+or `CreateDBClusterSnapshot` does. If it cannot be taken, the delete fails with the reason and nothing is deleted: when its
+name is taken, while the database is starting or has failed, and where Floci has nothing to copy, as for SQL Server, for a
+stopped database or for one that never started because no Docker daemon was reachable. `SkipFinalSnapshot` deletes such a
+database.
+
+A read replica can only be deleted with `SkipFinalSnapshot`. An instance of a cluster needs neither parameter, as the
+cluster keeps the data; Floci ignores a `FinalDBSnapshotIdentifier` given for one. DocumentDB and Neptune clusters are
+deleted by the same rules.
+
+A snapshot has the tags its request gives. Without any, it has those of its database if that has `CopyTagsToSnapshot`
+([AWS's guide](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Tagging.html)), a final snapshot included.
 
 ## Automated backups
 

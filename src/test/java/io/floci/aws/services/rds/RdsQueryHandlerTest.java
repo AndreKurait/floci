@@ -793,10 +793,11 @@ class RdsQueryHandlerTest {
         when(service.getDbInstance("mydb", null)).thenReturn(makeInstance("mydb"));
         doThrow(new AwsException("InvalidParameterCombination",
                 "Cannot delete protected DB Instance, please disable deletion protection and try again.", 400))
-                .when(service).deleteDbInstance("mydb", null, true);
+                .when(service).deleteDbInstance("mydb", null, true, null);
 
         MultivaluedMap<String, String> p = params();
         p.add("DBInstanceIdentifier", "mydb");
+        p.add("SkipFinalSnapshot", "true");
         Response response = handler.handle("DeleteDBInstance", p);
 
         assertEquals(400, response.getStatus());
@@ -1054,6 +1055,7 @@ class RdsQueryHandlerTest {
         handler.handle("DescribeDBInstances", params(), "us-west-2");
         MultivaluedMap<String, String> instanceParams = params();
         instanceParams.add("DBInstanceIdentifier", "mydb");
+        instanceParams.add("SkipFinalSnapshot", "true");
         handler.handle("DeleteDBInstance", instanceParams, "us-west-2");
         handler.handle("ModifyDBInstance", instanceParams, "us-west-2");
         handler.handle("RebootDBInstance", instanceParams, "us-west-2");
@@ -1061,19 +1063,20 @@ class RdsQueryHandlerTest {
         handler.handle("DescribeDBClusters", params(), "us-west-2");
         MultivaluedMap<String, String> clusterParams = params();
         clusterParams.add("DBClusterIdentifier", "mycluster");
+        clusterParams.add("FinalDBSnapshotIdentifier", "last");
         handler.handle("DeleteDBCluster", clusterParams, "us-west-2");
         handler.handle("ModifyDBCluster", clusterParams, "us-west-2");
 
         verify(service).listDbInstances(null, "us-west-2");
         verify(service).getDbInstance("mydb", "us-west-2");
-        verify(service).deleteDbInstance("mydb", "us-west-2", true);
+        verify(service).deleteDbInstance("mydb", "us-west-2", true, null);
         verify(service).modifyDbInstance(
                 eq("mydb"), isNull(), isNull(), isNull(), anyList(), isNull(), eq("us-west-2"), isNull(),
                 any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), isNull(), isNull());
         verify(service).rebootDbInstance("mydb", "us-west-2");
         verify(service).listDbClusters(null, "us-west-2");
         verify(service, times(2)).getDbCluster("mycluster", "us-west-2");
-        verify(service).deleteDbCluster("mycluster", "us-west-2", true);
+        verify(service).deleteDbCluster("mycluster", "us-west-2", true, "last");
         verify(service).modifyDbCluster("mycluster", null, null,
                 null, null, null, null, null, null, false, false, "us-west-2", null);
     }

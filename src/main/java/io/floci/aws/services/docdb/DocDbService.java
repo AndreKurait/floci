@@ -906,13 +906,29 @@ public class DocDbService implements Resettable, AccountPurgeable {
     }
 
     public void deleteDbCluster(String id) {
+        deleteDbCluster(id, null);
+    }
+
+    /** Deletes a cluster, after a snapshot {@code finalSnapshotId} of it unless that is null. */
+    public void deleteDbCluster(String id, String finalSnapshotId) {
         whileNoReset(() -> {
-            deleteDbClusterLocked(id);
+            deleteDbClusterLocked(id, finalSnapshotId);
             return null;
         });
     }
 
-    private void deleteDbClusterLocked(String id) {
+    /**
+     * Whether a delete that failed after it had taken its final snapshot left the cluster deleting: the next one keeps
+     * that snapshot, as nobody writes to the cluster any more.
+     */
+    private boolean tookFinalSnapshot(DocDbCluster cluster, String snapshotId, String region) {
+        return "deleting".equals(cluster.getStatus()) && snapshots.get(key(region, snapshotId))
+                .filter(taken -> cluster.getDbClusterIdentifier().equals(taken.getDbClusterIdentifier())
+                        && Objects.equals(cluster.getCreatedAt(), taken.getClusterCreateTime()))
+                .isPresent();
+    }
+
+    private void deleteDbClusterLocked(String id, String finalSnapshotId) {
         String region = regionResolver.getRegion();
         synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
             DocDbCluster cluster = findCluster(region, id).orElseThrow(() ->
@@ -926,6 +942,10 @@ public class DocDbService implements Resettable, AccountPurgeable {
             if (cluster.getDbClusterMembers() != null && !cluster.getDbClusterMembers().isEmpty()) {
                 throw new AwsException("InvalidDBClusterStateFault",
                         "Cannot delete DocDB cluster " + id + " — it still has DB instances.", 400);
+            }
+            // Before the cluster changes, so one that cannot be taken leaves it as it was.
+            if (finalSnapshotId != null && !tookFinalSnapshot(cluster, finalSnapshotId, region)) {
+                takeDbClusterSnapshot(finalSnapshotId, id, null);
             }
             if (restoringClusters.contains(regionResolver.getAccountId() + "/" + key(region, id))) {
                 // Its container is starting again after a restart: the restore removes the cluster once it has.
