@@ -90,6 +90,35 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(on("Allow", "s3tables:CreateNamespace", BUCKET + "other"), NAMESPACE, namespace));
     }
 
+    /**
+     * The name CloudFormation gives a resource has no colon, so an Allow on another type in any Region and account is
+     * none for a resource its template gives no name.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            ElastiCache::ReplicationGroup | elasticache:CreateReplicationGroup | {"CacheSubnetGroupName": "s"} \
+            | arn:aws:elasticache:*:*:subnetgroup:* | arn:aws:elasticache:*:*:replicationgroup:
+            ElastiCache::ReplicationGroup | elasticache:CreateReplicationGroup | {} \
+            | arn:aws:elasticache:*:*:subnetgroup:* | arn:aws:elasticache:*:*:replicationgroup:
+            RDS::DBInstance | rds:CreateDBInstance | {"DBSubnetGroupName": "s"} \
+            | arn:aws:rds:*:*:subgrp:* | arn:aws:rds:*:*:db:
+            SageMaker::Endpoint | sagemaker:CreateEndpoint | {"EndpointConfigName": "c"} \
+            | arn:aws:sagemaker:*:*:endpoint-config/* | arn:aws:sagemaker:*:*:endpoint/
+            """)
+    void anAllowOnAnotherTypeMakesNoResourceWithoutAName(String type, String action, String properties, String other,
+                                                         String made) {
+        String resource = "AWS::" + type;
+        String onOther = on("Allow", action, other);
+
+        AwsException refused = assertRefused(() -> create(onOther, resource, properties));
+        assertTrue(refused.getMessage().contains("is not authorized to perform: " + action), refused.getMessage());
+        assertDoesNotThrow(() -> create(onOther + "," + on("Allow", action, made + "team-*"), resource, properties));
+        assertRefused(() -> create(statement("Allow", action) + "," + on("Deny", action, made + "*"), resource,
+                properties));
+        assertDoesNotThrow(() -> create(statement("Allow", action) + "," + on("Deny", action, made + "team-*"),
+                resource, properties));
+    }
+
     /** What a create names inside a structure of its request is what the template gives in the structure of a property. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """

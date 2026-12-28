@@ -471,8 +471,8 @@ public class RoleResourceAccessAuthorizer {
             return resource;
         }
         List<String> formats = RequestResources.arnFormatsOf(operation);
-        List<String> meant = held.stream().filter(arn -> IamPolicyEvaluator.matchesOpen(arn, resource, false, false)
-                && formats.stream().anyMatch(format -> RequestResources.describes(format, arn))).toList();
+        List<String> meant = held.stream().filter(arn -> IamPolicyEvaluator.matchesOpen(arn, resource, false, false,
+                true) && formats.stream().anyMatch(format -> RequestResources.describes(format, arn))).toList();
         return meant.size() == 1 ? meant.getFirst() : resource;
     }
 

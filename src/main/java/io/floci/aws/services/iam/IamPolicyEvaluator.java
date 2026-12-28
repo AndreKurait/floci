@@ -292,7 +292,10 @@ public class IamPolicyEvaluator {
     /**
      * Present in a request context whose resource is open where its ARN has a {@code *}, for the same question as
      * {@link #OPEN_KEYS}: an Allow applies where its pattern matches some resource the ARN may stand for, a Deny only
-     * where it matches every one. {@code aws:ResourceArn} has no value then.
+     * where it matches every one. What a {@code *} in an ARN stands for is one part of it, so it has no colon: a
+     * pattern of another type, {@code subnetgroup:*} after any Region and account, matches no replication group by a
+     * name that would have to hold {@code :subnetgroup:}. {@code *} alone is any ARN. {@code aws:ResourceArn} has no
+     * value then.
      */
     public static final String OPEN_RESOURCE = "floci-open-resource";
 
@@ -2139,7 +2142,10 @@ public class IamPolicyEvaluator {
         }
         if (ctx.containsKey(OPEN_RESOURCE) && resource.indexOf('*') >= 0) {
             boolean every = stmt.isDeny() == (stmt.getResources() != null);
-            return matchesOpenResource(patterns, resource, ctx, policyVariables(stmt), every)
+            String suffixed = RequestResources.otherOpenPolicyArn(action, resource).orElse(null);
+            return (matchesOpenResource(patterns, resource, ctx, policyVariables(stmt), every)
+                    || suffixed != null
+                    && matchesOpenResource(patterns, suffixed, ctx, policyVariables(stmt), every))
                     == (stmt.getResources() != null);
         }
         // Matched inside each statement, so a denial, NotResource and a caller's ceilings keep their precedence.
@@ -2175,14 +2181,15 @@ public class IamPolicyEvaluator {
 
     /**
      * Whether one of the Resource or NotResource patterns matches a resource {@code open} may stand for, each
-     * {@code *} in it being any text, or with {@code every} all of them ({@link #OPEN_RESOURCE}).
+     * {@code *} in it being any text without a colon, unless it is all of {@code open}, or with {@code every} all of
+     * them ({@link #OPEN_RESOURCE}).
      */
     private static boolean matchesOpenResource(List<String> patterns, String open, Map<String, List<String>> ctx,
                                                boolean policyVariables, boolean every) {
         for (String pattern : patterns) {
             String resolved = policyVariables
                     ? PolicyVariableResolver.resolveResourcePattern(pattern, ctx).orElse(null) : pattern;
-            if (resolved != null && matchesOpen(resolved, open, policyVariables, every)) {
+            if (resolved != null && matchesOpen(resolved, open, policyVariables, every, "*".equals(open))) {
                 return true;
             }
         }
@@ -2191,10 +2198,11 @@ public class IamPolicyEvaluator {
 
     /**
      * Whether {@code pattern} matches some text that {@code open} stands for, or with {@code every} all of it. Only a
-     * {@code *} of the pattern matches all that an open part may be. {@code escapes} is as for
+     * {@code *} of the pattern matches all that an open part may be, and a colon of the pattern is in one only where
+     * the part may have {@code colons}. {@code escapes} is as for
      * {@link #globMatchesHelper(String, String, boolean)}.
      */
-    static boolean matchesOpen(String pattern, String open, boolean escapes, boolean every) {
+    static boolean matchesOpen(String pattern, String open, boolean escapes, boolean every, boolean colons) {
         int length = open.length();
         // reached[i]: the pattern read so far matches the first i characters of open.
         boolean[] reached = new boolean[length + 1];
@@ -2218,7 +2226,7 @@ public class IamPolicyEvaluator {
                     boolean openPart = open.charAt(i) == '*';
                     if (reached[i] && !openPart && (next == '?' && !literal || next == open.charAt(i))) {
                         after[i + 1] = true;
-                    } else if (reached[i] && openPart && !every) {
+                    } else if (reached[i] && openPart && !every && (colons || next != ':')) {
                         after[i] = true;
                     }
                 }

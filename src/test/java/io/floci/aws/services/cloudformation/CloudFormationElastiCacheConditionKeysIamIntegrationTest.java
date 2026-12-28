@@ -47,6 +47,22 @@ class CloudFormationElastiCacheConditionKeysIamIntegrationTest extends CloudForm
         assertThat(reason(), containsString("Cache subnet group none-" + suffix + " not found"));
     }
 
+    /** A group the template gives no name is made only by a caller who may make one, not by one with its subnets. */
+    @Test
+    void aGroupTheTemplateGivesNoNameIsMadeOnlyByACallerWhoMayMakeOne() {
+        String template = resource("AWS::ElastiCache::ReplicationGroup",
+                "\"ReplicationGroupDescription\": \"a group\", \"CacheNodeType\": \"cache.t2.micro\", "
+                        + "\"CacheSubnetGroupName\": \"none-" + suffix + "\"");
+        String subnetGroups = on("arn:aws:elasticache:*:*:subnetgroup:*", "");
+
+        deploy("CreateStack", caller(STACKS_ONLY, subnetGroups), template, "ROLLBACK_COMPLETE");
+        assertThat(reason(), containsString(DENIED + "CreateReplicationGroup"));
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, subnetGroups, on("arn:aws:elasticache:*:*:replicationgroup:*", "")),
+                template, "ROLLBACK_COMPLETE");
+        assertThat(reason(), containsString("Cache subnet group none-" + suffix + " not found"));
+    }
+
     @Test
     void aStackMakesAndChangesOnlyTheUsersItsCallerMay() {
         Map<String, String> caller = caller(STACKS_ONLY, allow("elasticache:Delete*", "elasticache:Describe*"),
