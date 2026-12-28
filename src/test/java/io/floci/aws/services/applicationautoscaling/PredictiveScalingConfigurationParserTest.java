@@ -28,7 +28,11 @@ class PredictiveScalingConfigurationParserTest {
     private Map<String, Object> parse(String body) {
         JsonNode node = mapper.readTree(body);
         PredictiveScalingConfiguration parsed = ScalingConfigurationParser.parsePredictiveScaling(node, mapper);
-        return parsed == null ? null : mapper.convertValue(parsed, new TypeReference<Map<String, Object>>() {
+        if (parsed == null) {
+            return null;
+        }
+        PredictiveScalingValidator.validate(parsed);
+        return mapper.convertValue(parsed, new TypeReference<Map<String, Object>>() {
         });
     }
 
@@ -39,6 +43,11 @@ class PredictiveScalingConfigurationParserTest {
     private void assertRefused(String body) {
         AwsException e = assertThrows(AwsException.class, () -> parse(body));
         assertEquals("ValidationException", e.getErrorCode());
+    }
+
+    private void assertUnreadable(String body) {
+        AwsException e = assertThrows(AwsException.class, () -> parse(body));
+        assertEquals("SerializationException", e.getErrorCode());
     }
 
     @Test
@@ -78,10 +87,10 @@ class PredictiveScalingConfigurationParserTest {
         assertRefused("{}");
         assertRefused("{\"MetricSpecifications\": []}");
         assertRefused("{\"MetricSpecifications\": [{}]}");
-        assertRefused("{\"MetricSpecifications\": [{\"TargetValue\": true}]}");
-        assertRefused("{\"MetricSpecifications\": [{\"TargetValue\": \"high\"}]}");
-        assertRefused("{\"MetricSpecifications\": [5]}");
-        assertRefused("[]");
+        assertUnreadable("{\"MetricSpecifications\": [{\"TargetValue\": true}]}");
+        assertUnreadable("{\"MetricSpecifications\": [{\"TargetValue\": \"high\"}]}");
+        assertUnreadable("{\"MetricSpecifications\": [5]}");
+        assertUnreadable("[]");
     }
 
     @Test
@@ -92,12 +101,12 @@ class PredictiveScalingConfigurationParserTest {
     }
 
     @Test
-    void theSchedulingBufferStaysUnderTheForecastIntervalAndTheCapacityBufferIsAPercentage() {
+    void theSchedulingBufferIsAtMostTheForecastIntervalAndTheCapacityBufferIsAPercentage() {
         parse(config("50", ", \"SchedulingBufferTime\": 0"));
-        parse(config("50", ", \"SchedulingBufferTime\": 3599"));
-        assertRefused(config("50", ", \"SchedulingBufferTime\": 3600"));
+        parse(config("50", ", \"SchedulingBufferTime\": 3600"));
+        assertRefused(config("50", ", \"SchedulingBufferTime\": 3601"));
         assertRefused(config("50", ", \"SchedulingBufferTime\": -1"));
-        assertRefused(config("50", ", \"SchedulingBufferTime\": \"soon\""));
+        assertUnreadable(config("50", ", \"SchedulingBufferTime\": \"soon\""));
 
         String increase = ", \"MaxCapacityBreachBehavior\": \"IncreaseMaxCapacity\", \"MaxCapacityBuffer\": ";
         parse(config("50", increase + "0"));
