@@ -167,13 +167,7 @@ class CloudFormationCreateOnFailureIntegrationTest {
             assertEquals(logGroup, CfnRequests.physicalIdUnauthenticated(stackName, "Retried"));
             assertEquals(queueUrl, CfnRequests.physicalIdUnauthenticated(stackName, "Kept"));
             assertEquals(1, logGroupCount(logGroup));
-            CfnRequests.cfn("DescribeStackResource", stackName)
-                .formParam("LogicalResourceId", "Retried")
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .body(containsString("<ResourceStatus>CREATE_COMPLETE</ResourceStatus>"));
+            assertResourceStatus(stackName, "Retried", "CREATE_COMPLETE");
         } finally {
             CfnStackWaits.deleteStack(stackName);
         }
@@ -265,6 +259,18 @@ class CloudFormationCreateOnFailureIntegrationTest {
         .then()
             .statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_FAILED");
+        assertResourceStatus(stackName, "Kept", "CREATE_COMPLETE");
+        assertResourceStatus(stackName, "Retried", "CREATE_FAILED");
+    }
+
+    private static void assertResourceStatus(String stackName, String logicalId, String status) {
+        CfnRequests.cfn("DescribeStackResource", stackName)
+            .formParam("LogicalResourceId", logicalId)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString("<ResourceStatus>" + status + "</ResourceStatus>"));
     }
 
     private static void update(String stackName, String template, String expectedStatus) {
@@ -287,11 +293,17 @@ class CloudFormationCreateOnFailureIntegrationTest {
                 .extract().path("logGroups.size()");
     }
 
+    /**
+     * A name the template gives itself is checked before anything is created, and one that is taken fails the whole
+     * operation there. So the log group gets its name from another resource, and fails on it by itself.
+     */
     private static String logGroupTemplate(String queueName, int visibilityTimeout, String logGroup, String later) {
         return """
                 {"Resources":{
                   "Kept":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":"%s","VisibilityTimeout":%d}},
-                  "Retried":{"Type":"AWS::Logs::LogGroup","DependsOn":"Kept","Properties":{"LogGroupName":"%s"}}%s
+                  "Name":{"Type":"AWS::SSM::Parameter","Properties":{"Type":"String","Value":"%s"}},
+                  "Retried":{"Type":"AWS::Logs::LogGroup","DependsOn":"Kept",
+                    "Properties":{"LogGroupName":{"Fn::GetAtt":["Name","Value"]}}}%s
                 }}
                 """.formatted(queueName, visibilityTimeout, logGroup, later);
     }
