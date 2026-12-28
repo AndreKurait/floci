@@ -749,6 +749,10 @@ reports the VPC's default group for an instance that has none otherwise, such as
 without groups or an instance stored before these defaults, and `sg-00000000` only when its VPC is unknown. A CloudFormation update checks its groups against the VPC it leaves the instance in
 before it changes anything, and a rollback leaves the groups of an instance the update moved to
 another VPC, which it does not move back.
+When a value in an instance's previous template can't be read any more, such as a deleted Systems Manager
+parameter's, an update compares with what the instance has, and its rollback goes back to that. An update that
+compares such a value of `AvailabilityZone` or of the source the instance was copied from fails before it changes
+anything, since Floci can't tell whether it replaces the instance.
 
 ## Endpoints in a VPC
 

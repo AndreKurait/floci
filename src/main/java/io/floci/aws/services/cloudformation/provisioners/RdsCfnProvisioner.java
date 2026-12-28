@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
@@ -1096,17 +1097,105 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         DbInstanceInPlaceState before = DbInstanceInPlaceState.of(kept);
+        ProvisionContext update = withHeldSettings(ctx, kept);
         dropInPlaceRecord(r);
         recordTagUndo(r, null);
         try {
-            createOrUpdateDbInstance(r, props, engine, ctx, region, before);
+            createOrUpdateDbInstance(r, props, engine, update, region, before);
         } catch (RuntimeException failure) {
             DbInstance live = sameNameExistingResource(id, id, name -> rdsService.getDbInstance(name, region));
             if (live != null) {
-                recordInPlaceUpdate(r, props, before, live, live.getVpcSecurityGroupIds(), true, ctx);
+                recordInPlaceUpdate(r, props, before, live, live.getVpcSecurityGroupIds(), true, update);
             }
             throw failure;
         }
+    }
+
+    /**
+     * {@code ctx} with what {@code instance} has for each setting that the previous template declared with a value that
+     * no longer resolves, as one of a deleted parameter. CloudFormation has the values of the previous deployment, so
+     * that is not this update's to fail. Nothing stands in for a gone value that says whether the instance is replaced
+     * ({@code StorageEncrypted}, {@code KmsKeyId}, {@code AvailabilityZone}, {@link #DB_INSTANCE_SOURCES}): an update
+     * that compares it fails before it changes anything. The password has {@link #previousPassword}.
+     */
+    private ProvisionContext withHeldSettings(ProvisionContext ctx, DbInstance instance) {
+        if (!(ctx.priorProperties() instanceof ObjectNode prior)) {
+            return ctx;
+        }
+        ObjectNode known = prior.deepCopy();
+        heldSettings(instance).properties().stream()
+                .filter(held -> ctx.previouslyDeclared(held.getKey()) && !resolves(ctx, held.getKey(), held.getValue()))
+                .forEach(held -> known.set(held.getKey(), held.getValue()));
+        return ctx.withPriorProperties(known);
+    }
+
+    /** Whether the previous template's {@code property}, a list, an object or a value as {@code held} is, resolves. */
+    private boolean resolves(ProvisionContext ctx, String property, JsonNode held) {
+        JsonNode prior = ctx.priorProperties();
+        try {
+            if (held.isArray()) {
+                resolveStringList(prior, property, ctx.priorEngine());
+            } else if (held.isObject()) {
+                held.propertyNames().forEach(name -> resolveOptional(prior.get(property), name, ctx.priorEngine()));
+            } else {
+                resolveOptional(prior, property, ctx.priorEngine());
+            }
+            return true;
+        } catch (AwsException | IllegalStateException unresolved) {
+            LOG.debugv("The previous {0} of DB instance {1} no longer resolves: {2}", property, ctx.priorPhysicalId(),
+                    unresolved.getMessage());
+            return false;
+        }
+    }
+
+    /** What {@code instance} has of the settings an update changes in place, by the names a template gives them. */
+    private ObjectNode heldSettings(DbInstance instance) {
+        ObjectNode held = MAPPER.createObjectNode()
+                .put("AllocatedStorage", instance.getAllocatedStorage())
+                .put("AutoMinorVersionUpgrade", instance.isAutoMinorVersionUpgrade())
+                .put("BackupRetentionPeriod", instance.getBackupRetentionPeriod())
+                .put("CACertificateIdentifier", instance.getCaCertificateIdentifier())
+                .put("CopyTagsToSnapshot", instance.isCopyTagsToSnapshot())
+                .put("DBInstanceClass", instance.getDbInstanceClass())
+                .put("DBParameterGroupName", instance.getParameterGroupName())
+                .put("DatabaseInsightsMode", instance.getDatabaseInsightsMode())
+                .put("DeletionProtection", instance.isDeletionProtection())
+                .put("EnableIAMDatabaseAuthentication", instance.isIamDatabaseAuthenticationEnabled())
+                .put("EnablePerformanceInsights", instance.isPerformanceInsightsEnabled())
+                .put("EngineLifecycleSupport", instance.getEngineLifecycleSupport())
+                .put("EngineVersion", instance.getEngineVersion())
+                .put("Iops", instance.getIops())
+                .put("LicenseModel", instance.getLicenseModel())
+                .put("ManageMasterUserPassword", instance.getMasterUserSecretArn() != null)
+                .put("MaxAllocatedStorage", instance.getMaxAllocatedStorage())
+                .put("MonitoringInterval", instance.getMonitoringInterval())
+                .put("MonitoringRoleArn", instance.getMonitoringRoleArn())
+                .put("MultiAZ", instance.isMultiAz())
+                .put("NetworkType", instance.getNetworkType())
+                .put("OptionGroupName", instance.getOptionGroupName())
+                .put("PerformanceInsightsKMSKeyId", instance.getPerformanceInsightsKmsKeyId())
+                .put("PerformanceInsightsRetentionPeriod", instance.getPerformanceInsightsRetentionPeriod())
+                .put("Port", instance.getRequestedPort())
+                .put("PreferredBackupWindow", instance.getPreferredBackupWindow())
+                .put("PreferredMaintenanceWindow", instance.getPreferredMaintenanceWindow())
+                .put("PromotionTier", instance.getPromotionTier())
+                .put("PubliclyAccessible", instance.isPubliclyAccessible())
+                .put("StorageThroughput", instance.getStorageThroughput())
+                .put("StorageType", instance.getStorageType());
+        held.putObject("MasterUserSecret").put("KmsKeyId", instance.getMasterUserSecretKmsKeyId());
+        held.set("EnableCloudwatchLogsExports",
+                MAPPER.valueToTree(DbInstanceStoredSettings.of(instance).enabledCloudwatchLogsExports()));
+        held.set("VPCSecurityGroups", MAPPER.valueToTree(instance.getVpcSecurityGroupIds()));
+        // Of several replicas, some were started outside the stack, and the instance does not say which.
+        List<String> replicas = instance.getAutomatedBackupReplicationArns();
+        if (replicas.size() == 1) {
+            String replicaRegion = AwsArnUtils.parse(replicas.getFirst()).region();
+            rdsService.replicatingBackup(instance, replicaRegion).ifPresent(replica ->
+                    held.put("AutomaticBackupReplicationRegion", replicaRegion)
+                            .put("AutomaticBackupReplicationRetentionPeriod", replica.getBackupRetentionPeriod())
+                            .put("AutomaticBackupReplicationKmsKeyId", replica.getKmsKeyId()));
+        }
+        return held;
     }
 
     /**
@@ -1217,6 +1306,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             rdsService.requireVpcSecurityGroupsFit(ctx.region(), id, subnetGroupName, desiredGroups);
         }
         BackupReplication replication = backupReplication(props, engine);
+        boolean replicationChanges = !created && backupReplicationChanges(props, ctx);
         if (created && replication != null) {
             Integer declared = parseOptionalIntProp(props, "BackupRetentionPeriod", engine);
             int retention = declared != null ? declared : 1;
@@ -1242,7 +1332,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             // A template that drops the source of a read replica makes it an instance of its own.
             boolean promotes = ctx.previouslyDeclared("SourceDBInstanceIdentifier") && instance.hasReadReplicaSource()
                     && blankToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine)) == null;
-            if (replication != null && backupReplicationChanges(props, ctx)) {
+            if (replication != null && replicationChanges) {
                 Integer declared = parseOptionalIntProp(props, "BackupRetentionPeriod", engine);
                 int retention = declared != null ? declared : promotes ? 1 : instance.getBackupRetentionPeriod();
                 rdsService.requireReplicableBackups(instance, retention, replication.region(),
@@ -1335,7 +1425,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (created) {
             r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
         } else {
-            if (backupReplicationChanges(props, ctx)) {
+            if (replicationChanges) {
                 changeBackupReplication(r, instance, replication, ctx);
             }
             reconcileInstanceSecurityGroups(r, props, instance, desiredGroups, stateBefore, ctx);
@@ -3197,8 +3287,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private String changedValue(JsonNode props, String name, ProvisionContext ctx) {
         String value = blankToNull(resolveOptional(props, name, ctx.engine()));
         JsonNode prior = ctx.priorProperties();
-        return prior == null || Objects.equals(value, blankToNull(resolveOptional(prior, name, ctx.priorEngine())))
-                ? null : value;
+        return prior == null || value == null
+                || value.equals(blankToNull(resolveOptional(prior, name, ctx.priorEngine()))) ? null : value;
     }
 
     private int parseIntProp(JsonNode props, String name, CloudFormationTemplateEngine engine, int fallback) {
