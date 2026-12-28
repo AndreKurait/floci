@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
@@ -24,6 +25,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -139,6 +141,7 @@ class EventBridgeInputTransformerIntegrationTest {
                 \\"whole\\":<aws.events.event.json>}"}
                 """);
 
+        Instant sent = clock.instant().truncatedTo(ChronoUnit.SECONDS);
         call("AWSEvents.PutEvents", """
                 {"Entries":[{"Source":"eb-it-reserved","DetailType":"t","Time":1577836800,
                  "Detail":"{\\"n\\":1}"}]}
@@ -147,7 +150,9 @@ class EventBridgeInputTransformerIntegrationTest {
         JsonPath input = new JsonPath(receive(queueUrl).getString("Messages[0].Body"));
         assertEquals("eb-it-reserved", input.getString("rule"));
         assertEquals(ruleArn, input.getString("arn"));
-        assertEquals(clock.instant().truncatedTo(ChronoUnit.SECONDS).toString(), input.getString("received"));
+        Instant received = Instant.parse(input.getString("received"));
+        assertEquals(received.truncatedTo(ChronoUnit.SECONDS), received);
+        assertFalse(received.isBefore(sent) || received.isAfter(clock.instant()), "received at " + received);
         assertEquals("2020-01-01T00:00:00Z", input.getString("whole.time"));
         assertEquals(Map.of("n", 1), input.getMap("whole.detail"));
         Map<String, Object> envelope = new HashMap<>(input.getMap("whole"));
