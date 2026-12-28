@@ -617,6 +617,23 @@ public final class CfnHandlerWork {
         return another;
     }
 
+    /**
+     * Requires what taking tags away needs that were given outside the stack, for a type whose update does: the
+     * templates say nothing of them, so {@link #require} has not asked. The rollback gives them back.
+     */
+    void requireUntag(StackResource resource, ProvisionContext ctx) {
+        if (asks(resource.getResourceType())) {
+            handlers.requireChange(resource.getResourceType(), List.of(Work.UNTAG), null, UnaryOperator.identity(),
+                    ctx.priorPhysicalId(), resource.getAttributes(), ctx.region());
+            Set<String> undone = new LinkedHashSet<>(List.of(Work.TAG.name()));
+            String works = resource.getAttributes().get(WORK_ATTR);
+            if (works != null) {
+                undone.addAll(List.of(works.split(",")));
+            }
+            remember(resource, WORK_ATTR, undone);
+        }
+    }
+
     /** {@code properties} without those that have no effect on the resource: they don't say what it is made from. */
     private JsonNode applied(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         List<String> ignored = owner.ignoredProperties(resource.getResourceType(), properties, ctx.engine());

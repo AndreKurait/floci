@@ -142,10 +142,15 @@ final class Ec2Tags {
      * one that was not undone.
      */
     static Set<String> ownedKeys(StackResource r, String recordAttr, ProvisionContext ctx) {
+        return ownedKeys(r, recordAttr, "Tags", ctx);
+    }
+
+    /** As above, for a type whose tags are in {@code property}. */
+    static Set<String> ownedKeys(StackResource r, String recordAttr, String property, ProvisionContext ctx) {
         String recorded = r.getAttributes().get(recordAttr);
         Set<String> keys = new LinkedHashSet<>();
         if (recorded == null || ctx.restoresPrevious() || ctx.writesAll()) {
-            keys.addAll(ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine()).keySet());
+            keys.addAll(ProvisionContext.resolveTags(ctx.priorProperties(), property, ctx.priorEngine()).keySet());
         }
         if (recorded == null) {
             return keys;

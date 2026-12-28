@@ -1,10 +1,14 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.SystemTags;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,35 +43,120 @@ final class MovedTags {
      * Gives {@code resource} the tags of {@code props} where the update changes them. It comes last in an update, whose
      * other steps then need not undo it; when it fails itself, it puts back the tags it found.
      *
-     * @param tagging the calls for the ARN and the region it is given
+     * @param arn     what the calls name the resource by, its ARN for most
+     * @param tagging the calls for that and the region it is given
      */
     static void move(StackResource resource, JsonNode props, ProvisionContext ctx, String arn,
                      BiFunction<String, String, Calls> tagging) {
+        move(resource, ctx.resolveTags(props, property(resource)), ctx, arn, tagging);
+    }
+
+    /** As above, for {@code wanted} in place of the tags the template has. */
+    static void move(StackResource resource, Map<String, String> wanted, ProvisionContext ctx, String arn,
+                     BiFunction<String, String, Calls> tagging) {
         if (!ctx.leavesTags(resource)) {
-            Calls calls = tagging.apply(arn, ctx.region());
-            move(resource, props, ctx, arn, tagging, calls, calls.held().get(),
-                    Ec2Tags.ownedKeys(resource, KEYS_ATTR, ctx));
+            move(resource, wanted, owned(resource, ctx), ctx, arn, tagging);
         }
     }
 
-    /** As {@link #move}, for a type whose update takes away every tag the template does not have, whoever gave it. */
+    /** As above, for an update that is known to change the tags, of which the stack gave {@code owned}. */
+    static void move(StackResource resource, Map<String, String> wanted, Set<String> owned, ProvisionContext ctx,
+                     String arn, BiFunction<String, String, Calls> tagging) {
+        Calls calls = tagging.apply(arn, ctx.region());
+        move(resource, wanted, ctx, arn, tagging, calls, calls.held().get(), owned);
+    }
+
+    /** The keys of the tags that {@code resource} has from the stack. */
+    static Set<String> owned(StackResource resource, ProvisionContext ctx) {
+        return owned(resource, property(resource), ctx);
+    }
+
+    /** As above, for a type that has its tags in {@code property}. */
+    static Set<String> owned(StackResource resource, String property, ProvisionContext ctx) {
+        return Ec2Tags.ownedKeys(resource, KEYS_ATTR, property, ctx);
+    }
+
+    /**
+     * Those of the tags {@code held} that an update to {@code wanted} may change, for a type that says itself which
+     * requests that takes: not the ones given outside the stack.
+     */
+    static Map<String, String> touched(Map<String, String> held, Set<String> owned, Map<String, String> wanted) {
+        Map<String, String> touched = new LinkedHashMap<>(held);
+        touched.keySet().retainAll(Ec2Tags.touched(owned, wanted));
+        return touched;
+    }
+
+    /** Records that the stack gave {@code resource} the tags {@code given}, for a type that moves them itself. */
+    static void record(StackResource resource, Map<String, String> given) {
+        Ec2Tags.recordKeys(resource, KEYS_ATTR, given);
+    }
+
+    /**
+     * As {@link #move}, for an update whose rollback puts nothing back, or gives the resource all of the previous
+     * template again: it records no tags to put back.
+     */
+    static void moveForGood(StackResource resource, Map<String, String> wanted, ProvisionContext ctx, String arn,
+                            BiFunction<String, String, Calls> tagging) {
+        try {
+            move(resource, wanted, ctx, arn, tagging);
+        } finally {
+            // Also where the tags could not be put back: a record of them alone would pass for the undo of the update.
+            resource.getAttributes().remove(SNAPSHOT_ATTR);
+        }
+    }
+
+    /** As {@link #moveAll}, for such an update. */
+    static void moveAllForGood(StackResource resource, Map<String, String> wanted, ProvisionContext ctx, String arn,
+                               BiFunction<String, String, Calls> tagging) {
+        try {
+            moveAll(resource, wanted, ctx, arn, tagging);
+        } finally {
+            // Also where the tags could not be put back: a record of them alone would pass for the undo of the update.
+            resource.getAttributes().remove(SNAPSHOT_ATTR);
+        }
+    }
+
+    /** The property that holds the tags of {@code resource}, which has them as a list or a map of its own. */
+    private static String property(StackResource resource) {
+        return CfnHandlerRequests.tagPointer(resource.getResourceType()).substring(1);
+    }
+
+    /**
+     * As {@link #move}, for a type whose update takes away every tag the template does not have, whoever gave it. Only
+     * the resource tells whether it has one that the stack did not give, so the right to take that is asked for here.
+     */
     static void moveAll(StackResource resource, JsonNode props, ProvisionContext ctx, String arn,
+                        BiFunction<String, String, Calls> tagging) {
+        moveAll(resource, ctx.resolveTags(props, property(resource)), ctx, arn, tagging);
+    }
+
+    /** As above, for {@code wanted} in place of the tags the template has. */
+    static void moveAll(StackResource resource, Map<String, String> wanted, ProvisionContext ctx, String arn,
                         BiFunction<String, String, Calls> tagging) {
         if (!ctx.leavesTags(resource)) {
             Calls calls = tagging.apply(arn, ctx.region());
             Map<String, String> held = calls.held().get();
-            move(resource, props, ctx, arn, tagging, calls, held, held.keySet().stream()
-                    .filter(key -> !key.startsWith("aws:")).collect(Collectors.toSet()));
+            Set<String> owned = held.keySet().stream()
+                    .filter(key -> !SystemTags.isSystem(key)).collect(Collectors.toSet());
+            Set<String> others = new HashSet<>(owned);
+            others.removeAll(wanted.keySet());
+            others.removeAll(owned(resource, ctx));
+            if (!others.isEmpty()) {
+                ctx.requireUntag(resource);
+            }
+            move(resource, wanted, ctx, arn, tagging, calls, held, owned);
         }
     }
 
     /**
      * The tags {@code props} has, where the update in flight changes them and an earlier one recorded what the stack
-     * gave: for {@link #keep}, before the update writes anything.
+     * gave: for {@link #keep}, before the update writes anything. Null for a type whose tags have no property of their
+     * own, which records them itself.
      */
     static Map<String, String> given(StackResource resource, JsonNode props, ProvisionContext ctx) {
         return resource.getAttributes().containsKey(KEYS_ATTR) && !ctx.leavesTags(resource)
-                ? ctx.resolveTags(props, "Tags") : null;
+                && CfnHandlerRequests.tagPointer(resource.getResourceType()) != null
+                ? ctx.resolveTags(props, property(resource)) : null;
     }
 
     /**
@@ -80,10 +169,9 @@ final class MovedTags {
         }
     }
 
-    private static void move(StackResource resource, JsonNode props, ProvisionContext ctx, String arn,
+    private static void move(StackResource resource, Map<String, String> wanted, ProvisionContext ctx, String arn,
                              BiFunction<String, String, Calls> tagging, Calls calls, Map<String, String> held,
                              Set<String> owned) {
-        Map<String, String> wanted = ctx.resolveTags(props, "Tags");
         ObjectNode snapshot = JacksonConfig.jsonMapper().createObjectNode().put("arn", arn)
                 .put("region", ctx.region());
         CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, wanted), held);

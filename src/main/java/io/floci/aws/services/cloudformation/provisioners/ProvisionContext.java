@@ -430,6 +430,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
+    /** Requires what taking away tags given outside the stack needs, for an update that does. */
+    void requireUntag(StackResource resource) {
+        if (handlerWork != null && isUpdate()) {
+            handlerWork.requireUntag(resource, this);
+        }
+    }
+
     /** Requires what deleting the resource an update replaces needs, for a provisioner that does so itself. */
     void requireDelete(StackResource resource) {
         if (handlerWork != null && isUpdate()) {

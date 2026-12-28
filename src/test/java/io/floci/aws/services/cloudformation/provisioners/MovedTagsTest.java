@@ -113,6 +113,24 @@ class MovedTagsTest {
     }
 
     /** The retry of an update whose rollback failed has no previous template to tell the stack's tags from others. */
+    /** With a record of its tags alone, the resource would pass for undone and keep the settings of the update. */
+    @Test
+    void anUpdateForGoodLeavesNoRecordAlsoWhereItsTagsCannotBePutBack() {
+        MovedTags.Calls refused = new MovedTags.Calls(() -> Map.copyOf(held), this::untag, tags -> {
+            throw new IllegalStateException("refused");
+        });
+
+        assertThrows(IllegalStateException.class, () -> MovedTags.moveForGood(resource, Map.of("added", "y"),
+                changing(BEFORE, AFTER), ARN, (arn, region) -> refused));
+        assertTrue(resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        assertFalse(MovedTags.restore(resource, this::tagging));
+
+        held.putAll(FOUND);
+        assertThrows(IllegalStateException.class, () -> MovedTags.moveAllForGood(resource, Map.of("added", "y"),
+                changing(BEFORE, AFTER), ARN, (arn, region) -> refused));
+        assertFalse(MovedTags.restore(resource, this::tagging));
+    }
+
     @Test
     void anUpdateWithoutAPreviousTemplateTakesAwayWhatTheLastOneGave() {
         MovedTags.move(resource, AFTER, changing(BEFORE, AFTER), ARN, this::tagging);
