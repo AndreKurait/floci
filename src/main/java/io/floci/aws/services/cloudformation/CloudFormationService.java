@@ -2126,6 +2126,7 @@ public class CloudFormationService implements ResourceProvider {
                         Set<String> propertyDependencies = new LinkedHashSet<>();
                         collectDependencies(newDef.path("Properties"), allResourceIds, propertyDependencies, newConditions);
                         collectDependencies(newDef.path("UpdatePolicy"), allResourceIds, propertyDependencies, newConditions);
+                        collectDependencies(newDef.path("Metadata"), allResourceIds, propertyDependencies, newConditions);
 
                         boolean dependsOnReplaced = propertyDependencies.stream().anyMatch(replacements::containsKey);
                         boolean referencesChangedAttr = false;
@@ -2134,6 +2135,8 @@ public class CloudFormationService implements ResourceProvider {
                                 if (referencesAnyAttribute(newDef.path("Properties"), entry.getKey(), entry.getValue(),
                                         newConditions, dependencyEngine)
                                         || referencesAnyAttribute(newDef.path("UpdatePolicy"), entry.getKey(),
+                                                entry.getValue(), newConditions, dependencyEngine)
+                                        || referencesAnyAttribute(newDef.path("Metadata"), entry.getKey(),
                                                 entry.getValue(), newConditions, dependencyEngine)) {
                                     referencesChangedAttr = true;
                                     break;
@@ -4810,6 +4813,7 @@ public class CloudFormationService implements ResourceProvider {
             resource.setResourceType(request.resourceType());
             resource.setDeletionPolicy(deletionPolicy);
             resource.setUpdateReplacePolicy(definition.path("UpdateReplacePolicy").asText(null));
+            resource.setMetadata(resolvedMetadata(definition, engine));
             dispatcher.importResource(resource, engine.omitNoValue(definition.path("Properties")),
                     request.resourceIdentifier(), new ProvisionContext(engine, region, accountId, stack.getStackName()));
             if (resource.getPhysicalId() == null || resource.getPhysicalId().isBlank()) {
@@ -5206,7 +5210,13 @@ public class CloudFormationService implements ResourceProvider {
                     }
                     persistProgress(stack);
                     CfnResourceSignals.Pending signals;
+                    String metadata;
                     try {
+                        metadata = resolvedMetadata(resDef, engine);
+                        if (creating) {
+                            // An instance reads it with cfn-init while its resource is still being created.
+                            resource.setMetadata(metadata);
+                        }
                         JsonNode creationPolicy = resDef.has("CreationPolicy")
                                 ? engine.resolveNode(resDef.get("CreationPolicy")) : null;
                         signals = resourceSignals.begin(stack.getStackId(), logicalId, type, creationPolicy,
@@ -5314,6 +5324,7 @@ public class CloudFormationService implements ResourceProvider {
                             CfnStackTags.tried(resource, stackTags);
                         }
                     }
+                    resource.setMetadata(metadata);
                     resource.setUpdateReplacePolicy(
                             JsonNodes.asText(resDef.path("UpdateReplacePolicy"), null));
                     if (!creating) {
@@ -5883,6 +5894,7 @@ public class CloudFormationService implements ResourceProvider {
                 if (!changedResourceIds.contains(candidateId)) {
                     Set<String> deps = new LinkedHashSet<>();
                     collectDependencies(resources.path(candidateId).path("Properties"), templateIds, deps, conditions);
+                    collectDependencies(resources.path(candidateId).path("Metadata"), templateIds, deps, conditions);
                     if (deps.contains(logicalId)) {
                         changedResourceIds.add(candidateId);
                     }
@@ -5910,8 +5922,10 @@ public class CloudFormationService implements ResourceProvider {
         }
         for (String candidateId : sortedLogicalIds) {
             if (!changedResourceIds.contains(candidateId)
-                    && referencesAnyAttribute(resources.path(candidateId).path("Properties"), logicalId,
-                            changedAttrNames, conditions, engine)) {
+                    && (referencesAnyAttribute(resources.path(candidateId).path("Properties"), logicalId,
+                            changedAttrNames, conditions, engine)
+                    || referencesAnyAttribute(resources.path(candidateId).path("Metadata"), logicalId,
+                            changedAttrNames, conditions, engine))) {
                 changedResourceIds.add(candidateId);
             }
         }
@@ -7352,6 +7366,7 @@ public class CloudFormationService implements ResourceProvider {
         resource.setDeletionPolicy(previous.getDeletionPolicy());
         resource.setDeletionPolicyByDefault(previous.isDeletionPolicyByDefault());
         resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
+        resource.setMetadata(previous.getMetadata());
         restoreTemplateUses(resource, previous);
         CfnResolvedChanges.restore(resource, previous);
         return true;
@@ -7864,6 +7879,13 @@ public class CloudFormationService implements ResourceProvider {
         return copies;
     }
 
+    /** The resource's {@code Metadata} as DescribeStackResource answers it. A dynamic reference in it stays as written. */
+    private static String resolvedMetadata(JsonNode definition, CloudFormationTemplateEngine engine) {
+        JsonNode metadata = engine.omitNoValue(definition.path("Metadata"));
+        return metadata.isMissingNode() || metadata.isNull() ? null
+                : engine.resolveNodeWithoutDynamicReferences(metadata).toString();
+    }
+
     private StackResource copyResource(StackResource source) {
         StackResource copy = new StackResource();
         copy.setLogicalId(source.getLogicalId());
@@ -7874,6 +7896,7 @@ public class CloudFormationService implements ResourceProvider {
         copy.setDeletionPolicy(source.getDeletionPolicy());
         copy.setDeletionPolicyByDefault(source.isDeletionPolicyByDefault());
         copy.setUpdateReplacePolicy(source.getUpdateReplacePolicy());
+        copy.setMetadata(source.getMetadata());
         copy.setTimestamp(source.getTimestamp());
         copy.setAttributes(new HashMap<>(source.getAttributes()));
         return copy;
@@ -8105,6 +8128,8 @@ public class CloudFormationService implements ResourceProvider {
             for (Map.Entry<String, JsonNode> entry : unconditional.properties()) {
                 if (entry.getValue() instanceof ObjectNode definition) {
                     definition.remove("Condition");
+                    // It holds up no deletion, and an older stack may have a cycle through it.
+                    definition.remove("Metadata");
                 }
             }
             ObjectNode everyBranch = unconditional.deepCopy();
@@ -10203,6 +10228,7 @@ public class CloudFormationService implements ResourceProvider {
         resources.propertyNames().iterator().forEachRemaining(allIds::add);
 
         Map<String, Set<String>> dependencies = new HashMap<>();
+        Map<String, Set<String>> needed = new HashMap<>();
         Set<String> activeIds = new LinkedHashSet<>();
         for (String logicalId : allIds) {
             JsonNode resDef = resources.get(logicalId);
@@ -10211,14 +10237,16 @@ public class CloudFormationService implements ResourceProvider {
                 activeIds.add(logicalId);
             }
             dependencies.put(logicalId, collectResourceDependencies(resDef, allIds, conditions));
+            needed.put(logicalId, collectNeededDependencies(resDef, allIds, conditions));
         }
 
         // AWS rejects a template whose created resources depend on a resource excluded by a false
         // condition rather than silently skipping the dependent (verified against real
         // CloudFormation: CreateStack fails synchronously with "Unresolved resource dependencies").
         // Fn::If-guarded references are safe because collectDependencies only walks the selected
-        // branch, so a false-branch reference is never recorded as a dependency.
-        Set<String> unresolved = unresolvedConditionDependencies(activeIds, allIds, dependencies);
+        // branch, so a false-branch reference is never recorded as a dependency. What only Metadata
+        // reads is not refused: no source of AWS says that CloudFormation does.
+        Set<String> unresolved = unresolvedConditionDependencies(activeIds, allIds, needed);
         if (!unresolved.isEmpty()) {
             throw unresolvedDependenciesError(unresolved);
         }
@@ -10400,12 +10428,25 @@ public class CloudFormationService implements ResourceProvider {
      * Collects the logical IDs this resource depends on, both through its {@code Properties}
      * (Ref/GetAtt/Fn::Sub, and the selected branch of Fn::If) and its explicit {@code DependsOn}.
      */
-    private Set<String> collectResourceDependencies(JsonNode resDef, Set<String> allIds,
-                                                    Map<String, Boolean> conditions) {
+    private Set<String> collectNeededDependencies(JsonNode resDef, Set<String> allIds,
+                                                  Map<String, Boolean> conditions) {
         Set<String> deps = new LinkedHashSet<>();
         collectDependencies(resDef.path("Properties"), allIds, deps, conditions);
         collectDependencies(resDef.path("UpdatePolicy"), allIds, deps, conditions);
         collectExplicitDependencies(resDef, deps);
+        return deps;
+    }
+
+    /**
+     * {@link #collectNeededDependencies}, and what the resource's {@code Metadata} reads, which counts as much: AWS's
+     * validator puts it into the graph in which it looks for the cycles CloudFormation rejects (F3004 of
+     * https://github.com/aws-cloudformation/cloudformation-validate), and AWS's WordPress_Multi_AZ sample names a
+     * database there alone.
+     */
+    private Set<String> collectResourceDependencies(JsonNode resDef, Set<String> allIds,
+                                                    Map<String, Boolean> conditions) {
+        Set<String> deps = collectNeededDependencies(resDef, allIds, conditions);
+        collectDependencies(resDef.path("Metadata"), allIds, deps, conditions);
         return deps;
     }
 

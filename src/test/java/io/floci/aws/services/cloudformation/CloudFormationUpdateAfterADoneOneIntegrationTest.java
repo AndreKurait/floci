@@ -8,6 +8,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
@@ -37,6 +38,8 @@ class CloudFormationUpdateAfterADoneOneIntegrationTest {
     private static final String REFUSED = "\"Tags\": [{\"Key\": \"aws:team\", \"Value\": \"red\"}]";
     /** The topic's provisioner refuses it before it writes anything. */
     private static final String TOO_LONG = "\"DisplayName\": \"" + "x".repeat(101) + "\"";
+    private static final String WAITING = "\"CreationPolicy\": {\"ResourceSignal\": {\"Count\": 1}}";
+    private static final String IMPORTING = "\"Metadata\": {\"read\": {\"Fn::ImportValue\": \"not-there\"}}";
     private static final String STATEMENT = """
             {"Version": "2012-10-17", "Statement": [{"Sid": "put", "Effect": "Allow", "Principal": %s,
               "Action": "events:PutEvents",
@@ -171,23 +174,25 @@ class CloudFormationUpdateAfterADoneOneIntegrationTest {
         assertEquals("47", visibilityTimeout(url));
     }
 
-    /** A queue takes no signals, so its update fails before anything looks at the queue. */
-    @Test
-    void anUpdateWhoseCreationPolicyIsRefusedTakesNothingBack() {
+    /** What fails an update before anything looks at the resource: a queue takes no signals, and nothing exports it. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        WAITING + " | CreationPolicy resource signals are not supported for AWS::SQS::Queue.",
+        IMPORTING + " | No export named not-there found"})
+    void anUpdateThatFailsBeforeTheResourceTakesNothingBack(String attribute, String reason) {
         String queue = "AWS::SQS::Queue";
-        String waiting = waiting(resource(queue, "\"VisibilityTimeout\": 60"));
+        String refused = with(attribute, resource(queue, "\"VisibilityTimeout\": 60"));
         stack.create(resource(queue, "\"VisibilityTimeout\": 30"));
         stack.update(resource(queue, "\"VisibilityTimeout\": 47"), "UPDATE_COMPLETE");
         String url = stack.resources(stack.name()).get("Resource");
 
-        stack.update(waiting, "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(refused, "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals("47", visibilityTimeout(url));
 
-        stack.updateWithoutRollback(waiting, "UPDATE_FAILED");
+        stack.updateWithoutRollback(refused, "UPDATE_FAILED");
 
-        assertEquals("CreationPolicy resource signals are not supported for AWS::SQS::Queue.",
-                stack.reasonOf(stack.name(), "Resource"));
+        assertEquals(reason, stack.reasonOf(stack.name(), "Resource"));
         assertEquals("47", visibilityTimeout(url));
 
         stack.updateWithoutRollback(resource(queue, "\"VisibilityTimeout\": 60"), "UPDATE_COMPLETE");
@@ -195,8 +200,9 @@ class CloudFormationUpdateAfterADoneOneIntegrationTest {
         assertEquals("60", visibilityTimeout(url));
     }
 
-    @Test
-    void anIntegrationWhoseCreationPolicyIsRefusedStays() {
+    @ParameterizedTest
+    @ValueSource(strings = {WAITING, IMPORTING})
+    void anIntegrationWhoseUpdateFailsBeforeItStays(String attribute) {
         String integration = "AWS::ApiGatewayV2::Integration";
         String properties = "\"ApiId\": {\"Ref\": \"Api\"}, \"IntegrationType\": \"HTTP_PROXY\", "
                 + "\"IntegrationMethod\": \"GET\", \"IntegrationUri\": \"https://example.com\", "
@@ -206,15 +212,16 @@ class CloudFormationUpdateAfterADoneOneIntegrationTest {
         stack.create(resource(integration, properties + 1000, api));
         stack.update(resource(integration, properties + 2000, api), "UPDATE_COMPLETE");
 
-        stack.update(waiting(resource(integration, properties + 3000, api)), "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(with(attribute, resource(integration, properties + 3000, api)), "UPDATE_ROLLBACK_COMPLETE");
 
         Map<String, String> ids = stack.resources(stack.name());
         assertEquals(2000, stack.client(ApiGatewayV2Client.builder()).getIntegration(request -> request
                 .apiId(ids.get("Api")).integrationId(ids.get("Resource"))).timeoutInMillis());
     }
 
-    @Test
-    void aNestedStackWhoseCreationPolicyIsRefusedStays() {
+    @ParameterizedTest
+    @ValueSource(strings = {WAITING, IMPORTING})
+    void aNestedStackWhoseUpdateFailsBeforeItStays(String attribute) {
         S3Client s3 = stack.client(S3Client.builder());
         s3.createBucket(request -> request.bucket(stack.name()));
         put(s3, "\"VisibilityTimeout\": 30");
@@ -226,14 +233,14 @@ class CloudFormationUpdateAfterADoneOneIntegrationTest {
         stack.update(root, "UPDATE_COMPLETE");
         put(s3, "\"VisibilityTimeout\": 60");
 
-        stack.update(waiting(root), "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(with(attribute, root), "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals("47", visibilityTimeout(url));
     }
 
-    /** {@code template} with a resource that waits for a signal once it is made. */
-    private static String waiting(String template) {
-        return template.replaceFirst("\"Type\"", "\"CreationPolicy\": {\"ResourceSignal\": {\"Count\": 1}}, \"Type\"");
+    /** {@code template} with {@code attribute} on its resource. */
+    private static String with(String attribute, String template) {
+        return template.replaceFirst("\"Type\"", attribute + ", \"Type\"");
     }
 
     private void put(S3Client s3, String properties) {
