@@ -95,6 +95,8 @@ class OperationsCheckedOnEveryResourceTest {
                     types.add(type.asString().substring(0, type.asString().length() - 1));
                 }
             });
+            // The things an operation's targets name are checked beside what its rows read (StartInstances' instances).
+            row.path("targets").path("prefixes").propertyNames().forEach(types::remove);
             for (String part : new String[]{"resources", "makes"}) {
                 row.path(part).forEach(resource -> {
                     types.remove(resource.path("type").asString(""));
