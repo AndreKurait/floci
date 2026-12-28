@@ -62,6 +62,7 @@ import java.util.regex.Pattern;
 public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettable {
 
     private static final Logger LOG = Logger.getLogger(Ec2VolumeBlockDeviceManager.class);
+    private static final String HELPER_NETWORK_MODE = "none";
     private static final int DEFAULT_TIMEOUT_SECONDS = 30;
     /** How long one answer of the Docker daemon to a ping is reused. */
     private static final long DOCKER_AVAILABILITY_TTL_NANOS = TimeUnit.SECONDS.toNanos(5);
@@ -1390,8 +1391,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     }
 
     /**
-     * A container found under the helper name may run an older image without zstd. Check each new container ID
-     * before adopting it. A helper we started, including the base-image fallback after a failed build, can be reused.
+     * Check the image and network mode once per helper ID. A helper we started with the base-image fallback
+     * after a failed build can be reused.
      */
     private boolean adoptsHelper(InspectContainerResponse inspect) {
         String helperId = inspect.getId();
@@ -1400,12 +1401,16 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         }
         String wanted = config.services().ec2().volumeHelperImage();
         String found = inspect.getConfig() != null ? inspect.getConfig().getImage() : null;
-        if (wanted == null || found == null || wanted.equals(found)) {
+        String networkMode = inspect.getHostConfig() == null ? null : inspect.getHostConfig().getNetworkMode();
+        if (wanted != null && found != null && !wanted.equals(found)) {
+            LOG.infov("Recreating EC2 volume helper {0} with image {1} (found {2})", inspect.getName(), wanted, found);
+        } else if (!HELPER_NETWORK_MODE.equals(networkMode)) {
+            LOG.infov("Recreating EC2 volume helper {0} with network mode {1} (found {2})",
+                    inspect.getName(), HELPER_NETWORK_MODE, networkMode);
+        } else {
             checkedHelperId = helperId;
             return true;
         }
-        LOG.infov("EC2 volume helper container {0} runs {1}, not {2}: creating it again", inspect.getName(), found,
-                wanted);
         lifecycleManager.stopAndRemove(helperId, null, 0);
         return false;
     }
@@ -1448,7 +1453,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                     .withName(helperName)
                     .withPrivileged(true)
                     // All it does is work on files and loop devices.
-                    .withNetworkMode("none")
+                    .withNetworkMode(HELPER_NETWORK_MODE)
                     .withEntrypoint(List.of("sleep", "2147483647"))
                     .withLabels(ContainerStorageHelper.defaultLabels(config))
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels("ec2", "volume-helper", "default", "global"));
