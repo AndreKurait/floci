@@ -1206,19 +1206,23 @@ class RequestResourcesTest {
     }
 
     /**
-     * A publish to another account's topic is checked on that topic alone where its TopicArn names it, which the
-     * topic's own policy decides beside the caller's, and also as the caller's of that name where its TargetArn does.
+     * A publish to another account's topic is checked on that topic alone, which the topic's own policy decides beside
+     * the caller's, whether its TopicArn or its TargetArn names it: SNS publishes to the one the ARN names.
      */
     @Test
-    void aPublishToAnotherAccountsTopicIsCheckedOnThatTopicAndByTargetArnTheCallersToo() {
+    void aPublishToAnotherAccountsTopicIsCheckedOnThatTopicAlone() {
         String foreign = "arn:aws:sns:us-east-1:111122223333:alerts";
-        assertEquals(List.of(foreign),
-                of("sns:Publish", form("Action=Publish&TopicArn=" + foreign + "&Message=hi")));
-        // A TargetArn may name a platform endpoint, which SNS reads in the caller's account: both are checked.
-        assertEquals(List.of(foreign, "arn:aws:sns:us-east-1:000000000000:alerts"),
-                of("sns:Publish", form("Action=Publish&TargetArn=" + foreign + "&Message=hi")));
         String own = "arn:aws:sns:us-east-1:000000000000:alerts";
-        assertEquals(List.of(own), of("sns:Publish", form("Action=Publish&TopicArn=" + own + "&Message=hi")));
+        for (String member : List.of("TopicArn", "TargetArn")) {
+            for (String topic : List.of(foreign, own)) {
+                assertEquals(List.of(topic),
+                        of("sns:Publish", form("Action=Publish&" + member + "=" + topic + "&Message=hi")), member);
+            }
+        }
+        // A platform endpoint is one its ARN names, too, never the caller's of that name.
+        String endpoint = "arn:aws:sns:us-east-1:111122223333:endpoint/GCM/app/1";
+        assertEquals(List.of(endpoint),
+                of("sns:Publish", form("Action=Publish&TargetArn=" + endpoint + "&Message=hi")));
     }
 
     private static List<String> invoke(String operation, String body) throws Exception {
