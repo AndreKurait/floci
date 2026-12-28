@@ -423,15 +423,15 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
     }
 
     @Test
-    void updateStack_droppedExecuteCommandAndPropagateTags_goBackToAwsDefaults() {
+    void updateStack_droppedExecuteCommandAndPropagateTags_keepTheStoredValues() {
         String name = stackName();
         createServiceStack(name, "\"EnableExecuteCommand\": true", "\"PropagateTags\": \"TASK_DEFINITION\"");
 
         updateServiceStack(name, 1);
 
         describeService(name)
-            .body("services[0].enableExecuteCommand", equalTo(false))
-            .body("services[0].propagateTags", equalTo("NONE"));
+            .body("services[0].enableExecuteCommand", equalTo(true))
+            .body("services[0].propagateTags", equalTo("TASK_DEFINITION"));
     }
 
     @Test
@@ -455,14 +455,14 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
     }
 
     @Test
-    void updateStack_droppedHealthCheckGracePeriodAndPlatformVersion_goBackToAwsDefaults() {
+    void updateStack_droppedHealthCheckGracePeriod_keepsItAndADroppedPlatformVersionIsLatestAgain() {
         String name = stackName();
         createServiceStack(name, "\"HealthCheckGracePeriodSeconds\": 60", "\"PlatformVersion\": \"1.4.0\"");
 
         updateServiceStack(name, 1);
 
         describeService(name)
-            .body("services[0].healthCheckGracePeriodSeconds", equalTo(0))
+            .body("services[0].healthCheckGracePeriodSeconds", equalTo(60))
             .body("services[0].platformVersion", equalTo("LATEST"));
     }
 
