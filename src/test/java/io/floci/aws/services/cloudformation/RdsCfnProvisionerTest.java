@@ -1960,39 +1960,56 @@ class RdsCfnProvisionerTest {
 
     /**
      * The templates do not tell of {@code work_mem} changed outside the stack, which the update sets back. The previous
-     * template has {@code work_mem=1} and {@code log_statement=all}, the caller may do {@code actions} on the group.
+     * template has {@code work_mem=1} and {@code log_statement=all}, the next one the {@code same}, {@code less}
+     * without the second, or {@code none}. The caller may do {@code actions} on the group.
      */
-    @ParameterizedTest(name = "{0} holding work_mem={1}, may {3}")
+    @ParameterizedTest(name = "{0} holding work_mem={1}, next template {2}, may {3}")
     @CsvSource({
-            "DBParameterGroup, 1, true, AddTagsToResource, false, ",
-            "DBParameterGroup, 9, true, AddTagsToResource, false, rds:ModifyDBParameterGroup",
-            "DBParameterGroup, , true, AddTagsToResource, false, rds:ModifyDBParameterGroup",
-            "DBParameterGroup, 9, true, AddTagsToResource ModifyDBParameterGroup, true, ",
-            "DBParameterGroup, 9, false, AddTagsToResource ResetDBParameterGroup, false, rds:ModifyDBParameterGroup",
-            "DBClusterParameterGroup, 9, true, AddTagsToResource, false, ",
-            "DBClusterParameterGroup, 9, false, AddTagsToResource ResetDBClusterParameterGroup, false, "
-                    + "rds:ModifyDBClusterParameterGroup"})
-    void anUpdateNeedsTheRightToSetTheParametersItSetsBack(String kind, String held, boolean tagsOnly, String actions,
-                                                          boolean sets, String refusedFor) {
-        StackResource r = updateOfTags(kind, held, tagsOnly, actions);
+            "DBParameterGroup, 1, same, AddTagsToResource, ",
+            "DBParameterGroup, 9, same, AddTagsToResource, Modify",
+            "DBParameterGroup, , same, AddTagsToResource, Modify",
+            "DBParameterGroup, 9, same, AddTagsToResource ModifyDBParameterGroup, ",
+            "DBParameterGroup, 1, less, AddTagsToResource ResetDBParameterGroup, ",
+            "DBParameterGroup, 9, less, AddTagsToResource ResetDBParameterGroup, Modify",
+            "DBParameterGroup, 9, less, AddTagsToResource ModifyDBParameterGroup, Reset",
+            "DBParameterGroup, 9, less, AddTagsToResource ModifyDBParameterGroup ResetDBParameterGroup, ",
+            "DBParameterGroup, 9, none, AddTagsToResource, ",
+            "DBClusterParameterGroup, 9, same, AddTagsToResource, ",
+            "DBClusterParameterGroup, 9, less, AddTagsToResource ResetDBClusterParameterGroup, Modify",
+            "DBClusterParameterGroup, 9, less, "
+                    + "AddTagsToResource ModifyDBClusterParameterGroup ResetDBClusterParameterGroup, ",
+            "DBClusterParameterGroup, 9, none, AddTagsToResource, Reset",
+            "DBClusterParameterGroup, 9, none, AddTagsToResource ResetDBClusterParameterGroup, "})
+    void anUpdateNeedsTheRightToSendWhatItSends(String kind, String held, String next, String actions, String refused) {
+        StackResource r = updateOfTags(kind, held, next, actions);
 
-        if (refusedFor == null) {
+        if (refused == null) {
             assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
         } else {
-            assertRefusedFor(r, refusedFor);
+            assertRefusedFor(r, "rds:" + refused + kind);
         }
-        verify(rdsService, times(refusedFor == null ? 1 : 0)).replaceTags(any(), eq(Map.of("env", "prod")), any());
-        verify(rdsService, times(sets ? 1 : 0)).modifyDbParameterGroup(any(), anyMap(), any(), any());
-        verify(rdsService, never()).modifyDbClusterParameterGroup(any(), anyMap(), any(), any());
-        verify(rdsService, never()).resetDbParameterGroup(any(), anyBoolean(), anyList(), any());
-        verify(rdsService, never()).resetDbClusterParameterGroup(any(), anyBoolean(), anyList(), any());
+        verify(rdsService, times(refused == null ? 1 : 0)).replaceTags(any(), eq(Map.of("env", "prod")), any());
+        boolean cluster = kind.equals("DBClusterParameterGroup");
+        boolean sets = refused == null && !"1".equals(held)
+                && !next.equals("none") && !(cluster && next.equals("same"));
+        boolean resets = refused == null && (next.equals("less") || cluster && next.equals("none"));
+        Map<String, String> set = Map.of("work_mem", "1");
+        List<String> reset = List.of("log_statement");
+        verify(rdsService, times(sets && !cluster ? 1 : 0))
+                .modifyDbParameterGroup(any(), sets ? eq(set) : anyMap(), any(), any());
+        verify(rdsService, times(resets && !cluster ? 1 : 0))
+                .resetDbParameterGroup(any(), eq(false), resets ? eq(reset) : anyList(), any());
+        verify(rdsService, times(sets && cluster ? 1 : 0))
+                .modifyDbClusterParameterGroup(any(), sets ? eq(set) : anyMap(), any(), any());
+        verify(rdsService, times(resets && cluster ? 1 : 0))
+                .resetDbClusterParameterGroup(any(), eq(false), resets ? eq(reset) : anyList(), any());
     }
 
     /** The rollback sets {@code work_mem} to the value from outside the stack again, or resets it where it had none. */
     @ParameterizedTest
     @CsvSource({"9, ModifyDBParameterGroup, ResetDBParameterGroup", ", ResetDBParameterGroup, ModifyDBParameterGroup"})
     void theRollbackNeedsTheRightToPutBackWhatTheUpdateSet(String held, String action, String other) {
-        StackResource r = updateOfTags("DBParameterGroup", held, true, "AddTagsToResource ModifyDBParameterGroup");
+        StackResource r = updateOfTags("DBParameterGroup", held, "same", "AddTagsToResource ModifyDBParameterGroup");
         clearInvocations(rdsService);
 
         CfnResourceDispatcher refusing = dispatcherAllowing("rds:AddTagsToResource", "rds:" + other);
@@ -2010,35 +2027,38 @@ class RdsCfnProvisionerTest {
                 "us-east-1");
     }
 
-    /** As in the test above: an update of the tags, and unless {@code tagsOnly} without {@code log_statement}. */
-    private StackResource updateOfTags(String kind, String held, boolean tagsOnly, String actions) {
+    /** An update of the tags to the template {@code next} of {@link #anUpdateNeedsTheRightToSendWhatItSends}. */
+    private StackResource updateOfTags(String kind, String held, String next, String actions) {
         String arn = "arn:aws:rds:us-east-1:000000000000:"
                 + (kind.equals("DBClusterParameterGroup") ? "cluster-pg" : "pg") + ":my-pg";
-        Map<String, String> parameters = new HashMap<>(Map.of("log_statement", "all"));
+        Map<String, String> values = new HashMap<>(Map.of("log_statement", "all"));
         if (held != null) {
-            parameters.put("work_mem", held);
+            values.put("work_mem", held);
         }
         DbParameterGroup group = mock(DbParameterGroup.class);
         when(group.getDbParameterGroupName()).thenReturn("my-pg");
         when(group.getDbParameterGroupArn()).thenReturn(arn);
-        when(group.getParameters()).thenReturn(parameters);
+        when(group.getParameters()).thenReturn(values);
         when(rdsService.getDbParameterGroup("my-pg", "us-east-1")).thenReturn(group);
         DbClusterParameterGroup clusterGroup = mock(DbClusterParameterGroup.class);
         when(clusterGroup.getDbClusterParameterGroupName()).thenReturn("my-pg");
         when(clusterGroup.getDbClusterParameterGroupArn()).thenReturn(arn);
-        when(clusterGroup.getParameters()).thenReturn(parameters);
+        when(clusterGroup.getParameters()).thenReturn(values);
         when(rdsService.getDbClusterParameterGroup("my-pg", "us-east-1")).thenReturn(clusterGroup);
         when(rdsService.replaceTags(any(), anyMap(), anyList())).thenReturn(Map.of("env", "dev"));
         String template = """
-                {"%sName": "my-pg", "Family": "postgres16", "Description": "params",
-                 "Parameters": {"work_mem": "1"%s}, "Tags": [{"Key": "env", "Value": "%s"}]}""";
-        String logged = ", \"log_statement\": \"all\"";
+                {"%sName": "my-pg", "Family": "postgres16", "Description": "params"%s,
+                 "Tags": [{"Key": "env", "Value": "%s"}]}""";
+        Map<String, String> parameters = Map.of(
+                "same", ", \"Parameters\": {\"work_mem\": \"1\", \"log_statement\": \"all\"}",
+                "less", ", \"Parameters\": {\"work_mem\": \"1\"}",
+                "none", "");
         Set<String> allowed = Stream.of(actions.split(" ")).map(action -> "rds:" + action).collect(Collectors.toSet());
 
         return dispatcherAllowing(allowed, arn).provision("Pg", "AWS::RDS::" + kind,
-                props(template.formatted(kind, tagsOnly ? logged : "", "prod")), engine(), "us-east-1",
+                props(template.formatted(kind, parameters.get(next), "prod")), engine(), "us-east-1",
                 "000000000000", "my-stack", "my-pg", Map.of(kind + "Arn", arn), event -> { },
-                props(template.formatted(kind, logged, "dev")), null, null, engine());
+                props(template.formatted(kind, parameters.get("same"), "dev")), null, null, engine());
     }
 
     /** An update, expected to fail, from {@code work_mem=4096} to {@code max_connections=300}. */

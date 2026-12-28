@@ -181,6 +181,17 @@ class CfnHandlerRequestsTest {
         assertTrue(CfnHandlerRequests.grants("AWS::DynamoDB::Table", "StreamSpecification/ResourcePolicy"));
     }
 
+    @Test
+    void whatTheResourceKeepsWithoutTheTemplateNeedsNoAction() {
+        String modify = "rds:ModifyDBParameterGroup";
+        String reset = "rds:ResetDBParameterGroup";
+        assertEquals(List.of(), writing("AWS::RDS::DBParameterGroup", "Parameters", Grant.REMOVE));
+        assertEquals(List.of(modify, reset), writing("AWS::RDS::DBParameterGroup", "Parameters", Grant.TAKE));
+        assertEquals(List.of(modify), writing("AWS::RDS::DBParameterGroup", "Parameters", Grant.GIVE));
+        assertEquals(List.of("rds:ResetDBClusterParameterGroup"),
+                writing("AWS::RDS::DBClusterParameterGroup", "Parameters", Grant.REMOVE));
+    }
+
     private static List<String> writing(String resourceType, String property, Grant grant) {
         return CfnHandlerRequests.writing(resourceType, property, grant).stream().map(Need::action).toList();
     }
@@ -264,7 +275,9 @@ class CfnHandlerRequestsTest {
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"operations\": {\"create\": "
                     + "{\"call\": \"test:Create\", \"members\": {\"Name\": 1}}}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"update\": "
-                    + "[{\"action\": \"test:PutRule\"}]}, \"removed\": [\"Rule\"]}}}"})
+                    + "[{\"action\": \"test:PutRule\"}]}, \"removed\": [\"Rule\"]}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"update\": "
+                    + "[{\"action\": \"test:PutRule\"}]}, \"kept\": [\"Rule\"]}}}"})
     void aMalformedTableFailsToLoad(String table) {
         assertThrows(IllegalStateException.class, () -> CfnHandlerRequests.vendored(
                 new ByteArrayInputStream(table.getBytes(StandardCharsets.UTF_8))));

@@ -45,6 +45,7 @@ The table answers two questions, each from what its sources can say:
       "writes": {"<service>:<Action>": ["<property>", ...]},
       "missing": {"<property>": <what a template without it says>},
       "removed": ["<property>", ...],
+      "kept": ["<property>", ...],
       "granting": {"<property>": {"<create, give or take>": [<a need>, ...]}},
       "beside": ["<property>", ...]
     }
@@ -115,6 +116,9 @@ with it on, which AttachNetworkInterface does not do.
 template has them no more, and none that writes them. The handler AWS published says so (`REMOVED`), or each request
 that writes the property has to have a value for it and Floci takes it away (`VALUED`). An action the handler lists does
 not say so: that of a Redshift cluster lists DeleteResourcePolicy and leaves the policy where the template has none.
+
+`kept` are the properties the resource keeps as they are when the template has them no more, for which the handler AWS
+published makes no request (`KEPT`), so that an update that only leaves one out needs no action for it.
 
 `creating` are the properties the request of a create does not take, though it has members for others, with the action
 its handler lists that is named after each, as `needs` has them: ECR's CreateRepository takes no lifecycle policy, so a
@@ -461,7 +465,7 @@ def reference(service: str, writes: dict[str, tuple[str, ...]] | None = None, **
 
 
 def published(service: str, commit: str, path: str, *properties: str) -> dict:
-    """The properties that a handler AWS published takes away by a request of its own, and where its code does."""
+    """The properties of which the code of a handler AWS published says what a template without them does, and where."""
     repository = f"https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-{service}"
     return {"page": f"{repository}/blob/{commit}/{path}", "properties": properties}
 
@@ -780,9 +784,6 @@ REMOVED = {
     "AWS::RDS::DBClusterParameterGroup": published(
         "rds", RDS_HANDLERS, "aws-rds-dbclusterparametergroup/src/main/java/software/amazon/rds/"
         "dbclusterparametergroup/UpdateHandler.java#L83-L92", "Parameters"),
-    "AWS::RDS::DBParameterGroup": published(
-        "rds", RDS_HANDLERS, "aws-rds-dbparametergroup/src/main/java/software/amazon/rds/dbparametergroup/"
-        "BaseHandlerStd.java#L215-L220", "Parameters"),
     # "if (ResourceModelHelper.shouldStopAutomaticBackupReplication(...)) { ... stopAutomaticBackupReplicationInRegion"
     "AWS::RDS::DBInstance": published(
         "rds", RDS_HANDLERS, "aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/"
@@ -802,6 +803,14 @@ REMOVED = {
     "AWS::SSO::PermissionSet": published(
         "sso", "a9214a0928d24e01c31b4f273903fe8522a50947", "aws-sso-permissionset/src/main/java/software/amazon/sso/"
         "permissionset/UpdateHandler.java#L125-L130", "InlinePolicy"),
+}
+# What each handler leaves as it is when the template no longer has the property.
+KEPT = {
+    # "return paramsToModify != null && ... && !paramsToModify.containsKey(name)", of those to reset, and none is
+    # modified: a group whose template has no Parameters keeps them, and one that still has others resets the dropped.
+    "AWS::RDS::DBParameterGroup": published(
+        "rds", RDS_HANDLERS, "aws-rds-dbparametergroup/src/main/java/software/amazon/rds/dbparametergroup/"
+        "BaseHandlerStd.java#L393-L410", "Parameters"),
 }
 # What Floci takes away when the template no longer has it, of a type whose handler AWS has not published. The request
 # that writes each has to have the member, so that one gives the property another value and does not take it away; None
@@ -2508,6 +2517,8 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             gone = removed(resource_type, written, granting, requires)
             if gone:
                 entry["removed"] = gone
+            if resource_type in KEPT:
+                entry["kept"] = sorted(KEPT[resource_type]["properties"])
             if granting:
                 entry["granting"] = granting
             beside = needs.beside(resource_type, granting)

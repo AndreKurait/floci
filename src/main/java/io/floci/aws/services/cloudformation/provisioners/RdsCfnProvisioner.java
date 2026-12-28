@@ -1130,7 +1130,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         RdsCfnParameters.Group group = RdsCfnParameters.group(rdsService, r.getResourceType(), name, region);
         RdsCfnParameters.Change change =
                 RdsCfnParameters.change(r.getResourceType(), group.parameters(), before, parameters);
-        RdsCfnParameters.requireSet(r, ctx, group, name, change);
+        RdsCfnParameters.require(r, ctx, group, name, change);
         TagUndo undo = retag(r, ctx, attributesBefore, arn, declared);
         try {
             RdsCfnParameters.update(r, group, name, region, change);

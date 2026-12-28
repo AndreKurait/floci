@@ -144,22 +144,28 @@ final class RdsCfnParameters {
     }
 
     /**
-     * Requires the request that sets the parameters of {@code change}, before anything is written, and has the rollback
-     * ask for what puts them back: the templates do not tell of one that was changed outside the stack.
+     * Requires the requests that make {@code change}, before anything is written, and has the rollback ask for what
+     * puts the values back. The templates do not tell of one that was changed outside the stack, and where one
+     * parameter is changed and another dropped they tell of the change alone.
      */
-    static void requireSet(StackResource r, ProvisionContext ctx, Group group, String name, Change change) {
+    static void require(StackResource r, ProvisionContext ctx, Group group, String name, Change change) {
+        String kind = isCluster(r.getResourceType()) ? "DBClusterParameterGroup" : "DBParameterGroup";
+        String modify = "rds:Modify" + kind;
+        String reset = "rds:Reset" + kind;
+        ObjectNode request = MAPPER.createObjectNode().put(kind + "Name", name);
+        if (!change.reset().isEmpty()) {
+            ctx.requireMove(r, reset, modify, request);
+        }
         if (change.set().isEmpty()) {
             return;
         }
-        String kind = isCluster(r.getResourceType()) ? "DBClusterParameterGroup" : "DBParameterGroup";
-        ObjectNode request = MAPPER.createObjectNode().put(kind + "Name", name);
-        ctx.requireUpdateCall(r, "rds:Modify" + kind, request);
+        ctx.requireUpdateCall(r, modify, request);
         Set<String> held = group.parameters().keySet();
         if (change.set().keySet().stream().anyMatch(held::contains)) {
-            ctx.undoneBy(r, "rds:Modify" + kind, request);
+            ctx.undoneBy(r, modify, request);
         }
         if (!held.containsAll(change.set().keySet())) {
-            ctx.undoneBy(r, "rds:Reset" + kind, request);
+            ctx.undoneBy(r, reset, request);
         }
     }
 
