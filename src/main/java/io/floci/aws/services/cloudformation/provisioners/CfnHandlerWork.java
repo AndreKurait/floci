@@ -356,7 +356,8 @@ public final class CfnHandlerWork {
                 Map<String, String> before = tags(resourceType, changes.byName().get(holder), from);
                 Map<String, String> after = tags(resourceType, changes.byName().get(holder), to);
                 boolean takes = !after.keySet().containsAll(before.keySet());
-                if (!takes || again && !after.isEmpty() || !before.entrySet().containsAll(after.entrySet())) {
+                if (!takes || again && !after.isEmpty() || !before.entrySet().containsAll(after.entrySet())
+                        || changesEntry(changes.byName().get(holder), from, to)) {
                     works.add(Work.TAG);
                 }
                 if (takes) {
@@ -418,6 +419,13 @@ public final class CfnHandlerWork {
     private static List<JsonNode> entries(JsonNode list) {
         return list == null ? List.of() : list.valueStream().map(entry -> entry instanceof ObjectNode rule
                 ? rule.deepCopy().without("Description") : entry).toList();
+    }
+
+    /** Whether a tag that says more than its key and its value, as whether instances get it, is not as it was. */
+    private static boolean changesEntry(PropertyChange change, Side from, Side to) {
+        List<JsonNode> before = entries(from.of(change));
+        return entries(to.of(change)).stream().filter(tag -> tag.has("Key"))
+                .anyMatch(tag -> tag.size() > 2 && !before.contains(tag));
     }
 
     private static Map<String, String> tags(String resourceType, PropertyChange change, Side side) {

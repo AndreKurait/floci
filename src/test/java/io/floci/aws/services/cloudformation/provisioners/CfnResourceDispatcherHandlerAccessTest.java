@@ -42,6 +42,9 @@ class CfnResourceDispatcherHandlerAccessTest {
     private static final String DESCRIBED = "{\"Name\": \"one\", \"Scope\": \"REGIONAL\", \"Description\": \"d\"}";
     private static final String TAGGED =
             "{\"Name\": \"one\", \"Scope\": \"REGIONAL\", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]}";
+    private static final String PROPAGATED =
+            "{\"Key\": \"team\", \"Value\": \"red\", \"PropagateAtLaunch\": true}";
+    private static final String OTHER_TAG = "{\"Key\": \"cost\", \"Value\": \"1\", \"PropagateAtLaunch\": true}";
     private static final String CREATE = "wafv2:CreateRuleGroup";
     private static final String UPDATE = "wafv2:UpdateRuleGroup";
     private static final String DELETE = "wafv2:DeleteRuleGroup";
@@ -194,6 +197,25 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertThrows(AwsException.class, () -> rollback(allowed(TAG), changed));
         assertThrows(AwsException.class, () -> rollback(allowed(UNTAG), changed));
         rollback(allowed(TAG, UNTAG), changed);
+    }
+
+    /** Whether the instances of a group get a tag is part of the tag, which is given again to change it. */
+    @Test
+    void aTagThatSaysSomethingElseThanBeforeIsGivenBesideOneThatIsTaken() {
+        type = "AWS::AutoScaling::AutoScalingGroup";
+        String give = "autoscaling:CreateOrUpdateTags";
+        String take = "autoscaling:DeleteTags";
+        String both = tags(PROPAGATED, OTHER_TAG);
+        String kept = tags(PROPAGATED.replace("true", "false"));
+
+        assertRefused(update(allowed(take), both, kept), give);
+        assertRefused(update(allowed(give), both, kept), take);
+        assertAllowed(update(allowed(give, take), both, kept));
+        assertAllowed(update(allowed(take), both, tags(PROPAGATED)));
+    }
+
+    private static String tags(String... tags) {
+        return "{\"Name\": \"one\", \"Tags\": [" + String.join(",", tags) + "]}";
     }
 
     @Test
