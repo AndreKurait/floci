@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnRequests;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,6 +14,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -23,6 +25,7 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -40,6 +43,9 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     /** The version of the resource, which some services take with a change. */
     private static final Pattern VERSION = Pattern.compile("\"(?:Version|currentVersion)\":\"([^\"]+)\"");
     private static final String MAP = ",'Tags':{'team':'red'}";
+    /** The types of which an update makes one that is gone again, and what puts it. */
+    private static final Map<String, String> GONE = Map.of("AWS::CloudWatch::Alarm", "MetricAlarm",
+            "AWS::CloudWatch::CompositeAlarm", "CompositeAlarm", "AWS::CloudWatch::InsightRule", "InsightRule");
 
     @ParameterizedTest
     @MethodSource({"stores", "watchers", "devices", "networks", "deployments", "gateways", "others"})
@@ -77,6 +83,34 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                     "UPDATE_COMPLETE");
             assertThat(send(kept.read, made), containsString(kept.outside));
         }
+    }
+
+    /** An update makes a resource that was deleted outside the stack again, which takes more than the right to tag. */
+    @ParameterizedTest
+    @MethodSource("gone")
+    void aResourceThatIsGoneIsMadeAgainOnlyWithTheRightTo(Kept gone) {
+        Names names = new Names("gone-" + suffix.toLowerCase(), account, "", "");
+        String template = resource(gone.type, names.in(gone.properties));
+        String retagged = template.replace(names.in(gone.given), names.in(gone.changed));
+        assertTrue(!retagged.equals(template));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        send(gone.change, names);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(gone.tagAction)), retagged, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + gone.action));
+        assertThat(send(gone.read, names), not(containsString(names.name)));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(gone.tagAction, gone.action)), retagged, "UPDATE_COMPLETE");
+        assertThat(send(gone.read, names), containsString(names.name));
+    }
+
+    static Stream<Kept> gone() {
+        String watch = "GraniteServiceVersion20100801.";
+        return watchers().filter(kept -> GONE.containsKey(kept.type)).map(kept -> kept.then("'red'", "'blue'",
+                "cloudwatch:Put" + GONE.get(kept.type)).change(json("monitoring", watch
+                        + (kept.type.endsWith("Rule") ? "DeleteInsightRules" : "DeleteAlarms"),
+                        kept.type.endsWith("Rule") ? "{'RuleNames':['{name}']}" : "{'AlarmNames':['{name}']}")));
     }
 
     private String physicalId() {
