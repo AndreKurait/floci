@@ -171,6 +171,23 @@ class CallerResourceKeysTest {
         assertEquals(Decision.DENY, putObject(Map.of()));
     }
 
+    /** The ARN of a document of AWS's own names no account, and a bucket's names none for any bucket. */
+    @Test
+    void aResourceOfNoNamedAccountIsDecidedByTheCallersPoliciesAndAnotherAccountsBucketIsNot() {
+        String document = "arn:aws:ssm:us-east-1::document/AWS-RunShellScript";
+        when(iam.resolveCallerContext(eq("key"), any())).thenReturn(CallerContext.of(List.of("""
+                {"Statement":{"Effect":"Allow","Action":["ssm:SendCommand","s3:PutObject"],
+                "Resource":["%s","%s"]}}""".formatted(document, OBJECT))));
+
+        assertEquals(Decision.ALLOW, authorizer.authorize("key", ACCOUNT, USER, "ssm:SendCommand", document, "aws"));
+        assertEquals(Decision.DENY, authorizer.authorize("key", ACCOUNT, USER, "ssm:SendCommand",
+                document.replace("Shell", "PowerShell"), "aws"));
+
+        when(provider.getResourcePolicies("s3", "s3:PutObject", OBJECT))
+                .thenReturn(List.of(new ResourcePolicyProvider.ResourcePolicy(null, "444455556666")));
+        assertEquals(Decision.DENY, putObject(IamConditionContextResolver.regionCalledContext("us-east-1")));
+    }
+
     private Decision putObject(Map<String, List<String>> keys) {
         return authorizer.authorize("key", ACCOUNT, USER, "s3:PutObject", OBJECT, "aws", keys);
     }

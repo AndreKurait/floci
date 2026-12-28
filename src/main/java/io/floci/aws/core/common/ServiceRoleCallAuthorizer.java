@@ -11,6 +11,7 @@ import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.ResourcePolicyProviders;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -522,8 +523,9 @@ public class ServiceRoleCallAuthorizer {
         AwsArnUtils.Arn resource = "*".equals(resourceArn) ? null : AwsArnUtils.parse(resourceArn);
         List<ResourcePolicy> policies = resource == null ? List.of()
                 : ResourcePolicyProviders.policiesFor(providers, resource.service(), action, resourceArn);
+        // Null for a resource nothing names the account of, such as a document of AWS's own.
         String owner = resource == null ? roleId.accountId()
-                : policies.isEmpty() ? resource.accountId() : policies.getFirst().ownerAccountId();
+                : ResourcePolicyProviders.ownerAccount(policies, resourceArn);
         List<List<String>> scps = scpProvider.isResolvable()
                 ? scpProvider.get().effectiveScpLevels(roleId.accountId()) : null;
         Map<String, List<String>> principalContext = new HashMap<>(resourceContext);
@@ -535,8 +537,7 @@ public class ServiceRoleCallAuthorizer {
         context.put("aws:EpochTime", List.of(Long.toString(now.getEpochSecond())));
         ResourcePolicyDecision grant = ResourcePolicyProviders.decide(providers, evaluator, policies,
                 RequestPrincipal.caller(principal), action, resourceArn, context);
-        ResourceAccountRelationship relationship = roleId.accountId().equals(owner)
-                ? ResourceAccountRelationship.SAME_ACCOUNT : ResourceAccountRelationship.CROSS_ACCOUNT;
+        ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(roleId.accountId(), owner);
         return evaluator.evaluateResolvedResourcePolicy(caller.withScpLevels(scps), grant, relationship,
                 action, resourceArn, context);
     }
