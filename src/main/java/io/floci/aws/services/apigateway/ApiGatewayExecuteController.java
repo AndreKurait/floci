@@ -1204,8 +1204,8 @@ public class ApiGatewayExecuteController {
         }
 
         try {
-            InvokeResult result = lambdaService.invokeTarget(region, functionName, eventJson.getBytes(),
-                    InvocationType.RequestResponse, mappedTenant(scope, integration, requestId, authorizerResult));
+            InvokeResult result = invokeFunction(region, functionName, eventJson.getBytes(),
+                    mappedTenant(scope, integration, requestId, authorizerResult));
             Response response = buildProxyResponse(result, false);
             if (response.getStatus() == 502 && isGatewayGeneratedProxyFailure(result)) {
                 // A function error or a payload that is not a proxy response is answered by the
@@ -1241,6 +1241,13 @@ public class ApiGatewayExecuteController {
             }
         }
         return null;
+    }
+
+    /** Runs a Lambda integration's function, for the tenant its mapping names or, with null, for none. */
+    private InvokeResult invokeFunction(String region, String functionName, byte[] payload, String tenantId) {
+        return tenantId == null
+                ? lambdaService.invokeTarget(region, functionName, payload, InvocationType.RequestResponse)
+                : lambdaService.invokeTarget(region, functionName, payload, InvocationType.RequestResponse, tenantId);
     }
 
     private String resolvedLambdaIntegrationTarget(GatewayResponseScope scope, String reference) {
@@ -2837,8 +2844,8 @@ public class ApiGatewayExecuteController {
                     return permissionError;
                 }
                 byte[] payload = transformedBody != null ? transformedBody.getBytes(StandardCharsets.UTF_8) : new byte[0];
-                InvokeResult invokeResult = lambdaService.invokeTarget(region, functionName, payload,
-                        InvocationType.RequestResponse, mappedTenant(scope, integration, requestId, authorizerResult));
+                InvokeResult invokeResult = invokeFunction(region, functionName, payload,
+                        mappedTenant(scope, integration, requestId, authorizerResult));
                 String lambdaResponseBody = invokeResult.getPayload() != null
                         ? new String(invokeResult.getPayload(), StandardCharsets.UTF_8) : "{}";
                 int lambdaStatus = invokeResult.getStatusCode() > 0 ? invokeResult.getStatusCode() : 200;

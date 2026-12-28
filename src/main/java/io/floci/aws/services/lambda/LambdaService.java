@@ -2387,12 +2387,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return invoke(ref.region() == null ? defaultRegion : ref.region(), functionReference, payload, type);
     }
 
-    /** As above, for the tenant {@code tenantId} that the integration names, null for none. */
+    /** As above, for the tenant {@code tenantId} that the integration names. */
     public InvokeResult invokeTarget(String defaultRegion, String functionReference, byte[] payload,
                                      InvocationType type, String tenantId) {
-        if (tenantId == null) {
-            return invokeTarget(defaultRegion, functionReference, payload, type);
-        }
         LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionReference);
         return invoke(ref.region() == null ? defaultRegion : ref.region(), functionReference, null, payload, type, null,
                 null, null, false, tenantId);
