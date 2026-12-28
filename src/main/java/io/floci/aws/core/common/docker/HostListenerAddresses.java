@@ -597,6 +597,15 @@ public class HostListenerAddresses implements ConnectionAdmission {
     }
 
     /**
+     * {@code clients}, for a listener whose clients also come through {@code relays} of Floci's own, which name them:
+     * such a client is judged as if it had dialled the listener itself. The listener asks for each connection by
+     * {@link ConnectionAdmission#admits(java.net.Socket)}, before it reads or writes any of it.
+     */
+    public ConnectionAdmission behindRelays(ConnectionAdmission clients, EndpointRelays relays) {
+        return relays == EndpointRelays.NONE ? clients : new RelayedListenerAudience(this, clients, relays);
+    }
+
+    /**
      * Whether {@code address} and {@code other}, IP literals, are on one of the Docker networks known. A container at
      * the one can then send to any address the container at the other has, on its other networks too: Linux takes a
      * packet for each of its addresses on every interface. Never blocks.
@@ -679,6 +688,20 @@ public class HostListenerAddresses implements ConnectionAdmission {
     /** The containers at {@code peer} ({@link WorkloadVpcs#containersAt}); none past {@link #MAX_WAITING_FOR_VPC} callers. */
     Set<String> containersAt(InetAddress peer) {
         return whileFewWait(() -> workloads.containersAt(peer), Set.of());
+    }
+
+    /**
+     * Whether {@code peer} is a container's address on a Docker network of no VPC, or on one whose VPC could not be
+     * told; this host's addresses there and the networks' gateways are no container's. May block for a read.
+     */
+    boolean onNetworkOfNoVpc(InetAddress peer) {
+        String address = peer.getHostAddress();
+        boolean told = dockerSubnets.readRecently() || readNetworkOwners();
+        if (admittedAsHost(address) || told && dockerSubnets.gateway(address)) {
+            return false;
+        }
+        return dockerSubnets.ownersOf(address).isEmpty()
+                && (dockerSubnets.onNetworkOfNoVpc(address) || onOneNetwork(address, address));
     }
 
     /** Whether the subnet of the Docker network {@code peer} is on is known, if need be after a read; may block. */

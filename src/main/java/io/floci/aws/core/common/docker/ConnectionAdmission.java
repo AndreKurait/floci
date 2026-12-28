@@ -12,6 +12,7 @@ import io.vertx.ext.web.RoutingContext;
 import org.jboss.logging.Logger;
 
 import java.net.InetAddress;
+import java.net.Socket;
 import java.net.UnknownHostException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -73,6 +74,11 @@ public interface ConnectionAdmission {
      */
     default boolean admits(InetAddress local, int localPort, InetAddress peer, Object connection) {
         return admits(local, localPort, peer);
+    }
+
+    /** {@link #admits(InetAddress, int, InetAddress)} for a connection just accepted, of which nothing is read yet. */
+    default boolean admits(Socket connection) {
+        return admits(connection.getLocalAddress(), connection.getLocalPort(), connection.getInetAddress());
     }
 
     /**

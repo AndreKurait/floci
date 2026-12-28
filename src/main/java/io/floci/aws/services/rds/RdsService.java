@@ -572,6 +572,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     void registerRelayPolicies() {
         proxyManager.forceSslWhen(this::relayForcesSsl);
         proxyManager.resourceVpcs(this::relayVpc);
+        if (endpointAddresses != null) {
+            proxyManager.endpointRelays(endpointAddresses.relays());
+        }
     }
 
     public void restorePersistedRuntime() {

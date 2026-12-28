@@ -780,6 +780,11 @@ sharing Floci's address on a proxy port:
   Floci there: with Floci in a container, at its address on that network, which Floci is on as RDS's database
   containers need it to be. IAM authentication tokens bind to the name and port,
   and the managed master-user secret carries them.
+- The relay tells the proxy which client a connection comes from, so a client of the endpoint is let in or refused by
+  its own VPC, as one that dials the proxy port is; see
+  [Who reaches a resource in a VPC](ec2.md#who-reaches-a-resource-in-a-vpc). Where the proxy can't tell the relay from
+  other clients, the endpoint lets in whoever reaches the relay: with Floci running natively on Docker Desktop, or
+  natively on Linux with a `FLOCI_DOCKER_HOST_OVERRIDE`.
 - The relay gets the routes of its subnet's route table, as an EC2 instance does
   (`FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, on by default), and again whenever a route or an association of its
   VPC changes, or a router its routes go through does, so a client in a peered VPC, or one behind a transit gateway,
