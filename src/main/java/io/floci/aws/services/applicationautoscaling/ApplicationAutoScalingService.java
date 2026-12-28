@@ -927,6 +927,21 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 scalableDimension, targetTracking, stepScaling, predictiveScaling, region);
     }
 
+    private static void requirePredictiveConfiguration(boolean predictive, String serviceNamespace,
+                                                       PredictiveScalingConfiguration configuration) {
+        if (predictive && !"ecs".equals(serviceNamespace)) {
+            throw new AwsException("ValidationException",
+                    "Predictive scaling is only supported for the ecs service namespace.", 400);
+        }
+        if (predictive != (configuration != null)) {
+            throw new AwsException("ValidationException", "PredictiveScalingPolicyConfiguration must be specified "
+                    + "for the PredictiveScaling policy type, and only for it.", 400);
+        }
+        if (predictive) {
+            PredictiveScalingValidator.validate(configuration);
+        }
+    }
+
     private ScalingPolicy putScalingPolicyCurrent(String policyName, String policyType, String serviceNamespace,
                                           String resourceId, String scalableDimension,
                                           TargetTrackingConfiguration targetTracking,
@@ -945,17 +960,11 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         String key = policyKey(region, serviceNamespace, resourceId, scalableDimension, policyName);
         ScalingPolicy existing = policies.get(key).orElse(null);
         String type = policyType != null ? policyType : existing != null ? existing.getPolicyType() : "StepScaling";
-        boolean predictive = "PredictiveScaling".equals(type);
-        if (predictive && !"ecs".equals(serviceNamespace)) {
-            throw new AwsException("ValidationException",
-                    "Predictive scaling is only supported for the ecs service namespace.", 400);
-        }
-        if (predictive != (predictiveScaling != null)) {
-            throw new AwsException("ValidationException", "PredictiveScalingPolicyConfiguration must be specified "
-                    + "for the PredictiveScaling policy type, and only for it.", 400);
-        }
-        if (predictive) {
-            PredictiveScalingValidator.validate(predictiveScaling);
+        boolean dynamoPolicy = DynamoDbRegistrationTarget.supports(serviceNamespace, scalableDimension);
+        // A DynamoDB target takes target tracking alone, and answers any other type with AccessDeniedException once the
+        // target is found, whatever the configuration: DynamoDbTargetTracking.validateAdmission.
+        if (!dynamoPolicy || "TargetTrackingScaling".equals(type)) {
+            requirePredictiveConfiguration("PredictiveScaling".equals(type), serviceNamespace, predictiveScaling);
         }
         String targetKey = targetKey(region, serviceNamespace, resourceId, scalableDimension);
         if (targets.get(targetKey).isEmpty()) {
@@ -965,7 +974,6 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                             + ", scalable dimension: " + scalableDimension, 400);
         }
 
-        boolean dynamoPolicy = DynamoDbRegistrationTarget.supports(serviceNamespace, scalableDimension);
         if (dynamoPolicy) {
             if (policyType == null) {
                 if (existing == null) {
