@@ -1,5 +1,6 @@
 package io.floci.aws.services.docdb.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -39,6 +40,11 @@ public class DocDbCluster {
     private boolean deletionProtection;
     /** Whether a snapshot of the cluster takes the cluster's tags; a record persisted before the field reads false. */
     private boolean copyTagsToSnapshot;
+    private String networkType = "IPV4";
+    private String storageType = "standard";
+    /** The capacity range of the cluster's serverless instances; null for a cluster without one. */
+    private Double serverlessV2MinCapacity;
+    private Double serverlessV2MaxCapacity;
     private Instant createdAt;
 
     // Docker / proxy runtime fields — persisted so cleanup works across restarts
@@ -114,6 +120,28 @@ public class DocDbCluster {
     public void setDeletionProtection(boolean deletionProtection) { this.deletionProtection = deletionProtection; }
     public boolean isCopyTagsToSnapshot() { return copyTagsToSnapshot; }
     public void setCopyTagsToSnapshot(boolean copyTagsToSnapshot) { this.copyTagsToSnapshot = copyTagsToSnapshot; }
+
+    public String getNetworkType() { return networkType; }
+    public void setNetworkType(String networkType) { this.networkType = networkType; }
+
+    public String getStorageType() { return storageType; }
+    public void setStorageType(String storageType) { this.storageType = storageType; }
+
+    public Double getServerlessV2MinCapacity() { return serverlessV2MinCapacity; }
+    public void setServerlessV2MinCapacity(Double serverlessV2MinCapacity) {
+        this.serverlessV2MinCapacity = serverlessV2MinCapacity;
+    }
+
+    public Double getServerlessV2MaxCapacity() { return serverlessV2MaxCapacity; }
+    public void setServerlessV2MaxCapacity(Double serverlessV2MaxCapacity) {
+        this.serverlessV2MaxCapacity = serverlessV2MaxCapacity;
+    }
+
+    /** The serverless platform the cluster runs on, the default of a new one; null for a cluster without a range. */
+    @JsonIgnore
+    public String getServerlessV2PlatformVersion() {
+        return serverlessV2MinCapacity == null && serverlessV2MaxCapacity == null ? null : "4";
+    }
 
     public List<String> getDbClusterMembers() { return dbClusterMembers; }
     public void setDbClusterMembers(List<String> dbClusterMembers) {

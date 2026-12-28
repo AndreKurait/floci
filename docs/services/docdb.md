@@ -66,6 +66,24 @@ names are only checked: one outside the region or the subnet group is refused wi
 (`3.6.0`, `4.0.0`, `5.0.0`, `5.0.1`, `8.0.0`, `8.0.1`, or the `major.minor` form of one); any other
 is refused with `Cannot find version X for docdb`, on create and on modify.
 
+These settings are kept and reported, and change nothing about the MongoDB container:
+
+- `NetworkType` of a cluster, `IPV4` without one. `DUAL` needs an IPv6 CIDR block on every subnet of the subnet
+  group, as the group ["can support only the IPv4 protocol or the IPv4 and the IPv6
+  protocols"](https://docs.aws.amazon.com/documentdb/latest/developerguide/API_CreateDBCluster.html); else the
+  request fails with `NetworkTypeNotSupported`.
+- `StorageType` of a cluster, `standard` or `iopt1`. As on AWS a cluster reports it only when it is `iopt1`. A change
+  back to `iopt1` need not wait the 30 days it does on AWS.
+- `ServerlessV2ScalingConfiguration` of a cluster: from [0.5 to 256
+  DCUs](https://docs.aws.amazon.com/documentdb/latest/developerguide/docdb-serverless-managing.html) in half steps, the
+  minimum not above the maximum. A cluster with one reports `ServerlessV2PlatformVersion` `4`. Floci does not ask for
+  one before it makes a `db.serverless` instance.
+- `CACertificateIdentifier` of an instance, one of those `DescribeCertificates` lists, else `CertificateNotFound`. A
+  new instance without one takes the account's default. A change counts at once and restarts nothing, whatever
+  `CertificateRotationRestart` says.
+- `EnablePerformanceInsights` of an instance, with `PerformanceInsightsKMSKeyId` or, without one, the account's
+  `aws/rds` key. Floci collects no counters.
+
 MongoDB archives restore collection data and indexes before users and roles, preserving both
 custom indexes and the snapshot's authentication data.
 
@@ -92,6 +110,7 @@ the identifier or name, in lower case. A cluster with `SnapshotIdentifier` is re
 one with `SourceDBClusterIdentifier` needs `UseLatestRestorableTime`.
 
 - An update leaves a setting that the template drops, and a failed update puts the old settings and tags back.
+- `ServerlessV2PlatformVersion` is an attribute of a cluster with a `ServerlessV2ScalingConfiguration` alone.
 - A changed `MasterUserPassword` is not applied to the cluster; Floci logs a warning.
 - `ManageMasterUserPassword` gives the cluster a random password, which is kept nowhere: Floci makes no
   Secrets Manager secret for it.

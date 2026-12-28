@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 
 import static io.floci.aws.testing.RdsRequests.rds;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 
 /**
  * The settings a DocumentDB cluster is created with come back from DescribeDBClusters, as on a
@@ -91,6 +92,52 @@ class DocDbClusterSettingsIntegrationTest {
                     .when().post("/");
             rds("DeleteDBSubnetGroup").formParam("DBSubnetGroupName", "DocMixedGroup").when().post("/");
         }
+    }
+
+    @Test
+    void capacityStorageNetworkAndCertificateSettingsComeBackFromTheQueryApi() {
+        rds("CreateDBCluster").formParam("DBClusterIdentifier", ID).formParam("Engine", "docdb")
+                .formParam("MasterUsername", "u").formParam("MasterUserPassword", "secret99password")
+                .formParam("StorageType", "iopt1")
+                .formParam("ServerlessV2ScalingConfiguration.MinCapacity", "0.5")
+                .formParam("ServerlessV2ScalingConfiguration.MaxCapacity", "16")
+                .when().post("/").then().statusCode(200)
+                .body(containsString("<NetworkType>IPV4</NetworkType>"))
+                .body(containsString("<StorageType>iopt1</StorageType>"))
+                .body(containsString("<ServerlessV2ScalingConfiguration><MinCapacity>0.5</MinCapacity>"
+                        + "<MaxCapacity>16.0</MaxCapacity></ServerlessV2ScalingConfiguration>"
+                        + "<ServerlessV2PlatformVersion>4</ServerlessV2PlatformVersion>"));
+        rds("CreateDBInstance").formParam("DBInstanceIdentifier", ID + "-1").formParam("Engine", "docdb")
+                .formParam("DBInstanceClass", "db.serverless").formParam("DBClusterIdentifier", ID)
+                .when().post("/").then().statusCode(200)
+                .body(containsString("<CACertificateIdentifier>rds-ca-rsa2048-g1</CACertificateIdentifier>"))
+                .body(containsString("<CertificateDetails><CAIdentifier>rds-ca-rsa2048-g1</CAIdentifier><ValidTill>"))
+                .body(containsString("<PerformanceInsightsEnabled>false</PerformanceInsightsEnabled>"))
+                .body(containsString("<StorageType>iopt1</StorageType>"))
+                .body(containsString("<NetworkType>IPV4</NetworkType>"));
+
+        String keyArn = kmsService.createKey("docdb insights", "us-east-1").getArn();
+        rds("ModifyDBInstance").formParam("DBInstanceIdentifier", ID + "-1")
+                .formParam("CACertificateIdentifier", "rds-ca-ecc384-g1").formParam("EnablePerformanceInsights", "true")
+                .formParam("PerformanceInsightsKMSKeyId", keyArn)
+                .when().post("/").then().statusCode(200)
+                .body(containsString("<CACertificateIdentifier>rds-ca-ecc384-g1</CACertificateIdentifier>"))
+                .body(containsString("<PerformanceInsightsEnabled>true</PerformanceInsightsEnabled>"))
+                .body(containsString("<PerformanceInsightsKMSKeyId>" + keyArn + "</PerformanceInsightsKMSKeyId>"));
+        rds("ModifyDBInstance").formParam("DBInstanceIdentifier", ID + "-1")
+                .formParam("CACertificateIdentifier", "rds-ca-1999")
+                .when().post("/").then().statusCode(404)
+                .body(containsString("<Code>CertificateNotFound</Code>"));
+
+        rds("ModifyDBCluster").formParam("DBClusterIdentifier", ID).formParam("StorageType", "standard")
+                .when().post("/").then().statusCode(200).body(not(containsString("<StorageType>")));
+        rds("ModifyDBCluster").formParam("DBClusterIdentifier", ID).formParam("NetworkType", "DUAL")
+                .when().post("/").then().statusCode(400)
+                .body(containsString("<Code>NetworkTypeNotSupported</Code>"));
+        rds("ModifyDBCluster").formParam("DBClusterIdentifier", ID)
+                .formParam("ServerlessV2ScalingConfiguration.MinCapacity", "32")
+                .when().post("/").then().statusCode(400)
+                .body(containsString("Serverless v2 minimum capacity must be less than or equal to maximum capacity"));
     }
 
     @Test

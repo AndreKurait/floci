@@ -10333,9 +10333,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * override applies only to instances created after it.
      */
     public InstanceCertificate instanceCertificate(DbInstance instance) {
-        String region = regionResolver.regionOf(instance.getDbInstanceArn());
-        String identifier = instance.getCaCertificateIdentifier() != null
-                ? instance.getCaCertificateIdentifier() : RdsCaCertificates.DEFAULT_FOR_NEW_LAUNCHES;
+        return instanceCertificate(instance.getCaCertificateIdentifier(),
+                regionResolver.regionOf(instance.getDbInstanceArn()));
+    }
+
+    /** The same for the CA an instance was stored with, null for none, as a DocumentDB instance reports it too. */
+    public InstanceCertificate instanceCertificate(String stored, String region) {
+        String identifier = stored != null ? stored : RdsCaCertificates.DEFAULT_FOR_NEW_LAUNCHES;
         return RdsCaCertificates.find(region, identifier)
                 .map(ca -> new InstanceCertificate(ca.identifier(), ca.validTill()))
                 .orElse(new InstanceCertificate(identifier, null));
@@ -10347,7 +10351,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /** The requested CA in its canonical case, or the Region's default when none is requested. */
-    private String resolveCaCertificate(String requested, String region) {
+    public String resolveCaCertificate(String requested, String region) {
         if (isBlank(requested)) {
             return defaultCaCertificate(region);
         }
