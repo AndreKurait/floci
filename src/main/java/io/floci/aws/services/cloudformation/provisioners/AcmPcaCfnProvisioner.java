@@ -16,7 +16,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -104,10 +103,8 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
             arn = existing.path("Arn").asString();
             Map<String, String> kept = withoutOwnId(tags, arn);
             acmPcaService.validateRevocationConfiguration(create);
-            snapshotTags(r, arn, ctx.region());
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(arn, kept, ctx.region());
-            }
+            r.getAttributes().put(CfnRollback.ACM_PCA_TAGS_SNAPSHOT_ATTR, "{}");
+            MovedTags.moveAll(r, kept, ctx, arn, this::tagCalls);
             if (revocation != null && !ctx.leaves(TYPE, props, "RevocationConfiguration")
                     && Set.of("ACTIVE", "DISABLED").contains(existing.path("Status").asString())) {
                 ObjectNode update = request(arn);
@@ -180,13 +177,6 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
         return kept;
     }
 
-    private void snapshotTags(StackResource resource, String arn, String region) {
-        ObjectNode snapshot = MAPPER.createObjectNode().put("arn", arn).put("region", region);
-        Map<String, String> current = currentTags(arn, region);
-        CfnRollback.putTagSnapshot(snapshot, current.keySet(), current);
-        resource.getAttributes().put(CfnRollback.ACM_PCA_TAGS_SNAPSHOT_ATTR, snapshot.toString());
-    }
-
     @Override
     public boolean retainsFailedUpdateState(StackResource resource) {
         return resource.getAttributes().containsKey(CfnRollback.ACM_PCA_TAGS_SNAPSHOT_ATTR)
@@ -198,12 +188,10 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.ACM_PCA_TAGS_SNAPSHOT_ATTR);
-        if (snapshot == null) {
+        if (!resource.getAttributes().containsKey(CfnRollback.ACM_PCA_TAGS_SNAPSHOT_ATTR)) {
             return false;
         }
-        reconcileTags(snapshot.path("arn").asString(), CfnRollback.snapshotTags(snapshot),
-                snapshot.path("region").asString());
+        MovedTags.restore(resource, this::tagCalls);
         clearUpdate(resource);
         return true;
     }
@@ -238,21 +226,19 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
         return current;
     }
 
-    private void reconcileTags(String arn, Map<String, String> desired, String region) {
-        Map<String, String> current = currentTags(arn, region);
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            ArrayNode keys = MAPPER.createArrayNode();
-            stale.forEach(key -> keys.addObject().put("Key", key));
-            ObjectNode untag = request(arn);
-            untag.set("Tags", keys);
-            acmPcaService.untag(untag, region);
-        }
-        if (!desired.isEmpty() && !desired.equals(current)) {
-            ObjectNode tag = request(arn);
-            tag.set("Tags", tagList(desired));
-            acmPcaService.tag(tag, region);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> currentTags(arn, region),
+                keys -> {
+                    ObjectNode untag = request(arn);
+                    ArrayNode tags = untag.putArray("Tags");
+                    keys.forEach(key -> tags.addObject().put("Key", key));
+                    acmPcaService.untag(untag, region);
+                },
+                tags -> {
+                    ObjectNode tag = request(arn);
+                    tag.set("Tags", tagList(tags));
+                    acmPcaService.tag(tag, region);
+                });
     }
 
     private static String required(ProvisionContext ctx, JsonNode props, String name) {
