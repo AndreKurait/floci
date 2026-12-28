@@ -6,6 +6,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -14,6 +16,8 @@ import io.floci.aws.services.cloudwatch.insights.model.InsightContribution;
 import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import io.floci.aws.services.cloudwatch.logs.LogEventsIngested;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsException;
+import io.floci.aws.services.cloudwatch.metrics.InsightRuleNames;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -30,15 +34,25 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
-import static io.floci.aws.services.cloudwatch.insights.InsightRuleDefinition.invalid;
-import static io.floci.aws.services.cloudwatch.insights.InsightRuleDefinition.unsupported;
+import static io.floci.aws.services.cloudwatch.insights.InsightRuleEvaluation.invalid;
+import static io.floci.aws.services.cloudwatch.insights.InsightRuleEvaluation.unsupported;
 
+/**
+ * The Contributor Insights rules of an account's Region, except the ones a service such as DynamoDB creates. The
+ * answers to a request that does not fit are AWS's, recorded in the conformance suite at
+ * github.com/aws/aws-emulator-evaluation-suite, wire/cloudwatch.
+ */
 @ApplicationScoped
 public class CloudWatchInsightRulesService implements Resettable {
+    private static final int MAX_RULES = 100;
+    private static final int MAX_TAGS = 50;
+    private static final int MAX_PAGE = 500;
+
     private final StorageBackend<String, InsightRule> rules;
     private final RegionResolver regions;
     private final LongSupplier clock;
     private final List<String> storedSchemas;
+    private final SignedMarkers markers = new SignedMarkers();
     private boolean paused;
 
     @Inject
@@ -67,9 +81,7 @@ public class CloudWatchInsightRulesService implements Resettable {
 
     public synchronized InsightRule put(String name, String definition, String state, Boolean transformed,
                                         Map<String, String> tags, String region) {
-        validate(name, definition, state, transformed);
-        InsightRule previous = rules.get(key(region, name)).orElse(null);
-        validateHistoryKeys(previous, definition);
+        InsightRule previous = validated(name, definition, state, region);
         Map<String, String> selectedTags = previous == null ? validateTags(tags) : previous.tags();
         String selectedState = state;
         if (selectedState == null) {
@@ -77,7 +89,9 @@ public class CloudWatchInsightRulesService implements Resettable {
         }
         InsightRule next = new InsightRule(name, arn(name, region), definition, selectedState,
                 selectedTags, previous == null ? null : previous.ownerToken(),
-                previous == null ? List.of() : previous.history());
+                previous == null ? List.of() : previous.history(), Boolean.TRUE.equals(transformed));
+        validateHistoryKeys(previous, next);
+        requireRoom(previous, region);
         commit(next, region);
         return next;
     }
@@ -89,69 +103,90 @@ public class CloudWatchInsightRulesService implements Resettable {
     public synchronized InsightRule putOwned(String name, String definition, String state, Boolean transformed,
             Map<String, String> tags, Set<String> previouslyOwnedTags, String owner, boolean update,
             Consumer<InsightRule> beforeCommit, String region) {
-        validate(name, definition, state, transformed);
+        InsightRule previous = validated(name, definition, state, region);
         if (owner == null || owner.isEmpty()) {
             throw new IllegalArgumentException("CloudFormation owner token is required");
         }
-        InsightRule previous = rules.get(key(region, name)).orElse(null);
         if (previous != null && (!update || !owner.equals(previous.ownerToken()))) {
             throw new AwsException("AlreadyExistsException", "Insight rule already exists: " + name, 400);
         }
-        validateHistoryKeys(previous, definition);
         Map<String, String> reconciled = new LinkedHashMap<>(previous == null ? Map.of() : previous.tags());
         previouslyOwnedTags.forEach(reconciled::remove);
         reconciled.putAll(tags);
         InsightRule next = new InsightRule(name, arn(name, region), definition, state == null ? "ENABLED" : state,
-                validateTags(reconciled), owner, previous == null ? List.of() : previous.history());
+                validateTags(reconciled), owner, previous == null ? List.of() : previous.history(),
+                Boolean.TRUE.equals(transformed));
+        validateHistoryKeys(previous, next);
+        requireRoom(previous, region);
         beforeCommit.accept(previous);
         commit(next, region);
         return next;
     }
 
     public synchronized PaginatedResult<InsightRule> describe(Integer maximum, String token, String region) {
-        int limit = maximum == null ? 500 : maximum;
-        if (limit < 1 || limit > 500) {
-            throw invalid("MaxResults must be between 1 and 500.");
+        int limit = maximum == null ? MAX_PAGE : maximum;
+        if (limit < 1) {
+            throw invalid("INVALID_MAX_RESULTS: MaxResults must be greater than 0.");
         }
-        return Pagination.paginate(rules.scan(key -> key.startsWith(region + "::")), InsightRule::name,
-                limit, token, "insight-rules:" + regions.getAccountId() + ":" + region,
-                ignored -> new AwsException("InvalidNextToken", "Invalid NextToken.", 400));
+        if (limit > MAX_PAGE) {
+            throw invalid("INVALID_MAX_RESULTS: MaxResults must be less than or equal to " + MAX_PAGE + ".");
+        }
+        return Pagination.paginate(inRegion(region), InsightRule::name, limit, token, markers,
+                regions.getAccountId() + ":" + region,
+                ignored -> CloudWatchMetricsException.invalidNextToken("INVALID_TOKEN: Unsupported token version."));
     }
 
-    public synchronized List<Failure> change(List<String> names, String operation, String region) {
-        if (names == null || names.isEmpty()) {
-            throw new AwsException("MissingParameter", "RuleNames is required.", 400);
+    /** Enables or disables the rules, all but the ones it answers. {@code names} is null when the request has none. */
+    public synchronized List<Failure> setEnabled(List<String> names, boolean enabled, String region) {
+        if (names == null) {
+            throw CloudWatchMetricsException.missingParameterMessage(
+                    "MISSING_RULE_STATES: The RuleStates parameter must be present.");
         }
-        names.forEach(CloudWatchInsightRulesService::validateName);
         List<Failure> failures = new ArrayList<>();
         for (String name : names) {
-            InsightRule rule = rules.get(key(region, name)).orElse(null);
-            if (rule == null) {
-                if (!"DeleteInsightRules".equals(operation)) {
-                    failures.add(new Failure(name, "ResourceNotFoundException",
-                            "RULE_NAME", "Rule " + name + " does not exist."));
-                }
-                continue;
-            }
-            if ("DeleteInsightRules".equals(operation)) {
+            rules.get(key(region, name)).ifPresentOrElse(
+                    rule -> commit(rule.withState(enabled ? "ENABLED" : "DISABLED"), region),
+                    () -> failures.add(invalidName(name).orElseGet(() -> new Failure(name, "ResourceNotFoundException",
+                            "RULE_NAME", "Rule " + name + " does not exist."))));
+        }
+        return List.copyOf(failures);
+    }
+
+    /** Deletes the rules. A name no rule has is no failure, unlike in {@link #setEnabled}. */
+    public synchronized List<Failure> delete(List<String> names, String region) {
+        if (names == null) {
+            throw CloudWatchMetricsException.missingParameterMessage(
+                    "MISSING_RULE_NAMES: The RuleNames parameter must be present.");
+        }
+        if (names.isEmpty()) {
+            throw invalid("EMPTY_RULE_NAMES: RuleNames cannot be an empty array.");
+        }
+        List<Failure> failures = new ArrayList<>();
+        for (String name : names) {
+            if (rules.get(key(region, name)).isPresent()) {
                 rules.deleteAllAtomically(Set.of(key(region, name)));
             } else {
-                commit(rule.withState("EnableInsightRules".equals(operation) ? "ENABLED" : "DISABLED"), region);
+                invalidName(name).ifPresent(failures::add);
             }
         }
         return List.copyOf(failures);
     }
 
+    /** An earlier version took further names: a rule there is, is changed whatever its name. */
+    private static Optional<Failure> invalidName(String name) {
+        return InsightRuleNames.refusal(name)
+                .map(refusal -> new Failure(name, "InvalidParameterException", InsightRuleNames.INVALID, refusal));
+    }
+
+    /** A rule of a batch that was left as it was, and why. */
     public record Failure(String resource, String exceptionType, String code, String description) {}
 
     public synchronized InsightRuleReport report(String name, Instant start, Instant end, Integer period,
                                                  Integer maximum, String order, List<String> metrics, String region) {
-        validateName(name);
-        InsightRule rule = rules.get(key(region, name))
-                .orElseThrow(() -> invalid("RULE_NAME: " + name));
-        if (!InsightRuleDefinition.isEvaluated(rule.definition())) {
-            throw unsupported("Rules of the schema " + InsightRuleDefinition.schemaOf(rule.definition())
-                    + " are stored but not evaluated.");
+        InsightRule rule = find(name, region).orElseThrow(() -> invalid("RULE_NAME: " + name));
+        if (InsightRuleEvaluation.of(rule).isEmpty()) {
+            throw unsupported("The rule " + name + " is stored but not evaluated: Floci evaluates Count rules of "
+                    + "JSON log events with StartsWith filters.");
         }
         return InsightRuleReport.create(rule, start, end, period, maximum, order, metrics,
                 Instant.ofEpochMilli(clock.getAsLong()));
@@ -173,10 +208,10 @@ public class CloudWatchInsightRulesService implements Resettable {
         Map<String, InsightRule> changes = new LinkedHashMap<>();
         long oldest = clock.getAsLong() - 15 * 86400000L;
         for (InsightRule rule : candidates) {
-            if (!"ENABLED".equals(rule.state()) || !InsightRuleDefinition.isEvaluated(rule.definition())) {
+            InsightRuleEvaluation evaluation = InsightRuleEvaluation.of(rule).orElse(null);
+            if (!"ENABLED".equals(rule.state()) || evaluation == null) {
                 continue;
             }
-            InsightRuleDefinition definition = InsightRuleDefinition.parse(rule.definition());
             Map<ContributionKey, Long> counts = new LinkedHashMap<>();
             for (InsightContribution previous : rule.history()) {
                 if (previous.timestamp() >= oldest) {
@@ -185,7 +220,7 @@ public class CloudWatchInsightRulesService implements Resettable {
             }
             boolean changed = false;
             for (LogEvent event : batch.events()) {
-                List<String> keys = definition.contribution(batch.logGroupName(), event.getMessage());
+                List<String> keys = evaluation.contribution(batch.logGroupName(), event.getMessage());
                 if (!keys.isEmpty() && event.getTimestamp() >= oldest) {
                     long bucket = Math.floorDiv(event.getTimestamp(), 60000) * 60000;
                     counts.merge(new ContributionKey(bucket, keys), 1L, Math::addExact);
@@ -265,11 +300,10 @@ public class CloudWatchInsightRulesService implements Resettable {
         }
     }
 
-    private static void validateHistoryKeys(InsightRule previous, String definition) {
+    private static void validateHistoryKeys(InsightRule previous, InsightRule next) {
         if (previous != null && !previous.history().isEmpty()
-                && (!InsightRuleDefinition.isEvaluated(definition)
-                        || !InsightRuleDefinition.parse(previous.definition()).keys()
-                                .equals(InsightRuleDefinition.parse(definition).keys()))) {
+                && !InsightRuleEvaluation.of(previous).map(InsightRuleEvaluation::keys)
+                        .equals(InsightRuleEvaluation.of(next).map(InsightRuleEvaluation::keys))) {
             throw unsupported("Changing contributor key paths after ingestion is not supported.");
         }
     }
@@ -290,17 +324,44 @@ public class CloudWatchInsightRulesService implements Resettable {
         return rules.get(key(region, name));
     }
 
+    /**
+     * The tags of the rule whose ARN is {@code resourceArn} in {@code region}, held in {@code accountId}, read in place
+     * as a copy; none for an ARN naming no rule that account holds. IAM reads them for an {@code aws:ResourceTag}
+     * condition in the account the ARN names, whichever account the request is made in.
+     */
+    public Map<String, String> tagsInAccount(String accountId, String resourceArn, String region) {
+        return AccountAwareStorageBackend.readAllInAccount(rules, accountId, key -> key.startsWith(region + "::"))
+                .stream()
+                .filter(rule -> resourceArn.equals(rule.arn()))
+                .findFirst()
+                .map(InsightRule::tags)
+                .orElse(Map.of());
+    }
+
+    /**
+     * Whether {@code accountId} holds the rule {@code resourceArn} names by {@code name} in {@code region}, tagged or
+     * not, read in place ({@link StoredResourceArns#holds}).
+     */
+    public Optional<Boolean> holdsInAccount(String accountId, String resourceArn, String name, String region) {
+        return StoredResourceArns.held(AccountAwareStorageBackend.readInAccount(rules, accountId, key(region, name)),
+                rule -> resourceArn.equals(rule.arn()));
+    }
+
+    private List<InsightRule> inRegion(String region) {
+        return rules.scan(key -> key.startsWith(region + "::"));
+    }
+
     private InsightRule requireArn(String resourceArn, String region) {
         InsightRule rule = findArn(resourceArn, region);
         if (rule == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "No CloudWatch resource matches the ARN " + resourceArn + ".", 404);
+            // As for an alarm or a metric stream, AWS names no resource in this refusal.
+            throw new AwsException("ResourceNotFoundException", null, 404);
         }
         return rule;
     }
 
     private InsightRule findArn(String resourceArn, String region) {
-        return rules.scan(key -> key.startsWith(region + "::")).stream()
+        return inRegion(region).stream()
                 .filter(rule -> Objects.equals(rule.arn(), resourceArn)).findFirst().orElse(null);
     }
 
@@ -312,24 +373,28 @@ public class CloudWatchInsightRulesService implements Resettable {
         return region + "::" + name;
     }
 
-    private void validate(String name, String definition, String state, Boolean transformed) {
-        validateName(name);
-        InsightRuleDefinition.check(definition, storedSchemas);
+    /** Checks what a request puts, and answers the rule with that name, or null. */
+    private InsightRule validated(String name, String definition, String state, String region) {
+        if (name == null) {
+            throw CloudWatchMetricsException.missingParameterMessage(InsightRuleNames.MISSING);
+        }
+        InsightRule previous = rules.get(key(region, name)).orElse(null);
+        if (previous == null) {
+            InsightRuleNames.refusal(name).ifPresent(refusal -> {
+                throw invalid(InsightRuleNames.INVALID + ": " + refusal);
+            });
+        }
         if (state != null && !"ENABLED".equals(state) && !"DISABLED".equals(state)) {
-            throw invalid("RuleState must be ENABLED or DISABLED.");
+            throw invalid("INVALID_STATE: RuleState must be one of (ENABLED|DISABLED).");
         }
-        if (Boolean.TRUE.equals(transformed)) {
-            throw unsupported("ApplyOnTransformedLogs is not supported.");
-        }
+        InsightRuleEvaluation.check(definition, storedSchemas);
+        return previous;
     }
 
-    private static void validateName(String name) {
-        if (name == null) {
-            throw new AwsException("MissingParameter", "RuleName is required.", 400);
-        }
-        if (name.isEmpty() || name.length() > 128
-                || name.chars().anyMatch(character -> character < 32 || character > 126)) {
-            throw invalid("RuleName must contain 1 to 128 printable ASCII characters.");
+    private void requireRoom(InsightRule previous, String region) {
+        if (previous == null && inRegion(region).size() >= MAX_RULES) {
+            throw CloudWatchMetricsException.limitExceeded("TOTAL_RULES_EXCEEDED: Put would exceed the total rule "
+                    + "limit of " + MAX_RULES + ".");
         }
     }
 
@@ -337,8 +402,8 @@ public class CloudWatchInsightRulesService implements Resettable {
         if (tags == null) {
             return Map.of();
         }
-        if (tags.size() > 50) {
-            throw invalid("An insight rule can have at most 50 tags.");
+        if (tags.size() > MAX_TAGS) {
+            throw invalid("A rule can have at most " + MAX_TAGS + " tags.");
         }
         tags.forEach((key, value) -> {
             if (key == null || key.isEmpty() || key.length() > 128 || value == null || value.length() > 256) {

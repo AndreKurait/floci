@@ -121,6 +121,10 @@ service, so `aws:ResourceTag/<key>` is read from both:
   service holds the resource and a tag of the same key, its value counts, as in
   `GetResources`. An allowed `UntagResources` call clears the copy.
 
+Glue keeps the tags of its resources in the tagging store, so a connection's
+tags there are Glue's own, and a grant of `glue:GetConnection` on
+`aws:ResourceTag/<key>` applies to them.
+
 An ARN is checked whether or not an emulated service holds it, and before the
 owning service sees it, so an unauthorized caller gets `AccessDeniedException`
 rather than that service's validation error. An ARN whose resource type has no

@@ -1,16 +1,19 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.globalaccelerator.GlobalAcceleratorClient;
 import software.amazon.awssdk.services.globalaccelerator.model.Accelerator;
 import software.amazon.awssdk.services.globalaccelerator.model.AcceleratorAttributes;
 import software.amazon.awssdk.services.globalaccelerator.model.AcceleratorNotFoundException;
+import software.amazon.awssdk.services.globalaccelerator.model.EndpointDescription;
 import software.amazon.awssdk.services.globalaccelerator.model.EndpointGroup;
 import software.amazon.awssdk.services.globalaccelerator.model.Listener;
 import software.amazon.awssdk.services.globalaccelerator.model.PortOverride;
@@ -32,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 class CloudFormationGlobalAcceleratorIntegrationTest {
 
+    private static final String OWNER = "741649500014";
     private static final State ONE = new State("""
             "Name": "one", "IpAddressType": "DUAL_STACK", "IpAddresses": ["198.51.100.7"], "FlowLogsEnabled": true,
             "FlowLogsS3Bucket": "logs", "FlowLogsS3Prefix": "one", "Tags": [{"Key": "Step", "Value": "one"}]""",
@@ -120,6 +124,37 @@ class CloudFormationGlobalAcceleratorIntegrationTest {
         client().deleteListener(request -> request.listenerArn(listener));
         CfnStackWaits.deleteStack(stack.name());
         assertThrows(AcceleratorNotFoundException.class, () -> accelerator(created));
+    }
+
+    /** What an endpoint group holds of another account's endpoint does not say which attachment permits it. */
+    @Test
+    void anEndpointOfAnotherAccountComesBackWhileAnAttachmentPermitsIt() {
+        String balancer = "arn:aws:elasticloadbalancing:us-west-2:" + OWNER + ":loadbalancer/net/web/" + stack.name();
+        try (GlobalAcceleratorClient owner =
+                AwsTestClients.create(GlobalAcceleratorClient.builder(), OWNER, Region.US_WEST_2)) {
+            String attachment = owner.createCrossAccountAttachment(request -> request.name(stack.name())
+                    .principals("000000000000").resources(resource -> resource.endpointId(balancer))
+                    .idempotencyToken(stack.name())).crossAccountAttachment().attachmentArn();
+            State shared = new State(ONE.accelerator(), ONE.listener(), """
+                    "EndpointConfigurations": [{"EndpointId": "%s", "AttachmentArn": "%s", "Weight": 10}]"""
+                    .formatted(balancer, attachment));
+            Stack created = stack.create(template(shared, "us-east-1", ""));
+            assertEquals(List.of(balancer), endpoints(created));
+
+            String failing = CfnStackWaits.failingResourceAfter("Group");
+            stack.update(template(TWO, "us-east-1", failing), "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(List.of(balancer), endpoints(created));
+            assertEquals(10, group(created).endpointDescriptions().getFirst().weight());
+
+            owner.deleteCrossAccountAttachment(request -> request.attachmentArn(attachment));
+            stack.update(template(TWO, "us-east-1", failing), "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(List.of(), endpoints(created));
+            assertEquals("one", accelerator(created).name());
+        }
+    }
+
+    private List<String> endpoints(Stack from) {
+        return group(from).endpointDescriptions().stream().map(EndpointDescription::endpointId).toList();
     }
 
     private GlobalAcceleratorClient client() {

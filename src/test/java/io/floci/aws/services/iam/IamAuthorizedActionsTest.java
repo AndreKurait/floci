@@ -542,7 +542,8 @@ class IamAuthorizedActionsTest {
      * A DynamoDB UpdateTable adding a replica needs, in the Region of each replica it adds, the action botocore says
      * that request invokes there, dynamodb:CreateTableReplica, and those the global tables security page lists beside
      * it; one updating a replica needs dynamodb:UpdateTable in the replica's Region, and one removing a replica
-     * dynamodb:DeleteTableReplica and dynamodb:DeleteTable. One adding or removing a witness needs its action where it
+     * dynamodb:DeleteTableReplica and dynamodb:DeleteTable, one disassociating a replica
+     * dynamodb:DisassociateTableReplica. One adding or removing a witness needs its action where it
      * is sent and in the Regions of the replicas it adds or removes with it. Each value that is not blank is the Region
      * itself, one no Region table lists included, and a companion of this kind also giving Regions, or naming no path
      * or types, is refused.
@@ -554,12 +555,13 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of("dynamodb:CreateTableReplica", "dynamodb:CreateTable", "dynamodb:Query", "dynamodb:Scan",
                 "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DeleteItem",
                 "dynamodb:BatchWriteItem", "dynamodb:UpdateTable", "dynamodb:DeleteTableReplica",
-                "dynamodb:DeleteTable"),
+                "dynamodb:DeleteTable", "dynamodb:DisassociateTableReplica"),
                 placed.stream().map(IamAuthorizedActions.Companion::action).toList());
         for (IamAuthorizedActions.Companion companion : placed) {
             String update = switch (companion.action()) {
                 case "dynamodb:UpdateTable" -> "Update";
                 case "dynamodb:DeleteTableReplica", "dynamodb:DeleteTable" -> "Delete";
+                case "dynamodb:DisassociateTableReplica" -> "Disassociate";
                 default -> "Create";
             };
             assertEquals("ReplicaUpdates.*." + update + ".RegionName", companion.member());

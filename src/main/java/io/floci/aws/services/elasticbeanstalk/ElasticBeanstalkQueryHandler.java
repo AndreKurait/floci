@@ -3,16 +3,16 @@ package io.floci.aws.services.elasticbeanstalk;
 import io.floci.aws.core.common.AuthorizedValues;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsQueryBooleans;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplication;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplicationVersion;
-import io.floci.aws.services.elasticbeanstalk.model.BeanstalkConfigurationTemplate;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironment;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironmentTier;
-import io.floci.aws.services.elasticbeanstalk.model.BeanstalkResourceLifecycle;
 import io.floci.aws.services.elasticbeanstalk.model.ConfigurationOptionSetting;
+import io.floci.aws.services.elasticbeanstalk.model.ResourceLifecycle;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -46,27 +46,29 @@ public class ElasticBeanstalkQueryHandler {
     public Response handle(String action, MultivaluedMap<String, String> p, String region) {
         LOG.debugv("Elastic Beanstalk action: {0}", action);
         try {
+            ElasticBeanstalkRequestShapes.check(action, p);
             return switch (action) {
                 case "CreateApplication" -> createApplication(p, region);
                 case "DescribeApplications" -> describeApplications(p, region);
                 case "UpdateApplication" -> updateApplication(p, region);
                 case "DeleteApplication" -> deleteApplication(p, region);
-                case "UpdateApplicationResourceLifecycle" -> updateApplicationResourceLifecycle(p, region);
                 case "CreateApplicationVersion" -> createApplicationVersion(p, region);
                 case "DescribeApplicationVersions" -> describeApplicationVersions(p, region);
-                case "UpdateApplicationVersion" -> updateApplicationVersion(p, region);
                 case "DeleteApplicationVersion" -> deleteApplicationVersion(p, region);
+                case "UpdateApplicationVersion" -> updateApplicationVersion(p, region);
+                case "UpdateApplicationResourceLifecycle" -> updateApplicationResourceLifecycle(p, region);
                 case "CreateConfigurationTemplate" -> createConfigurationTemplate(p, region);
                 case "UpdateConfigurationTemplate" -> updateConfigurationTemplate(p, region);
                 case "DeleteConfigurationTemplate" -> deleteConfigurationTemplate(p, region);
+                case "ListTagsForResource" -> listTagsForResource(p, region);
+                case "UpdateTagsForResource" -> updateTagsForResource(p, region);
+                case "CreateStorageLocation" -> createStorageLocation(region);
                 case "CreateEnvironment" -> createEnvironment(p, region);
                 case "DescribeEnvironments" -> describeEnvironments(p, region);
                 case "UpdateEnvironment" -> updateEnvironment(p, region);
                 case "TerminateEnvironment" -> terminateEnvironment(p, region);
                 case "AssociateEnvironmentOperationsRole" -> associateOperationsRole(p, region);
                 case "DisassociateEnvironmentOperationsRole" -> disassociateOperationsRole(p, region);
-                case "ListTagsForResource" -> listTagsForResource(p, region);
-                case "UpdateTagsForResource" -> updateTagsForResource(p, region);
                 case "DescribeConfigurationSettings" -> describeConfigurationSettings(p, region);
                 case "CheckDNSAvailability" -> checkDnsAvailability(p, region);
                 case "ListAvailableSolutionStacks" -> listAvailableSolutionStacks();
@@ -83,15 +85,16 @@ public class ElasticBeanstalkQueryHandler {
 
     private Response createApplication(MultivaluedMap<String, String> p, String region) {
         BeanstalkApplication app = service.createApplication(region, p.getFirst("ApplicationName"),
-                p.getFirst("Description"), parseLifecycle(p), parseTags(p, "Tags"));
+                p.getFirst("Description"), parseTags(p, "Tags"), parseLifecycle(p));
         return ok(AwsQueryResponse.envelope("CreateApplication", NS,
-                new XmlBuilder().start("Application").raw(applicationInnerXml(app)).end("Application").build()));
+                new XmlBuilder().start("Application").raw(applicationInnerXml(app, region)).end("Application")
+                        .build()));
     }
 
     private Response describeApplications(MultivaluedMap<String, String> p, String region) {
         XmlBuilder xml = new XmlBuilder().start("Applications");
         for (BeanstalkApplication app : service.describeApplications(region, memberList(p, "ApplicationNames"))) {
-            xml.start("member").raw(applicationInnerXml(app)).end("member");
+            xml.start("member").raw(applicationInnerXml(app, region)).end("member");
         }
         xml.end("Applications");
         return ok(AwsQueryResponse.envelope("DescribeApplications", NS, xml.build()));
@@ -101,24 +104,14 @@ public class ElasticBeanstalkQueryHandler {
         BeanstalkApplication app = service.updateApplication(region, p.getFirst("ApplicationName"),
                 p.getFirst("Description"));
         return ok(AwsQueryResponse.envelope("UpdateApplication", NS,
-                new XmlBuilder().start("Application").raw(applicationInnerXml(app)).end("Application").build()));
+                new XmlBuilder().start("Application").raw(applicationInnerXml(app, region)).end("Application")
+                        .build()));
     }
 
     private Response deleteApplication(MultivaluedMap<String, String> p, String region) {
         service.deleteApplication(region, p.getFirst("ApplicationName"),
                 "true".equalsIgnoreCase(p.getFirst("TerminateEnvByForce")));
         return ok(AwsQueryResponse.envelopeEmptyResult("DeleteApplication", NS));
-    }
-
-    private Response updateApplicationResourceLifecycle(MultivaluedMap<String, String> p, String region) {
-        BeanstalkResourceLifecycle lifecycle = parseLifecycle(p);
-        if (lifecycle == null) {
-            throw new AwsException("MissingParameter", "ResourceLifecycleConfig is required.", 400);
-        }
-        BeanstalkApplication app = service.updateResourceLifecycle(region, p.getFirst("ApplicationName"), lifecycle);
-        XmlBuilder xml = new XmlBuilder().elem("ApplicationName", app.getApplicationName());
-        appendLifecycle(xml, app.getResourceLifecycle());
-        return ok(AwsQueryResponse.envelope("UpdateApplicationResourceLifecycle", NS, xml.build()));
     }
 
     private Response createApplicationVersion(MultivaluedMap<String, String> p, String region) {
@@ -146,45 +139,9 @@ public class ElasticBeanstalkQueryHandler {
         return ok(AwsQueryResponse.envelope("DescribeApplicationVersions", NS, xml.build()));
     }
 
-    private Response updateApplicationVersion(MultivaluedMap<String, String> p, String region) {
-        BeanstalkApplicationVersion version = service.updateApplicationVersion(region, p.getFirst("ApplicationName"),
-                p.getFirst("VersionLabel"), p.getFirst("Description"));
-        return ok(AwsQueryResponse.envelope("UpdateApplicationVersion", NS, new XmlBuilder().start("ApplicationVersion")
-                .raw(applicationVersionInnerXml(version, region)).end("ApplicationVersion").build()));
-    }
-
     private Response deleteApplicationVersion(MultivaluedMap<String, String> p, String region) {
         service.deleteApplicationVersion(region, p.getFirst("ApplicationName"), p.getFirst("VersionLabel"));
         return ok(AwsQueryResponse.envelopeEmptyResult("DeleteApplicationVersion", NS));
-    }
-
-    private Response createConfigurationTemplate(MultivaluedMap<String, String> p, String region) {
-        BeanstalkConfigurationTemplate template = service.createConfigurationTemplate(region,
-                p.getFirst("ApplicationName"),
-                p.getFirst("TemplateName"),
-                p.getFirst("Description"),
-                p.getFirst("SolutionStackName"),
-                p.getFirst("PlatformArn"),
-                p.getFirst("SourceConfiguration.ApplicationName"),
-                p.getFirst("SourceConfiguration.TemplateName"),
-                p.getFirst("EnvironmentId"),
-                parseOptionSettings(p, "OptionSettings"),
-                parseTags(p, "Tags"));
-        return ok(AwsQueryResponse.envelope("CreateConfigurationTemplate", NS,
-                settingsXml(ConfigurationSettings.of(template))));
-    }
-
-    private Response updateConfigurationTemplate(MultivaluedMap<String, String> p, String region) {
-        BeanstalkConfigurationTemplate template = service.updateConfigurationTemplate(region,
-                p.getFirst("ApplicationName"), p.getFirst("TemplateName"), p.getFirst("Description"),
-                parseOptionSettings(p, "OptionSettings"), parseOptionSettings(p, "OptionsToRemove"));
-        return ok(AwsQueryResponse.envelope("UpdateConfigurationTemplate", NS,
-                settingsXml(ConfigurationSettings.of(template))));
-    }
-
-    private Response deleteConfigurationTemplate(MultivaluedMap<String, String> p, String region) {
-        service.deleteConfigurationTemplate(region, p.getFirst("ApplicationName"), p.getFirst("TemplateName"));
-        return ok(AwsQueryResponse.envelopeEmptyResult("DeleteConfigurationTemplate", NS));
     }
 
     private Response createEnvironment(MultivaluedMap<String, String> p, String region) {
@@ -240,6 +197,58 @@ public class ElasticBeanstalkQueryHandler {
         return ok(AwsQueryResponse.envelopeEmptyResult("DisassociateEnvironmentOperationsRole", NS));
     }
 
+    private Response describeConfigurationSettings(MultivaluedMap<String, String> p, String region) {
+        ConfigurationSettings settings = service.describeConfigurationSettings(region,
+                p.getFirst("ApplicationName"), p.getFirst("EnvironmentName"), p.getFirst("TemplateName"));
+        return ok(AwsQueryResponse.envelope("DescribeConfigurationSettings", NS, new XmlBuilder()
+                .start("ConfigurationSettings").start("member").raw(settingsInnerXml(settings))
+                .end("member").end("ConfigurationSettings").build()));
+    }
+
+    private Response createConfigurationTemplate(MultivaluedMap<String, String> p, String region) {
+        ConfigurationSettings settings = service.createConfigurationTemplate(region,
+                p.getFirst("ApplicationName"),
+                p.getFirst("TemplateName"),
+                new ElasticBeanstalkService.TemplateSource(p.getFirst("SolutionStackName"),
+                        p.getFirst("PlatformArn"), p.getFirst("EnvironmentId"),
+                        p.getFirst("SourceConfiguration.ApplicationName"),
+                        p.getFirst("SourceConfiguration.TemplateName")),
+                p.getFirst("Description"),
+                parseOptions(p, "OptionSettings"),
+                parseTags(p, "Tags"));
+        return ok(AwsQueryResponse.envelope("CreateConfigurationTemplate", NS, settingsInnerXml(settings)));
+    }
+
+    private Response updateConfigurationTemplate(MultivaluedMap<String, String> p, String region) {
+        ConfigurationSettings settings = service.updateConfigurationTemplate(region,
+                p.getFirst("ApplicationName"), p.getFirst("TemplateName"), p.getFirst("Description"),
+                parseOptions(p, "OptionSettings"), parseOptions(p, "OptionsToRemove"));
+        return ok(AwsQueryResponse.envelope("UpdateConfigurationTemplate", NS, settingsInnerXml(settings)));
+    }
+
+    private Response deleteConfigurationTemplate(MultivaluedMap<String, String> p, String region) {
+        service.deleteConfigurationTemplate(region, p.getFirst("ApplicationName"), p.getFirst("TemplateName"));
+        return ok(AwsQueryResponse.envelopeNoResult("DeleteConfigurationTemplate", NS));
+    }
+
+    private Response updateApplicationVersion(MultivaluedMap<String, String> p, String region) {
+        BeanstalkApplicationVersion version = service.updateApplicationVersion(region,
+                p.getFirst("ApplicationName"), p.getFirst("VersionLabel"), p.getFirst("Description"));
+        return ok(AwsQueryResponse.envelope("UpdateApplicationVersion", NS,
+                new XmlBuilder().start("ApplicationVersion")
+                        .raw(applicationVersionInnerXml(version, region))
+                        .end("ApplicationVersion").build()));
+    }
+
+    private Response updateApplicationResourceLifecycle(MultivaluedMap<String, String> p, String region) {
+        String applicationName = p.getFirst("ApplicationName");
+        ResourceLifecycle changes = parseLifecycle(p);
+        ResourceLifecycle lifecycle = service.updateResourceLifecycle(region, applicationName,
+                changes == null ? new ResourceLifecycle(null, null, null) : changes);
+        return ok(AwsQueryResponse.envelope("UpdateApplicationResourceLifecycle", NS, new XmlBuilder()
+                .elem("ApplicationName", applicationName).raw(lifecycleXml(lifecycle)).build()));
+    }
+
     private Response listTagsForResource(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("ResourceArn");
         XmlBuilder xml = new XmlBuilder().elem("ResourceArn", arn).start("ResourceTags");
@@ -251,25 +260,22 @@ public class ElasticBeanstalkQueryHandler {
     private Response updateTagsForResource(MultivaluedMap<String, String> p, String region) {
         service.updateTags(region, p.getFirst("ResourceArn"), parseTags(p, "TagsToAdd"),
                 memberList(p, "TagsToRemove"));
-        return ok(AwsQueryResponse.envelopeEmptyResult("UpdateTagsForResource", NS));
+        return ok(AwsQueryResponse.envelopeNoResult("UpdateTagsForResource", NS));
     }
 
-    private Response describeConfigurationSettings(MultivaluedMap<String, String> p, String region) {
-        ConfigurationSettings settings = service.describeConfigurationSettings(region,
-                p.getFirst("ApplicationName"), p.getFirst("EnvironmentName"), p.getFirst("TemplateName"));
-        return ok(AwsQueryResponse.envelope("DescribeConfigurationSettings", NS, new XmlBuilder()
-                .start("ConfigurationSettings").start("member").raw(settingsXml(settings))
-                .end("member").end("ConfigurationSettings").build()));
+    private Response createStorageLocation(String region) {
+        return ok(AwsQueryResponse.envelope("CreateStorageLocation", NS,
+                new XmlBuilder().elem("S3Bucket", service.createStorageLocation(region)).build()));
     }
 
-    private static String settingsXml(ConfigurationSettings settings) {
+    private static String settingsInnerXml(ConfigurationSettings settings) {
         XmlBuilder xml = new XmlBuilder()
-                .elem("ApplicationName", settings.applicationName())
-                .elem("EnvironmentName", settings.environmentName())
-                .elem("TemplateName", settings.templateName())
-                .elem("Description", settings.description())
                 .elem("SolutionStackName", settings.solutionStackName())
                 .elem("PlatformArn", settings.platformArn())
+                .elem("ApplicationName", settings.applicationName())
+                .elem("TemplateName", settings.templateName())
+                .elem("Description", settings.description())
+                .elem("EnvironmentName", settings.environmentName())
                 .elem("DeploymentStatus", settings.environmentName() == null ? null : "deployed")
                 .elem("DateCreated", ISO_FMT.format(settings.dateCreated()))
                 .elem("DateUpdated", ISO_FMT.format(settings.dateUpdated()))
@@ -300,7 +306,7 @@ public class ElasticBeanstalkQueryHandler {
         return ok(AwsQueryResponse.envelope("ListAvailableSolutionStacks", NS, xml.build()));
     }
 
-    private static String applicationInnerXml(BeanstalkApplication app) {
+    private String applicationInnerXml(BeanstalkApplication app, String region) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("ApplicationName", app.getApplicationName())
                 .elem("ApplicationArn", app.getApplicationArn())
@@ -312,39 +318,39 @@ public class ElasticBeanstalkQueryHandler {
             xml.elem("member", version);
         }
         xml.end("Versions").start("ConfigurationTemplates");
-        for (String template : app.getConfigurationTemplates()) {
+        for (String template : service.templateNames(region, app)) {
             xml.elem("member", template);
         }
         xml.end("ConfigurationTemplates");
-        appendLifecycle(xml, app.getResourceLifecycle());
+        if (app.getResourceLifecycle() != null) {
+            xml.raw(lifecycleXml(app.getResourceLifecycle()));
+        }
         return xml.build();
     }
 
-    private static void appendLifecycle(XmlBuilder xml, BeanstalkResourceLifecycle lifecycle) {
-        if (lifecycle == null) {
-            return;
-        }
-        xml.start("ResourceLifecycleConfig").elem("ServiceRole", lifecycle.serviceRole())
+    private static String lifecycleXml(ResourceLifecycle lifecycle) {
+        XmlBuilder xml = new XmlBuilder().start("ResourceLifecycleConfig")
+                .elem("ServiceRole", lifecycle.serviceRole())
                 .start("VersionLifecycleConfig");
         appendRule(xml, "MaxCountRule", "MaxCount", lifecycle.maxCount());
         appendRule(xml, "MaxAgeRule", "MaxAgeInDays", lifecycle.maxAge());
-        xml.end("VersionLifecycleConfig").end("ResourceLifecycleConfig");
+        return xml.end("VersionLifecycleConfig").end("ResourceLifecycleConfig").build();
     }
 
-    private static void appendRule(XmlBuilder xml, String name, String limit, BeanstalkResourceLifecycle.Rule rule) {
+    private static void appendRule(XmlBuilder xml, String name, String limit, ResourceLifecycle.Rule rule) {
         if (rule == null) {
             return;
         }
-        xml.start(name).elem("Enabled", Boolean.TRUE.equals(rule.enabled()));
+        xml.start(name).elem("Enabled", rule.enabled());
         if (rule.limit() != null) {
             xml.elem(limit, rule.limit());
         }
-        xml.elem("DeleteSourceFromS3", Boolean.TRUE.equals(rule.deleteSourceFromS3())).end(name);
+        xml.elem("DeleteSourceFromS3", rule.deleteSourceFromS3()).end(name);
     }
 
     private String applicationVersionInnerXml(BeanstalkApplicationVersion version, String region) {
         XmlBuilder xml = new XmlBuilder()
-                .elem("ApplicationVersionArn", service.applicationVersionArn(region, version))
+                .elem("ApplicationVersionArn", service.versionArn(region, version))
                 .elem("ApplicationName", version.getApplicationName())
                 .elem("VersionLabel", version.getVersionLabel())
                 .elem("Description", version.getDescription())
@@ -420,31 +426,47 @@ public class ElasticBeanstalkQueryHandler {
                 p.getFirst("SolutionStackName"), p.getFirst("PlatformArn"),
                 tier == null && type == null && version == null ? null
                         : BeanstalkEnvironmentTier.of(tier, type, version),
-                parseOptionSettings(p, "OptionSettings"), parseOptionSettings(p, "OptionsToRemove"));
+                parseOptions(p, "OptionSettings"), parseOptions(p, "OptionsToRemove"));
     }
 
-    private static BeanstalkResourceLifecycle parseLifecycle(MultivaluedMap<String, String> p) {
+    /** The {@code ResourceLifecycleConfig} of a request, null when it gives none. */
+    private static ResourceLifecycle parseLifecycle(MultivaluedMap<String, String> p) {
         String prefix = "ResourceLifecycleConfig.";
-        BeanstalkResourceLifecycle lifecycle = new BeanstalkResourceLifecycle(p.getFirst(prefix + "ServiceRole"),
+        if (p.keySet().stream().noneMatch(key -> key.startsWith(prefix))) {
+            return null;
+        }
+        return new ResourceLifecycle(p.getFirst(prefix + "ServiceRole"),
                 parseRule(p, prefix + "VersionLifecycleConfig.MaxCountRule.", "MaxCount"),
                 parseRule(p, prefix + "VersionLifecycleConfig.MaxAgeRule.", "MaxAgeInDays"));
-        return p.keySet().stream().anyMatch(name -> name.startsWith(prefix)) ? lifecycle : null;
     }
 
-    private static BeanstalkResourceLifecycle.Rule parseRule(MultivaluedMap<String, String> p, String prefix,
-                                                             String limitName) {
+    private static ResourceLifecycle.Rule parseRule(MultivaluedMap<String, String> p, String prefix, String limit) {
         String enabled = p.getFirst(prefix + "Enabled");
-        String limit = p.getFirst(prefix + limitName);
-        String deletes = p.getFirst(prefix + "DeleteSourceFromS3");
-        if (enabled == null && limit == null && deletes == null) {
+        if (enabled == null) {
+            if (p.keySet().stream().anyMatch(key -> key.startsWith(prefix))) {
+                throw new AwsException("MissingParameter", prefix + "Enabled is required.", 400);
+            }
+            return null;
+        }
+        String deleteSource = p.getFirst(prefix + "DeleteSourceFromS3");
+        return new ResourceLifecycle.Rule(AwsQueryBooleans.parse(enabled), parseLimit(p, prefix + limit),
+                deleteSource != null && AwsQueryBooleans.parse(deleteSource));
+    }
+
+    private static Integer parseLimit(MultivaluedMap<String, String> p, String param) {
+        String value = p.getFirst(param);
+        if (value == null) {
             return null;
         }
         try {
-            return new BeanstalkResourceLifecycle.Rule(Boolean.parseBoolean(enabled),
-                    limit == null ? null : Integer.valueOf(limit), Boolean.parseBoolean(deletes));
+            int limit = Integer.parseInt(value.trim());
+            if (limit > 0) {
+                return limit;
+            }
         } catch (NumberFormatException e) {
-            throw new AwsException("InvalidParameterValue", limitName + " must be a number.", 400);
+            LOG.debugv(e, "{0} is no integer", param);
         }
+        throw new AwsException("InvalidParameterValue", "Parameter " + param + " must be a positive integer.", 400);
     }
 
     private static Map<String, String> parseTags(MultivaluedMap<String, String> p, String list) {
@@ -462,8 +484,7 @@ public class ElasticBeanstalkQueryHandler {
         return tags;
     }
 
-    private static List<ConfigurationOptionSetting> parseOptionSettings(MultivaluedMap<String, String> p,
-                                                                        String list) {
+    private static List<ConfigurationOptionSetting> parseOptions(MultivaluedMap<String, String> p, String list) {
         List<ConfigurationOptionSetting> settings = new ArrayList<>();
         for (int i = 1; ; i++) {
             String prefix = list + ".member." + i + ".";

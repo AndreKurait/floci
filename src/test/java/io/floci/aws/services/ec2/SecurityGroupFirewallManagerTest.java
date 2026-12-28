@@ -34,6 +34,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -72,6 +73,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -958,19 +960,7 @@ class SecurityGroupFirewallManagerTest {
         }).when(copy).withTarInputStream(any());
         doThrow(new RuntimeException(new IOException("Broken pipe"))).doNothing().when(copy).exec();
 
-        ExecStartCmd execStart = mock(ExecStartCmd.class);
-        when(dockerClient.execStartCmd(any())).thenReturn(execStart);
-        when(execStart.exec(any())).thenAnswer(invocation -> {
-            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
-            callback.onComplete();
-            return callback;
-        });
-        when(dockerClient.execCreateCmd("helper-1").withAttachStdout(true).withAttachStderr(true)
-                .withCmd("nft", "-f", "/tmp/floci-sg.nft").exec().getId()).thenReturn("policy-exec-1");
-        when(dockerClient.inspectExecCmd("policy-exec-1").exec().getId()).thenReturn("policy-exec-1");
-        when(dockerClient.inspectExecCmd("policy-exec-1").exec().getContainerID()).thenReturn("helper-1");
-        when(dockerClient.inspectExecCmd("policy-exec-1").exec().isRunning()).thenReturn(false);
-        when(dockerClient.inspectExecCmd("policy-exec-1").exec().getExitCodeLong()).thenReturn(0L);
+        nftExitsWith(dockerClient, 0);
 
         DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
         when(dockerHostResolver.isLinuxHost()).thenReturn(true);
@@ -998,6 +988,76 @@ class SecurityGroupFirewallManagerTest {
                     "the retry should upload the whole ruleset, not a drained stream");
         }
         verify(lifecycleManager, never()).removeIfExists("helper-1");
+    }
+
+    /** A stopped helper runs only with its default-deny table: started, then given the table, and left running. */
+    @Test
+    void aStoppedHelperIsStartedAgainWithItsDefaultDenyTable() {
+        DockerClient dockerClient = dockerWithHelper(false);
+        nftExitsWith(dockerClient, 0);
+
+        enforcing(dockerClient).restartNamespace("helper-1");
+
+        InOrder order = inOrder(dockerClient);
+        order.verify(dockerClient).startContainerCmd("helper-1");
+        order.verify(dockerClient).copyArchiveToContainerCmd("helper-1");
+        order.verify(dockerClient).execCreateCmd("helper-1");
+        verify(dockerClient, never()).stopContainerCmd(anyString());
+    }
+
+    /** Another start may have restarted the helper and installed its policy, which the default table must not replace. */
+    @Test
+    void aHelperAlreadyStartedAgainKeepsTheTableItHas() {
+        DockerClient dockerClient = dockerWithHelper(true);
+
+        enforcing(dockerClient).restartNamespace("helper-1");
+
+        verify(dockerClient, never()).startContainerCmd(anyString());
+        verify(dockerClient, never()).execCreateCmd(anyString());
+    }
+
+    /** Left running without a table, it would pass for a restored helper to the next start. */
+    @Test
+    void aRestartedHelperThatGetsNoTableIsStoppedAgain() {
+        DockerClient dockerClient = dockerWithHelper(false);
+        nftExitsWith(dockerClient, 1);
+
+        assertThrows(IllegalStateException.class, () -> enforcing(dockerClient).restartNamespace("helper-1"));
+
+        verify(dockerClient).stopContainerCmd("helper-1");
+    }
+
+    private static DockerClient dockerWithHelper(boolean running) {
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(dockerClient.inspectContainerCmd("helper-1").exec().getState().getRunning()).thenReturn(running);
+        return dockerClient;
+    }
+
+    private SecurityGroupFirewallManager enforcing(DockerClient dockerClient) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
+        when(config.storage().persistentPath()).thenReturn(writerDirectory.toString());
+        // The record the helper got when it was made: without one no policy is written to it.
+        new PolicyWriterJournal(config).initialize("helper-1");
+        return new SecurityGroupFirewallManager(dockerClient, mock(ContainerBuilder.class),
+                mock(ContainerLifecycleManager.class), config, mock(EmbeddedDnsServer.class));
+    }
+
+    /** The ruleset installed in the container {@code helper-1} ends with {@code exitCode}. */
+    private static void nftExitsWith(DockerClient dockerClient, long exitCode) {
+        ExecStartCmd execStart = mock(ExecStartCmd.class);
+        when(dockerClient.execStartCmd(any())).thenReturn(execStart);
+        when(execStart.exec(any())).thenAnswer(invocation -> {
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            callback.onComplete();
+            return callback;
+        });
+        when(dockerClient.execCreateCmd("helper-1").withAttachStdout(true).withAttachStderr(true)
+                .withCmd("nft", "-f", "/tmp/floci-sg.nft").exec().getId()).thenReturn("policy-exec-1");
+        when(dockerClient.inspectExecCmd("policy-exec-1").exec().getId()).thenReturn("policy-exec-1");
+        when(dockerClient.inspectExecCmd("policy-exec-1").exec().getContainerID()).thenReturn("helper-1");
+        when(dockerClient.inspectExecCmd("policy-exec-1").exec().isRunning()).thenReturn(false);
+        when(dockerClient.inspectExecCmd("policy-exec-1").exec().getExitCodeLong()).thenReturn(exitCode);
     }
 
     private static Container exitedEcsHelper(String id, Map<String, String> ownerLabels) {

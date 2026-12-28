@@ -75,6 +75,8 @@ Floci keeps on the web ACL, IP set, regex pattern set or rule group.
 
 WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSync) or `CLOUDFRONT`. Pass `--scope` on every call. `CLOUDFRONT`-scoped requests, and stacks with `CLOUDFRONT`-scoped resources, [have to be sent to](https://docs.aws.amazon.com/waf/latest/APIReference/API_CreateWebACL.html) `us-east-1`; any other Region answers `WAFInvalidParameterException`, as on AWS. The `CLOUDFRONT` scope exists only where CloudFront does, the commercial and China partitions; elsewhere it is a `WAFInvalidParameterException`. In China, where AWS WAF is [not available for CloudFront](https://docs.amazonaws.cn/en_us/aws/latest/userguide/cloudfront.html), Floci still serves the scope, in `cn-northwest-1`. See [AWS Partitions](../configuration/partitions.md).
 
+An [Amplify app](amplify.md) takes only a `CLOUDFRONT` web ACL, whichever Region the app is in: `AssociateWebACL` refuses a `REGIONAL` one with `WAFInvalidParameterException`.
+
 ## IP set addresses
 
 `CreateIPSet` and `UpdateIPSet` require every entry in `Addresses` to be in CIDR notation matching the set's `IPAddressVersion`: an IPv4 address with a `/1`-`/32` prefix, or an IPv6 address with a `/1`-`/128` prefix (a `/0` prefix is rejected, matching AWS). A bare address with no prefix, a prefix outside that range, or an address that does not match the declared `IPAddressVersion` is rejected with `WAFInvalidParameterException`.

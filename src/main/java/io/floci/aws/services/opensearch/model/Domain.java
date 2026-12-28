@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -76,6 +77,13 @@ public class Domain {
 
     @JsonProperty("SoftwareUpdateOptions")
     private SoftwareUpdateOptions softwareUpdateOptions;
+
+    /**
+     * The settings that change nothing about the domain's container, each under its member of {@code CreateDomain} and
+     * in the shape of the API's model.
+     */
+    @JsonProperty("Settings")
+    private Map<String, JsonNode> settings = new HashMap<>();
 
     @JsonProperty("Endpoint")
     private String endpoint = "";
@@ -330,6 +338,14 @@ public class Domain {
 
     public void setTags(Map<String, String> tags) {
         this.tags = tags != null ? new HashMap<>(tags) : new HashMap<>();
+    }
+
+    public Map<String, JsonNode> getSettings() {
+        return settings;
+    }
+
+    public void setSettings(Map<String, JsonNode> settings) {
+        this.settings = settings != null ? new HashMap<>(settings) : new HashMap<>();
     }
 
     public String getContainerId() {

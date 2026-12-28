@@ -50,9 +50,9 @@ final class Route53TestDnsAnswer {
      */
     static String client(String resolverIp, String subnetIp, String subnetMask) {
         if (subnetIp == null) {
-            return Route53CidrCollections.client(resolverIp, null);
+            return CidrCollections.client(resolverIp, null);
         }
-        return Route53CidrCollections.client(subnetIp, subnetMask != null && !subnetMask.isEmpty()
+        return CidrCollections.client(subnetIp, subnetMask != null && !subnetMask.isEmpty()
                 ? Integer.valueOf(subnetMask) : NetUtil.isValidIpV4Address(subnetIp) ? 24 : 64);
     }
 

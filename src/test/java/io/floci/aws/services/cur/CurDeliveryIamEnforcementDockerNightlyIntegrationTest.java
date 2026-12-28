@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.UsageLine;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.CostAndUsageReportFixtures;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testing.SidecarIamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -76,7 +77,7 @@ class CurDeliveryIamEnforcementDockerNightlyIntegrationTest {
 
         AwsException refused = assertThrows(AwsException.class, () -> RequestScopes.callAs(ACCOUNT,
                 () -> emitter.emit("denied", bucket, "billing", lines(), ACCOUNT,
-                        ParquetEmitter.Delivery.report("us-east-1", ACCOUNT, "denied"))));
+                        ParquetEmitter.Delivery.report("us-east-1", ACCOUNT))));
 
         assertEquals("AccessDenied", refused.getErrorCode());
         assertTrue(RequestScopes.callAs(ACCOUNT, () -> s3Service.listObjects(bucket, "", null, 10)).isEmpty());
@@ -84,21 +85,16 @@ class CurDeliveryIamEnforcementDockerNightlyIntegrationTest {
 
     @Test
     @Timeout(120)
-    void aBucketPolicyGrantingTheBillingServiceForTheReportReceivesIt() {
+    void aBucketWithThePolicyOfTheGuideReceivesTheReport() {
         bucket = "cur-delivery-granted-" + System.nanoTime();
         RequestScopes.runAs(ACCOUNT, () -> {
             s3Service.createBucket(bucket, "us-east-1");
-            s3Service.putBucketPolicy(bucket, """
-                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                    "Principal":{"Service":"billingreports.amazonaws.com"},"Action":"s3:PutObject",
-                    "Resource":"arn:aws:s3:::%s/*","Condition":{
-                    "StringEquals":{"aws:SourceArn":"arn:aws:cur:us-east-1:%s:definition/granted",
-                    "aws:SourceAccount":"%s"}}}]}""".formatted(bucket, ACCOUNT, ACCOUNT));
+            s3Service.putBucketPolicy(bucket, CostAndUsageReportFixtures.bucketPolicy(bucket, ACCOUNT));
         });
 
         ParquetEmitter.Result result = RequestScopes.callAs(ACCOUNT,
                 () -> emitter.emit("granted", bucket, "billing", lines(), ACCOUNT,
-                        ParquetEmitter.Delivery.report("us-east-1", ACCOUNT, "granted")));
+                        ParquetEmitter.Delivery.report("us-east-1", ACCOUNT)));
 
         assertEquals(2, result.rowCount());
         assertTrue(RequestScopes.callAs(ACCOUNT, () -> s3Service.getObject(bucket, result.key())).getSize() > 0);

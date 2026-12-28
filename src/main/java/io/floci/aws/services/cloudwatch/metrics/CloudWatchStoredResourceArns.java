@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
+import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -13,9 +14,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks CloudWatch of the resources a request names: whether it holds an alarm, a dashboard or a metric stream,
- * and the tags it keeps on one, which the request-resources table's resource-tag keys for those types take as their
- * values ({@code aws:ResourceTag/<key>}).
+ * What IAM asks CloudWatch of the resources a request names: whether it holds an alarm, a dashboard, a metric stream or
+ * a Contributor Insights rule, and the tags it keeps on one, which the request-resources table's resource-tag keys for
+ * those types take as their values ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class CloudWatchStoredResourceArns implements StoredResourceArns {
@@ -23,13 +24,16 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
     private final CloudWatchMetricsService metrics;
     private final CloudWatchDashboardsService dashboards;
     private final CloudWatchMetricStreamsService streams;
+    private final CloudWatchInsightRulesService insightRules;
 
     @Inject
     public CloudWatchStoredResourceArns(CloudWatchMetricsService metrics, CloudWatchDashboardsService dashboards,
-                                        CloudWatchMetricStreamsService streams) {
+                                        CloudWatchMetricStreamsService streams,
+                                        CloudWatchInsightRulesService insightRules) {
         this.metrics = metrics;
         this.dashboards = dashboards;
         this.streams = streams;
+        this.insightRules = insightRules;
     }
 
     @Override
@@ -37,7 +41,7 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
         return "cloudwatch";
     }
 
-    /** A request names an alarm, a dashboard or a metric stream by the name its ARN ends in: nothing to find. */
+    /** A request names each of them by the name its ARN ends in: nothing to find. */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
@@ -46,8 +50,8 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>The tags of the alarm, dashboard or metric stream the ARN names, as CloudWatch's tag operations read them,
-     * each kind from the service that keeps it, in the account the ARN names, whichever account the request is made
+     * <p>The tags of the alarm, dashboard, metric stream or rule the ARN names, as CloudWatch's tag operations read
+     * them, each kind from the service that keeps it, in the account the ARN names, whichever account the request is made
      * in, so a Deny on the resource's tags holds for a request of another account too, and as a copy taken under the
      * monitor its tag changes hold; none for an ARN naming no resource that account holds.
      */
@@ -71,6 +75,8 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
             tags = dashboards.tagsInAccount(account, arn);
         } else if (resource.startsWith(CloudWatchResourceType.METRIC_STREAM.prefix()) && !parsed.region().isBlank()) {
             tags = streams.tagsInAccount(account, arn, parsed.region());
+        } else if (resource.startsWith(CloudWatchResourceType.INSIGHT_RULE.prefix()) && !parsed.region().isBlank()) {
+            tags = insightRules.tagsInAccount(account, arn, parsed.region());
         } else {
             return Map.of();
         }
@@ -80,8 +86,8 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>Of an alarm, a dashboard or a metric stream, from the service that keeps it, in the account and Region the ARN
-     * names; of another kind, or an ARN giving no account, or no Region for a kind kept by Region, it can't tell.
+     * <p>Of an alarm, a dashboard, a metric stream or a rule, from the service that keeps it, in the account and Region
+     * the ARN names; of another kind, or an ARN giving no account, or no Region for a kind kept by Region, it can't tell.
      */
     @Override
     public Optional<Boolean> holds(String arn) {
@@ -109,6 +115,10 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
         if (resource.startsWith(CloudWatchResourceType.METRIC_STREAM.prefix())) {
             return streams.holdsInAccount(account, arn,
                     resource.substring(CloudWatchResourceType.METRIC_STREAM.prefix().length()), region);
+        }
+        if (resource.startsWith(CloudWatchResourceType.INSIGHT_RULE.prefix())) {
+            return insightRules.holdsInAccount(account, arn,
+                    resource.substring(CloudWatchResourceType.INSIGHT_RULE.prefix().length()), region);
         }
         return Optional.empty();
     }

@@ -69,10 +69,10 @@ public class CloudWatchMetricsQueryHandler {
     private final CloudWatchDashboardsService dashboardsService;
     private final CloudWatchMetricStreamsService metricStreamsService;
     private final CloudWatchInsightRulesHandler insightRules;
-    private final CloudWatchAnomalyDetectorsHandler anomalyDetectors;
     private final OTelEnrichmentService otelEnrichment;
     private final ResourceMetricsConfigurationService resourceMetrics;
     private final InsightRuleReportService insightRuleReports;
+    private final CloudWatchDetectorsAndRulesHandler detectorsAndRules;
 
     public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
                                          CloudWatchDashboardsService dashboardsService,
@@ -93,8 +93,8 @@ public class CloudWatchMetricsQueryHandler {
                                          OTelEnrichmentService otelEnrichment,
                                          ResourceMetricsConfigurationService resourceMetrics,
                                          InsightRuleReportService insightRuleReports) {
-        this(metricsService, dashboardsService, metricStreamsService, null, null, otelEnrichment, resourceMetrics,
-                insightRuleReports);
+        this(metricsService, dashboardsService, metricStreamsService, null, otelEnrichment, resourceMetrics,
+                insightRuleReports, null);
     }
 
     @Inject
@@ -102,18 +102,18 @@ public class CloudWatchMetricsQueryHandler {
                                          CloudWatchDashboardsService dashboardsService,
                                          CloudWatchMetricStreamsService metricStreamsService,
                                          CloudWatchInsightRulesHandler insightRules,
-                                         CloudWatchAnomalyDetectorsHandler anomalyDetectors,
                                          OTelEnrichmentService otelEnrichment,
                                          ResourceMetricsConfigurationService resourceMetrics,
-                                         InsightRuleReportService insightRuleReports) {
+                                         InsightRuleReportService insightRuleReports,
+                                         CloudWatchDetectorsAndRulesHandler detectorsAndRules) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
         this.insightRules = insightRules;
-        this.anomalyDetectors = anomalyDetectors;
         this.otelEnrichment = otelEnrichment;
         this.resourceMetrics = resourceMetrics;
         this.insightRuleReports = insightRuleReports;
+        this.detectorsAndRules = detectorsAndRules;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
@@ -129,9 +129,6 @@ public class CloudWatchMetricsQueryHandler {
         if (insightRules != null && insightRules.handles(normalizedAction, params.getFirst("ResourceARN"))
                 && !isReportOfAServiceRule(normalizedAction, params, region)) {
             return insightRules.query(normalizedAction, params, region);
-        }
-        if (anomalyDetectors != null && CloudWatchAnomalyDetectorsHandler.handles(normalizedAction)) {
-            return anomalyDetectors.query(normalizedAction, params, region);
         }
         return switch (normalizedAction) {
             case "PutMetricData" -> handlePutMetricData(params, region);
@@ -173,8 +170,9 @@ public class CloudWatchMetricsQueryHandler {
             case "UpdateResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(action,
                     resourceMetrics.update(region, params.getFirst("ResourceArn"), metricSelections(params)));
             case "DeleteResourceMetricsConfiguration" -> handleDeleteResourceMetricsConfiguration(params, region);
-            default -> AwsQueryResponse.error("UnsupportedOperation",
-                    "Operation " + action + " is not supported by CloudWatch Query.", AwsNamespaces.CW, 400);
+            default -> detectorsAndRules.handleQuery(normalizedAction, params, region)
+                    .orElseGet(() -> AwsQueryResponse.error("UnsupportedOperation",
+                            "Operation " + action + " is not supported by CloudWatch Query.", AwsNamespaces.CW, 400));
         };
     }
 

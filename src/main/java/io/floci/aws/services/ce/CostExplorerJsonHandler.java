@@ -31,15 +31,18 @@ public class CostExplorerJsonHandler {
     private final CostExplorerService service;
     private final CostAnomalyService anomalies;
     private final CostCategoryService categories;
+    private final CostAllocationTagService allocationTags;
 
     private final RegionResolver regionResolver;
 
     @Inject
     public CostExplorerJsonHandler(CostExplorerService service, CostAnomalyService anomalies,
-                                   CostCategoryService categories, RegionResolver regionResolver) {
+                                   CostCategoryService categories, CostAllocationTagService allocationTags,
+                                   RegionResolver regionResolver) {
         this.service = service;
         this.anomalies = anomalies;
         this.categories = categories;
+        this.allocationTags = allocationTags;
         this.regionResolver = regionResolver;
     }
 
@@ -65,6 +68,8 @@ public class CostExplorerJsonHandler {
             case "ListCostCategoryDefinitions" -> Response.ok(categories.list(request)).build();
             case "ListCostCategoryResourceAssociations" ->
                     Response.ok(categories.listResourceAssociations(request)).build();
+            case "ListCostAllocationTags" -> Response.ok(allocationTags.list(request)).build();
+            case "UpdateCostAllocationTagsStatus" -> Response.ok(allocationTags.updateStatus(request)).build();
             case "CreateAnomalyMonitor" -> Response.ok(anomalies.createMonitor(request)).build();
             case "GetAnomalyMonitors" -> Response.ok(anomalies.getMonitors(request)).build();
             case "UpdateAnomalyMonitor" -> Response.ok(anomalies.updateMonitor(request)).build();

@@ -179,6 +179,7 @@ final class CfnRoleRequests {
             entry("AWS::Logs::SubscriptionFilter", lower("logs:PutSubscriptionFilter", "RoleArn")),
             entry("AWS::MWAA::Environment", same("airflow:CreateEnvironment", "ExecutionRoleArn")),
             entry("AWS::Neptune::DBCluster", same("rds:CreateDBCluster", "AssociatedRoles")),
+            entry("AWS::OpenSearchService::Domain", same("es:CreateDomain", "CognitoOptions")),
             entry("AWS::Pipes::Pipe", same("pipes:CreatePipe", "RoleArn")),
             entry("AWS::RDS::DBCluster", same("rds:CreateDBCluster", "MonitoringRoleArn",
                     "DomainIAMRoleName", "AssociatedRoles")),

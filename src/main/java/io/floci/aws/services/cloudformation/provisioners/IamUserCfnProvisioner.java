@@ -90,8 +90,6 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        // A snapshot describes the update in flight; one a skipped rollback left behind is stale.
-        r.getAttributes().remove(SNAPSHOT);
         ReplacementCleanup.endRollbackRetry(r);
         boolean stub = ctx.isUpdate() && CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
         NamedChange change = ctx.changes("AWS::IAM::User", props, ctx.resolveOptional(props, "UserName"),
@@ -111,6 +109,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             path = "/";
         }
         final String resolvedPath = path;
+        Map<String, String> found = new HashMap<>(r.getAttributes());
 
         List<String> managedPolicyArns = ctx.resolveStringList(props, "ManagedPolicyArns");
         List<String> groups = ctx.resolveStringList(props, "Groups");
@@ -122,6 +121,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
         IamUser user;
         boolean createdUser = false;
+        JsonNode adopted = null;
         // What the user had before this attempt changed anything. The attempt adds what it writes.
         ObjectNode snapshot;
         try {
@@ -142,6 +142,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
                 throw e;
             }
+            adopted = MAPPER.valueToTree(user);
             snapshot = iam.withVerifiedUser(resolvedUserName, existingUserId, current -> {
                 ObjectNode taken = snapshot(r, current);
                 if (!ctx.leaves("AWS::IAM::User", props, "Path") && !resolvedPath.equals(current.getPath())) {
@@ -154,6 +155,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             user = iam.getUser(resolvedUserName);
         }
 
+        // One a skipped rollback left describes the update before this one.
+        r.getAttributes().remove(SNAPSHOT);
         r.setPhysicalId(resolvedUserName);
         r.getAttributes().put("Arn", user.getArn());
         r.getAttributes().put(USER_ID_ATTR, user.getUserId());
@@ -179,6 +182,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         List<InlinePolicyUndo> inlineChanges = new ArrayList<>();
         LoginProfileChange loginProfileChange = LoginProfileChange.NONE;
 
+        JsonNode before = adopted;
         String userId = JsonNodes.asText(snapshot.path("id"));
         boolean existed = !createdUser;
         // What the update leaves as the template had it stays as the user has it, also where it was changed outside
@@ -284,6 +288,10 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 loginProfileChange = applyLoginProfile(resolvedUserName, loginProfile, loginProfileDropped);
             }
         } catch (RuntimeException failure) {
+            if (!createdUser && CfnRollback.leftAsFound(r, found, SNAPSHOT,
+                    () -> before.equals(MAPPER.valueToTree(iam.getUser(resolvedUserName))))) {
+                throw failure;
+            }
             recordChanges(snapshot, inlineChanges, attachedByThisAttempt, detachedByThisAttempt,
                     groupsAddedByThisAttempt, groupsRemovedByThisAttempt, tagsBefore, tagChanges);
             ObjectNode written = snapshot;
@@ -335,7 +343,9 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("name", user.getUserName());
         snapshot.put("id", user.getUserId());
         snapshot.putObject("prior");
-        snapshot.set("attributes", MAPPER.valueToTree(resource.getAttributes()));
+        ObjectNode attributes = MAPPER.valueToTree(resource.getAttributes());
+        attributes.remove(SNAPSHOT);
+        snapshot.set("attributes", attributes);
         return snapshot;
     }
 
@@ -522,6 +532,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
             return null;
         }
+    }
+
+    @Override
+    public boolean retainsFailedUpdateState(StackResource resource) {
+        return resource.getAttributes().containsKey(SNAPSHOT);
     }
 
     @Override

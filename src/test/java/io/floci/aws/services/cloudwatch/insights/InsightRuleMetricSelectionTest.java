@@ -21,7 +21,7 @@ class InsightRuleMetricSelectionTest {
                 new RegionResolver("us-east-1", "111122223333"), () -> start.plusSeconds(120).toEpochMilli());
         service.put("selection", "{\"Schema\":{\"Name\":\"CloudWatchLogRule\",\"Version\":1},"
                 + "\"LogGroupNames\":[\"/example/selection\"],\"LogFormat\":\"JSON\","
-                + "\"Contribution\":{\"Keys\":[\"$.client\"]},\"AggregateOn\":\"Count\"}",
+                + "\"Contribution\":{\"Keys\":[\"$.client\"],\"Filters\":[]},\"AggregateOn\":\"Count\"}",
                 "ENABLED", false, Map.of(), "us-east-1");
         LogEvent event = new LogEvent();
         event.setTimestamp(start.plusSeconds(1).toEpochMilli());

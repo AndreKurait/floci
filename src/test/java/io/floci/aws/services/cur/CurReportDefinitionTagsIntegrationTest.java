@@ -1,6 +1,7 @@
 package io.floci.aws.services.cur;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CostAndUsageReportFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,12 +9,9 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.costandusagereport.CostAndUsageReportClient;
 import software.amazon.awssdk.services.costandusagereport.model.AdditionalArtifact;
-import software.amazon.awssdk.services.costandusagereport.model.CompressionFormat;
 import software.amazon.awssdk.services.costandusagereport.model.ReportDefinition;
-import software.amazon.awssdk.services.costandusagereport.model.ReportFormat;
 import software.amazon.awssdk.services.costandusagereport.model.ReportVersioning;
 import software.amazon.awssdk.services.costandusagereport.model.ResourceNotFoundException;
-import software.amazon.awssdk.services.costandusagereport.model.SchemaElement;
 import software.amazon.awssdk.services.costandusagereport.model.Tag;
 import software.amazon.awssdk.services.costandusagereport.model.TimeUnit;
 import software.amazon.awssdk.services.costandusagereport.model.ValidationException;
@@ -187,15 +185,7 @@ class CurReportDefinitionTagsIntegrationTest {
     }
 
     private ReportDefinition definition() {
-        return ReportDefinition.builder()
-                .reportName(reportName)
-                .timeUnit(TimeUnit.DAILY)
-                .format(ReportFormat.PARQUET)
-                .compression(CompressionFormat.PARQUET)
-                .additionalSchemaElements(SchemaElement.RESOURCES)
-                .s3Bucket("tag-report-bucket")
-                .s3Prefix("reports")
-                .s3Region("us-east-1")
+        return CostAndUsageReportFixtures.dailyReport(reportName, "tag-report-bucket").toBuilder()
                 .additionalArtifacts(AdditionalArtifact.ATHENA)
                 .refreshClosedReports(true)
                 .reportVersioning(ReportVersioning.OVERWRITE_REPORT)

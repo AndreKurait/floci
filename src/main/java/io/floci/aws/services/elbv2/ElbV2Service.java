@@ -18,6 +18,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
+import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.EmulatorOriginSource;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -26,12 +27,14 @@ import io.floci.aws.services.ec2.VpcAddressRelays;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.ClientCertificateIdentityFilter;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.MutualAuthentication;
+import io.floci.aws.services.elbv2.model.ReservedCapacity;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.RuleTransform;
@@ -107,6 +110,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     /** {@code LoadBalancerTypeEnum}, in the model's order. */
     private static final List<String> LOAD_BALANCER_TYPES = List.of("application", "network", "gateway");
     private static final List<String> PREFIX_FOR_IPV6_SOURCE_NAT_VALUES = List.of("on", "off");
+    private static final List<String> PRIVATE_LINK_RULES_VALUES = List.of("on", "off");
+    private static final Pattern IPAM_POOL_ID = Pattern.compile("ipam-pool-[a-zA-Z0-9]+");
+    /** The daily decreases that DescribeProvisionedCapacity counts from. */
+    private static final int LEGACY_DECREASES_PER_DAY = 4;
     private static final String WITHOUT_PUBLIC_IPV4 = "dualstack-without-public-ipv4";
     private static final List<String> IP_ADDRESS_TYPES = List.of("ipv4", "dualstack", WITHOUT_PUBLIC_IPV4);
     private static final String NETWORK = "network";
@@ -165,6 +172,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     @Inject
     Ec2Service ec2Service;
+
+    /** Left null by the unit tests, which wire this service without IPAM: a pool is not looked up then. */
+    @Inject
+    Ec2IpamService ipam;
 
     @Inject
     StorageFactory storageFactory;
@@ -613,7 +624,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                            Map<String, String> initialTags,
                                            Map<String, SubnetAddresses> addresses) {
         return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups,
-                initialTags, false, null, addresses);
+                initialTags, false, null, addresses, null);
     }
 
     /**
@@ -645,17 +656,20 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                                   Map<String, String> initialTags,
                                                   String enablePrefixForIpv6SourceNat) {
         return createLoadBalancerRequest(region, name, scheme, type, ipAddressType, subnets, securityGroups,
-                initialTags, enablePrefixForIpv6SourceNat, Map.of());
+                initialTags, enablePrefixForIpv6SourceNat, Map.of(), null);
     }
 
-    /** As above, with the {@code addresses} its {@code SubnetMappings} give the subnets, which must match too. */
+    /**
+     * As above, with the {@code addresses} its {@code SubnetMappings} give the subnets and the IPAM pool of its
+     * {@code IpamPools}, null for none, which must match too.
+     */
     LoadBalancer createLoadBalancerRequest(String region, String name, String scheme,
                                            String type, String ipAddressType,
                                            List<String> subnets, List<String> securityGroups,
                                            Map<String, String> initialTags, String enablePrefixForIpv6SourceNat,
-                                           Map<String, SubnetAddresses> addresses) {
+                                           Map<String, SubnetAddresses> addresses, String ipv4IpamPoolId) {
         return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups,
-                initialTags, true, enablePrefixForIpv6SourceNat, addresses);
+                initialTags, true, enablePrefixForIpv6SourceNat, addresses, ipv4IpamPoolId);
     }
 
     private LoadBalancer createLoadBalancer(String region, String name, String scheme,
@@ -663,7 +677,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                             List<String> subnets, List<String> securityGroups,
                                             Map<String, String> initialTags, boolean returnMatching,
                                             String enablePrefixForIpv6SourceNat,
-                                            Map<String, SubnetAddresses> addresses) {
+                                            Map<String, SubnetAddresses> addresses, String ipv4IpamPoolId) {
         if (type != null && !LOAD_BALANCER_TYPES.contains(type)) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(type, "type", LOAD_BALANCER_TYPES));
         }
@@ -671,7 +685,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         AtomicBoolean existed = new AtomicBoolean();
         LoadBalancer balancer = ec2Service.supplyWithSubnetReferencesHeld(region, () -> createLoadBalancerWithSubnetsHeld(
                 region, name, scheme, type, ipAddressType, subnets, securityGroups, initialTags,
-                returnMatching, existed, enablePrefixForIpv6SourceNat, addresses));
+                returnMatching, existed, enablePrefixForIpv6SourceNat, addresses, ipv4IpamPoolId));
         if (vpcNetworks != null) {
             synchronized (balancer) {
                 if (!isStored(region, balancer)) {
@@ -763,7 +777,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                                            Map<String, String> initialTags,
                                                            boolean returnMatching, AtomicBoolean existed,
                                                            String enablePrefixForIpv6SourceNat,
-                                                           Map<String, SubnetAddresses> addresses) {
+                                                           Map<String, SubnetAddresses> addresses,
+                                                           String ipv4IpamPoolId) {
         validateName(name, "load balancer");
         String lbType = type != null ? type : "application";
         String lbScheme = scheme != null ? scheme : "internet-facing";
@@ -778,6 +793,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             if (returnMatching) {
                 if (sameCreateSettings(existing, lbType, lbScheme, ipType, subnets, securityGroups, initialTags)
                         && ElbV2MappedAddresses.of(existing.getAvailabilityZones()).equals(addresses)
+                        && Objects.equals(existing.getIpv4IpamPoolId(), ipv4IpamPoolId)
                         && Objects.equals(prefixForIpv6SourceNat(existing), enablePrefixForIpv6SourceNat == null
                                 ? "off" : enablePrefixForIpv6SourceNat)) {
                     existed.set(true);
@@ -812,6 +828,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         lb.setEnablePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat);
         lb.setRegion(region);
         if (securityGroups != null) lb.setSecurityGroups(new ArrayList<>(securityGroups));
+        if (ipv4IpamPoolId != null) {
+            requireIpamPool(region, lb, ipv4IpamPoolId, initialTags);
+            lb.setIpv4IpamPoolId(ipv4IpamPoolId);
+        }
 
         List<AvailabilityZone> zones = resolveAvailabilityZones(region, subnets);
         requireIpv6Blocks(region, lb, ipType, zones);
@@ -1382,21 +1402,111 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return regionResources == null ? null : regionResources.get(resourceArn);
     }
 
-    /** Capacity reservation status for a load balancer. All fields are {@code null} when no
-     *  capacity is reserved, which is always the case in Floci (capacity cannot be reserved). */
+    /**
+     * Capacity reservation status for a load balancer, with the {@code zones} its capacity is spread over. All fields
+     * are {@code null}, and there are no zones, when no capacity is reserved.
+     */
     public record CapacityReservation(Integer decreaseRequestsRemaining,
                                       Integer minimumCapacityUnits,
-                                      Instant lastModifiedTime) {}
+                                      Instant lastModifiedTime, Set<String> zones) {
+
+        CapacityReservation(Integer decreaseRequestsRemaining, Integer minimumCapacityUnits, Instant lastModifiedTime) {
+            this(decreaseRequestsRemaining, minimumCapacityUnits, lastModifiedTime, Set.of());
+        }
+
+        /** The units of each zone: "Capacity is reserved at the regional level and is evenly distributed". */
+        double unitsPerZone() {
+            return minimumCapacityUnits == null || zones.isEmpty() ? 0 : (double) minimumCapacityUnits / zones.size();
+        }
+    }
 
     public CapacityReservation describeCapacityReservation(String region, String arn) {
-        requireLoadBalancer(region, arn);
-        // Floci does not reserve load balancer capacity, so there is never a reservation to report.
-        return new CapacityReservation(null, null, null);
+        LoadBalancer lb = requireLoadBalancer(region, arn);
+        ReservedCapacity reserved = lb.getReservedCapacity();
+        return reserved == null ? new CapacityReservation(null, null, null)
+                : new CapacityReservation(
+                        ElbV2CapacityReservations.DECREASES_PER_DAY - reserved.decreasesOn(Instant.now()),
+                        reserved.capacityUnits(), reserved.lastModified(), ElbV2CapacityReservations.zones(lb));
+    }
+
+    /** ModifyCapacityReservation: reserves {@code capacityUnits}, or with {@code reset} and none gives them up. */
+    public CapacityReservation modifyCapacityReservation(String region, String arn, Integer capacityUnits,
+                                                         boolean reset) {
+        if (capacityUnits == null && !reset) {
+            throw new AwsException("ValidationError",
+                    "Either MinimumLoadBalancerCapacity or ResetCapacityReservation must be specified", 400);
+        }
+        LoadBalancer lb = requireLoadBalancer(region, arn);
+        synchronized (lb) {
+            lb.setReservedCapacity(capacityUnits == null ? null : ElbV2CapacityReservations.reserve(lb, capacityUnits,
+                    describeListeners(region, arn, null).stream().anyMatch(on -> "TLS".equals(on.getProtocol())),
+                    Instant.now()));
+            persistRegion(loadBalancers, region);
+        }
+        return describeCapacityReservation(region, arn);
+    }
+
+    /** The reservation as it is stored, or null without one. */
+    public ReservedCapacity reservedCapacity(String region, String arn) {
+        return requireLoadBalancer(region, arn).getReservedCapacity();
+    }
+
+    /** Puts back the reservation a failed CloudFormation update changed, which is no request that lowers one. */
+    public void restoreReservedCapacity(String region, String arn, ReservedCapacity previous) {
+        LoadBalancer lb = requireLoadBalancer(region, arn);
+        synchronized (lb) {
+            lb.setReservedCapacity(previous);
+            persistRegion(loadBalancers, region);
+        }
+    }
+
+    /** ModifyIpPools: the IPAM pool of the load balancer's public addresses; null takes away the one it has. */
+    public void setIpv4IpamPool(String region, String arn, String ipamPoolId) {
+        LoadBalancer lb = requireLoadBalancer(region, arn);
+        synchronized (lb) {
+            if (ipamPoolId != null) {
+                requireIpamPool(region, lb, ipamPoolId, tags.getOrDefault(arn, Map.of()));
+            }
+            lb.setIpv4IpamPoolId(ipamPoolId);
+            persistRegion(loadBalancers, region);
+        }
+    }
+
+    /** Puts back the pool a failed CloudFormation update changed, null for none, without looking it up. */
+    public void restoreIpv4IpamPool(String region, String arn, String previous) {
+        LoadBalancer lb = requireLoadBalancer(region, arn);
+        synchronized (lb) {
+            lb.setIpv4IpamPoolId(previous);
+            persistRegion(loadBalancers, region);
+        }
+    }
+
+    public String ipv4IpamPool(String region, String arn) {
+        return requireLoadBalancer(region, arn).getIpv4IpamPoolId();
+    }
+
+    /**
+     * IPAM pools are for Application Load Balancers, and "IPAM IPv4 address pools are not supported with internal load
+     * balancers or the dualstack-without-public-ipv4 IP address type".
+     */
+    private void requireIpamPool(String region, LoadBalancer lb, String ipamPoolId, Map<String, String> lbTags) {
+        if (!"application".equals(lb.getType()) || !"internet-facing".equals(lb.getScheme())
+                || WITHOUT_PUBLIC_IPV4.equals(lb.getIpAddressType())) {
+            throw new AwsException("InvalidConfigurationRequest", "An IPAM pool can only be used by an internet-facing"
+                    + " Application Load Balancer with public IPv4 addresses.", 400);
+        }
+        if (!IPAM_POOL_ID.matcher(ipamPoolId).matches()) {
+            throw new AwsException("ValidationError", "'" + ipamPoolId + "' is not a valid IPAM pool ID", 400);
+        }
+        if (ipam != null) {
+            ipam.requirePublicIpv4Pool(region, ipamPoolId, lbTags.entrySet().stream()
+                    .map(tag -> new Tag(tag.getKey(), tag.getValue())).toList());
+        }
     }
 
     public record ProvisionedCapacity(int minimumLBCapacityUnits, String status, int decreasesRemaining) {}
 
-    /** Legacy capacity view for an application load balancer without a reservation. */
+    /** Legacy capacity view for an application load balancer. */
     public ProvisionedCapacity describeProvisionedCapacity(String region, String arn) {
         AwsArnUtils.Arn parsed;
         try {
@@ -1420,8 +1530,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (!"application".equals(lb.getType())) {
             throw new AwsException("ValidationError", "LoadBalancerArn must identify an application load balancer.", 400);
         }
-        // Capacity is never reserved in Floci, so none of the four daily decreases has been consumed.
-        return new ProvisionedCapacity(0, "disabled", 4);
+        ReservedCapacity reserved = lb.getReservedCapacity();
+        return reserved == null ? new ProvisionedCapacity(0, "disabled", LEGACY_DECREASES_PER_DAY)
+                : new ProvisionedCapacity(reserved.capacityUnits(), "provisioned",
+                        LEGACY_DECREASES_PER_DAY - reserved.decreasesOn(Instant.now()));
     }
 
     /**
@@ -1435,6 +1547,49 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     /** Puts a load balancer back on the security groups CloudFormation saved, none if it had none. */
     public void restoreSecurityGroups(String region, String arn, List<String> sgIds) {
         setSecurityGroups(region, arn, sgIds, true);
+    }
+
+    /**
+     * SetSecurityGroups with its {@code EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic}, on or off, which only a
+     * Network Load Balancer has; null leaves it as it is.
+     */
+    public void setSecurityGroups(String region, String arn, List<String> sgIds, String enforceOnPrivateLink) {
+        if (enforceOnPrivateLink != null && !PRIVATE_LINK_RULES_VALUES.contains(enforceOnPrivateLink)) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(enforceOnPrivateLink,
+                    "enforceSecurityGroupInboundRulesOnPrivateLinkTraffic", PRIVATE_LINK_RULES_VALUES));
+        }
+        LoadBalancer lb = requireLoadBalancer(region, arn);
+        synchronized (lb) {
+            setSecurityGroups(region, arn, sgIds, false);
+            if (enforceOnPrivateLink != null && "network".equals(lb.getType())) {
+                restoreInboundRulesOnPrivateLink(region, arn, enforceOnPrivateLink);
+            }
+        }
+    }
+
+    /**
+     * Whether the security groups of a Network Load Balancer apply to what comes through AWS PrivateLink: "Applies only
+     * if the load balancer has an associated security group. The default is on." Null where it does not apply.
+     */
+    public static String inboundRulesOnPrivateLink(LoadBalancer lb) {
+        if (!"network".equals(lb.getType()) || lb.getSecurityGroups() == null || lb.getSecurityGroups().isEmpty()) {
+            return null;
+        }
+        String value = lb.getEnforceSecurityGroupInboundRulesOnPrivateLinkTraffic();
+        return value == null ? "on" : value;
+    }
+
+    public String inboundRulesOnPrivateLink(String region, String arn) {
+        return inboundRulesOnPrivateLink(requireLoadBalancer(region, arn));
+    }
+
+    /** Puts back what a failed CloudFormation update changed; null means no request had set it. */
+    public void restoreInboundRulesOnPrivateLink(String region, String arn, String previous) {
+        LoadBalancer lb = requireLoadBalancer(region, arn);
+        synchronized (lb) {
+            lb.setEnforceSecurityGroupInboundRulesOnPrivateLinkTraffic(previous);
+            persistRegion(loadBalancers, region);
+        }
     }
 
     private void setSecurityGroups(String region, String arn, List<String> sgIds, boolean restoreSnapshot) {
@@ -1530,6 +1685,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         private void requireSupported(LoadBalancer lb) {
             requireIpAddressType(lb, ipAddressType);
             requirePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat, ipAddressTypeOf(lb));
+            if (WITHOUT_PUBLIC_IPV4.equals(ipAddressType) && lb.getIpv4IpamPoolId() != null) {
+                throw new AwsException("InvalidConfigurationRequest", "A load balancer with an IPAM pool needs public"
+                        + " IPv4 addresses. Remove the pool first.", 400);
+            }
         }
 
         private void applyTo(LoadBalancer lb) {

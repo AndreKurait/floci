@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -29,6 +30,16 @@ public class NatGateway {
     private String region;
     private List<NatGatewayAddress> natGatewayAddresses = new ArrayList<>();
     private List<Tag> tags = new ArrayList<>();
+    /** Null for a zonal gateway. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String availabilityMode;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String autoProvisionZones;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String autoScalingIps;
+    /** The route table that is a regional gateway's own. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String routeTableId;
 
     public NatGateway() {}
 
@@ -43,6 +54,10 @@ public class NatGateway {
         failureMessage = source.failureMessage;
         createTime = source.createTime;
         region = source.region;
+        availabilityMode = source.availabilityMode;
+        autoProvisionZones = source.autoProvisionZones;
+        autoScalingIps = source.autoScalingIps;
+        routeTableId = source.routeTableId;
         clientToken = source.clientToken;
         creationAccountId = source.creationAccountId;
         creationAvailabilityZone = source.creationAvailabilityZone;
@@ -57,6 +72,8 @@ public class NatGateway {
             address.setPublicIp(original.getPublicIp());
             address.setPrimary(original.isPrimary());
             address.setStatus(original.getStatus());
+            address.setAvailabilityZone(original.getAvailabilityZone());
+            address.setAvailabilityZoneId(original.getAvailabilityZoneId());
             natGatewayAddresses.add(address);
         }
         source.tags.forEach(tag -> tags.add(new Tag(tag.getKey(), tag.getValue())));
@@ -113,4 +130,21 @@ public class NatGateway {
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
 
+    public String getAvailabilityMode() { return availabilityMode; }
+    public void setAvailabilityMode(String availabilityMode) { this.availabilityMode = availabilityMode; }
+
+    public String getAutoProvisionZones() { return autoProvisionZones; }
+    public void setAutoProvisionZones(String autoProvisionZones) { this.autoProvisionZones = autoProvisionZones; }
+
+    public String getAutoScalingIps() { return autoScalingIps; }
+    public void setAutoScalingIps(String autoScalingIps) { this.autoScalingIps = autoScalingIps; }
+
+    public String getRouteTableId() { return routeTableId; }
+    public void setRouteTableId(String routeTableId) { this.routeTableId = routeTableId; }
+
+    /** Whether the gateway is one of its VPC, in none of its subnets. */
+    public boolean regional() { return "regional".equals(availabilityMode); }
+
+    /** Whether the gateway has an Elastic IP of its own in each zone where its VPC has a network interface. */
+    public boolean followsItsVpc() { return "enabled".equals(autoProvisionZones); }
 }

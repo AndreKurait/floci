@@ -1411,6 +1411,12 @@ resource type in the Service Authorization Reference (`ListClusters`, `ListServi
 service's on `service/<cluster>/<service>`, in the default cluster for a request naming none. Those of a container
 instance are checked on the cluster it registers in.
 
+A service deployment or revision carries `ecs:cluster` and
+`ecs:service`, the ARNs of the cluster and the service it belongs to, as its record holds them in `clusterArn` and
+`serviceArn`, so a grant conditioned on another cluster or service reaches none of its deployments or revisions. The
+same keys of a daemon's deployments and revisions, `ecs:cluster` and `ecs:daemon`, are in the generated table, but
+Floci serves no daemons.
+
 ### Task roles
 
 With IAM enforcement on, `RunTask` and `StartTask` refuse, with `ClientException`, a task whose execution role or task

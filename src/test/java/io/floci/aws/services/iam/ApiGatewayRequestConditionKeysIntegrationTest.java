@@ -280,6 +280,68 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
         send(user, "PATCH", api, patch(replace("/securityPolicy", "TLS_1_2"))).statusCode(200);
     }
 
+    /**
+     * An HTTP API's default endpoint is on or off as the key said it would be: a text is read as the key reads it, and
+     * a value the key holds nothing for, which passes a Deny on {@code false}, is refused.
+     */
+    @Test
+    void anHttpApiHasItsDefaultEndpointOnlyAsTheKeySaidIt() {
+        String user = user("apigw-keys-v2-endpoint");
+        policy(user, allow("apigateway:POST") + "," + denyWhen("apigateway:POST", "Bool",
+                "apigateway:Request/DisableExecuteApiEndpoint", "false"));
+        String api = "{\"name\":\"" + name() + "\",\"protocolType\":\"HTTP\"%s}";
+
+        refused(send(user, "POST", "/v2/apis", api.formatted("")));
+        refused(send(user, "POST", "/v2/apis", api.formatted(",\"disableExecuteApiEndpoint\":\"\"")));
+        refused(send(user, "POST", "/v2/apis", api.formatted(",\"disableExecuteApiEndpoint\":\"no\"")));
+        for (String value : List.of("0", "1", "\"maybe\"")) {
+            send(user, "POST", "/v2/apis", api.formatted(",\"disableExecuteApiEndpoint\":" + value))
+                    .statusCode(400).body(containsString("disableExecuteApiEndpoint: expected true or false"));
+        }
+        created(send(user, "POST", "/v2/apis", api.formatted(",\"disableExecuteApiEndpoint\":\"yes\""))
+                .body("disableExecuteApiEndpoint", equalTo(true)), "/v2/apis/", "apiId");
+    }
+
+    /**
+     * An update has no value of its own for the key, so a blank member gives it none and passes the Deny. It is
+     * refused, as for a REST API, and does not turn the default endpoint on.
+     */
+    @Test
+    void anUpdateOfAnHttpApiWithABlankOrUnknownDisableExecuteApiEndpointIsRefusedAndChangesNothing() {
+        String user = user("apigw-keys-v2-blank");
+        policy(user, allow("apigateway:PATCH") + "," + denyWhen("apigateway:PATCH", "Bool",
+                "apigateway:Request/DisableExecuteApiEndpoint", "false"));
+        String api = "/v2/apis/" + createHttpApi();
+        admin("PATCH", api, "{\"description\":\"before\",\"disableExecuteApiEndpoint\":true}").statusCode(200);
+
+        refused(send(user, "PATCH", api, "{\"disableExecuteApiEndpoint\":false}"));
+        for (String value : List.of("\"\"", "\" \"", "0", "\"maybe\"")) {
+            send(user, "PATCH", api, "{\"description\":\"after\",\"disableExecuteApiEndpoint\":" + value + "}")
+                    .statusCode(400).body(containsString("disableExecuteApiEndpoint: expected true or false"));
+        }
+        send(user, "PATCH", api, "{\"description\":\"after\",\"disableSchemaValidation\":5}").statusCode(400)
+                .body(containsString("disableSchemaValidation: expected true or false"));
+        admin("GET", api, "").statusCode(200).body("description", equalTo("before"))
+                .body("disableExecuteApiEndpoint", equalTo(true));
+        send(user, "PATCH", api, "{\"description\":\"after\"}").statusCode(200)
+                .body("description", equalTo("after")).body("disableExecuteApiEndpoint", equalTo(true));
+    }
+
+    @Test
+    void anUpdateOfARouteRefusedForItsApiKeyRequiredLeavesItsAuthorization() {
+        String routes = "/v2/apis/" + createHttpApi() + "/routes";
+        String route = routes + "/" + admin("POST", routes,
+                "{\"routeKey\":\"GET /a\",\"authorizationType\":\"AWS_IAM\"}").statusCode(201)
+                .extract().path("routeId");
+
+        for (String value : List.of("5", "\"\"")) {
+            admin("PATCH", route, "{\"routeKey\":\"GET /b\",\"authorizationType\":\"NONE\",\"apiKeyRequired\":" + value
+                    + "}").statusCode(400).body(containsString("apiKeyRequired: expected true or false"));
+        }
+        admin("GET", route, "").statusCode(200).body("authorizationType", equalTo("AWS_IAM"))
+                .body("routeKey", equalTo("GET /a"));
+    }
+
     @Test
     void aRestApiIsUpdatedToHaveItsDefaultEndpointOnlyByWhoMayGiveItThat() {
         String user = user("apigw-keys-update");
@@ -306,9 +368,12 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
         String method = "/restapis/" + restApiId + "/resources/" + rootId + "/methods/GET";
         refused(send(user, "PUT", method, "{\"authorizationType\":\"NONE\"}"));
         refused(send(user, "PUT", method, "{}"));
+        // A blank type makes the open method that none makes, so the key is NONE for it too.
+        refused(send(user, "PUT", method, "{\"authorizationType\":\"\"}"));
         send(user, "PUT", method, "{\"authorizationType\":\"AWS_IAM\"}").statusCode(201);
         refused(send(user, "POST", routes, "{\"routeKey\":\"GET /a\",\"authorizationType\":\"NONE\"}"));
         refused(send(user, "POST", routes, "{\"routeKey\":\"GET /a\"}"));
+        refused(send(user, "POST", routes, "{\"routeKey\":\"GET /a\",\"authorizationType\":\"\"}"));
         send(user, "POST", routes, "{\"routeKey\":\"GET /a\",\"authorizationType\":\"AWS_IAM\"}").statusCode(201);
     }
 

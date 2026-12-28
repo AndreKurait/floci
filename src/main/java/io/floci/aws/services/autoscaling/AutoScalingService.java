@@ -1,5 +1,8 @@
 package io.floci.aws.services.autoscaling;
 
+import com.cronutils.model.CronType;
+import com.cronutils.model.definition.CronDefinitionBuilder;
+import com.cronutils.parser.CronParser;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AvailabilityZones;
@@ -57,6 +60,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -79,6 +83,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class AutoScalingService implements PassedRoleLookup {
@@ -1165,6 +1170,18 @@ public class AutoScalingService implements PassedRoleLookup {
      * no instance.
      */
     void scalingFailed(AutoScalingGroup group, String event, String activityId, List<String> instanceIds) {
+        tell(group, event, activityId, instanceIds);
+    }
+
+    /**
+     * Tells the topics that take the terminate event of {@code instanceIds}, which ended outside the group, once
+     * {@code activityId} records it.
+     */
+    void endedOutside(AutoScalingGroup group, String activityId, List<String> instanceIds) {
+        tell(group, AutoScalingLifecycleNotifier.TERMINATE, activityId, instanceIds);
+    }
+
+    private void tell(AutoScalingGroup group, String event, String activityId, List<String> instanceIds) {
         if (lifecycleNotifier == null || activityId == null) {
             return;
         }
@@ -1178,12 +1195,15 @@ public class AutoScalingService implements PassedRoleLookup {
                 return;
             }
             Instant ended = activity.getEndTime() == null ? clock.instant() : activity.getEndTime();
+            boolean failed = "Failed".equals(activity.getStatusCode());
             for (String instanceId : instanceIds.isEmpty() ? Collections.singletonList((String) null) : instanceIds) {
                 lifecycleNotifier.scaling(group.getAutoScalingGroupArn(), group.getAutoScalingGroupName(),
                         group.getServiceLinkedRoleArn(), topics, new AutoScalingLifecycleNotifier.Scaling(event,
                                 activity.getActivityId(), activity.getDescription(), activity.getCause(),
-                                activity.getStartTime(), ended, activity.getStatusCode(), activity.getStatusMessage(),
-                                activity.getProgress(), instanceId, null, null));
+                                activity.getStartTime(), ended,
+                                // AWS tells of a success before it closes the activity, so it reads as half done.
+                                failed ? activity.getStatusCode() : "InProgress", activity.getStatusMessage(),
+                                failed ? activity.getProgress() : 50, instanceId, null, null));
             }
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "Could not queue the {0} notifications of {1}", event, group.getAutoScalingGroupName());
@@ -1238,7 +1258,7 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     // Shared by every Describe call that rejects an out-of-range MaxRecords; returns the page size.
-    private static int checkMaxRecords(Integer maxRecords) {
+    static int checkMaxRecords(Integer maxRecords) {
         if (maxRecords != null && (maxRecords < 1 || maxRecords > 100)) {
             throw new AwsException("ValidationError", "MaxRecords must be between 1 and 100.", 400);
         }
@@ -1391,7 +1411,7 @@ public class AutoScalingService implements PassedRoleLookup {
     // An empty list suspends all processes. The reconciler honors Launch and Terminate
     // for desired-capacity adjustments and owned refresh replacements. Other names remain
     // stored state; InstanceRefresh also pauses its owned replacement work.
-    private static final List<String> ALL_SCALING_PROCESSES = List.of(
+    static final List<String> ALL_SCALING_PROCESSES = List.of(
             "Launch", "Terminate", "AddToLoadBalancer", "AlarmNotification", "AZRebalance",
             "HealthCheck", "InstanceRefresh", "ReplaceUnhealthy", "ScheduledActions");
 
@@ -2786,14 +2806,17 @@ public class AutoScalingService implements PassedRoleLookup {
     // ── Notification configurations ────────────────────────────────────────────
 
     /** The event types PutNotificationConfiguration takes, as the Amazon EC2 Auto Scaling API Reference lists them. */
-    static final Set<String> NOTIFICATION_TYPES = Set.of(
-            "autoscaling:EC2_INSTANCE_LAUNCH", "autoscaling:EC2_INSTANCE_LAUNCH_ERROR",
-            "autoscaling:EC2_INSTANCE_TERMINATE", "autoscaling:EC2_INSTANCE_TERMINATE_ERROR",
-            "autoscaling:TEST_NOTIFICATION");
+    static final List<String> NOTIFICATION_TYPES = List.of(
+            AutoScalingLifecycleNotifier.LAUNCH, AutoScalingLifecycleNotifier.LAUNCH_ERROR,
+            AutoScalingLifecycleNotifier.TERMINATE, AutoScalingLifecycleNotifier.TERMINATE_ERROR,
+            AutoScalingLifecycleNotifier.TEST_NOTIFICATION);
     /** A group sends to at most this many topics. */
     static final int MAX_NOTIFICATION_TOPICS = 10;
 
-    /** Makes {@code types} the event types the group sends to {@code topicArn}, whatever it sent there before. */
+    /**
+     * Makes {@code types} the event types the group sends to {@code topicArn}, whatever it sent there before. A topic
+     * the group may not publish to is refused as a missing one, so the answer does not tell them apart.
+     */
     public void putNotificationConfiguration(String region, String asgName, String topicArn, List<String> types) {
         List<String> violations = new ArrayList<>();
         if (topicArn == null) {
@@ -2807,29 +2830,26 @@ public class AutoScalingService implements PassedRoleLookup {
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationError(violations);
         }
+        AutoScalingGroup group = requireNamedGroup(region, asgName);
         for (String type : types) {
             if (!NOTIFICATION_TYPES.contains(type)) {
-                throw new AwsException("ValidationError", "Invalid notification type: " + type, 400);
+                throw new AwsException("ValidationError", "\"" + type + "\" is not a valid Notification Type.", 400);
             }
         }
-        AutoScalingGroup group;
+        if (lifecycleNotifier != null && lifecycleNotifier.refusesTopic(group.getAutoScalingGroupArn(),
+                group.getServiceLinkedRoleArn(), topicArn)) {
+            throw new AwsException("ValidationError", "Invalid TopicARN: " + topicArn, 400);
+        }
         synchronized (lockFor(asgKey(region, asgName))) {
-            group = requireGroup(region, asgName);
+            group = requireNamedGroup(region, asgName);
             Set<String> topics = notificationsOf(region, asgName).stream()
                     .map(NotificationConfiguration::getTopicArn)
                     .collect(Collectors.toSet());
             if (!topics.contains(topicArn) && topics.size() >= MAX_NOTIFICATION_TOPICS) {
-                throw new AwsException("LimitExceeded", "You have already reached a limit for your Auto Scaling "
-                        + "resources (e.g., groups, launch configurations, or lifecycle hooks).", 400);
+                throw new AwsException("LimitExceeded", "An Auto Scaling group can have at most "
+                        + MAX_NOTIFICATION_TOPICS + " SNS topics.", 400);
             }
-            removeNotificationConfigurations(region, asgName, topicArn);
-            for (String type : new LinkedHashSet<>(types)) {
-                NotificationConfiguration configuration = new NotificationConfiguration();
-                configuration.setAutoScalingGroupName(asgName);
-                configuration.setTopicArn(topicArn);
-                configuration.setNotificationType(type);
-                notificationConfigurations.put(notificationKey(region, asgName, topicArn, type), configuration);
-            }
+            storeNotificationTypes(region, asgName, topicArn, types);
         }
         if (lifecycleNotifier != null) {
             lifecycleNotifier.testTopic(group.getAutoScalingGroupArn(), asgName, group.getServiceLinkedRoleArn(),
@@ -2837,13 +2857,41 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
-    /** Stops the group sending to {@code topicArn}; a topic it does not send to is not an error. */
+    /**
+     * Puts back what the group sent to each topic of {@code typesByTopic} before a change that is undone, nothing to
+     * one without types. No topic is asked for or told: one deleted since is still what the group named.
+     */
+    public void putBackNotificationConfigurations(String region, String asgName,
+                                                  Map<String, List<String>> typesByTopic) {
+        synchronized (lockFor(asgKey(region, asgName))) {
+            requireNamedGroup(region, asgName);
+            typesByTopic.forEach((topicArn, types) -> storeNotificationTypes(region, asgName, topicArn, types));
+        }
+    }
+
+    /** Makes {@code types} all the group sends to {@code topicArn}; the caller holds the group's lock. */
+    private void storeNotificationTypes(String region, String asgName, String topicArn, List<String> types) {
+        removeNotificationConfigurations(region, asgName, topicArn);
+        for (String type : new LinkedHashSet<>(types)) {
+            NotificationConfiguration configuration = new NotificationConfiguration();
+            configuration.setAutoScalingGroupName(asgName);
+            configuration.setTopicArn(topicArn);
+            configuration.setNotificationType(type);
+            notificationConfigurations.put(notificationKey(region, asgName, topicArn, type), configuration);
+        }
+    }
+
+    /** Stops the group sending to {@code topicArn}, which has to be one it sends to. */
     public void deleteNotificationConfiguration(String region, String asgName, String topicArn) {
         if (topicArn == null) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull("topicARN"));
         }
         synchronized (lockFor(asgKey(region, asgName))) {
-            requireGroup(region, asgName);
+            AutoScalingGroup group = requireNamedGroup(region, asgName);
+            if (notificationsOf(region, asgName).stream().noneMatch(kept -> topicArn.equals(kept.getTopicArn()))) {
+                throw new AwsException("ValidationError", "Notification Topic '" + topicArn + "' doesn't exist for '"
+                        + AwsArnUtils.parse(group.getAutoScalingGroupArn()).accountId() + "'", 400);
+            }
             removeNotificationConfigurations(region, asgName, topicArn);
         }
     }
@@ -2860,8 +2908,7 @@ public class AutoScalingService implements PassedRoleLookup {
                 .sorted(Comparator.comparing(AutoScalingService::notificationCursor))
                 .toList();
         return Pagination.paginate(matches, AutoScalingService::notificationCursor, limit, nextToken,
-                "autoscaling-notification-configurations",
-                token -> new AwsException("InvalidNextToken", "The token '" + token + "' was invalid", 400));
+                "autoscaling-notification-configurations", AutoScalingService::invalidNextToken);
     }
 
     /** Drops what the group sends to {@code topicArn}, or everything it sends when no topic is named. */
@@ -3208,35 +3255,191 @@ public class AutoScalingService implements PassedRoleLookup {
     // definition itself; the AWS provider's own Read never expects a scheduled
     // action to have fired inside an emulator.
 
+    private static final int MAX_SCHEDULED_ACTIONS = 125;
+    private static final int MAX_BATCH = 50;
+    private static final String SCHEDULED_ACTION_NOT_FOUND_MESSAGE = "Scheduled action name not found";
+    private static final CronParser RECURRENCE =
+            new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.UNIX));
+
+    /** What a request asks of one scheduled action. */
+    public record ScheduledActionRequest(String name, Instant startTime, Instant endTime, String recurrence,
+                                         String timeZone, Integer minSize, Integer maxSize,
+                                         Integer desiredCapacity) {
+    }
+
+    /** A feature the account turns on or off for all its groups. */
+    record AccountSetting(String name, String value, String enforcementType) {
+    }
+
+    /** One action a batch could not write or delete. */
+    public record FailedScheduledAction(String name, String errorCode, String errorMessage) {
+    }
+
     public ScheduledAction putScheduledUpdateGroupAction(String region, String asgName, String actionName,
                                                            Instant startTime, Instant endTime, String recurrence,
                                                            String timeZone, Integer minSize, Integer maxSize,
                                                            Integer desiredCapacity) {
+        ScheduledActionRequest request = new ScheduledActionRequest(actionName, startTime, endTime, recurrence,
+                timeZone, minSize, maxSize, desiredCapacity);
+        // The group's lock too, so a deletion of the group leaves no action behind.
         synchronized (lockFor(asgKey(region, asgName))) {
-            requireGroup(region, asgName);
-            String key = scheduledActionKey(region, asgName, actionName);
+            requireScheduledGroup(region, asgName);
+            requireValidSchedule(request);
             synchronized (groupItemsLock) {
-                ScheduledAction action = scheduledActions.computeIfAbsent(key, k -> {
-                    ScheduledAction created = new ScheduledAction();
-                    created.setScheduledActionArn(groupItemArn(region, AutoScalingResourceType.SCHEDULED_UPDATE_GROUP_ACTION, asgName,
-                            AutoScalingArnSegment.SCHEDULED_ACTION_NAME, actionName));
-                    return created;
-                });
-                action.setScheduledActionName(actionName);
-                action.setAutoScalingGroupName(asgName);
-                action.setStartTime(startTime);
-                action.setEndTime(endTime);
-                action.setRecurrence(recurrence);
-                action.setTimeZone(timeZone);
-                action.setMinSize(minSize);
-                action.setMaxSize(maxSize);
-                action.setDesiredCapacity(desiredCapacity);
-                action.setRegion(region);
-                scheduledActions.put(key, action);
-                return action;
+                if (startsWithAnother(region, asgName, request)) {
+                    throw new AwsException("AlreadyExists",
+                            "Scheduled action with this scheduled start time already exists", 400);
+                }
+                requireScheduledActionLimit(region, asgName, actionName);
+                return storeScheduledAction(region, asgName, request);
             }
         }
+    }
 
+    /**
+     * Writes an action as the group had it, for the rollback of a stack's update. Another action the same update moved
+     * to this one's start time may still have it, and moves back in its turn.
+     */
+    public void restoreScheduledAction(ScheduledAction earlier) {
+        String region = earlier.getRegion();
+        String asgName = earlier.getAutoScalingGroupName();
+        synchronized (lockFor(asgKey(region, asgName))) {
+            requireScheduledGroup(region, asgName);
+            synchronized (groupItemsLock) {
+                storeScheduledAction(region, asgName, new ScheduledActionRequest(earlier.getScheduledActionName(),
+                        earlier.getStartTime(), earlier.getEndTime(), earlier.getRecurrence(), earlier.getTimeZone(),
+                        earlier.getMinSize(), earlier.getMaxSize(), earlier.getDesiredCapacity()));
+            }
+        }
+    }
+
+    /** Writes each action it can. One that is refused, or shares its name with another, comes back as failed. */
+    public List<FailedScheduledAction> batchPutScheduledUpdateGroupAction(String region, String asgName,
+                                                                          List<ScheduledActionRequest> requests) {
+        requireBatchSize(requests);
+        Map<String, Long> named = requests.stream()
+                .collect(Collectors.groupingBy(ScheduledActionRequest::name, Collectors.counting()));
+        List<FailedScheduledAction> failed = new ArrayList<>();
+        synchronized (lockFor(asgKey(region, asgName))) {
+            requireScheduledGroup(region, asgName);
+            synchronized (groupItemsLock) {
+                for (ScheduledActionRequest request : requests) {
+                    try {
+                        if (named.get(request.name()) > 1) {
+                            throw new AwsException("ValidationError", "Duplicate scheduled action name", 400);
+                        }
+                        requireValidSchedule(request);
+                        if (startsWithAnother(region, asgName, request)) {
+                            throw new AwsException("ValidationError",
+                                    "A future action already exists with the same scheduled start time", 400);
+                        }
+                        requireScheduledActionLimit(region, asgName, request.name());
+                        storeScheduledAction(region, asgName, request);
+                    } catch (AwsException refused) {
+                        failed.add(new FailedScheduledAction(request.name(), refused.getErrorCode(),
+                                refused.getMessage()));
+                    }
+                }
+            }
+        }
+        return failed;
+    }
+
+    /**
+     * The account's settings. {@code launchBeforeTerminate} is the only one the user guide names, and is off: a
+     * replacement starts once the instance it replaces is gone.
+     */
+    static PaginatedResult<AccountSetting> describeAccountSettings(String region, String name, Integer maxRecords,
+                                                                   String nextToken) {
+        List<AccountSetting> settings = Stream.of(new AccountSetting("launchBeforeTerminate", "disabled", "none"))
+                .filter(setting -> name == null || name.equals(setting.name()))
+                .toList();
+        return Pagination.paginate(settings, AccountSetting::name, checkMaxRecords(maxRecords), nextToken,
+                "autoscaling-settings:" + region, AutoScalingService::invalidNextToken);
+    }
+
+    static AwsException invalidNextToken(String token) {
+        return new AwsException("InvalidNextToken", "The token '" + token + "' is invalid", 400);
+    }
+
+    /** Deletes each action the group has. A name it does not have comes back as failed. */
+    public List<FailedScheduledAction> batchDeleteScheduledAction(String region, String asgName,
+                                                                  List<String> actionNames) {
+        requireBatchSize(actionNames);
+        requireScheduledGroup(region, asgName);
+        List<FailedScheduledAction> failed = new ArrayList<>();
+        synchronized (groupItemsLock) {
+            for (String actionName : actionNames) {
+                if (scheduledActions.remove(scheduledActionKey(region, asgName, actionName)) == null) {
+                    failed.add(new FailedScheduledAction(actionName, "ValidationError",
+                            SCHEDULED_ACTION_NOT_FOUND_MESSAGE));
+                }
+            }
+        }
+        return failed;
+    }
+
+    private static void requireBatchSize(List<?> actions) {
+        if (actions.size() > MAX_BATCH) {
+            throw new AwsException("ValidationError", "A batch can have at most " + MAX_BATCH
+                    + " scheduled actions.", 400);
+        }
+    }
+
+    private static void requireValidSchedule(ScheduledActionRequest request) {
+        if (request.startTime() != null && request.endTime() != null
+                && !request.endTime().isAfter(request.startTime())) {
+            throw new AwsException("ValidationError", "Given end time must be after start time", 400);
+        }
+        if (notBlank(request.recurrence())) {
+            try {
+                RECURRENCE.parse(request.recurrence()).validate();
+            } catch (IllegalArgumentException e) {
+                throw new AwsException("ValidationError",
+                        "Given recurrence string: " + request.recurrence() + " is invalid", 400);
+            }
+        }
+        if (notBlank(request.timeZone()) && !ZoneId.getAvailableZoneIds().contains(request.timeZone())) {
+            throw new AwsException("ValidationError", "Time zone specified does not conform to standardized time zones"
+                    + " found in IANA Time Zone Database", 400);
+        }
+    }
+
+    private boolean startsWithAnother(String region, String asgName, ScheduledActionRequest request) {
+        return request.startTime() != null && describeScheduledActions(region, asgName, List.of()).stream()
+                .anyMatch(action -> request.startTime().equals(action.getStartTime())
+                        && !request.name().equals(action.getScheduledActionName()));
+    }
+
+    private void requireScheduledActionLimit(String region, String asgName, String actionName) {
+        if (!scheduledActions.containsKey(scheduledActionKey(region, asgName, actionName))
+                && describeScheduledActions(region, asgName, List.of()).size() >= MAX_SCHEDULED_ACTIONS) {
+            throw new AwsException("LimitExceeded", "The maximum limit of " + MAX_SCHEDULED_ACTIONS
+                    + " scheduled actions has been reached.", 400);
+        }
+    }
+
+    private ScheduledAction storeScheduledAction(String region, String asgName, ScheduledActionRequest request) {
+        String actionName = request.name();
+        String key = scheduledActionKey(region, asgName, actionName);
+        ScheduledAction action = scheduledActions.computeIfAbsent(key, k -> {
+            ScheduledAction created = new ScheduledAction();
+            created.setScheduledActionArn(groupItemArn(region, AutoScalingResourceType.SCHEDULED_UPDATE_GROUP_ACTION,
+                    asgName, AutoScalingArnSegment.SCHEDULED_ACTION_NAME, actionName));
+            return created;
+        });
+        action.setScheduledActionName(actionName);
+        action.setAutoScalingGroupName(asgName);
+        action.setStartTime(request.startTime());
+        action.setEndTime(request.endTime());
+        action.setRecurrence(request.recurrence());
+        action.setTimeZone(request.timeZone());
+        action.setMinSize(request.minSize());
+        action.setMaxSize(request.maxSize());
+        action.setDesiredCapacity(request.desiredCapacity());
+        action.setRegion(region);
+        scheduledActions.put(key, action);
+        return action;
     }
 
     /**
@@ -3255,8 +3458,11 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     public void deleteScheduledAction(String region, String asgName, String actionName) {
+        requireScheduledGroup(region, asgName);
         synchronized (groupItemsLock) {
-            scheduledActions.remove(scheduledActionKey(region, asgName, actionName));
+            if (scheduledActions.remove(scheduledActionKey(region, asgName, actionName)) == null) {
+                throw new AwsException("ValidationError", SCHEDULED_ACTION_NOT_FOUND_MESSAGE, 400);
+            }
         }
     }
 
@@ -3439,13 +3645,26 @@ public class AutoScalingService implements PassedRoleLookup {
 
     // ── Internal helpers ───────────────────────────────────────────────────────
 
-    AutoScalingGroup requireGroup(String region, String name) {
+    /** {@link #requireGroup} with the refusal AWS words for the notification operations. */
+    private AutoScalingGroup requireNamedGroup(String region, String name) {
+        return requireGroup(region, name, "AutoScalingGroup name not found - " + name);
+    }
+
+    /** The refusal of the schedule operations, in which AWS leaves the name out. */
+    private void requireScheduledGroup(String region, String name) {
+        requireGroup(region, name, "AutoScalingGroup name not found - null");
+    }
+
+    private AutoScalingGroup requireGroup(String region, String name, String refusal) {
         AutoScalingGroup asg = groups.get(asgKey(region, name));
         if (asg == null) {
-            throw new AwsException("ValidationError",
-                    "Auto Scaling group '" + name + "' not found.", 400);
+            throw new AwsException("ValidationError", refusal, 400);
         }
         return asg;
+    }
+
+    AutoScalingGroup requireGroup(String region, String name) {
+        return requireGroup(region, name, "Auto Scaling group '" + name + "' not found.");
     }
 
     private static String lcKey(String region, String name) {

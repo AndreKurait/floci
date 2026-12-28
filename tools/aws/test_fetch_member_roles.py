@@ -292,6 +292,44 @@ def test_an_operation_whose_own_page_says_its_caller_passes_the_role_is_read_wit
     assert "(checks, trustedBy)" in built["_source"]["note"]
 
 
+LIFECYCLE_PAGE = API + "API_Lifecycle.html"
+PASS_PAGE = "https://docs.example.com/guide/pass-role.html"
+LIFECYCLE_PAGES = {
+    LIFECYCLE_PAGE: api(entry("svc-Type-Lifecycle-Role", "Role", "The role to assume. The Role property is given in one "
+                                                                "of the calls ( CreateApp or UpdateApp ).")),
+    PASS_PAGE: guide("Pass a role", "<p>The service then checks iam:PassRole.</p>"),
+    NOTE_PAGE: NOTE_PAGES[NOTE_PAGE],
+}
+
+
+def lifecycle_check(**changes) -> dict:
+    return {"page": LIFECYCLE_PAGE, "says": r"in one of the calls \(\s*(?P<operations>[A-Z][A-Za-z]+ or [A-Z][A-Za-z]+)"
+                                            r"\s*\)",
+            "alsoPage": PASS_PAGE, "also": r"The service then checks iam:PassRole\.", "reads": "trustedBy", **changes}
+
+
+def lifecycle_declarations() -> dict:
+    return {"svc": ({"type": "Lifecycle", "member": "Role", "reads": "trustedBy", "page": LIFECYCLE_PAGE,
+                     "entry": "svc-Type-Lifecycle-Role", "says": r"The role to assume\.", "rolePage": NOTE_PAGE,
+                     "roleSays": r"The role must trust the service\."},)}
+
+
+def test_operations_the_member_s_own_page_names_are_checked_by_the_sentence_of_another_page(monkeypatch):
+    monkeypatch.setattr(f, "DECLARATIONS", lifecycle_declarations())
+    monkeypatch.setattr(f, "CHECKS", {"svc": lifecycle_check()})
+    built = f.build("svc", LIFECYCLE_PAGES.__getitem__)
+    assert built["checks"] == [{
+        "page": LIFECYCLE_PAGE, "sentence": "in one of the calls ( CreateApp or UpdateApp )",
+        "also": "The service then checks iam:PassRole.", "alsoPage": PASS_PAGE,
+        "operations": ["CreateApp", "UpdateApp"], "reads": "trustedBy"}]
+    assert built["members"][0]["trustedBy"] == ["svc.amazonaws.com"]
+    assert PASS_PAGE in built["_source"]["pages"]
+    # Its own page does not say so, and a page that no longer does is refused.
+    monkeypatch.setattr(f, "CHECKS", {"svc": lifecycle_check(also=r"The service then checks nothing\.")})
+    with pytest.raises(ValueError, match="pass-role.html says .* 0 times, not once"):
+        f.build("svc", LIFECYCLE_PAGES.__getitem__)
+
+
 def test_several_operations_each_say_so_on_a_page_of_their_own(monkeypatch):
     other = API + "API_PutOther.html"
     monkeypatch.setattr(f, "DECLARATIONS", note_declarations())
@@ -1110,6 +1148,13 @@ def test_the_vendored_sources_hold_exactly_the_declared_members():
             for item in vendored["members"]] == [
         ("UpdateBucketMetadataAnnotationTableConfiguration", "Role", ["metadata.s3.amazonaws.com"]),
         ("AnnotationTableConfiguration", "Role", ["metadata.s3.amazonaws.com"])]
+    # Elastic Beanstalk's page of an application's lifecycle settings names the calls giving their role, and the guide's
+    # page of the default service role carries its trust policy.
+    vendored = json.loads(f.output("elasticbeanstalk").read_text(encoding="utf-8"))
+    assert [check["operations"] for check in vendored["checks"]] == [
+        ["CreateApplication", "UpdateApplicationResourceLifecycle"]]
+    assert [(item["type"], item["member"], item["trustedBy"]) for item in vendored["members"]] == [
+        ("ApplicationResourceLifecycleConfig", "ServiceRole", ["elasticbeanstalk.amazonaws.com"])]
     # RDS's preview environment, "rds-preview.us-east-2.amazonaws.com", is the service rds-preview's.
     vendored = json.loads(f.output("rds").read_text(encoding="utf-8"))
     assert [(item["endpoint"], item["service"]) for item in vendored["previews"]] == [

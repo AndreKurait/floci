@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.S3DestinationValidation;
@@ -80,12 +81,14 @@ public class ParquetEmitter {
     public record Delivery(String service, String sourceArn) {
 
         /**
-         * A Cost and Usage Report's delivery, by {@code billingreports.amazonaws.com} for its report definition, whose
-         * ARN names the Region the CUR API serves it in.
+         * The delivery of a Cost and Usage Report to a bucket of {@code region}, by {@code
+         * billingreports.amazonaws.com}. The policy the user guide gives the bucket compares {@code aws:SourceArn} by
+         * StringEquals with {@code definition/*}, so the value stands for all the account's reports and not for one.
+         * Its Region is the one the partition has the service in, whatever the bucket's.
          */
-        public static Delivery report(String region, String accountId, String reportName) {
-            return new Delivery("billingreports",
-                    AwsArnUtils.Arn.of("cur", region, accountId, "definition/" + reportName).toString());
+        public static Delivery report(String region, String accountId) {
+            return new Delivery("billingreports", AwsArnUtils.Arn.of("cur", AwsRegions.globalRegionFor(region),
+                    accountId, "definition/*").toString());
         }
 
         /** A BCM Data Export's delivery, by {@code bcm-data-exports.amazonaws.com} for the export. */
@@ -176,9 +179,8 @@ public class ParquetEmitter {
         }
 
         String runId = UUID.randomUUID().toString();
-        String prefix = destPrefix == null || destPrefix.isEmpty() ? "" : trimSlashes(destPrefix) + "/";
         String stagingKey = "cur-staging/" + reportName + "/" + runId + ".ndjson";
-        String destKey = prefix + reportName + "/" + runId + ".parquet";
+        String destKey = objectKey(destPrefix, reportName, runId);
         String destS3Path = "s3://" + destBucket + "/" + destKey;
         String stagingS3Path = "s3://" + stagingBucket + "/" + stagingKey;
 
@@ -247,8 +249,10 @@ public class ParquetEmitter {
             throw new AwsException("AccessDenied", "The report has no delivering service to write it as.", 403);
         }
         String account = ownerAccountId != null ? ownerAccountId : regionResolver.getAccountId();
-        String destArn = S3ResourceArns.object(AwsRegions.partitionFor(defaultRegion), destBucket, destKey);
-        if (serviceCalls.authorize(delivery.service(), "s3:PutObject", destArn, delivery.sourceArn(), account)
+        String destArn = S3ResourceArns.object(s3Service.bucketPartition(destBucket), destBucket, destKey);
+        // An S3 ARN names no Region, so the policy's aws:RequestedRegion is the bucket's, where the call is made.
+        if (serviceCalls.authorize(delivery.service(), "s3:PutObject", destArn, delivery.sourceArn(), account,
+                IamConditionContextResolver.regionCalledContext(s3Service.findBucketRegion(destBucket).orElse(null)))
                 != IamPolicyEvaluator.Decision.ALLOW) {
             throw new AwsException("AccessDenied", ServicePrincipals.of(delivery.service())
                     + " is not authorized to perform: s3:PutObject on resource: " + destArn, 403);
@@ -261,6 +265,12 @@ public class ParquetEmitter {
         } finally {
             enforcement.endForwardAccessSession(account, credentials.accessKeyId());
         }
+    }
+
+    /** The key of the artifact that the run {@code runId} of {@code reportName} writes under {@code destPrefix}. */
+    static String objectKey(String destPrefix, String reportName, String runId) {
+        String prefix = destPrefix == null || destPrefix.isEmpty() ? "" : trimSlashes(destPrefix) + "/";
+        return prefix + reportName + "/" + runId + ".parquet";
     }
 
     /** Surfaces emission outputs without forcing callers to parse the SQL response. */

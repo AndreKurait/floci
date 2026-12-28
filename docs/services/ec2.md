@@ -61,6 +61,9 @@ Every supplied target needs a grant, and an explicit deny on any target rejects 
 before association. `ReleaseAddress` also resolves the allocation named by `AllocationId`,
 so policies can scope release to that allocation or its stored tags. `AllocateAddress` with an
 `IpamPoolId` is checked on the pool too, by the ARN of the account that owns it.
+`EnableAddressTransfer` and `DisableAddressTransfer` are checked on the allocation they name.
+`AcceptAddressTransfer` is checked on the allocation that `Address` is offered with, in the ARN of
+the account that accepts it, whose the address becomes.
 
 ## Launch and cleanup IAM
 
@@ -1075,6 +1078,8 @@ the next such update closes that namespace and no other.
 Retired or replaced helpers retain their cleanup identity. If Docker removal fails,
 the namespace observer retries requested cleanup without discarding the replacement's
 DNS identity or admitting a helper while its removal is in progress.
+
+The namespace belongs to a helper container per instance, which a Docker daemon or host restart stops along with the instance. Floci starts a stopped helper again with its default-deny policy, then installs the instance's policy, and only then starts the instance. It does this for every instance on startup, before the emulator reports ready, and on `StartInstances`. An instance whose helper or policy cannot be restored never runs without it: on startup it ends `stopped`, and `StartInstances` fails and leaves it `stopped`, so it can be started again.
 
 An ENI's IPv6 addresses are part of its identity too. A rule naming an IPv6 range matches a managed peer on any IPv6 address its ENI holds, and admits that peer's traffic only on its helper's Docker IPv6 address, never on its IPv4 one. On a Docker network without IPv6 the helper has no IPv6 address, so such a rule has nothing to match. `AssignIpv6Addresses` and `UnassignIpv6Addresses` update the ENI's firewall identity at once.
 
@@ -2397,11 +2402,22 @@ gateway's tags does not change its original creation request.
 After gateway deletion completes, the token can create a new gateway. Active token identity
 is stored with the gateway and follows the configured storage backend's persistence behavior.
 
-Every NAT gateway Floci creates is zonal: it sits in the subnet it was created in, and responses
-report `availabilityMode` as `zonal`. Regional NAT gateways are not supported: `CreateNatGateway` with
-`AvailabilityMode=regional` fails with `UnsupportedOperation`, and an `AWS::EC2::NatGateway` whose
-`AvailabilityMode` is `regional` fails with the reason `NAT gateways with AvailabilityMode regional
-are not supported.`
+A NAT gateway is `zonal`, in the subnet it was created in, unless `AvailabilityMode` is `regional`: then it
+is one of the VPC that `VpcId` names, in no subnet, with addresses in one or more Availability Zones, each
+reported with its zone. Without `AvailabilityZoneAddresses` it has one Elastic IP of its own in each zone where
+the VPC has a network interface; `DescribeAddresses` lists it with `serviceManaged` `rnat`. It follows the
+interfaces whenever it is described, while AWS takes up to an hour, and it has no address while the VPC has no
+interface. With `AvailabilityZoneAddresses` it has the Elastic IPs given for each zone, up to 32, and
+`autoProvisionZones` and `autoScalingIps` are `disabled`. An `AWS::EC2::NatGateway` whose
+`AvailabilityZoneAddresses` change keeps its ID, and one that drops them follows its VPC.
+
+A regional gateway has a route table of its own, `routeTableId`, with a route to the internet gateway that is
+attached to the VPC when the gateway is created; add the route yourself if one is attached later. The table cannot
+be associated with a subnet or deleted, and goes with the gateway. The members of a zonal gateway (`SubnetId`,
+`AllocationId`, `PrivateIpAddress` and the `Secondary*` ones) and `ConnectivityType=private` fail with
+`InvalidParameterCombination`, as does `AvailabilityZoneAddresses` for a zonal one. The
+[opt-in packet runtime](#opt-in-nat-packet-runtime-limits) has zonal gateways only and answers
+`AvailabilityMode=regional` with `UnsupportedOperation`.
 
 `PrivateIpAddress` gives the gateway's interface that address instead of the next free one, on
 `CreateNatGateway` and on `AWS::EC2::NatGateway`, and `DescribeNetworkInterfaces` and
@@ -2667,6 +2683,10 @@ shape rather than one derived from the instance family.
 | AssociateAddress | Associates an Elastic IP address with a resource. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown address or target still gets it, and nothing moves. |
 | DisassociateAddress | Removes an Elastic IP address association. `DryRun=true` is answered with `DryRunOperation` and leaves the address associated. |
 | ReleaseAddress | Releases an Elastic IP address record. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown address or one in use still gets it, and the address stays. |
+| EnableAddressTransfer | [Offers an Elastic IP address](#elastic-ip-transfers) to the account `TransferAccountId` for seven days. |
+| DisableAddressTransfer | Takes the offer back. |
+| DescribeAddressTransfers | Lists the offers of the caller's account that still stand and the transfers accepted in the last 14 days, all or those of `AllocationIds`, in pages of `MaxResults` (5 to 1000). |
+| AcceptAddressTransfer | Takes over the address another account offers the caller's, with the tags the request gives. |
 
 `AllocateAddress` and `DescribeAddresses` return `PublicIpv4Pool` and `NetworkBorderGroup`.
 Omitted values default to `amazon` and the request Region, including for older persisted
@@ -2740,6 +2760,18 @@ the configured address. This is a deliberate deviation from AWS, where an EIP's 
 from allocation: without it, `aws_eip.x.public_ip` hands every caller a dead address. The
 allocation ID, association ID and domain are unaffected, and disassociating restores the
 allocated address.
+
+#### Elastic IP transfers
+
+An account hands an Elastic IP to another account of the same Region
+[in two steps](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/transfer-EIPs-intro-ec2.html):
+its owner offers it with `EnableAddressTransfer`, and the other account takes it over with
+`AcceptAddressTransfer`, or with the `TransferAddress` of an `AWS::EC2::EIP`. An address that is
+associated can be offered, but not taken over (`InvalidTransfer.AddressAssociated`). The address
+keeps its allocation ID and loses its tags. An offer made again replaces the earlier one. An
+address of an [IPAM pool](#ipam) and one that a service manages are refused with
+`OperationNotPermitted`; AWS documents no code for them. The number of offers that may stand at
+once is not limited.
 
 ### Availability Zones & Regions
 
@@ -4453,7 +4485,7 @@ other guest is given the device. The container also gets the device's group as a
 
 ### Opt-in NAT packet runtime limits
 
-The opt-in VPC packet runtime supports single-address public NAT gateways.
+The opt-in VPC packet runtime supports single-address public zonal NAT gateways.
 Creation and secondary-address updates reject additional addresses before allocating
 or releasing them. Empty secondary-address updates preserve the primary address.
 With packet routing disabled, management operations retain their secondary-address

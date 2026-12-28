@@ -131,7 +131,9 @@ class CostCategoryValuesTest {
     }
 
     private static boolean matches(String filter, UsageLine line, CostCategoryValues values) {
-        return FilterExpressionEvaluator.matches(json(filter), line, values);
+        JsonNode expression = json(filter);
+        FilterExpressionEvaluator.check(expression);
+        return FilterExpressionEvaluator.matches(expression, line, values);
     }
 
     private static CostCategoryValues values(CostCategory... categories) {

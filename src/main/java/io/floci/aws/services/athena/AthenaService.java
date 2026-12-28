@@ -169,6 +169,8 @@ public class AthenaService {
     private final AthenaIcebergStatements icebergStatements;
     private final IamEnforcementFilter iamEnforcementFilter;
     private final AthenaResultEncryption resultEncryption;
+    /** Stateless: what it reads and writes is this service's. */
+    private final AthenaPreparedStatementService preparedStatements = new AthenaPreparedStatementService(this);
     /** Bounded by the length Athena's model allows a token, as a Glue table name may take more. */
     private final SignedMarkers tableListingMarkers = new SignedMarkers(1024);
 
@@ -219,7 +221,8 @@ public class AthenaService {
     /**
      * Starts a query, binding {@code executionParameters} to its {@code ?} placeholders when it runs on the
      * engine. They are not kept on the execution: AWS documents that "the list of parameters is not returned
-     * in the response".
+     * in the response". {@code EXECUTE} runs the prepared statement it names, with the values of its {@code USING}
+     * or, without one, {@code executionParameters}, and is recorded as it was written.
      */
     public String startQueryExecution(String submitted,
                                       String workGroup,
@@ -232,15 +235,17 @@ public class AthenaService {
         // Athena takes one statement per query and rejects any other before an execution exists, with the
         // AthenaErrorCode its InvalidRequestException carries for malformed SQL. The engine would otherwise run
         // every statement of one that returns no rows, so a query that failed could still have written a table.
-        if (TrinoSqlCompatibility.holdsSeveralStatements(submitted)) {
-            throw new AwsException("InvalidRequestException", "Only one sql statement is allowed. Got: " + submitted,
-                    400, Map.of("AthenaErrorCode", "MALFORMED_QUERY"));
-        }
+        requireOneStatement(submitted);
         // Athena records, returns and runs the statement without the semicolons around it, so everything below,
         // the execution's record included, reads that form.
-        String query = TrinoSqlCompatibility.recordedForm(submitted);
+        String recorded = TrinoSqlCompatibility.recordedForm(submitted);
+        AthenaPreparedSql.Statement preparedSql = AthenaPreparedSql.parse(recorded);
+        requirePreparedStatementPermission(preparedSql, regionResolver.getRegion(), queryWorkGroup.getName());
+        String query = statementToRun(preparedSql, queryWorkGroup.getName(), recorded);
         // Read when the query runs, on another thread, so a caller changing its list later changes nothing.
-        List<String> parameters = executionParameters == null ? List.of() : List.copyOf(executionParameters);
+        List<String> parameters = parametersToBind(preparedSql, executionParameters);
+        boolean managesPrepared = preparedSql instanceof AthenaPreparedSql.Prepare
+                || preparedSql instanceof AthenaPreparedSql.Deallocate;
         String id = UUID.randomUUID().toString();
         String database = context != null && context.getDatabase() != null ? context.getDatabase() : DEFAULT_DATABASE;
         QueryExecutionContext resolvedContext = context != null ? context : new QueryExecutionContext();
@@ -272,15 +277,21 @@ public class AthenaService {
         ResultSettings configured = resultSettings(queryWorkGroup, resultConfiguration);
         String configuredLocation = configured.location();
         String reportedLocation = outputObject(configuredLocation,
-                id + resultFileExtension(producesRows, ddl));
+                id + resultFileExtension(producesRows, ddl || managesPrepared));
         // Statements that do not return rows must not be wrapped in a result COPY.
         String outputLocation = producesRows ? reportedLocation : null;
 
-        QueryExecution execution = new QueryExecution(id, query, workGroup,
+        QueryExecution execution = new QueryExecution(id, recorded, workGroup,
                 configured.reportedAt(reportedLocation), resolvedContext);
         execution.storeRegion(regionResolver.getRegion());
         if (ddl) {
             execution.setStatementType("DDL");
+        } else if (managesPrepared) {
+            // The API reference calls every statement that is neither DDL nor DML a UTILITY one.
+            execution.setStatementType("UTILITY");
+        }
+        if (preparedSql instanceof AthenaPreparedSql.Execute) {
+            execution.setSubstatementType("EXECUTE");
         }
         execution.getStatus().setState(QueryExecutionState.RUNNING);
         // Recorded before the execution, so no lookup finds the execution without its Region.
@@ -289,6 +300,18 @@ public class AthenaService {
             queryRegionStore.put(id, startedIn);
         }
         queryStore.put(id, execution);
+
+        if (managesPrepared) {
+            try {
+                requireResultWrite(configured, reportedLocation);
+                changePreparedStatement(preparedSql, startedIn, queryWorkGroup.getName());
+                writeEmptyResult(configured, reportedLocation);
+                markSucceeded(id, execution);
+            } catch (Exception e) {
+                markFailed(id, execution, e);
+            }
+            return id;
+        }
 
         if (hiveDdlStatement) {
             try {
@@ -499,6 +522,94 @@ public class AthenaService {
         }));
 
         return id;
+    }
+
+    /**
+     * The statement a query runs: the prepared one an {@code EXECUTE} names, and otherwise {@code query} itself.
+     * Athena refuses an {@code EXECUTE} of a statement the query's workgroup does not hold before an execution exists.
+     */
+    private String statementToRun(AthenaPreparedSql.Statement preparedSql, String workGroup, String query) {
+        return switch (preparedSql) {
+            case AthenaPreparedSql.Execute execute -> {
+                String stored = requirePreparedStatement(workGroup, execute.name()).queryStatement();
+                requireOneStatement(stored);
+                yield TrinoSqlCompatibility.recordedForm(stored);
+            }
+            case AthenaPreparedSql.Deallocate deallocate -> {
+                requirePreparedStatement(workGroup, deallocate.name());
+                yield query;
+            }
+            case AthenaPreparedSql.Prepare prepare -> query;
+            case AthenaPreparedSql.Other other -> query;
+        };
+    }
+
+    /**
+     * Refuses the caller who may not do what the SQL does with its prepared statement, beside
+     * {@code athena:StartQueryExecution}: "Run a PREPARE query" needs {@code athena:CreatePreparedStatement}, "Re-run a
+     * PREPARE query to update an existing prepared statement" {@code athena:UpdatePreparedStatement}, "Run an EXECUTE
+     * query" {@code athena:GetPreparedStatement} and "Run a DEALLOCATE PREPARE query"
+     * {@code athena:DeletePreparedStatement}
+     * (https://docs.aws.amazon.com/athena/latest/ug/security-iam-athena-prepared-statements.html).
+     */
+    private void requirePreparedStatementPermission(AthenaPreparedSql.Statement preparedSql, String region,
+                                                    String workGroup) {
+        String operation = switch (preparedSql) {
+            case AthenaPreparedSql.Prepare prepare ->
+                    preparedStatements.find(region, workGroup, prepare.name()).isPresent()
+                            ? "UpdatePreparedStatement" : "CreatePreparedStatement";
+            case AthenaPreparedSql.Execute execute -> "GetPreparedStatement";
+            case AthenaPreparedSql.Deallocate deallocate -> "DeletePreparedStatement";
+            case AthenaPreparedSql.Other other -> null;
+        };
+        if (operation == null) {
+            return;
+        }
+        String refusal = iamEnforcementFilter.operationRefusal("athena:" + operation,
+                regionResolver.buildArn("athena", region, AthenaResourceType.WORKGROUP.prefix() + workGroup))
+                .orElse(null);
+        if (refusal != null) {
+            throw new AwsException("AccessDeniedException", refusal, 400);
+        }
+    }
+
+    private PreparedStatement requirePreparedStatement(String workGroup, String name) {
+        return preparedStatements.find(regionResolver.getRegion(), workGroup, name)
+                .orElseThrow(() -> AthenaErrors.invalidInput("PreparedStatement was not found in workGroup"));
+    }
+
+    private static void requireOneStatement(String sql) {
+        if (TrinoSqlCompatibility.holdsSeveralStatements(sql)) {
+            throw new AwsException("InvalidRequestException", "Only one sql statement is allowed. Got: " + sql,
+                    400, Map.of("AthenaErrorCode", "MALFORMED_QUERY"));
+        }
+    }
+
+    private static List<String> parametersToBind(AthenaPreparedSql.Statement preparedSql,
+                                                 List<String> executionParameters) {
+        if (preparedSql instanceof AthenaPreparedSql.Execute execute && !execute.values().isEmpty()) {
+            return execute.values();
+        }
+        return executionParameters == null ? List.of() : List.copyOf(executionParameters);
+    }
+
+    private void changePreparedStatement(AthenaPreparedSql.Statement preparedSql, String region, String workGroup) {
+        if (preparedSql instanceof AthenaPreparedSql.Prepare prepare) {
+            changeInWorkGroup(region, workGroup, () -> {
+                // Asked again where nobody else can create or delete the statement: it decides which action it is.
+                requirePreparedStatementPermission(preparedSql, region, workGroup);
+                preparedStatements.prepare(region, workGroup, prepare.name(), prepare.statement());
+            });
+        } else if (preparedSql instanceof AthenaPreparedSql.Deallocate deallocate) {
+            changeInWorkGroup(region, workGroup, () -> preparedStatements.delete(region, workGroup,
+                    deallocate.name()));
+        }
+    }
+
+    /** Runs {@code change} on what the workgroup holds, which cannot be deleted before the change ends. */
+    synchronized void changeInWorkGroup(String region, String workGroup, Runnable change) {
+        requireStoredWorkGroup(region, workGroup);
+        change.run();
     }
 
     /** Tables of the query's database, or none when the catalog cannot answer. */
@@ -761,10 +872,6 @@ public class AthenaService {
         workGroupStore.put(workGroupKey(region, name), workGroup);
     }
 
-    void removeWorkGroup(String name, String region) {
-        workGroupStore.delete(workGroupKey(region, name));
-    }
-
     public void deleteWorkGroup(String name, String region) {
         deleteWorkGroup(name, region, false);
     }
@@ -780,7 +887,11 @@ public class AthenaService {
     }
 
     synchronized WorkGroup preparedStatementWorkGroup(String region, String name) {
-        return DEFAULT_WORKGROUP.equals(name) ? primaryWorkGroup(region) : requireWorkGroup(region, name);
+        return requireStoredWorkGroup(region, name);
+    }
+
+    String accountId() {
+        return regionResolver.getAccountId();
     }
 
     synchronized void savePreparedStatements(String region, WorkGroup current,
@@ -975,7 +1086,7 @@ public class AthenaService {
                     DEFAULT_CATALOG + " is a reserved data catalog name.", 400);
         }
         validateCatalogType(type);
-        if (dataCatalogStore.get(catalogKey(region, name)).isPresent()) {
+        if (findDataCatalog(region, name).isPresent()) {
             throw new AwsException("InvalidRequestException",
                     "DataCatalog " + name + " already exists.", 400);
         }
@@ -1035,6 +1146,25 @@ public class AthenaService {
                 .sorted()
                 .map(name -> Map.<String, Object>of("Name", name))
                 .toList();
+    }
+
+    /** A database with the members Athena has for one, each left out where Glue holds none. */
+    public Map<String, Object> getDatabase(String name) {
+        Database database;
+        try {
+            database = glueService.getDatabase(name);
+        } catch (AwsException e) {
+            throw relayedFromGlue(e);
+        }
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("Name", database.getName());
+        if (database.getDescription() != null) {
+            metadata.put("Description", database.getDescription());
+        }
+        if (database.getParameters() != null) {
+            metadata.put("Parameters", database.getParameters());
+        }
+        return metadata;
     }
 
     /**
@@ -1103,7 +1233,7 @@ public class AthenaService {
 
         // DDL rows (SHOW PARTITIONS) come from the Glue catalog, not the query engine, so mock mode keeps them.
         if (config.services().athena().mock() && !"DDL".equals(execution.getStatementType())
-                || !producesResultRows(execution.getQuery())
+                || !producedRows(execution)
                 || execution.getResultConfiguration() == null
                 || execution.getResultConfiguration().getOutputLocation() == null) {
             return new ResultSet(List.of(), new ResultSet.ResultSetMetadata(List.of()));
@@ -1111,6 +1241,16 @@ public class AthenaService {
 
         List<String> columnTypes = resultColumnTypeStore.get(id).orElse(List.of());
         return readResultsFromS3(execution.getResultConfiguration(), id, columnTypes);
+    }
+
+    /**
+     * Whether the query wrote rows. An {@code EXECUTE} is recorded as written and its prepared statement may have
+     * changed since, so it is told by the column types kept of every result the engine writes.
+     */
+    private boolean producedRows(QueryExecution execution) {
+        return "EXECUTE".equals(execution.getSubstatementType())
+                ? resultColumnTypeStore.get(execution.getQueryExecutionId()).isPresent()
+                : producesResultRows(execution.getQuery());
     }
 
     /**
@@ -1218,7 +1358,7 @@ public class AthenaService {
         return -1;
     }
 
-    private static String statementText(String query) {
+    static String statementText(String query) {
         String statement = query == null ? "" : query.stripLeading();
         while (true) {
             if (statement.startsWith("--")) {
@@ -1443,17 +1583,19 @@ public class AthenaService {
      * work group that does not exist or is disabled, and does not name the one it could not find.
      */
     private WorkGroup enabledWorkGroup(String name) {
-        String region = regionResolver.getRegion();
-        WorkGroup workGroup = name == null || name.isBlank() || DEFAULT_WORKGROUP.equals(name)
-                ? primaryWorkGroup(region)
-                : workGroupStore.get(workGroupKey(region, name))
-                        .orElseThrow(() -> new AwsException("InvalidRequestException", "WorkGroup is not found.",
-                                400, Map.of("AthenaErrorCode", "INVALID_INPUT")));
+        WorkGroup workGroup = requireStoredWorkGroup(regionResolver.getRegion(), name);
         if ("DISABLED".equals(workGroup.getState())) {
-            throw new AwsException("InvalidRequestException", "WorkGroup " + workGroup.getName() + " is disabled.",
-                    400, Map.of("AthenaErrorCode", "INVALID_INPUT"));
+            throw AthenaErrors.invalidInput("WorkGroup " + workGroup.getName() + " is disabled.");
         }
         return workGroup;
+    }
+
+    /** The workgroup of the name, {@code primary} for none, worded as Athena words one it cannot find. */
+    WorkGroup requireStoredWorkGroup(String region, String name) {
+        return name == null || name.isBlank() || DEFAULT_WORKGROUP.equals(name)
+                ? primaryWorkGroup(region)
+                : workGroupStore.get(workGroupKey(region, name))
+                        .orElseThrow(() -> AthenaErrors.invalidInput("WorkGroup is not found."));
     }
 
     /**
@@ -1864,15 +2006,20 @@ public class AthenaService {
         if (DEFAULT_CATALOG.equals(name)) {
             return;
         }
-        DataCatalog catalog = requireDataCatalog(region, name);
+        DataCatalog catalog = findDataCatalog(region, name)
+                .orElseThrow(() -> AthenaErrors.invalidInput("Cannot find catalog " + name + "."));
         String catalogId = catalog.getParameters() == null ? null : catalog.getParameters().get("catalog-id");
         if (!"GLUE".equals(catalog.getType()) || (catalogId != null && !catalogId.equals(regionResolver.getAccountId()))) {
             throw new AwsException("MetadataException", "Unable to read the metadata of data catalog " + name + ".", 400);
         }
     }
 
+    private Optional<DataCatalog> findDataCatalog(String region, String name) {
+        return dataCatalogStore.get(catalogKey(region, name));
+    }
+
     private DataCatalog requireDataCatalog(String region, String name) {
-        return dataCatalogStore.get(catalogKey(region, name))
+        return findDataCatalog(region, name)
                 .orElseThrow(() -> new AwsException("InvalidRequestException",
                         "DataCatalog " + name + " was not found.", 400));
     }
@@ -1883,7 +2030,7 @@ public class AthenaService {
      * only InvalidRequestException, so they keep {@link #requireDataCatalog}.
      */
     private DataCatalog requireTaggedDataCatalog(String region, String name, String resourceArn) {
-        return dataCatalogStore.get(catalogKey(region, name))
+        return findDataCatalog(region, name)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Resource " + resourceArn + " was not found.", 400));
     }

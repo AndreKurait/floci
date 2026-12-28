@@ -460,11 +460,17 @@ class Route53ChangeResourceRecordSetsIntegrationTest {
     @Test
     void geoLocationAndCidrRoutingConfigAreStoredListedAndMatchedOnDelete() {
         String zoneId = createZone("geo-routing.example.com.", "ref-geo-routing");
+        String collection = given().contentType(XML)
+                .body("<CreateCidrCollectionRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">"
+                        + "<Name>geo-routing</Name><CallerReference>geo-routing</CallerReference>"
+                        + "</CreateCidrCollectionRequest>")
+                .when().post("/2013-04-01/cidrcollection")
+                .then().statusCode(201).extract().path("CreateCidrCollectionResponse.Collection.Id");
         String geo = "<Name>geo.geo-routing.example.com.</Name><Type>A</Type><SetIdentifier>eu</SetIdentifier>"
                 + "<GeoLocation><ContinentCode>EU</ContinentCode><CountryCode>DE</CountryCode>"
                 + "<SubdivisionCode>BY</SubdivisionCode></GeoLocation>" + A_RECORDS;
         String cidr = "<Name>cidr.geo-routing.example.com.</Name><Type>A</Type><SetIdentifier>office</SetIdentifier>"
-                + "<CidrRoutingConfig><CollectionId>col-1</CollectionId><LocationName>office</LocationName>"
+                + "<CidrRoutingConfig><CollectionId>" + collection + "</CollectionId><LocationName>*</LocationName>"
                 + "</CidrRoutingConfig>" + A_RECORDS;
         given().contentType(XML)
                 .body(changeBatch("<Action>CREATE</Action>", geo))
@@ -479,8 +485,8 @@ class Route53ChangeResourceRecordSetsIntegrationTest {
                 .then().statusCode(200)
                 .body(containsString("<SetIdentifier>eu</SetIdentifier><GeoLocation><ContinentCode>EU</ContinentCode>"
                         + "<CountryCode>DE</CountryCode><SubdivisionCode>BY</SubdivisionCode></GeoLocation>"))
-                .body(containsString("<CidrRoutingConfig><CollectionId>col-1</CollectionId>"
-                        + "<LocationName>office</LocationName></CidrRoutingConfig>"));
+                .body(containsString("<CidrRoutingConfig><CollectionId>" + collection + "</CollectionId>"
+                        + "<LocationName>*</LocationName></CidrRoutingConfig>"));
 
         given().contentType(XML)
                 .body(changeBatch("<Action>DELETE</Action>", geo.replace("<CountryCode>DE</CountryCode>", "")))

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cur;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -37,7 +39,7 @@ class ParquetEmitterDeliveryTest {
 
     private static final String ACCOUNT = "000000000002";
     private static final ParquetEmitter.Delivery DELIVERY =
-            ParquetEmitter.Delivery.report("us-east-1", ACCOUNT, "report");
+            ParquetEmitter.Delivery.report("us-west-2", ACCOUNT);
     private static final IamService.ForwardAccessCredentials SESSION =
             new IamService.ForwardAccessCredentials("ASIADELIVERY00000001", "delivery-secret", "delivery-token");
 
@@ -56,20 +58,24 @@ class ParquetEmitterDeliveryTest {
         when(enforcement.forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any()))
                 .thenReturn(SESSION);
         serviceCalls = mock(ServiceCallAuthorizer.class);
-        emitter = new ParquetEmitter(projector, duck, mock(S3Service.class), JacksonConfig.jsonMapper(),
+        S3Service s3 = mock(S3Service.class);
+        when(s3.findBucketRegion("results")).thenReturn(Optional.of("eu-west-1"));
+        when(s3.bucketPartition("results")).thenReturn("aws");
+        emitter = new ParquetEmitter(projector, duck, s3, JacksonConfig.jsonMapper(),
                 "floci-cur-staging", "us-east-1", enforcement, serviceCalls,
                 new RegionResolver("us-east-1", "000000000000"));
     }
 
     @Test
-    void aReportNamesItsDefinitionAsTheSourceOfItsDelivery() {
+    void aReportNamesItsAccountsDefinitionsAsTheSourceOfItsDelivery() {
         assertEquals("billingreports", DELIVERY.service());
-        assertEquals("arn:aws:cur:us-east-1:000000000002:definition/report", DELIVERY.sourceArn());
+        assertEquals("arn:aws:cur:us-east-1:000000000002:definition/*", DELIVERY.sourceArn());
     }
 
     @Test
     void aBucketWhosePolicyGrantsTheBillingServiceNothingGetsNoReport() {
-        when(serviceCalls.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(serviceCalls.authorize(anyString(), anyString(), anyString(), anyString(), anyString(),
+                any()))
                 .thenReturn(Decision.DENY);
 
         AwsException refused = assertThrows(AwsException.class,
@@ -88,7 +94,8 @@ class ParquetEmitterDeliveryTest {
     void aGrantedBucketGetsTheReportWrittenWithASessionReachingOnlyItsObject() {
         ArgumentCaptor<String> destArn = ArgumentCaptor.captor();
         when(serviceCalls.authorize(eq("billingreports"), eq("s3:PutObject"), destArn.capture(),
-                eq(DELIVERY.sourceArn()), eq(ACCOUNT))).thenReturn(Decision.ALLOW);
+                eq(DELIVERY.sourceArn()), eq(ACCOUNT),
+                eq(IamConditionContextResolver.regionCalledContext("eu-west-1")))).thenReturn(Decision.ALLOW);
 
         ParquetEmitter.Result result = emitter.emit("report", "results", "billing", List.of(), ACCOUNT, DELIVERY);
 
@@ -110,7 +117,8 @@ class ParquetEmitterDeliveryTest {
 
     @Test
     void theSessionEndsWhenTheWriteFails() {
-        when(serviceCalls.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(serviceCalls.authorize(anyString(), anyString(), anyString(), anyString(), anyString(),
+                any()))
                 .thenReturn(Decision.ALLOW);
         doThrow(new IllegalStateException("HTTP 403")).when(duck).execute(anyString(), any(), any(),
                 eq(SESSION.accessKeyId()), any(), any());
@@ -127,7 +135,8 @@ class ParquetEmitterDeliveryTest {
                 () -> emitter.emit("report", "results", "billing", List.of(), ACCOUNT));
 
         verify(duck, never()).execute(anyString(), any(), any(), any());
-        verify(serviceCalls, never()).authorize(anyString(), anyString(), anyString(), anyString(), anyString());
+        verify(serviceCalls, never()).authorize(anyString(), anyString(), anyString(), anyString(), anyString(),
+                any());
     }
 
     @Test
@@ -137,6 +146,7 @@ class ParquetEmitterDeliveryTest {
         emitter.emit("report", "results", "billing", List.of(), ACCOUNT, DELIVERY);
 
         verify(duck).execute(eq("SELECT 1 AS ok"), anyString(), anyString(), eq(ACCOUNT));
-        verify(serviceCalls, never()).authorize(anyString(), anyString(), anyString(), anyString(), anyString());
+        verify(serviceCalls, never()).authorize(anyString(), anyString(), anyString(), anyString(), anyString(),
+                any());
     }
 }

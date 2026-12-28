@@ -107,6 +107,7 @@ public class AthenaJsonHandler {
             case "UpdatePreparedStatement" -> preparedStatements.handle(action, request, region);
             case "DeletePreparedStatement" -> preparedStatements.handle(action, request, region);
             case "BatchGetPreparedStatement" -> preparedStatements.handle(action, request, region);
+            case "ListPreparedStatements" -> preparedStatements.handle(action, request, region);
 
             case "StartQueryExecution" -> {
                 String query = JsonNodes.asText(request.get("QueryString"));
@@ -232,6 +233,11 @@ public class AthenaJsonHandler {
                 String catalog = catalogName(request);
                 athenaService.requireGlueCatalog(region, catalog);
                 yield Response.ok(Map.of("DatabaseList", athenaService.listDatabases(catalog))).build();
+            }
+            case "GetDatabase" -> {
+                String catalog = catalogName(request);
+                athenaService.requireGlueCatalog(region, catalog);
+                yield Response.ok(Map.of("Database", athenaService.getDatabase(text(request, "DatabaseName")))).build();
             }
             case "ListTableMetadata" -> {
                 String catalog = catalogName(request);

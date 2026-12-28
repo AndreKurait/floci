@@ -124,7 +124,10 @@ public class MemoryDbHandler {
         spec.setAutoMinorVersionUpgrade(request.hasNonNull("AutoMinorVersionUpgrade")
                 ? JsonBooleanCoercion.checked(request.path("AutoMinorVersionUpgrade")) : null);
         spec.setSubnetGroupName(text(request, "SubnetGroupName"));
-        spec.setTlsEnabled(JsonBooleanCoercion.checked(request.path("TLSEnabled")));
+        // MemoryDB encrypts in transit unless the request turns it off: "Encryption in-transit [...] This is enabled
+        // by default" (developer guide), as memorydb:TLSEnabled "defaults to true value if parameter is not present".
+        spec.setTlsEnabled(!request.hasNonNull("TLSEnabled")
+                || JsonBooleanCoercion.checked(request.path("TLSEnabled")));
         spec.setTags(parseTags(request.path("Tags")));
         Cluster created = service.createCluster(spec, region);
         ObjectNode response = objectMapper.createObjectNode();

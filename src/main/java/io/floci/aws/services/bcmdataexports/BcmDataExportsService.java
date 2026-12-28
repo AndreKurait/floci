@@ -2,6 +2,7 @@ package io.floci.aws.services.bcmdataexports;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -15,6 +16,7 @@ import io.floci.aws.services.bcmdataexports.model.DestinationConfiguration;
 import io.floci.aws.services.bcmdataexports.model.Export;
 import io.floci.aws.services.bcmdataexports.model.ExportExecution;
 import io.floci.aws.services.bcmdataexports.model.RefreshCadence;
+import io.floci.aws.services.cur.ReportBucketAccess;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -76,22 +78,25 @@ public class BcmDataExportsService {
     private final StorageBackend<String, Export> exportStore;
     private final StorageBackend<String, ExportExecution> executionStore;
     private final RegionResolver regionResolver;
+    private final ReportBucketAccess bucketAccess;
 
     @Inject
-    public BcmDataExportsService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public BcmDataExportsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                 ReportBucketAccess bucketAccess) {
         this(storageFactory.create("bcmdataexports", "bcm-exports.json",
                         new TypeReference<Map<String, Export>>() {}),
                 storageFactory.create("bcmdataexports", "bcm-executions.json",
                         new TypeReference<Map<String, ExportExecution>>() {}),
-                regionResolver);
+                regionResolver, bucketAccess);
     }
 
     BcmDataExportsService(StorageBackend<String, Export> exportStore,
                           StorageBackend<String, ExportExecution> executionStore,
-                          RegionResolver regionResolver) {
+                          RegionResolver regionResolver, ReportBucketAccess bucketAccess) {
         this.exportStore = exportStore;
         this.executionStore = executionStore;
         this.regionResolver = regionResolver;
+        this.bucketAccess = bucketAccess;
     }
 
     /** {@code CreateExport} — creates and persists a new {@link Export}. */
@@ -105,8 +110,9 @@ public class BcmDataExportsService {
                     "An export with the name " + incoming.getName() + " already exists.", 400);
         }
 
-        String exportArn = regionResolver.buildArn("bcm-data-exports", region, accountId,
+        String exportArn = regionResolver.buildArn("bcm-data-exports", regionCalled(region), accountId,
                 BcmDataExportsResourceType.EXPORT.resource(incoming.getName()));
+        requireDeliverable(incoming, exportArn, accountId);
         long now = System.currentTimeMillis();
         incoming.setExportArn(exportArn);
         incoming.setCreatedAt(now);
@@ -194,6 +200,7 @@ public class BcmDataExportsService {
                 .equals(queriedTable(incoming.getDataQuery().getQueryStatement()))) {
             throw new AwsException("ValidationException", "'TableName' may not change after creation", 400);
         }
+        requireDeliverable(incoming, exportArn, accountIdFromArn(exportArn));
         return replace(exportArn, existing, incoming);
     }
 
@@ -394,19 +401,32 @@ public class BcmDataExportsService {
     }
 
     /**
-     * The ARN of the table a query selects from, in the caller's account and the Region, or empty for a statement that
-     * names none or more than one. The Data Exports user guide on {@code FROM}: "Required. Specifies the table to be
-     * queried. There can only be one FROM statement per query."
+     * The ARN of the table a query selects from, in the caller's account and the service's Region, or empty for a
+     * statement that names none or more than one. The Data Exports user guide on {@code FROM}: "Required. Specifies the
+     * table to be queried. There can only be one FROM statement per query."
      */
     public Optional<String> queriedTableArn(String statement, String region) {
-        return queriedTable(statement).map(table -> regionResolver.buildArn("bcm-data-exports", region,
+        return queriedTable(statement).map(table -> regionResolver.buildArn("bcm-data-exports", regionCalled(region),
                 regionResolver.getAccountId(), BcmDataExportsResourceType.TABLE.resource(table)));
+    }
+
+    /**
+     * The Region of the one endpoint Data Exports has in the partition of {@code region}, which its ARNs name whatever
+     * Region a request is signed for, as the bucket policy of the user guide does.
+     */
+    private static String regionCalled(String region) {
+        return AwsPartitions.regionCalled("bcm-data-exports", region);
     }
 
     private static Optional<String> queriedTable(String statement) {
         List<String> tables = FROM_TABLE.matcher(STRING_OR_COMMENT.matcher(statement).replaceAll(" ")).results()
                 .map(from -> from.group(1)).toList();
         return tables.size() == 1 ? Optional.ofNullable(tables.getFirst()) : Optional.empty();
+    }
+
+    private void requireDeliverable(Export export, String exportArn, String accountId) {
+        bucketAccess.requireExportDeliverable(exportArn, accountId,
+                export.getDestinationConfigurations().getS3Destination().getS3Bucket());
     }
 
     private void validateExport(Export e) {

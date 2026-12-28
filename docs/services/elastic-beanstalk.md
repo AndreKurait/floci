@@ -6,11 +6,11 @@ Floci implements the AWS Elastic Beanstalk management API as a Query-protocol se
 
 The handler also accepts Elastic Beanstalk's documented `Operation=` parameter alias.
 
-## Supported Operations (23 total)
+## Supported Operations (24 total)
 
 | Operation | Notes |
 |---|---|
-| `CreateApplication` | Creates an application with the default configuration template; `ResourceLifecycleConfig` is kept and returned, and deletes no version |
+| `CreateApplication` | Creates an application, with its `ResourceLifecycleConfig` if given |
 | `DescribeApplications` | Lists all applications or filters by `ApplicationNames.member.N` |
 | `UpdateApplication` | Updates application description |
 | `UpdateApplicationResourceLifecycle` | Changes the parts of the version lifecycle that the request gives |
@@ -24,15 +24,55 @@ The handler also accepts Elastic Beanstalk's documented `Operation=` parameter a
 | `DeleteConfigurationTemplate` | Removes a configuration template; environments made from it keep their settings |
 | `CreateEnvironment` | Creates an environment in immediate `Ready` / `Green` state, with the platform and options of its `TemplateName`; the name of a terminated environment can be used again |
 | `DescribeEnvironments` | Lists environments by application, name, ID, version, and `IncludeDeleted` |
-| `UpdateEnvironment` | Updates description, version label, platform fields, and option settings; `TemplateName` replaces the options with the template's; a `Tier` other than the environment's is refused |
+| `UpdateEnvironment` | Updates description, version label, platform fields, and option settings; `TemplateName` replaces the options and the platform with the template's; a `Tier` other than the environment's is refused |
 | `TerminateEnvironment` | Marks an environment as `Terminated` |
 | `AssociateEnvironmentOperationsRole` | Keeps the role with the environment; Floci does nothing with it |
 | `DisassociateEnvironmentOperationsRole` | Takes the role off the environment |
 | `DescribeConfigurationSettings` | Returns the settings of an environment or a configuration template |
+| `CreateStorageLocation` | Creates the account's S3 bucket for the Region, once |
 | `CheckDNSAvailability` | Checks CNAME availability against stored environments |
 | `ListAvailableSolutionStacks` | Returns a small built-in platform list |
 | `ListTagsForResource` | Lists the tags of an application, a version, a configuration template or an environment |
 | `UpdateTagsForResource` | Adds, changes and removes tags, up to 50 on a resource |
+
+### Configuration templates
+
+A template keeps a platform and the option settings it was given. An environment created with `TemplateName` takes a
+copy of both, so later changes to the template leave it alone; settings in the request go over the template's. An
+`UpdateEnvironment` with `TemplateName` replaces the environment's settings with the template's, and its platform too
+unless the request names one.
+
+`DescribeConfigurationSettings` returns the settings that were stored, while AWS adds the platform's default for every
+other option. Values are not checked: AWS refuses a key pair or a security group that does not exist, for example.
+A `SolutionStackName` outside the list `ListAvailableSolutionStacks` returns is accepted, as that list is short.
+
+### Version lifecycle
+
+The rules of `ResourceLifecycleConfig` are applied each time a version is created, as the
+[developer guide](https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/applications-lifecycle.html) describes: the new
+version is not counted, up to 100 of the oldest go at once, and a version an environment uses, or used until less than
+ten weeks ago, stays. `DeleteSourceFromS3` deletes the source bundle too; a bundle that cannot be deleted is logged and
+stays.
+
+With IAM enforcement on:
+
+- `CreateApplication` and `UpdateApplicationResourceLifecycle` need `iam:PassRole` for `elasticbeanstalk.amazonaws.com` on
+  the `ServiceRole` they name. An update that names none keeps the application's role and passes none.
+- Old versions are deleted as that role, "the service role under which the application version is deleted". It has to
+  trust `elasticbeanstalk.amazonaws.com`, which assumes it with the external ID `elasticbeanstalk`, as the
+  [default service role](https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/iam-servicerole.html) asks for. A version
+  needs `elasticbeanstalk:DeleteApplicationVersion` and its source bundle `s3:DeleteObject`; what the role may not delete
+  is logged and stays, and creating the new version still succeeds. A call that names a role which does not trust Elastic
+  Beanstalk is accepted.
+
+Settings that an earlier version of Floci stored without a valid `ServiceRole`, or with a limit below 1, delete nothing.
+
+### Storage bucket
+
+`CreateStorageLocation` creates `elasticbeanstalk-<region>-<account>` with ACLs enabled. AWS also puts a bucket policy on
+it that prevents its deletion, which Floci does not.
+
+### Names
 
 An application name and a version label may hold any characters, `:` included: botocore's model gives each a length of
 1 to 100 and no pattern. A version belongs to its application and its label alone, so application `a::b`'s version `c`
@@ -47,9 +87,9 @@ version or a configuration template by its application's name and its own, and a
 name and its own. An environment a request names by its name alone is checked under the ARN Floci stores for it,
 which carries its application's name, and so is one it names by its `EnvironmentId` alone, its name left out
 (`SourceEnvironmentId` for `SwapEnvironmentCNAMEs`); an id no environment of the caller's has is checked on any
-environment. An `aws:ResourceTag` condition reads the tags Floci keeps on an application, an application version, a configuration template or an
-environment, and `elasticbeanstalk:InApplication`, which the developer guide says "Specifies the application that
-contains the resource that the action operates on", holds the ARN of the application an application version, a
+environment. An `aws:ResourceTag` condition reads the tags Floci keeps on an application, an application version, a
+configuration template or an environment, and `elasticbeanstalk:InApplication`, which the developer guide says
+"Specifies the application that contains the resource that the action operates on", holds the ARN of the application an application version, a
 configuration template or an environment is in, read from the resource's ARN. Where names holding a `/` let the ARN
 be read more than one way (version `c/d` of application `a/b`, or `b/c/d` of `a`), it is the application Floci holds
 the resource in or, for one not made yet, the one of those Floci holds; none where Floci holds neither. On an

@@ -963,14 +963,9 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         return plan;
     }
 
-    /** Refuses the queries of a metric math anomaly detector unless one of them returns its data, a time series. */
-    void requireOneSeries(List<AlarmMetricDataQuery> metrics) {
-        List<MetricDataQuery> queries = queries(metrics);
-        metricMath(queries);
-        if (queries.stream().filter(MetricDataQuery::returnData).count() != 1) {
-            throw CloudWatchMetricsException.invalidParameterValue(
-                    "A metric math anomaly detector must have exactly one ReturnData query.");
-        }
+    /** Refuses queries that are no metric math: an expression that can't be read or names a query there isn't. */
+    void requireMath(List<AlarmMetricDataQuery> metrics) {
+        metricMath(queries(metrics));
     }
 
     private static List<MetricDataQuery> queries(List<AlarmMetricDataQuery> metrics) {
@@ -2221,8 +2216,9 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
      * and {@code GetDashboard} declare; the SDK maps the two codes to two exception classes,
      * so the tag path uses the longer one rather than the code used elsewhere in this service.
      *
-     * <p>The refusal carries no message. It applies both to a missing alarm and to a resource
-     * kind that the calling tag handler does not route to another implementation.
+     * <p>The refusal carries no message, as AWS sends it, so it is the same whichever kind of
+     * resource the ARN named. Both tag handlers route every ARN here that is not a dashboard, a metric
+     * stream or a Contributor Insights rule.
      */
     private Alarm requireAlarm(String resourceArn, String region) {
         return alarmStore.scan(k -> k.startsWith(region + "::"))

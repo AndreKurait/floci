@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ce.model.CostCategory;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -47,7 +48,7 @@ class CostCategoryServiceTest {
         JsonNode changed = service.update(update(arn, twice));
         assertEquals("2026-01-01T00:00:00Z", text(changed, "EffectiveStart"));
         JsonNode before = describe(arn, "2025-12-31T23:59:59Z");
-        assertEquals(List.of("2025-10-01T00:00:00Z", "2026-01-01T00:00:00Z", "rest", "Team",
+        assertEquals(List.of("2025-10-01T00:00:00Z", "2025-12-31T23:59:59Z", "rest", "Team",
                         "CostCategoryExpression.v1"),
                 List.of(text(before, "EffectiveStart"), text(before, "EffectiveEnd"), text(before, "DefaultValue"),
                         text(before, "Name"), text(before, "RuleVersion")));
@@ -64,21 +65,46 @@ class CostCategoryServiceTest {
         service.update(update(arn, ALL).put("EffectiveStart", "2025-11-01T01:00:00+01:00"));
         assertEquals("2025-11-01T00:00:00Z", text(describe(arn, "2025-12-31T00:00:00Z"), "EffectiveStart"));
         assertEquals("2025-11-01T00:00:00Z", text(describe(arn, null), "EffectiveStart"));
-        assertEquals("2025-11-01T00:00:00Z", text(describe(arn, "2025-10-31T00:00:00Z"), "EffectiveEnd"));
+        assertEquals("2025-10-31T23:59:59Z", text(describe(arn, "2025-10-31T00:00:00Z"), "EffectiveEnd"));
+    }
+
+    @Test
+    void aCategoryThatUpstreamsImageStoredIsReadWithAllItsDefinitions() {
+        String arn = "arn:aws:ce::" + ACCOUNT + ":costcategory/0f0f";
+        stored.putForAccount(ACCOUNT, arn, StorageJson.mapper().readValue("""
+                {"name": "Team", "arn": "%s", "definitions": [
+                  {"effectiveStart": "2025-10-01T00:00:00Z", "endsBefore": "2025-12-01T00:00:00Z",
+                   "ruleVersion": "CostCategoryExpression.v1", "rules": %s, "defaultValue": "rest",
+                   "splitChargeRules": [{"Source": "A", "Targets": ["B"], "Method": "EVEN"}]},
+                  {"effectiveStart": "2025-12-01T00:00:00Z", "endsBefore": null,
+                   "ruleVersion": "CostCategoryExpression.v1", "rules": %s, "defaultValue": null,
+                   "splitChargeRules": null}], "tags": {"k": "v"}}""".formatted(arn, ALL, ALL), CostCategory.class));
+
+        JsonNode before = describe(arn, "2025-11-30T00:00:00Z");
+        assertEquals(List.of("Team", "2025-10-01T00:00:00Z", "2025-11-30T23:59:59Z", "rest"),
+                List.of(text(before, "Name"), text(before, "EffectiveStart"), text(before, "EffectiveEnd"),
+                        text(before, "DefaultValue")));
+        assertEquals("EVEN", before.path("SplitChargeRules").path(0).path("Method").asString());
+        JsonNode now = describe(arn, null);
+        assertEquals("2025-12-01T00:00:00Z", text(now, "EffectiveStart"));
+        assertEquals(mapper.readTree(ALL), now.path("Rules"));
+        assertEquals(List.of(false, false, false),
+                List.of(now.has("EffectiveEnd"), now.has("DefaultValue"), now.has("SplitChargeRules")));
+        assertEquals(Map.of("k", "v"), service.storedTags(arn));
     }
 
     @Test
     void aDeletedCategoryKeepsTheMonthsBeforeThisOne() {
         String arn = text(service.create(request("Team", ALL, "2025-12-01T00:00:00Z")), "CostCategoryArn");
         ObjectNode named = mapper.createObjectNode().put("CostCategoryArn", arn);
-        assertEquals("2026-01-01T00:00:00Z", text(service.delete(named), "EffectiveEnd"));
+        assertEquals("2025-12-31T23:59:59Z", text(service.delete(named), "EffectiveEnd"));
 
         for (Executable refused : List.<Executable>of(() -> describe(arn, null), () -> service.delete(named),
                 () -> service.update(update(arn, ALL)), () -> service.listResourceAssociations(named),
                 () -> service.listTags(mapper.createObjectNode().put("ResourceArn", arn)))) {
             assertError("ResourceNotFoundException", refused);
         }
-        assertEquals("2026-01-01T00:00:00Z", text(describe(arn, "2025-12-05T00:00:00Z"), "EffectiveEnd"));
+        assertEquals("2025-12-31T23:59:59Z", text(describe(arn, "2025-12-05T00:00:00Z"), "EffectiveEnd"));
         assertEquals(0, list(null).path("CostCategoryReferences").size());
         assertEquals(arn, text(list("2025-12-05T00:00:00Z").path("CostCategoryReferences").path(0), "CostCategoryArn"));
 
@@ -211,7 +237,7 @@ class CostCategoryServiceTest {
         service.update(update(arn, ALL).put("DefaultValue", "rest"));
 
         assertEquals("2026-02-01T00:00:00Z", text(describe(arn, null), "EffectiveStart"));
-        assertEquals("2026-02-01T00:00:00Z", text(describe(arn, "2026-01-31T00:00:00Z"), "EffectiveEnd"));
+        assertEquals("2026-01-31T23:59:59Z", text(describe(arn, "2026-01-31T00:00:00Z"), "EffectiveEnd"));
     }
 
     private ObjectNode request(String name, String rules, String start) {

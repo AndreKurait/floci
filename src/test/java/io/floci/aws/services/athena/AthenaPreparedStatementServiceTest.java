@@ -191,12 +191,54 @@ class AthenaPreparedStatementServiceTest {
         for (int i = 0; i < 1000; i++) {
             f.service.create(REGION, "primary", "statement" + i, "q", null);
         }
-        assertThrows(AwsException.class, () -> f.service.create(REGION, "primary", "overflow", "q", null));
+        String refusal = "Cannot create prepared statement overflow. The number of prepared statements in this "
+                + "workgroup exceeds the limit of 1000.";
+        assertEquals(refusal, refused(() -> f.service.create(REGION, "primary", "overflow", "q", null)));
+        assertEquals(refusal, refused(() -> f.service.prepare(REGION, "primary", "overflow", "q")));
+        f.service.prepare(REGION, "primary", "statement0", "prepared");
+        assertEquals("prepared", f.service.get(REGION, "primary", "statement0").queryStatement());
         f.service.create(REGION, "other", "overflow", "q", null);
         f.service.update(REGION, "primary", "statement0", "updated", null);
         f.service.delete(REGION, "primary", "statement1");
         f.service.create(REGION, "primary", "replacement", "q", null);
         assertEquals(1000, f.athena.preparedStatementWorkGroup(REGION, "primary").getPreparedStatements().size());
+    }
+
+    @Test
+    void preparingAgainReplacesTheQueryAndKeepsTheDescription() {
+        Fixture f = new Fixture(new InMemoryStorage<>());
+        f.service.create(REGION, "primary", "by_year", "SELECT 1", "yearly");
+
+        f.service.prepare(REGION, "primary", "by_year", "SELECT 2");
+
+        PreparedStatement prepared = f.service.get(REGION, "primary", "by_year");
+        assertEquals(new PreparedStatement("by_year", "SELECT 2", "primary", "yearly", prepared.lastModifiedTime()),
+                prepared);
+    }
+
+    @Test
+    void aPageTokenOfAnotherWorkGroupIsMalformed() {
+        Fixture f = new Fixture(new InMemoryStorage<>());
+        f.createGroup("other");
+        for (String group : List.of("primary", "other")) {
+            f.service.create(REGION, group, "second", "SELECT 1", null);
+            f.service.create(REGION, group, "first", "SELECT 1", null);
+        }
+        String token = String.valueOf(f.service.list(REGION, "primary", 1, null).get("NextToken"));
+
+        assertEquals("The nextPageToken is malformed: " + token,
+                refused(() -> f.service.list(REGION, "other", 1, token)));
+        assertEquals(List.of(new PreparedStatement("second", null, null, null,
+                        f.service.get(REGION, "primary", "second").lastModifiedTime())),
+                f.service.list(REGION, "primary", 1, token).get("PreparedStatements"));
+    }
+
+    private static String refused(Runnable call) {
+        AwsException refused = assertThrows(AwsException.class, call::run);
+        assertEquals("InvalidRequestException", refused.getErrorCode());
+        assertEquals(Map.of("AthenaErrorCode", "INVALID_INPUT", "ErrorCode", "INVALID_INPUT"),
+                refused.getExtendedData());
+        return refused.getMessage();
     }
 
     @Test

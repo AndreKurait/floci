@@ -1644,6 +1644,7 @@ class CfnHandlerAccessTest {
                 | "DisableInboundStageTransitions": [{"StageName": "Deploy", "Reason": "a"}] \
                 | "DisableInboundStageTransitions": []
             SSM::PatchBaseline | ssm:RegisterDefaultPatchBaseline | "DefaultBaseline": true | "DefaultBaseline": false
+            SSM::PatchBaseline | ssm:RegisterPatchBaselineForPatchGroup | "PatchGroups": ["web"] | "PatchGroups": []
             SecurityHub::Hub | securityhub:UpdateSecurityHubConfiguration \
                 | "AutoEnableControls": false | "AutoEnableControls": true
             SecurityHub::Standard | securityhub:UpdateStandardsControl \
@@ -1902,6 +1903,22 @@ class CfnHandlerAccessTest {
         assertRefused(() -> changeRules("ec2:RevokeSecurityGroupIngress", Grant.GIVE, Grant.DROP));
         assertDoesNotThrow(() -> changeRules("ec2:RevokeSecurityGroupIngress", Grant.DROP));
         assertDoesNotThrow(() -> changeRules("ec2:*", Grant.GIVE, Grant.DROP));
+    }
+
+    /** What joins a baseline to a patch group takes it from none, and the right to change the baseline does neither. */
+    @Test
+    void aPatchGroupIsJoinedAndLeftByRequestsOfTheirOwn() {
+        BiFunction<String, Grant, Executable> change = (action, grant) -> () -> new CfnHandlerAccess(
+                CfnResourceAccesses.enforcing(policy(statement("Allow", "ssm:" + action)))).requireGrants(
+                "AWS::SSM::PatchBaseline", Map.of("PatchGroups", List.of(grant)), null, UnaryOperator.identity(),
+                "pb-0123456789abcdef0", Map.of(), CfnUpdatedValues.NONE, REGION);
+
+        assertDoesNotThrow(change.apply("RegisterPatchBaselineForPatchGroup", Grant.GIVE));
+        assertRefused(change.apply("RegisterPatchBaselineForPatchGroup", Grant.DROP));
+        assertDoesNotThrow(change.apply("DeregisterPatchBaselineForPatchGroup", Grant.DROP));
+        assertRefused(change.apply("DeregisterPatchBaselineForPatchGroup", Grant.GIVE));
+        assertRefused(change.apply("UpdatePatchBaseline", Grant.GIVE));
+        assertRefused(change.apply("UpdatePatchBaseline", Grant.DROP));
     }
 
     private static void changeRules(String action, Grant... grants) {

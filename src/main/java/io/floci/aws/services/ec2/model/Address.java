@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -25,6 +26,9 @@ public class Address {
      * restore it after association re-points the EIP at a reachable address.
      */
     private String allocatedPublicIp;
+    /** The service that allocated the address for one of the account's resources, {@code rnat}, or null. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String serviceManaged;
     private List<Tag> tags = new ArrayList<>();
 
     public Address() {}
@@ -43,6 +47,7 @@ public class Address {
         copy.privateIpAddress = privateIpAddress;
         copy.region = region;
         copy.allocatedPublicIp = allocatedPublicIp;
+        copy.serviceManaged = serviceManaged;
         copy.tags = new ArrayList<>(tags);
         return copy;
     }
@@ -77,6 +82,9 @@ public class Address {
 
     public String getAllocatedPublicIp() { return allocatedPublicIp; }
     public void setAllocatedPublicIp(String allocatedPublicIp) { this.allocatedPublicIp = allocatedPublicIp; }
+
+    public String getServiceManaged() { return serviceManaged; }
+    public void setServiceManaged(String serviceManaged) { this.serviceManaged = serviceManaged; }
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }

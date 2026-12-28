@@ -31,6 +31,7 @@ import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner.HttpsAddress;
 import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
@@ -132,8 +133,31 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     // The properties a node's daemons' hdfs-site.xml gets after Floci's own, and the primary node's metastore's, one to
     // a line, set where the cluster's YARN, or the node's group, has any (ClusterStorage.Yarn#hdfsSite).
     private static final String HDFS_SITE_VARIABLE = "FLOCI_HDFS_SITE";
-    // The same for a node's daemons' mapred-site.xml (ClusterStorage.Yarn#mapredSite).
+    // The same for a node's daemons' mapred-site.xml (ClusterStorage.Yarn#mapredSite), and yarn-site.xml
+    // (ClusterStorage.Yarn#yarnSite).
     private static final String MAPRED_SITE_VARIABLE = "FLOCI_HDFS_MAPRED_SITE";
+    private static final String YARN_SITE_VARIABLE = "FLOCI_HDFS_YARN_SITE";
+    // Set on every node of a cluster whose primary node's YARN serves its web pages over HTTPS alone, and to the HTTPS
+    // port of its JobHistory server where that does (yarnHttps, jobHistoryHttps): what reads them reads them over
+    // HTTPS, taking its own daemons' certificates as they are, as they need name no address it reaches them at.
+    private static final String YARN_HTTPS_VARIABLE = "FLOCI_YARN_HTTPS";
+    private static final String JOB_HISTORY_HTTPS_VARIABLE = "FLOCI_JOB_HISTORY_HTTPS_PORT";
+    // How a read of these asks: curl, its answer an error where it fails, and over HTTPS without checking the
+    // certificate, each look given five seconds.
+    private static final String WEB_READ = "curl -sfk -m 5 ";
+
+    // A YARN web server's address, the ResourceManager's or the timeline server's, at host on port, over HTTPS where
+    // YARN_HTTPS_VARIABLE is set: its HTTPS address takes its HTTP one's port (EmrService#YARN_HTTP_POLICY).
+    private static String yarnWeb(String host, int port) {
+        return "http${" + YARN_HTTPS_VARIABLE + ":+s}://" + host + ":" + port;
+    }
+
+    // The JobHistory server's web address, at the node's address, over HTTPS on its HTTPS port where
+    // JOB_HISTORY_HTTPS_VARIABLE names it.
+    private static String jobHistoryWeb() {
+        return "http${" + JOB_HISTORY_HTTPS_VARIABLE + ":+s}://" + BIND + ":${" + JOB_HISTORY_HTTPS_VARIABLE + ":-"
+                + EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT + "}";
+    }
     // The NameNode's JMX on its web port, which says when the DataNode has joined and safe mode has ended without
     // starting a JVM of hdfs's own each time it is asked; each look is given five seconds, so one the NameNode does not
     // answer while it starts is asked again.
@@ -178,13 +202,18 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     private static final String DFS_EXCLUDE = HDFS_CONF + "/dfs.exclude";
     private static final String YARN_EXCLUDE = HDFS_CONF + "/yarn.exclude";
     /** The ResourceManager's web port, "YARN ResourceManager | http://master-public-dns-name:8088/". */
-    static final int RESOURCE_MANAGER_WEB_PORT = 8088;
+    static final int RESOURCE_MANAGER_WEB_PORT = EmrServerlessSparkRunner.RESOURCE_MANAGER_WEB_PORT;
     /** A NodeManager's web port, "YARN NodeManager | http://coretask-public-dns-name:8042/". */
     static final int NODE_MANAGER_WEB_PORT = 8042;
+    /**
+     * Its HTTPS one, where YARN serves HTTPS, "8044" (Management Guide, "Understanding in-transit encryption"),
+     * Hadoop's default {@code yarn.nodemanager.webapp.https.address}'s.
+     */
+    static final int NODE_MANAGER_HTTPS_PORT = 8044;
     // The ResourceManager's cluster metrics on its web port, which say when the NodeManager has registered.
-    private static final String RESOURCE_MANAGER_METRICS = "http://" + BIND + ":" + RESOURCE_MANAGER_WEB_PORT
+    private static final String RESOURCE_MANAGER_METRICS = yarnWeb(BIND, RESOURCE_MANAGER_WEB_PORT)
             + "/ws/v1/cluster/metrics";
-    private static final String RESOURCE_MANAGER_NODES = "http://" + BIND + ":" + RESOURCE_MANAGER_WEB_PORT
+    private static final String RESOURCE_MANAGER_NODES = yarnWeb(BIND, RESOURCE_MANAGER_WEB_PORT)
             + "/ws/v1/cluster/nodes?states=";
     // "Amazon EMR versions 6.4.0 and later support an on-cluster file for detecting activity on the primary node:
     // /emr/metricscollector/isbusy."
@@ -204,7 +233,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     private static String yarnRead(String withYarn) {
         return String.join("; ",
                 "test -f " + HDFS_READY + " || exit 3",
-                "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then yarn=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_METRICS
+                "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then yarn=$(" + WEB_READ + "\"" + RESOURCE_MANAGER_METRICS
                         + "\") || exit 4" + withYarn + "; fi");
     }
 
@@ -233,16 +262,14 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     // first.
     private static final int NODE_STATS_SECONDS = 5;
     // The MapReduce JobHistory server's information on its web port, which says it has started.
-    private static final String JOB_HISTORY_INFO = "http://" + BIND + ":"
-            + EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT + "/ws/v1/history/info";
+    private static final String JOB_HISTORY_INFO = jobHistoryWeb() + "/ws/v1/history/info";
     // The MapReduce jobs the JobHistory server has finished, and under each one's id its counters.
-    private static final String JOB_HISTORY_JOBS = "http://" + BIND + ":"
-            + EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT + "/ws/v1/history/mapreduce/jobs";
+    private static final String JOB_HISTORY_JOBS = jobHistoryWeb() + "/ws/v1/history/mapreduce/jobs";
     // The ResourceManager's applications, without what each still asks for, which a query narrows.
-    private static final String RESOURCE_MANAGER_APPS = "http://" + BIND + ":" + RESOURCE_MANAGER_WEB_PORT
+    private static final String RESOURCE_MANAGER_APPS = yarnWeb(BIND, RESOURCE_MANAGER_WEB_PORT)
             + "/ws/v1/cluster/apps?deSelects=resourceRequests";
     /** The YARN timeline server's web port, Hadoop's default {@code yarn.timeline-service.webapp.address}'s. */
-    static final int TIMELINE_WEB_PORT = 8188;
+    static final int TIMELINE_WEB_PORT = EmrServerlessSparkRunner.TIMELINE_WEB_PORT;
     /** The port the Tez UI is served on, at {@link #TEZ_UI_PATH}: "Tez | http://master-public-dns-name:8080/tez-ui". */
     static final int TEZ_UI_PORT = 8080;
     static final String TEZ_UI_PATH = "/tez-ui/";
@@ -251,9 +278,35 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     // reads, names the timeline server and the ResourceManager by the node's name, whose links Floci makes the
     // browser's.
     private static final String TIMELINE_VARIABLE = "FLOCI_YARN_TIMELINE";
+    /**
+     * The auxiliary service a cluster's NodeManagers serve Tez's own shuffle as, beside MapReduce's, where Hive's Tez
+     * shuffles through it ("Enabled Tez Shuffle Handler by default for Hive on Tez jobs", Release Guide, "Amazon EMR
+     * 6.11.0 - Hive changes"), by the name EMR Serverless's tez-site.xml gives it. Its handler, from the image's Tez,
+     * in a class loader of its own, listens on Tez's default port, 13563, over HTTP whatever the cluster's in-transit
+     * encryption, as EMR's Tez endpoints have none and MapReduce's shuffle port "is only used by Hadoop MapReduce"
+     * (Management Guide, "Understanding in-transit encryption").
+     */
+    static final String TEZ_SHUFFLE_SERVICE = "tez_shuffle";
+    private static final String TEZ_SHUFFLE_HANDLER = "org.apache.tez.auxservices.ShuffleHandler";
+    private static final String TEZ_SHUFFLE_JAR = "/usr/lib/tez/tez-aux-services.jar";
+    private static final String TEZ_SHUFFLE_VARIABLE = "FLOCI_TEZ_SHUFFLE";
     private static final String TEZ_UI_VARIABLE = "FLOCI_TEZ_UI";
-    private static final String TIMELINE_ABOUT = "http://" + BIND + ":" + TIMELINE_WEB_PORT + "/ws/v1/timeline";
-    private static final String TEZ_UI_PAGE = "http://" + BIND + ":" + TEZ_UI_PORT + TEZ_UI_PATH;
+    private static final String TIMELINE_ABOUT = yarnWeb(BIND, TIMELINE_WEB_PORT) + "/ws/v1/timeline";
+    // Set on such a node whose Tez UI serves HTTPS (Yarn#tezUiHttps): its files are served over TLS with the node's PEM
+    // files (EmrTlsCertificates.PEM_FOLDER) by TEZ_UI_SERVER, which the node writes, its key made the daemons' user's,
+    // each connection's handshake in its own thread, so one that sends nothing holds up no other.
+    private static final String TEZ_UI_HTTPS_VARIABLE = "FLOCI_TEZ_UI_HTTPS";
+    private static final String TEZ_UI_SERVER = "/tmp/floci-tez-ui.py";
+    private static final List<String> TEZ_UI_SERVER_PROGRAM = List.of(
+            "import functools, http.server, ssl, sys",
+            "context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)",
+            "context.load_cert_chain(sys.argv[3], sys.argv[4])",
+            "server = http.server.ThreadingHTTPServer((sys.argv[1], int(sys.argv[2])),",
+            "    functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[5]))",
+            "server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)",
+            "server.serve_forever()");
+    private static final String TEZ_UI_PAGE = "http${" + TEZ_UI_HTTPS_VARIABLE + ":+s}://" + BIND + ":" + TEZ_UI_PORT
+            + TEZ_UI_PATH;
     private static final String TEZ_UI_CONFIG = "/etc/tez-ui/conf/configs.js";
     // The Tez UI's files, which an image with Tez has, one with Hive or Floci's Pig.
     private static final String TEZ_UI_FILES = "/usr/lib/tez/tez-ui";
@@ -274,6 +327,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     // Set on a primary node that runs a Spark History Server, as on a cluster with Spark; its version on its web port
     // says it has started.
     private static final String SPARK_HISTORY_VARIABLE = "FLOCI_SPARK_HISTORY";
+    // Set on such a node whose Spark History Server serves HTTPS (Yarn#sparkHistoryHttps), to its HTTPS port: it reads
+    // the image's Spark defaults, then its TLS settings (EmrTlsCertificates.SPARK_HISTORY), from a file only hadoop,
+    // whom the node's daemons run as, reads, and its version on that port says it has started.
+    private static final String SPARK_HISTORY_HTTPS_VARIABLE = "FLOCI_SPARK_HISTORY_HTTPS_PORT";
+    private static final String SPARK_HISTORY_PROPERTIES = "/tmp/floci-spark-history.conf";
+    private static final String SPARK_DEFAULTS = "${SPARK_CONF_DIR:-/usr/lib/spark/conf}/spark-defaults.conf";
     // Set on a cluster's primary node that runs Flink's history server, to the port it takes, with the configuration it
     // reads in this folder; its configuration on its web port says it has started.
     private static final String FLINK_HISTORY_VARIABLE = "FLOCI_FLINK_HISTORY";
@@ -287,8 +346,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             "appender.floci.type = Console",
             "appender.floci.layout.type = PatternLayout",
             "appender.floci.layout.pattern = %d{yyyy-MM-dd HH:mm:ss,SSS} %-5p %-60c %x - %m%n");
-    private static final String SPARK_HISTORY_VERSION = "http://" + BIND + ":"
-            + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT + "/api/v1/version";
+    private static final String SPARK_HISTORY_VERSION = "http${" + SPARK_HISTORY_HTTPS_VARIABLE + ":+s}://" + BIND
+            + ":${" + SPARK_HISTORY_HTTPS_VARIABLE + ":-" + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT + "}"
+            + "/api/v1/version";
     // Where a NodeManager keeps its containers' logs, on the node's volume, as <application>/<container>/<file>.
     private static final String YARN_LOGS = "/mnt/yarn/logs";
     private static final int LOG_LISTING_SECONDS = 30;
@@ -385,10 +445,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                     + " || exit",
             "  timeline_store=" + HISTORY_TIMELINE,
             "fi",
+            "tez_shuffle=; [ -z \"$" + TEZ_SHUFFLE_VARIABLE + "\" ] || tez_shuffle=\"" + String.join("", List.of(
+                    property("yarn.nodemanager.aux-services." + TEZ_SHUFFLE_SERVICE + ".class", TEZ_SHUFFLE_HANDLER),
+                    property("yarn.nodemanager.aux-services." + TEZ_SHUFFLE_SERVICE + ".classpath", TEZ_SHUFFLE_JAR)))
+                    + "\"",
             "timeline=; [ -z \"$" + TIMELINE_VARIABLE + "\" ] || timeline=\"" + String.join("", List.of(
                     property("yarn.timeline-service.enabled", "true"),
                     property("yarn.timeline-service.hostname", "$FLOCI_HDFS_HOST"),
                     property("yarn.timeline-service.bind-host", "$FLOCI_HDFS_BIND"),
+                    property(HttpsAddress.TIMELINE.property(), HttpsAddress.TIMELINE.on("$FLOCI_HDFS_HOST")),
                     property("yarn.timeline-service.leveldb-timeline-store.path", "$timeline_store"),
                     property("yarn.timeline-service.ttl-ms", String.valueOf(TIMELINE_TTL_MS)),
                     property("yarn.timeline-service.http-cross-origin.enabled", "true"),
@@ -399,14 +464,20 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                     property("yarn.resourcemanager.system-metrics-publisher.enabled", "true"))) + "\"",
             "if [ -n \"$" + TEZ_UI_VARIABLE + "\" ]; then",
             "  mkdir -p " + TEZ_UI_CONFIG.substring(0, TEZ_UI_CONFIG.lastIndexOf('/')) + " && printf '%s\\n' 'ENV = {'"
-                    + " '  hosts: {' \"    timeline: 'http://$FLOCI_HDFS_HOST:" + TIMELINE_WEB_PORT + "',\""
-                    + " \"    rm: 'http://$FLOCI_HDFS_HOST:" + RESOURCE_MANAGER_WEB_PORT + "',\" '  },' '};'"
+                    + " '  hosts: {' \"    timeline: '" + yarnWeb("$FLOCI_HDFS_HOST", TIMELINE_WEB_PORT) + "',\""
+                    + " \"    rm: '" + yarnWeb("$FLOCI_HDFS_HOST", RESOURCE_MANAGER_WEB_PORT) + "',\" '  },' '};'"
                     + " > " + TEZ_UI_CONFIG + " || exit",
+            "  if [ -n \"$" + TEZ_UI_HTTPS_VARIABLE + "\" ]; then",
+            "    chown hadoop:hadoop " + EmrTlsCertificates.PEM_PRIVATE_KEY + " || exit",
+            "    printf '%s\\n'" + TEZ_UI_SERVER_PROGRAM.stream().map(line -> " '" + line + "'")
+                    .collect(Collectors.joining()) + " > " + TEZ_UI_SERVER + " || exit",
+            "  fi",
             "fi",
             "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then",
             "  printf '%s\\n' '<configuration>'" + yarnProperties(List.of(
                     "yarn.resourcemanager.hostname", "$FLOCI_HDFS_HOST",
                     "yarn.resourcemanager.bind-host", "$FLOCI_HDFS_BIND",
+                    HttpsAddress.RESOURCE_MANAGER.property(), HttpsAddress.RESOURCE_MANAGER.on("$FLOCI_HDFS_HOST"),
                     "yarn.nodemanager.bind-host", "$FLOCI_HDFS_BIND",
                     "yarn.nodemanager.resource.memory-mb", "$" + YARN_MEMORY_VARIABLE,
                     "yarn.nodemanager.resource.cpu-vcores", "$" + YARN_VCORES_VARIABLE,
@@ -418,10 +489,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                     "yarn.nodemanager.local-dirs", "/mnt/yarn/local",
                     "yarn.nodemanager.log-dirs", "/mnt/yarn/logs",
                     "yarn.nodemanager.disk-health-checker.max-disk-utilization-per-disk-percentage", "100",
-                    "yarn.nodemanager.aux-services", "mapreduce_shuffle",
+                    "yarn.nodemanager.aux-services",
+                    "mapreduce_shuffle${" + TEZ_SHUFFLE_VARIABLE + ":+," + TEZ_SHUFFLE_SERVICE + "}",
                     "yarn.resourcemanager.nodes.exclude-path", YARN_EXCLUDE,
                     "yarn.resourcemanager.decommissioning-nodes-watcher.poll-interval-secs", "3"))
-                    + " \"$timeline\" '</configuration>' > " + HDFS_CONF + "/yarn-site.xml || exit",
+                    + " \"$tez_shuffle\" \"$timeline\" \"$" + YARN_SITE_VARIABLE + "\" '</configuration>' > "
+                    + HDFS_CONF + "/yarn-site.xml || exit",
             "  printf '%s\\n' '<configuration>'" + yarnProperties(List.of(
                     "yarn.scheduler.capacity.root.queues", "default",
                     "yarn.scheduler.capacity.root.default.capacity", "100",
@@ -432,6 +505,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                     "mapreduce.jobhistory.address", "$FLOCI_HDFS_HOST:" + EmrServerlessSparkRunner.JOB_HISTORY_PORT,
                     "mapreduce.jobhistory.webapp.address",
                     "$FLOCI_HDFS_HOST:" + EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT,
+                    HttpsAddress.JOB_HISTORY.property(), HttpsAddress.JOB_HISTORY.on("$FLOCI_HDFS_HOST"),
                     "mapreduce.jobhistory.admin.address", "$FLOCI_HDFS_HOST:10033",
                     "mapreduce.jobhistory.bind-host", "$FLOCI_HDFS_BIND"))
                     + " \"$" + MAPRED_SITE_VARIABLE + "\" '</configuration>' > " + HDFS_CONF
@@ -585,8 +659,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                     + "if [ -d " + TEZ_UI_FILES + " ]; then tez_ui=1; "
                     + "else echo \"Floci: no Tez UI in this image, at " + TEZ_UI_FILES + "\" >&2; fi; fi; "
                     + "if [ -n \"$tez_ui\" ]; then "
-                    + "python3 -m http.server " + TEZ_UI_PORT + " --bind $FLOCI_HDFS_BIND --directory /usr/lib/tez"
-                    + " > /dev/null 2>&1 & n=$((n + 1)); fi; "
+                    + "if [ -n \"$" + TEZ_UI_HTTPS_VARIABLE + "\" ]; then "
+                    + "python3 " + TEZ_UI_SERVER + " $FLOCI_HDFS_BIND " + TEZ_UI_PORT + " "
+                    + EmrTlsCertificates.PEM_CERTIFICATE_CHAIN + " "
+                    + EmrTlsCertificates.PEM_PRIVATE_KEY + " /usr/lib/tez > /dev/null 2>&1 & "
+                    + "else python3 -m http.server " + TEZ_UI_PORT + " --bind $FLOCI_HDFS_BIND --directory /usr/lib/tez"
+                    + " > /dev/null 2>&1 & fi; n=$((n + 1)); fi; "
                     + "JDK_JAVA_OPTIONS=\"" + hadoopOpens() + "\" yarn resourcemanager & n=$((n + 1)); "
                     + "if [ -z \"$" + NODE_WORKERS_VARIABLE + "\" ]; then "
                     + "JDK_JAVA_OPTIONS=\"" + hadoopOpens() + "\" yarn nodemanager & n=$((n + 1)); fi; "
@@ -602,11 +680,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                     + "hdfs dfs -mkdir -p $dirs || exit 1; "
                     + "fi; "
                     + HBASE_PRIMARY_DAEMONS
-                    + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then "
+                    + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then history=; "
+                    + "if [ -n \"$" + SPARK_HISTORY_HTTPS_VARIABLE + "\" ]; then "
+                    + "(umask 077; { [ ! -f \"" + SPARK_DEFAULTS + "\" ] || cat \"" + SPARK_DEFAULTS + "\"; echo; cat "
+                    + EmrTlsCertificates.SPARK_HISTORY + "; } > " + SPARK_HISTORY_PROPERTIES + ") || exit 1; "
+                    + "history=\"--properties-file " + SPARK_HISTORY_PROPERTIES + "\"; fi; "
                     + "SPARK_LOCAL_IP=$FLOCI_HDFS_BIND SPARK_HISTORY_OPTS=\"-Dspark.history.fs.logDirectory="
                     + "hdfs://$FLOCI_HDFS_HOST:8020" + EmrServerlessSparkRunner.SPARK_EVENT_LOGS
                     + " -Dspark.history.ui.port=" + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT + "\""
-                    + " /usr/lib/spark/bin/spark-class org.apache.spark.deploy.history.HistoryServer & n=$((n + 1)); "
+                    + " /usr/lib/spark/bin/spark-class org.apache.spark.deploy.history.HistoryServer $history"
+                    + " & n=$((n + 1)); "
                     + "fi; "
                     + "if [ -n \"$" + FLINK_HISTORY_VARIABLE + "\" ]; then "
                     + String.join("; ", EmrServerlessSparkRunner.flinkConfCopy(FLINK_HISTORY_CONF,
@@ -630,21 +713,21 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                     + untilReady("(exec 3<>/dev/tcp/127.0.0.1/" + HIVE_METASTORE_PORT + ") 2>/dev/null")
                     + "fi; "
                     + "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then "
-                    + untilReady("curl -sf -m 5 " + RESOURCE_MANAGER_METRICS
+                    + untilReady(WEB_READ + RESOURCE_MANAGER_METRICS
                             + " | grep -q \"\\\"activeNodes\\\":[1-9]\"")
-                    + untilReady("curl -sf -m 5 " + JOB_HISTORY_INFO + " | grep -q historyInfo")
+                    + untilReady(WEB_READ + JOB_HISTORY_INFO + " | grep -q historyInfo")
                     + "fi; "
                     + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then "
-                    + untilReady("curl -sf -m 5 " + SPARK_HISTORY_VERSION + " > /dev/null")
+                    + untilReady("curl -sfk -m 5 " + SPARK_HISTORY_VERSION + " > /dev/null")
                     + "fi; "
                     + "if [ -n \"$" + FLINK_HISTORY_VARIABLE + "\" ]; then "
                     + untilReady("curl -sf -m 5 " + FLINK_HISTORY_CONFIG + " > /dev/null")
                     + "fi; "
                     + "if [ -n \"$" + TIMELINE_VARIABLE + "\" ]; then "
-                    + untilReady("curl -sf -m 5 " + TIMELINE_ABOUT + " > /dev/null")
+                    + untilReady(WEB_READ + TIMELINE_ABOUT + " > /dev/null")
                     + "fi; "
                     + "if [ -n \"$tez_ui\" ]; then "
-                    + untilReady("curl -sf -m 5 " + TEZ_UI_PAGE + " > /dev/null")
+                    + untilReady("curl -sfk -m 5 " + TEZ_UI_PAGE + " > /dev/null")
                     + "fi; "
                     + "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
                     + untilReady(EmrHbase.masterReady(BIND))
@@ -669,7 +752,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                     + "n=1; if [ -n \"$" + NODE_CORE_VARIABLE + "\" ]; then JDK_JAVA_OPTIONS=\"" + hadoopOpens()
                     + "\" hdfs datanode & n=2; fi; "
                     + "JDK_JAVA_OPTIONS=\"" + hadoopOpens() + "\" yarn nodemanager & "
-                    + untilReady("curl -sf -m 5 \"http://$FLOCI_HDFS_HOST:8088/ws/v1/cluster/nodes?states=RUNNING\""
+                    + untilReady(WEB_READ + "\"" + yarnWeb("$FLOCI_HDFS_HOST", RESOURCE_MANAGER_WEB_PORT)
+                            + "/ws/v1/cluster/nodes?states=RUNNING\""
                             + " | grep -q \"\\\"nodeHostName\\\":\\\"$" + NODE_HOST_VARIABLE + "\\\"\"")
                     + "if [ -n \"$" + NODE_CORE_VARIABLE + "\" ]; then "
                     + untilReady("curl -sf -m 5 \"http://$FLOCI_HDFS_HOST:9870/jmx?qry=Hadoop:service=NameNode,"
@@ -1262,12 +1346,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             boolean everyWorkerJoined = network != null && clusterSubnet(clusterId) != null
                     && (!primaryAlone(hiveMetastore, yarn) || !yarn.primaryWorks());
             storage = storage.withYarn(host, everyWorkerJoined ? awsEnv.flociEndpoint() : flociEndpointOn(name))
-                    .withHdfsSite(yarn.hdfsSite());
+                    .withHdfsSite(yarn.hdfsSite()).withYarnSite(yarn.yarnSite());
             if (yarn.sparkHistory()) {
                 storage = storage.withSparkHistoryServer(host);
             }
             if (yarn.timelineServer()) {
                 storage = storage.withTimelineServer(host);
+            }
+            if (yarn.tezShuffle()) {
+                storage = storage.withTezShuffle(TEZ_SHUFFLE_SERVICE);
             }
             return yarn.nodes().stream().anyMatch(Node::core) ? storage.withReplication(yarn.replication()) : storage;
         }
@@ -1420,11 +1507,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         return node.image() != null ? node.image() : request.imageId();
     }
 
-    // The YARN as node's daemons run it: the cluster's, with the hdfs-site and mapred-site settings and the
+    // The YARN as node's daemons run it: the cluster's, with the hdfs-site, mapred-site and yarn-site settings and the
     // certificates' ssl-server.xml and ssl-client.xml properties of the node's own group where it has other ones.
     private static Yarn nodeYarn(Yarn yarn, Node node) {
         Yarn own = node.hdfsSite() != null ? yarn.withHdfsSite(node.hdfsSite()) : yarn;
         own = node.mapredSite() != null ? own.withMapredSite(node.mapredSite()) : own;
+        own = node.yarnSite() != null ? own.withYarnSite(node.yarnSite()) : own;
         return node.tls() != null ? own.withTls(node.tls()) : own;
     }
 
@@ -1521,6 +1609,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             spec.withEnv(HADOOP_FOLDER_VARIABLE, yarn.hadoopFolder());
         }
         siteVariables(spec, yarn);
+        webVariables(spec, request.yarn());
         try {
             createAndStart(spec.build(), clusterId, request.accountId(), request.region(), yarn);
         } catch (RuntimeException e) {
@@ -1760,7 +1849,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                     : request.imageId(), name, teardown, drainingRegionServer(request, name));
             return false;
         }
-        return node.hdfsDone() && onPrimary(request.clusterId(), "curl -sf -m 5 \"" + RESOURCE_MANAGER_NODES
+        return node.hdfsDone() && onPrimary(request.clusterId(), WEB_READ + "\"" + RESOURCE_MANAGER_NODES
                 + "DECOMMISSIONED\" | grep -q '\"nodeHostName\":\"" + node.host() + "\"'");
     }
 
@@ -1913,8 +2002,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         yarnSpec(spec, yarn, yarn != null ? yarn.hbase() : null);
         if (yarn != null) {
             specPart(spec, "sparkHistory", yarn.sparkHistory());
+            specPart(spec, "sparkHistoryHttps", yarn.sparkHistoryHttps());
             specPart(spec, "timelineServer", yarn.timelineServer());
             specPart(spec, "tezUi", yarn.tezUi());
+            specPart(spec, "tezUiHttps", yarn.tezUiHttps());
             specPart(spec, "flinkHistory", yarn.flinkHistory() == null ? null : yarn.flinkHistory().webPort());
             specPart(spec, "flinkHistoryEnvironment",
                     yarn.flinkHistory() == null ? null : yarn.flinkHistory().environment());
@@ -1967,6 +2058,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         specPart(spec, "coreSite", yarn.coreSite());
         specPart(spec, "hdfsSite", yarn.hdfsSite());
         specPart(spec, "mapredSite", yarn.mapredSite());
+        specPart(spec, "yarnSite", yarn.yarnSite());
+        specPart(spec, "tezShuffle", yarn.tezShuffle());
         if (yarn.tls() != null) {
             specPart(spec, "tlsLocation", yarn.tls().location());
             specPart(spec, "sslServer", yarn.tls().sslServer());
@@ -2056,8 +2149,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     }
 
     // The variables NODE_SETUP writes a node's daemons' core-site.xml and hdfs-site.xml properties from, as yarn, the
-    // cluster's YARN as the node runs it, has any.
+    // cluster's YARN as the node runs it, has any, and the one that has its NodeManager run Tez's shuffle handler too.
     private static void siteVariables(ContainerBuilder.Builder spec, Yarn yarn) {
+        if (yarn.tezShuffle()) {
+            spec.withEnv(TEZ_SHUFFLE_VARIABLE, "1");
+        }
         if (!yarn.coreSite().isEmpty()) {
             spec.withEnv(CORE_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperties(yarn.coreSite()));
         }
@@ -2067,6 +2163,51 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         if (!yarn.mapredSite().isEmpty()) {
             spec.withEnv(MAPRED_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperties(yarn.mapredSite()));
         }
+        if (!yarn.yarnSite().isEmpty()) {
+            spec.withEnv(YARN_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperties(yarn.yarnSite()));
+        }
+    }
+
+    // The variables that make what reads the primary node's YARN and JobHistory web servers, on a node, read them over
+    // HTTPS where they serve it, as primary, the cluster's YARN as that node runs it, says.
+    private static void webVariables(ContainerBuilder.Builder spec, Yarn primary) {
+        if (yarnHttps(primary)) {
+            spec.withEnv(YARN_HTTPS_VARIABLE, "1");
+        }
+        if (jobHistoryHttps(primary)) {
+            spec.withEnv(JOB_HISTORY_HTTPS_VARIABLE, String.valueOf(EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT));
+        }
+    }
+
+    /**
+     * Whether yarn's YARN daemons, as its primary node runs them, serve their web pages over HTTPS alone: Hadoop's
+     * {@code HTTPS_ONLY}, in any case, as Hadoop reads it; any other value, its {@code HTTP_AND_HTTPS} among them, is
+     * HTTP alone to YARN's web servers.
+     */
+    static boolean yarnHttps(Yarn yarn) {
+        return EmrService.HTTPS_ONLY.equalsIgnoreCase(yarn.yarnSite().get(EmrService.YARN_HTTP_POLICY));
+    }
+
+    /** The same for its MapReduce JobHistory server. */
+    static boolean jobHistoryHttps(Yarn yarn) {
+        return EmrService.HTTPS_ONLY.equalsIgnoreCase(yarn.mapredSite().get(EmrService.JOB_HISTORY_HTTP_POLICY));
+    }
+
+    /** The port yarn's primary node's NodeManager serves its web pages on, HTTPS's where it serves HTTPS. */
+    static int nodeManagerWebPort(Yarn yarn) {
+        return yarnHttps(yarn) ? NODE_MANAGER_HTTPS_PORT : NODE_MANAGER_WEB_PORT;
+    }
+
+    /** The port of the web interface of a cluster's Spark History Server, its HTTPS one where it serves HTTPS. */
+    static int sparkHistoryWebPort(Yarn yarn) {
+        return yarn.sparkHistoryHttps() ? EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT
+                : EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT;
+    }
+
+    /** The same for its JobHistory server. */
+    static int jobHistoryWebPort(Yarn yarn) {
+        return jobHistoryHttps(yarn) ? EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT
+                : EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT;
     }
 
     // Creates and starts the container of a node of a cluster whose YARN is yarn, with the key stores the certificates
@@ -2196,12 +2337,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             // Its web interfaces, which Floci's application UI links reach, published on the host's loopback interface
             // alone, as Floci on the host reaches them there, and they take no credentials.
             spec.withLoopbackPortBinding(RESOURCE_MANAGER_WEB_PORT, 0)
-                    .withLoopbackPortBinding(EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT, 0);
+                    .withLoopbackPortBinding(jobHistoryWebPort(yarn), 0);
             if (yarn.primaryWorks()) {
-                spec.withLoopbackPortBinding(NODE_MANAGER_WEB_PORT, 0);
+                spec.withLoopbackPortBinding(nodeManagerWebPort(yarn), 0);
             }
             if (yarn.sparkHistory()) {
-                spec.withLoopbackPortBinding(EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT, 0);
+                spec.withLoopbackPortBinding(sparkHistoryWebPort(yarn), 0);
             }
             if (yarn.flinkHistory() != null) {
                 spec.withLoopbackPortBinding(yarn.flinkHistory().webPort(), 0);
@@ -2233,6 +2374,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                     .withEnv(YARN_VCORES_VARIABLE, String.valueOf(yarn.vcores()))
                     .withEnv(REPLICATION_VARIABLE, String.valueOf(yarn.replication()));
             siteVariables(spec, yarn);
+            webVariables(spec, yarn);
             if (!yarn.primaryWorks()) {
                 spec.withEnv(NODE_WORKERS_VARIABLE, "1");
             }
@@ -2241,6 +2383,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             }
             if (yarn.sparkHistory()) {
                 spec.withEnv(SPARK_HISTORY_VARIABLE, "1");
+            }
+            if (yarn.sparkHistoryHttps()) {
+                spec.withEnv(SPARK_HISTORY_HTTPS_VARIABLE,
+                        String.valueOf(EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT));
             }
             if (yarn.flinkHistory() != null) {
                 spec.withEnv(FLINK_HISTORY_VARIABLE, String.valueOf(yarn.flinkHistory().webPort()));
@@ -2251,6 +2397,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             }
             if (yarn.tezUi()) {
                 spec.withEnv(TEZ_UI_VARIABLE, "1");
+            }
+            if (yarn.tezUiHttps()) {
+                spec.withEnv(TEZ_UI_HTTPS_VARIABLE, "1");
             }
             if (yarn.hbase() != null && !shared) {
                 // ZooKeeper and HBase's master, and a region server where the node works, named after the node, as the
@@ -3239,20 +3388,22 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         long end = to.toEpochMilli() - 1;
         String started = "startedTimeBegin=" + begin + "&startedTimeEnd=" + end;
         String finished = "finishedTimeBegin=" + begin + "&finishedTimeEnd=" + end;
-        String applications = "; submitted=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_APPS + "&" + started
-                + "\") || exit 4; ended=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_APPS + "&" + finished + "\") || exit 4";
+        String applications = "; submitted=$(" + WEB_READ + "\"" + RESOURCE_MANAGER_APPS + "&" + started
+                + "\") || exit 4; ended=$(" + WEB_READ + "\"" + RESOURCE_MANAGER_APPS + "&" + finished
+                + "\") || exit 4";
         if (!jobCounters) {
             return String.join("; ", primaryReads(applications), printLine("yarn", "yarn"),
                     printLine("submitted", "submitted"), printLine("ended", "ended"), printLine("hdfs", "hdfs"),
                     "printf 'missed=counters\\n'");
         }
         return String.join("; ",
-                primaryReads(applications + "; jobs=$(curl -sf -m 5 \"" + JOB_HISTORY_JOBS + "?" + finished
+                primaryReads(applications + "; jobs=$(" + WEB_READ + "\"" + JOB_HISTORY_JOBS + "?" + finished
                         + "\") || exit 4"),
                 printLine("yarn", "yarn"), printLine("submitted", "submitted"), printLine("ended", "ended"),
                 printLine("jobs", "jobs"), printLine("hdfs", "hdfs"),
                 "for job in $(printf %s \"$jobs\" | grep -o '\"id\" *: *\"job_[0-9_]*\"' | grep -o 'job_[0-9_]*'); do "
-                        + "if [ \"$SECONDS\" -ge " + JOB_COUNTERS_UNTIL_SECONDS + " ] || ! counters=$(curl -sf -m 5 \""
+                        + "if [ \"$SECONDS\" -ge " + JOB_COUNTERS_UNTIL_SECONDS + " ] || ! counters=$(" + WEB_READ
+                        + "\""
                         + JOB_HISTORY_JOBS + "/$job/counters\"); then printf 'missed=counters\\n'; break; fi; "
                         + printLine("counters", "counters") + "; done");
     }

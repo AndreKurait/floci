@@ -17,7 +17,6 @@ import jakarta.inject.Inject;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Supplier;
 
 /**
  * Reads a package from S3 for a caller of Lambda that has the permissions the read needs: "To publish a layer version
@@ -77,14 +76,15 @@ public class LambdaPackageAccess {
             this.account = account;
         }
 
-        /** {@link LambdaPackageAccess#read}, in the caller's account. */
-        <T> T read(String what, String bucket, String key, String versionId, String region, Reader<T> reader) {
-            return inCallersAccount(() ->
-                    LambdaPackageAccess.this.read(caller, what, bucket, key, versionId, region, reader));
+        /** The caller's account. */
+        String account() {
+            return account;
         }
 
-        <T> T inCallersAccount(Supplier<T> call) {
-            return RequestScopes.callInAccount(account, null, call);
+        /** {@link LambdaPackageAccess#read}, in the caller's account. */
+        <T> T read(String what, String bucket, String key, String versionId, String region, Reader<T> reader) {
+            return RequestScopes.callInAccount(account, null, () ->
+                    LambdaPackageAccess.this.read(caller, what, bucket, key, versionId, region, reader));
         }
     }
 

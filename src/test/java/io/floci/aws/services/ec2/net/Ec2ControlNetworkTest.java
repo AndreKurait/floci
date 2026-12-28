@@ -17,8 +17,9 @@ import io.floci.aws.lifecycle.EmulatorLifecycle;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
+import io.floci.aws.services.ec2.Ec2MetadataServerLifecycleHook;
 import io.floci.aws.services.ec2.Ec2Service;
-import io.floci.aws.services.ec2.Ec2Startup;
+import io.floci.aws.services.ec2.Ec2StartupHook;
 import io.floci.aws.testing.ManualRetryTimer;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
@@ -27,7 +28,6 @@ import io.floci.core.lifecycle.InitLifecycleState;
 import io.floci.core.storage.PersistentPathValidator;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.ShutdownEvent;
-import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
@@ -632,7 +632,7 @@ class Ec2ControlNetworkTest {
 
     private List<String> startupWarnings() {
         return LogCapture.warnings(LogCapture.captureFromThisThread(Ec2ControlNetwork.class,
-                () -> control.onStart(null)));
+                () -> control.onStartup()));
     }
 
     @ParameterizedTest
@@ -695,14 +695,14 @@ class Ec2ControlNetworkTest {
 
     /**
      * At startup the network is ready before the instances are restored, which are told where they reach Floci there,
-     * and after the emulator's own steps, which start IMDS. The beans are given in the opposite order, which any two
-     * of one priority would keep.
+     * and after IMDS has started, which listens on it.
      */
     @Test
-    void atStartupItComesAfterTheEmulatorsOwnStepsAndBeforeTheInstancesAreRestored() {
-        assertEquals(List.of(EmulatorLifecycle.class, Ec2ControlNetwork.class, Ec2Startup.class),
-                observers(StartupEvent.class, Ec2Startup.class, Ec2ControlNetwork.class, EmulatorLifecycle.class)
-                        .stream().map(Observer::bean).toList());
+    void atStartupItComesAfterTheMetadataServerAndBeforeTheInstancesAreRestored() {
+        int order = new Ec2ControlNetworkStartupHook(control).startupOrder();
+
+        assertTrue(new Ec2MetadataServerLifecycleHook(config, imds).startupOrder() < order);
+        assertTrue(order < new Ec2StartupHook(mock(Ec2Service.class)).startupOrder());
     }
 
     /**

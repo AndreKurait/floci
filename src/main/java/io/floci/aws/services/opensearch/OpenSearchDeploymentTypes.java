@@ -8,10 +8,12 @@ import io.floci.aws.services.opensearch.model.EncryptionAtRestOptions;
 import io.floci.aws.services.opensearch.model.NodeToNodeEncryptionOptions;
 import io.floci.aws.services.opensearch.model.OffPeakWindowOptions;
 import io.floci.aws.services.opensearch.model.VpcOptions;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -81,7 +83,8 @@ final class OpenSearchDeploymentTypes {
                 || turnsOnNodeToNodeEncryption(domain.getNodeToNodeEncryptionOptions(),
                         options.nodeToNodeEncryptionOptions())
                 || (options.advancedOptions() != null
-                        && !options.advancedOptions().equals(domain.getAdvancedOptions()));
+                        && !options.advancedOptions().equals(domain.getAdvancedOptions()))
+                || OpenSearchSettings.needsBlueGreen(domain.getSettings(), mergedSettings(domain, options));
     }
 
     private static boolean changesAnything(ObjectMapper mapper, Domain domain, ClusterConfig clusterConfig, EbsOptions ebsOptions,
@@ -107,7 +110,8 @@ final class OpenSearchDeploymentTypes {
         if (options == null) {
             return false;
         }
-        return changes(mapper, options.advancedSecurityOptions(), domain.getAdvancedSecurityOptions())
+        return !mergedSettings(domain, options).equals(domain.getSettings())
+                || changes(mapper, options.advancedSecurityOptions(), domain.getAdvancedSecurityOptions())
                 || changes(mapper, options.encryptionAtRestOptions(), domain.getEncryptionAtRestOptions())
                 || changes(mapper, options.nodeToNodeEncryptionOptions(), domain.getNodeToNodeEncryptionOptions())
                 || changes(mapper, options.domainEndpointOptions(), domain.getDomainEndpointOptions())
@@ -116,6 +120,10 @@ final class OpenSearchDeploymentTypes {
                 || (options.softwareUpdateOptions() != null
                         && options.softwareUpdateOptions().getAutoSoftwareUpdateEnabled() != null
                         && changes(mapper, options.softwareUpdateOptions(), domain.getSoftwareUpdateOptions()));
+    }
+
+    private static Map<String, JsonNode> mergedSettings(Domain domain, OpenSearchService.DomainOptions options) {
+        return OpenSearchSettings.merged(domain.getSettings(), options.settings(), false);
     }
 
     /** As the update merges it: only the members the request sets, the start minutes defaulting to 0 with an hour. */

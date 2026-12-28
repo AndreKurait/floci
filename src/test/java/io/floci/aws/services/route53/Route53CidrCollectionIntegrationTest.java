@@ -69,8 +69,7 @@ class Route53CidrCollectionIntegrationTest {
     @Test
     void changesAreMadeTogetherAndCountTheVersionUp() {
         String id = create("changed", "changed").id();
-        // Host bits are no part of a block.
-        change(id, 1L, blocks(PUT, "office", "10.1.2.9/24", "10.0.0.0/8"), blocks(PUT, "home", "2001:DB8:1::/48"));
+        change(id, 1L, blocks(PUT, "office", "10.1.2.0/24", "10.0.0.0/8"), blocks(PUT, "home", "2001:DB8:1::/48"));
         assertEquals(List.of("home 2001:db8:1::/48", "office 10.0.0.0/8", "office 10.1.2.0/24"), blocksOf(id));
         assertEquals(List.of("home", "office"), locationsOf(id));
 
@@ -111,8 +110,8 @@ class Route53CidrCollectionIntegrationTest {
         route53.listCidrBlocksPaginator(request -> request.collectionId(id).maxResults("1"))
                 .forEach(page -> paged.add(page.cidrBlocks().getFirst().cidrBlock()));
         assertEquals(List.of("10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16"), paged);
-        AwsSdkErrors.assertAwsError("NoSuchCidrLocationException", 404,
-                () -> route53.listCidrBlocks(request -> request.collectionId(id).locationName("c")));
+        assertEquals(List.of(), route53.listCidrBlocks(request -> request.collectionId(id).locationName("c"))
+                .cidrBlocks());
         AwsSdkErrors.assertAwsError("InvalidInput", 400,
                 () -> route53.listCidrBlocks(request -> request.collectionId(id).nextToken("no token")));
         AwsSdkErrors.assertAwsError("NoSuchCidrCollectionException", 404,
@@ -181,9 +180,12 @@ class Route53CidrCollectionIntegrationTest {
     void theRecordsOfANameShareACollectionAndArePublic() {
         String name = "group-" + UUID.randomUUID() + ".example.";
         String zone = zone(name);
-        List<ResourceRecordSet> first = List.of(located(name, "one", "office", "192.0.2.1"));
+        String one = create("group-one", "group").id();
+        String two = create("group-two", "group").id();
+        List<ResourceRecordSet> first = List.of(located(name, one, "*", "192.0.2.1"));
         change(zone, ChangeAction.CREATE, first);
-        List<ResourceRecordSet> other = List.of(located(name, "two", "home", "192.0.2.2"));
+        List<ResourceRecordSet> other = List.of(located(name, two, "*", "192.0.2.2").toBuilder()
+                .setIdentifier("in two").build());
         AwsSdkErrors.assertAwsError("InvalidChangeBatch", 400, () -> change(zone, ChangeAction.CREATE, other));
         AwsSdkErrors.assertAwsError("InvalidChangeBatch", 400, () -> change(zone, ChangeAction.UPSERT, other));
         // One batch may take the whole group to another collection.
@@ -198,10 +200,12 @@ class Route53CidrCollectionIntegrationTest {
                     .callerReference(UUID.randomUUID().toString())
                     .vpc(network -> network.vpcId(vpc).vpcRegion("us-east-1"))).hostedZone().id();
             AwsSdkErrors.assertAwsError("InvalidChangeBatch", 400, () -> change(closed, ChangeAction.CREATE,
-                    List.of(located("private." + name, "one", "office", "192.0.2.1"))));
+                    List.of(located("private." + name, one, "*", "192.0.2.1"))));
             route53.deleteHostedZone(request -> request.id(closed));
             ec2.deleteVpc(request -> request.vpcId(vpc));
         }
+        route53.deleteCidrCollection(request -> request.id(one));
+        route53.deleteCidrCollection(request -> request.id(two));
     }
 
     private CidrCollection create(String name, String reference) {

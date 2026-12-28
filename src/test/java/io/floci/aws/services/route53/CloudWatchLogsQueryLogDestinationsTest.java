@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.cloudwatch.logs.LogGroupDeliveryPolicies;
 import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import org.junit.jupiter.api.Test;
@@ -31,8 +32,8 @@ class CloudWatchLogsQueryLogDestinationsTest {
 
     private CloudWatchLogsQueryLogDestinations destinations(String region, String partition, boolean enforcing) {
         when(config.services().iam().enforcementEnabled()).thenReturn(enforcing);
-        return new CloudWatchLogsQueryLogDestinations(config, logs, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
-                new RegionResolver(region, ACCOUNT, partition));
+        return new CloudWatchLogsQueryLogDestinations(logs, new LogGroupDeliveryPolicies(config, logs,
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper())), new RegionResolver(region, ACCOUNT, partition));
     }
 
     private static ResourcePolicy policy(String partition, String region, String sourceZone) {

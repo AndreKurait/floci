@@ -114,6 +114,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             CfnRollback.LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LOAD_BALANCER_SETTINGS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR,
@@ -124,6 +125,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private final CfnResourceAccess access;
     private final ElbV2CfnLoadBalancerAttributes loadBalancerAttributes;
     private final ElbV2CfnLoadBalancerSourceNat loadBalancerSourceNat;
+    private final ElbV2CfnLoadBalancerSettings loadBalancerSettings;
     private final ElbV2CfnTargetGroupAttributes targetGroupAttributes;
     private final ElbV2CfnTargetGroupControlPort targetGroupControlPort;
     private final ElbV2CfnListenerAttributes listenerAttributes;
@@ -135,6 +137,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         this.access = access;
         this.loadBalancerAttributes = new ElbV2CfnLoadBalancerAttributes(elbV2Service);
         this.loadBalancerSourceNat = new ElbV2CfnLoadBalancerSourceNat(elbV2Service);
+        this.loadBalancerSettings = new ElbV2CfnLoadBalancerSettings(elbV2Service);
         this.targetGroupAttributes = new ElbV2CfnTargetGroupAttributes(elbV2Service);
         this.targetGroupControlPort = new ElbV2CfnTargetGroupControlPort(elbV2Service);
         this.listenerAttributes = new ElbV2CfnListenerAttributes(elbV2Service);
@@ -281,6 +284,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         for (String attribute : List.of(CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LOAD_BALANCER_SETTINGS_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
@@ -356,27 +360,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * the others have run, as for a target group.
      */
     private boolean restorePriorLoadBalancer(StackResource resource) {
-        RuntimeException failure = null;
-        try {
+        restoreEach(() -> {
             restorePriorTags(resource);
             loadBalancerSourceNat.restore(resource);
             loadBalancerAttributes.restore(resource);
             restorePriorAttributes(resource);
-        } catch (RuntimeException e) {
-            failure = e;
-        }
-        try {
-            restorePriorNetwork(resource);
-        } catch (RuntimeException e) {
-            if (failure == null) {
-                failure = e;
-            } else if (failure != e) {
-                failure.addSuppressed(e);
-            }
-        }
-        if (failure != null) {
-            throw failure;
-        }
+        }, () -> loadBalancerSettings.restore(resource), () -> restorePriorNetwork(resource));
         return true;
     }
 
@@ -577,12 +566,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (created || !ctx.leaves(LOAD_BALANCER, props, "EnablePrefixForIpv6SourceNat")) {
             loadBalancerSourceNat.apply(r, declaredSourceNat, ctx, created, () -> restorePriorNetwork(r));
         }
+        loadBalancerSettings.apply(r, props, ctx, created,
+                () -> restoreEach(() -> loadBalancerSourceNat.restore(r), () -> restorePriorNetwork(r)));
         // The attributes come last: with deletion protection on, a failed create could not be undone.
         if (created || !ctx.leaves(LOAD_BALANCER, props, "LoadBalancerAttributes")) {
-            loadBalancerAttributes.apply(r, declaredAttributes, ctx, created, () -> {
-                loadBalancerSourceNat.restore(r);
-                restorePriorNetwork(r);
-            });
+            loadBalancerAttributes.apply(r, declaredAttributes, ctx, created,
+                    () -> restoreEach(() -> loadBalancerSettings.restore(r), () -> loadBalancerSourceNat.restore(r),
+                            () -> restorePriorNetwork(r)));
         }
         reconcileTags(r, tags, ctx);
     }

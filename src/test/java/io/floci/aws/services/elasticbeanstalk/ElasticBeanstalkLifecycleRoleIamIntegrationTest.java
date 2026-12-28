@@ -1,0 +1,161 @@
+package io.floci.aws.services.elasticbeanstalk;
+
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccounts;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.util.List;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.serviceTrust;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/** With IAM enforcement on: who may give an application's lifecycle settings a role, and what is deleted as it. */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class ElasticBeanstalkLifecycleRoleIamIntegrationTest {
+
+    private static final String BEANSTALK = "elasticbeanstalk.amazonaws.com";
+    private static final String SERVICE_ROLE = "ResourceLifecycleConfig.ServiceRole";
+    private static final String COUNT_RULE = "ResourceLifecycleConfig.VersionLifecycleConfig.MaxCountRule.";
+    private static final String ANYTHING = statement("Allow", "*", "*");
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private final String account = TestAccounts.randomId();
+
+    @Test
+    void theServiceRoleNeedsPassRole() {
+        String role = "arn:aws:iam::" + account + ":role/lifecycle";
+        String user = uniqueName("eb-");
+        String caller = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user)
+                .accessKeyId();
+
+        allow(user, statement("Allow", "elasticbeanstalk:*", "*"));
+        assertRoleRefused(create(caller, "refused", SERVICE_ROLE, role), role);
+        create(caller, "shop").statusCode(200);
+        assertRoleRefused(update(caller, SERVICE_ROLE, role), role);
+
+        allow(user, statement("Allow", "elasticbeanstalk:*", "*") + "," + passRole(role, "ec2.amazonaws.com"));
+        assertRoleRefused(create(caller, "refused", SERVICE_ROLE, role), role);
+        assertRoleRefused(update(caller, SERVICE_ROLE, role), role);
+
+        allow(user, statement("Allow", "elasticbeanstalk:*", "*") + "," + passRole(role, BEANSTALK));
+        create(caller, "passed", SERVICE_ROLE, role).statusCode(200);
+        update(caller, SERVICE_ROLE, role).statusCode(200);
+
+        // Rules for the role that the application has pass none.
+        allow(user, statement("Allow", "elasticbeanstalk:*", "*"));
+        update(caller, COUNT_RULE + "Enabled", "true", COUNT_RULE + "MaxCount", "1").statusCode(200);
+    }
+
+    @Test
+    void aRoleThatElasticBeanstalkMayAssumeDeletesTheVersionAndItsSource() {
+        assertDeletes(serviceTrust(BEANSTALK), ANYTHING, List.of("v2", "v3"), 404);
+    }
+
+    @Test
+    void theExternalIdOfTheDefaultServiceRoleIsSent() {
+        assertDeletes(externalIdTrust("elasticbeanstalk"), ANYTHING, List.of("v2", "v3"), 404);
+        assertDeletes(externalIdTrust("another"), ANYTHING, List.of("v1", "v2", "v3"), 200);
+    }
+
+    @Test
+    void aRoleThatTrustsAnotherServiceDeletesNothing() {
+        assertDeletes(serviceTrust("ec2.amazonaws.com"), ANYTHING, List.of("v1", "v2", "v3"), 200);
+    }
+
+    @Test
+    void aRoleThatMayNotDeleteTheVersionKeepsIt() {
+        assertDeletes(serviceTrust(BEANSTALK), ANYTHING + ","
+                + statement("Deny", "elasticbeanstalk:DeleteApplicationVersion", "*"), List.of("v1", "v2", "v3"), 200);
+    }
+
+    @Test
+    void aRoleThatMayNotDeleteTheSourceKeepsIt() {
+        assertDeletes(serviceTrust(BEANSTALK), ANYTHING + "," + statement("Deny", "s3:DeleteObject", "*"),
+                List.of("v2", "v3"), 200);
+    }
+
+    /** Which versions are left, and how the first one's source answers, when a role keeps one old version of three. */
+    private void assertDeletes(String trust, String permissions, List<String> kept, int firstSource) {
+        String role = EnforcementFixtures.createRole(cleanup, RestAssured.port, account, "/", uniqueName("eb-"), trust,
+                policyOf(permissions));
+        String application = uniqueName("app-");
+        String bucket = uniqueName("sources-");
+        EnforcementFixtures.createBucket(cleanup, RestAssured.port, auth(account, "s3"), bucket);
+        create(account, application, SERVICE_ROLE, role, COUNT_RULE + "Enabled", "true", COUNT_RULE + "MaxCount", "1",
+                COUNT_RULE + "DeleteSourceFromS3", "true").statusCode(200);
+        for (String label : List.of("v1", "v2", "v3")) {
+            given().header("Authorization", auth(account, "s3")).body(label)
+                    .put("/" + bucket + "/" + label + ".zip").then().statusCode(200);
+            beanstalk(account, "CreateApplicationVersion", "ApplicationName", application, "VersionLabel", label,
+                    "SourceBundle.S3Bucket", bucket, "SourceBundle.S3Key", label + ".zip").statusCode(200);
+        }
+        assertEquals(kept, beanstalk(account, "DescribeApplicationVersions", "ApplicationName", application)
+                .statusCode(200).extract().xmlPath()
+                .getList("**.findAll { it.name() == 'VersionLabel' }", String.class));
+        given().header("Authorization", auth(account, "s3")).head("/" + bucket + "/v1.zip")
+                .then().statusCode(firstSource);
+        given().header("Authorization", auth(account, "s3")).head("/" + bucket + "/v2.zip").then().statusCode(200);
+    }
+
+    private ValidatableResponse create(String caller, String application, String... settings) {
+        ValidatableResponse created = beanstalk(caller, "CreateApplication", with("ApplicationName", application,
+                settings));
+        if (created.extract().statusCode() == 200) {
+            cleanup.register(() -> beanstalk(account, "DeleteApplication", "ApplicationName", application)
+                    .statusCode(200));
+        }
+        return created;
+    }
+
+    private static ValidatableResponse update(String caller, String... settings) {
+        return beanstalk(caller, "UpdateApplicationResourceLifecycle", with("ApplicationName", "shop", settings));
+    }
+
+    private static String[] with(String name, String value, String... others) {
+        String[] all = new String[others.length + 2];
+        all[0] = name;
+        all[1] = value;
+        System.arraycopy(others, 0, all, 2, others.length);
+        return all;
+    }
+
+    private static ValidatableResponse beanstalk(String caller, String action, String... params) {
+        return EnforcementFixtures.query(RestAssured.port, auth(caller, "elasticbeanstalk"), action, params);
+    }
+
+    private static void assertRoleRefused(ValidatableResponse response, String role) {
+        response.statusCode(403).body(containsString("not authorized to perform: iam:PassRole on resource: " + role));
+    }
+
+    private void allow(String user, String statements) {
+        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "p", policyOf(statements));
+    }
+
+    private static String passRole(String role, String service) {
+        return """
+                {"Effect": "Allow", "Action": "iam:PassRole", "Resource": "%s",
+                 "Condition": {"StringEquals": {"iam:PassedToService": "%s"}}}""".formatted(role, service);
+    }
+
+    private static String externalIdTrust(String externalId) {
+        return policyOf("""
+                {"Effect": "Allow", "Principal": {"Service": "%s"}, "Action": "sts:AssumeRole",
+                 "Condition": {"StringEquals": {"sts:ExternalId": "%s"}}}""".formatted(BEANSTALK, externalId));
+    }
+}

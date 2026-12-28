@@ -9,8 +9,8 @@ import io.floci.aws.services.elasticbeanstalk.EnvironmentRequest;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplication;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironment;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironmentTier;
-import io.floci.aws.services.elasticbeanstalk.model.BeanstalkResourceLifecycle;
 import io.floci.aws.services.elasticbeanstalk.model.ConfigurationOptionSetting;
+import io.floci.aws.services.elasticbeanstalk.model.ResourceLifecycle;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -70,7 +70,7 @@ public class ElasticBeanstalkCfnProvisioner extends InPlaceCfnLifecycle {
                              ProvisionContext ctx) {
         String region = ctx.region();
         String description = text(values, "Description");
-        BeanstalkResourceLifecycle lifecycle = lifecycle(values.path("ResourceLifecycleConfig"));
+        ResourceLifecycle lifecycle = lifecycle(values.path("ResourceLifecycleConfig"));
         if (lifecycle != null) {
             requirePassed(lifecycle.serviceRole(), region);
         }
@@ -81,7 +81,7 @@ public class ElasticBeanstalkCfnProvisioner extends InPlaceCfnLifecycle {
             if (findApplication(name, region).isPresent()) {
                 throw CfnExceptions.alreadyExists(APPLICATION, name);
             }
-            beanstalk.createApplication(region, name, description, lifecycle, Map.of());
+            beanstalk.createApplication(region, name, description, Map.of(), lifecycle);
             r.setPhysicalId(name);
         } else {
             change(r, null, Map.of(), ctx, () -> {
@@ -95,17 +95,17 @@ public class ElasticBeanstalkCfnProvisioner extends InPlaceCfnLifecycle {
         }
     }
 
-    private static BeanstalkResourceLifecycle lifecycle(JsonNode config) {
+    private static ResourceLifecycle lifecycle(JsonNode config) {
         if (config.isMissingNode() || config.isNull()) {
             return null;
         }
         JsonNode rules = config.path("VersionLifecycleConfig");
-        return new BeanstalkResourceLifecycle(text(config, "ServiceRole"),
+        return new ResourceLifecycle(text(config, "ServiceRole"),
                 rule(rules.path("MaxCountRule"), "MaxCount"), rule(rules.path("MaxAgeRule"), "MaxAgeInDays"));
     }
 
-    private static BeanstalkResourceLifecycle.Rule rule(JsonNode rule, String limit) {
-        return rule.isObject() ? new BeanstalkResourceLifecycle.Rule(flag(rule, "Enabled"), number(rule, limit),
+    private static ResourceLifecycle.Rule rule(JsonNode rule, String limit) {
+        return rule.isObject() ? new ResourceLifecycle.Rule(flag(rule, "Enabled"), number(rule, limit),
                 flag(rule, "DeleteSourceFromS3")) : null;
     }
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cur;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsService;
 import io.floci.aws.services.bcmdataexports.model.DestinationConfiguration;
@@ -209,7 +210,7 @@ public class CurEmissionScheduler {
                     definition.getS3Prefix(),
                     region,
                     accountId,
-                    ParquetEmitter.Delivery.report(config.defaultRegion(), owner, definition.getReportName()));
+                    ParquetEmitter.Delivery.report(definition.getS3Region(), owner));
             if (accountId != null) {
                 curService.markReportStatusForAccount(accountId,
                         definition.getReportName(), region, "SUCCESS");
@@ -249,7 +250,9 @@ public class CurEmissionScheduler {
             bcmService.completeExecution(accountId, exec, true, null);
             return exec;
         } catch (RuntimeException e) {
-            bcmService.completeExecution(accountId, exec, false, e.getMessage());
+            boolean refused = e instanceof AwsException refusal && "AccessDenied".equals(refusal.getErrorCode());
+            bcmService.completeExecution(accountId, exec, false,
+                    refused ? "INSUFFICIENT_PERMISSION" : e.getMessage());
             throw e;
         }
     }

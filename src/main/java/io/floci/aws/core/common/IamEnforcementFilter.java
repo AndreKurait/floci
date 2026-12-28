@@ -868,7 +868,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // checks after them are decided on, as the filter's forwarded checks and the deferred ones read them.
         requestContext.settleForwardedConnectionKeys();
         if (abortIfRolePassDenied(ctx, caller, principal, callerArns.orElse(null), action,
-                resolvedOperation.operation(), credentialScope, region, regionCalled(action, resources, region),
+                resolvedOperation.operation(), credentialScope, region,
+                regionCalled(action, resources, endpointRegion(action, region)),
                 accountId, akid)) {
             return;
         }
@@ -2276,9 +2277,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                             accountId, taggedContext);
                 }
                 taggedContext = conditionContextResolver.withResourceContext(taggedContext, action, resource);
-                // Called in the resource's Region for a service that serves it only there (regionCalled).
+                // Called in the resource's Region for a service that serves it only there (regionCalled), and in that
+                // of its only endpoint for an operation of a service that has one for the partition.
+                String endpointRegion = endpointRegion(operationAction, region);
                 Map<String, List<String>> effectiveContext = withRequestContext(
-                        taggedContext, resource, regionCalled(action, resource, region), accountId,
+                        taggedContext, resource, regionCalled(action, resource, endpointRegion), accountId,
                         resourceOwnerAccountId, action);
                 // A resource the request reaches through a thing it names is checked with the keys its route gives
                 // (a foundation model an inference profile routes to, in that model's Region): the routes of the
@@ -2293,15 +2296,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 // call the service makes as the caller takes the request's own keys a forwarded call carries.
                 boolean forwardedCall = IamConditionContextResolver.isForwardedCall(effectiveContext);
                 RequestConnection connection = decidedConnection(requestConnection(), operationAction,
-                        regionCalled(operationAction, resource, region), effectiveContext);
+                        regionCalled(operationAction, resource, endpointRegion), effectiveContext);
                 IamConditionContextResolver.putConnectionKeys(effectiveContext, connection, action);
                 if (!forwardedCall) {
                     requestContext.decidedOnForwardedConnectionKeys(
                             IamConditionContextResolver.forwardedConnectionKeys(effectiveContext));
                 }
                 RequestConnection checkedConnection = action.equals(operationAction) ? connection
-                        : decidedConnection(requestConnection(), action, regionCalled(action, resource, region),
-                                effectiveContext);
+                        : decidedConnection(requestConnection(), action,
+                                regionCalled(action, resource, endpointRegion), effectiveContext);
                 ResourcePolicyDecision resourcePolicyDecision = evaluator.evaluateResourcePolicyFor(
                         effectiveResourcePolicies, principal, action, resource, effectiveContext);
                 boolean explicitlyDeniedByResourcePolicy =
@@ -2847,7 +2850,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .filter(doc -> doc != null && !doc.isBlank())
                 .toList();
         String region = requestRegion();
-        String calledIn = regionCalled(action, resource, region);
+        String calledIn = regionCalled(action, resource, endpointRegion(action, region));
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
                 conditionContextResolver.withResourceContext(
                         requestConditions == null ? Map.of() : requestConditions, action, resource),
@@ -3757,6 +3760,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * The refusal of {@code action} on {@code resource}, which the current request's operation needs of its caller
+     * beside its own action for what a member of the request says: SQL that runs a prepared statement needs
+     * {@code athena:GetPreparedStatement}. The operation does it itself, so it is decided with none of the keys a
+     * request a service makes for the caller holds. Empty when allowed, and with IAM enforcement off.
+     */
+    public Optional<String> operationRefusal(String action, String resource) {
+        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
+                requestConnection(), Map.of(), null, AskedAs.CALLER);
+    }
+
+    /**
      * Whether the caller of the current request may have the service of its operation create {@code created}, the
      * service-linked role the operation creates when the account has none yet, as {@code roleArn}: the request the
      * service makes to IAM as the caller ({@code iam:CreateServiceLinkedRole}), decided as
@@ -4055,7 +4069,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return forwarded;
         }, "makes as");
 
-        /** By the caller, asked again ({@link #operationRecheck}), with none of the keys a forwarded call holds. */
+        /**
+         * By the caller, for more than the operation's action ({@link #operationRefusal}) or asked again
+         * ({@link #operationRecheck}), with none of the keys a forwarded call holds.
+         */
         private static final AskedAs CALLER = new AskedAs(UnaryOperator.identity(), "checks again for");
 
         /** By {@code service}, a principal, null where nothing says what {@code aws:CalledVia} names. */
@@ -4382,6 +4399,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * The Region a request for the operation {@code action}, signed for {@code region}, is called in, whatever it acts
+     * on ({@link AwsPartitions#regionCalled}). Passing a role is no request to IAM: it is asked where the operation
+     * that is given the role is called, which is {@code region}.
+     */
+    private static String endpointRegion(String action, String region) {
+        return PassedRoles.action().equals(action) ? region
+                : AwsPartitions.regionCalled(IamAuthorizedActions.namespaceOf(action.split(":", 2)[0]), region);
+    }
+
+    /**
      * Whether {@code action}'s service serves a resource only at the endpoint of the resource's own Region
      * ({@link IamGlobalConditionKeys#calledInResourceRegion}).
      */
@@ -4480,7 +4507,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     .filter(doc -> doc != null && !doc.isBlank())
                     .toList();
         }
-        String calledIn = regionCalled(action, resource, region);
+        String calledIn = regionCalled(action, resource, endpointRegion(operationAction, region));
         Map<String, List<String>> effectiveContext = IamConditionContextResolver.withGlobalContext(
                 conditionContext, resource, calledIn, accountId, effectiveOwnerAccountId, action);
         RequestConnection routedConnection = decidedConnection(connection, action, calledIn, effectiveContext);

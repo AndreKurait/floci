@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -28,6 +29,14 @@ public class LoadBalancer {
     private String ipAddressType;
     /** "on" or "off" once a request set it, null while none did. */
     private String enablePrefixForIpv6SourceNat;
+    /** "on" or "off" once a request set it, null while none did, which is on. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String enforceSecurityGroupInboundRulesOnPrivateLinkTraffic;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String ipv4IpamPoolId;
+    /** Null without a reservation. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ReservedCapacity reservedCapacity;
     private String region;
     private Map<String, String> attributes = new LinkedHashMap<>();
     /** Changes while another load balancer of the region is saved, which saves this one too. */
@@ -75,6 +84,19 @@ public class LoadBalancer {
     public void setEnablePrefixForIpv6SourceNat(String enablePrefixForIpv6SourceNat) {
         this.enablePrefixForIpv6SourceNat = enablePrefixForIpv6SourceNat;
     }
+
+    public String getEnforceSecurityGroupInboundRulesOnPrivateLinkTraffic() {
+        return enforceSecurityGroupInboundRulesOnPrivateLinkTraffic;
+    }
+    public void setEnforceSecurityGroupInboundRulesOnPrivateLinkTraffic(String value) {
+        this.enforceSecurityGroupInboundRulesOnPrivateLinkTraffic = value;
+    }
+
+    public String getIpv4IpamPoolId() { return ipv4IpamPoolId; }
+    public void setIpv4IpamPoolId(String ipv4IpamPoolId) { this.ipv4IpamPoolId = ipv4IpamPoolId; }
+
+    public ReservedCapacity getReservedCapacity() { return reservedCapacity; }
+    public void setReservedCapacity(ReservedCapacity reservedCapacity) { this.reservedCapacity = reservedCapacity; }
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }

@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.ModelTemplateGenerator;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -146,8 +147,8 @@ public class ApiGatewayV2Service {
         api.setDescription(description);
         api.setApiKeySelectionExpression(apiKeySelectionExpression);
         api.setVersion((String) request.get("version"));
-        api.setDisableExecuteApiEndpoint(booleanValue(request.get("disableExecuteApiEndpoint")));
-        api.setDisableSchemaValidation(booleanValue(request.get("disableSchemaValidation")));
+        api.setDisableExecuteApiEndpoint(Boolean.TRUE.equals(booleanValue(request, "disableExecuteApiEndpoint")));
+        api.setDisableSchemaValidation(Boolean.TRUE.equals(booleanValue(request, "disableSchemaValidation")));
         api.setIpAddressType(ipAddressType(request));
 
         api.setApiEndpoint(apiEndpointFormatter.format(api.getApiId(), region, "WEBSOCKET".equals(protocolType)));
@@ -352,6 +353,8 @@ public class ApiGatewayV2Service {
             ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags, apiId);
         }
         String ipAddressType = ipAddressType(request);
+        Boolean disableExecuteApiEndpoint = booleanValue(request, "disableExecuteApiEndpoint");
+        Boolean disableSchemaValidation = booleanValue(request, "disableSchemaValidation");
         boolean http = "HTTP".equals(api.getProtocolType());
         Integration managed = !http ? null : getIntegrations(region, apiId).stream()
                 .filter(Integration::isApiGatewayManaged).findFirst().orElse(null);
@@ -381,12 +384,11 @@ public class ApiGatewayV2Service {
         if (request.containsKey("apiKeySelectionExpression") && request.get("apiKeySelectionExpression") != null) {
             api.setApiKeySelectionExpression((String) request.get("apiKeySelectionExpression"));
         }
-        if (request.containsKey("disableExecuteApiEndpoint")
-                && request.get("disableExecuteApiEndpoint") != null) {
-            api.setDisableExecuteApiEndpoint(booleanValue(request.get("disableExecuteApiEndpoint")));
+        if (disableExecuteApiEndpoint != null) {
+            api.setDisableExecuteApiEndpoint(disableExecuteApiEndpoint);
         }
-        if (request.get("disableSchemaValidation") != null) {
-            api.setDisableSchemaValidation(booleanValue(request.get("disableSchemaValidation")));
+        if (disableSchemaValidation != null) {
+            api.setDisableSchemaValidation(disableSchemaValidation);
         }
         if (ipAddressType != null) {
             api.setIpAddressType(ipAddressType);
@@ -428,8 +430,23 @@ public class ApiGatewayV2Service {
         return (String) value;
     }
 
-    private static boolean booleanValue(Object value) {
-        return value != null && Boolean.parseBoolean(String.valueOf(value));
+    /**
+     * The boolean {@code member} holds, null where it is left out: a JSON boolean, or a string naming one as IAM reads
+     * it for the member's condition key ({@link JsonBooleanCoercion#named}). Any other value, a blank one too, is
+     * refused, as for a REST API: an update's key holds nothing for it, so no policy has decided what it would set.
+     */
+    private static Boolean booleanValue(Map<String, Object> request, String member) {
+        Object value = request.get(member);
+        if (value == null) {
+            return null;
+        }
+        Boolean named = value instanceof Boolean given ? given
+                : value instanceof String text ? JsonBooleanCoercion.named(text) : null;
+        if (named == null) {
+            throw new AwsException("BadRequestException", "Invalid value for " + member + ": expected true or false.",
+                    400);
+        }
+        return named;
     }
 
     private static Api.Cors toCors(Map<String, Object> m) {
@@ -688,7 +705,7 @@ public class ApiGatewayV2Service {
         requireAuthorizerThatDecides(region, apiId, route.getAuthorizationType(), route.getAuthorizerId());
         route.setTarget((String) request.get("target"));
         route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
-        setRequestSettings(route, request);
+        setRequestSettings(route, request, booleanValue(request, "apiKeyRequired"));
         route.setRequestParameters(toRouteParameters(request.get("requestParameters")));
 
         routeStore.put(routeKey(region, apiId, route.getRouteId()), route);
@@ -767,12 +784,13 @@ public class ApiGatewayV2Service {
     }
 
     /**
-     * Sets the request settings {@code request} gives a value for; a route keeps the others. Its request parameters are
-     * read apart ({@link #toRouteParameters}), as an update adds to them.
+     * Sets the request settings {@code request} gives a value for; a route keeps the others. {@code apiKeyRequired}
+     * is read before, so that an update refused for it leaves the route as it was. Its request parameters are read
+     * apart ({@link #toRouteParameters}), as an update adds to them.
      */
-    private static void setRequestSettings(Route route, Map<String, Object> request) {
-        if (request.get("apiKeyRequired") != null) {
-            route.setApiKeyRequired(booleanValue(request.get("apiKeyRequired")));
+    private static void setRequestSettings(Route route, Map<String, Object> request, Boolean apiKeyRequired) {
+        if (apiKeyRequired != null) {
+            route.setApiKeyRequired(apiKeyRequired);
         }
         if (request.get("modelSelectionExpression") != null) {
             route.setModelSelectionExpression(String.valueOf(request.get("modelSelectionExpression")));
@@ -866,6 +884,7 @@ public class ApiGatewayV2Service {
         requireScopesAllowed(authorizationType, authorizationScopes);
         requireAuthorizerThatDecides(region, apiId, authorizationType, authorizerId);
         Map<String, Route.ParameterConstraints> parameters = toRouteParameters(request.get("requestParameters"));
+        Boolean apiKeyRequired = booleanValue(request, "apiKeyRequired");
 
         if (request.containsKey("routeKey") && request.get("routeKey") != null) {
             String requestedRouteKey = (String) request.get("routeKey");
@@ -887,7 +906,7 @@ public class ApiGatewayV2Service {
         if (request.containsKey("routeResponseSelectionExpression") && request.get("routeResponseSelectionExpression") != null) {
             route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
         }
-        setRequestSettings(route, request);
+        setRequestSettings(route, request, apiKeyRequired);
         if (parameters != null) {
             Map<String, Route.ParameterConstraints> merged = new LinkedHashMap<>();
             if (route.getRequestParameters() != null) {

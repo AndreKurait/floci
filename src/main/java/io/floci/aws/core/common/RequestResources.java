@@ -281,8 +281,18 @@ public final class RequestResources {
 
     /** The ARN {@code format} gives in the partition, Region and account, with every variable of its own open. */
     public static String openArn(String format, String partition, String region, String accountId) {
-        return format.replace("${Partition}", partition).replace("${Region}", region)
+        return format.replace("${Partition}", partition).replace("${Region}", placedIn(format, region))
                 .replace("${Account}", accountId).replaceAll("\\$\\{\\w+}", "*");
+    }
+
+    /**
+     * The Region of the ARN {@code format} gives for a request signed for {@code region}: the one the format's service
+     * is called in ({@link AwsPartitions#regionCalled}), so a Data Exports export's is that of the service's only
+     * endpoint whatever Region its client signs for.
+     */
+    static String placedIn(String format, String region) {
+        String[] parts = format.split(":", 4); // partition-literal[arn-split]: a format template, not an ARN
+        return parts.length == 4 ? AwsPartitions.regionCalled(parts[2], region) : region;
     }
 
     /**
@@ -3744,7 +3754,7 @@ public final class RequestResources {
         while (variable.find()) {
             String value = switch (variable.group(1)) {
                 case "Partition" -> partition;
-                case "Region" -> region;
+                case "Region" -> placedIn(format, region);
                 case "Account" -> accountId;
                 default -> filling.containsKey(variable.group(1))
                         ? spelled(variable.group(1), filling.get(variable.group(1)), path) : "*";

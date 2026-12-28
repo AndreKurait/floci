@@ -69,6 +69,7 @@ class AutoScalingReconcilerTest {
             return null;
         }).when(service).reconcileIfPresent(any(), any());
         when(service.saveAutoScalingGroupIfPresent(any())).thenReturn(true);
+        stubActivityRecording(service);
         return service;
     }
 
@@ -1056,9 +1057,12 @@ class AutoScalingReconcilerTest {
         verify(asgService).recordActivity(
                 eq("us-east-1"),
                 eq("app-asg"),
-                eq("Removing stale EC2 instance reference(s): [i-dead]"),
-                eq("Persisted Auto Scaling state referenced instance containers that are no longer running."),
-                eq("Successful"));
+                eq("Launching a new EC2 instance: i-dead  Status Reason: "
+                        + "The instance stopped before it came into service."),
+                eq("An instance was started in response to a desired capacity change."),
+                eq("Failed"));
+        verify(asgService).scalingFailed(asg, AutoScalingLifecycleNotifier.LAUNCH_ERROR, "activity-1",
+                List.of("i-dead"));
     }
 
     @Test
@@ -1465,6 +1469,7 @@ class AutoScalingReconcilerTest {
     @ParameterizedTest
     @ValueSource(strings = {"Pending", "Terminating"})
     void memberEc2HasNoRecordOfIsPrunedAsStale(String lifecycleState) {
+        boolean launching = "Pending".equals(lifecycleState);
         AutoScalingService asgService = scalingService();
         stubActivityRecording(asgService);
         Ec2Service ec2Service = mock(Ec2Service.class);
@@ -1486,9 +1491,13 @@ class AutoScalingReconcilerTest {
         verify(asgService).recordActivity(
                 eq("us-east-1"),
                 eq("app-asg"),
-                eq("Removing stale EC2 instance reference(s): [i-gone]"),
-                eq("Persisted Auto Scaling state referenced instance containers that are no longer running."),
-                eq("Successful"));
+                eq(launching ? "Launching a new EC2 instance: i-gone  Status Reason: "
+                        + "The instance stopped before it came into service."
+                        : "Removing stale EC2 instance reference(s): [i-gone]"),
+                eq(launching ? "An instance was started in response to a desired capacity change."
+                        : "Persisted Auto Scaling state referenced instance containers that are no longer running."),
+                eq(launching ? "Failed" : "Successful"));
+        verify(asgService, times(launching ? 0 : 1)).endedOutside(asg, "activity-1", List.of("i-gone"));
         verify(asgService, never()).recordActivity(anyString(), anyString(),
                 ArgumentMatchers.startsWith("Terminating EC2 instance(s) for refresh"), anyString(), eq("Failed"));
     }
@@ -1606,7 +1615,7 @@ class AutoScalingReconcilerTest {
     }
 
     @Test
-    void pendingStoppedInstanceIsStillPrunedAsStale() {
+    void pendingStoppedInstanceIsPrunedAsAFailedLaunch() {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
@@ -1625,9 +1634,12 @@ class AutoScalingReconcilerTest {
         verify(asgService).recordActivity(
                 eq("us-east-1"),
                 eq("app-asg"),
-                eq("Removing stale EC2 instance reference(s): [i-pending]"),
-                eq("Persisted Auto Scaling state referenced instance containers that are no longer running."),
-                eq("Successful"));
+                eq("Launching a new EC2 instance: i-pending  Status Reason: "
+                        + "The instance stopped before it came into service."),
+                eq("An instance was started in response to a desired capacity change."),
+                eq("Failed"));
+        verify(asgService).scalingFailed(asg, AutoScalingLifecycleNotifier.LAUNCH_ERROR, "activity-1",
+                List.of("i-pending"));
     }
 
     @Test

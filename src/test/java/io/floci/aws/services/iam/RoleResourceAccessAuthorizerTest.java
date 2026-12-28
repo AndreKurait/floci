@@ -888,6 +888,21 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(refusal, equalTo(Optional.of("the generated IAM tables read no lambda:NoSuchOperation request")));
     }
 
+    /** A service calls IAM as the role in the Region of IAM's only endpoint, and any other service in its own. */
+    @Test
+    void aRolesRequestToAServiceWithOneEndpointIsMadeInItsRegion() {
+        SentRequest request = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode());
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
+                  {"Effect":"Deny","Action":"*","Resource":"*",
+                   "Condition":{"StringNotEquals":{"aws:RequestedRegion":"eu-west-1"}}}]}""")));
+
+        assertThat(authorizer.requestRefusal(ROLE, "iam:ListUsers", request, "aws", "eu-west-1", ACCOUNT)
+                .orElseThrow(), containsString("explicit deny"));
+        assertThat(authorizer.requestRefusal(ROLE, "sqs:ListQueues", request, "aws", "eu-west-1", ACCOUNT),
+                equalTo(Optional.empty()));
+    }
+
     /** GetResources, which changes no tag, is decided as its own action on any resource, as the tables read it. */
     @Test
     void aRolesCallOfATaggingApiReadIsDecidedAsItsOwnAction() throws Exception {

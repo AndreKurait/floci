@@ -84,6 +84,7 @@ class OpenSearchServiceTest {
     private EmulatorConfig config;
     private AccountAwareStorageBackend<Domain> domainStore;
     private OpenSearchDomainManager domainManager;
+    private OpenSearchSettingAccess settingAccess;
     private RegionResolver regionResolver;
     private EmulatorConfig.OpenSearchServiceConfig osConfig;
     private EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig fineGrainedAccessControl;
@@ -94,6 +95,7 @@ class OpenSearchServiceTest {
     @BeforeEach
     void setUp() {
         domainManager = mock(OpenSearchDomainManager.class);
+        settingAccess = mock(OpenSearchSettingAccess.class);
         config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         osConfig = mock(EmulatorConfig.OpenSearchServiceConfig.class);
@@ -105,7 +107,7 @@ class OpenSearchServiceTest {
 
         regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
         domainStore = Mockito.spy(AccountAwareStorageBackend.<Domain>inMemory(ACCOUNT));
-        service = new OpenSearchService(domainStore, config, regionResolver, domainManager);
+        service = new OpenSearchService(domainStore, config, regionResolver, domainManager, settingAccess);
     }
 
     @Test
@@ -151,8 +153,8 @@ class OpenSearchServiceTest {
         ClusterConfig three = new ClusterConfig();
         three.setInstanceCount(3);
         service.updateDomainConfig("undone", null, three, null, policy, new OpenSearchService.DomainOptions(null,
-                fineGrained, null, null, null, Map.of("override_main_response_version", "true"), null, null, null),
-                US_EAST_1);
+                fineGrained, null, null, null, Map.of("override_main_response_version", "true"), null, null, null,
+                Map.of()), US_EAST_1);
         service.updateDomainConfig("undone", null, null, null, null, none, US_EAST_1);
         assertEquals(policy, service.describeDomain("undone", US_EAST_1).getAccessPolicies());
 
@@ -175,7 +177,7 @@ class OpenSearchServiceTest {
         assertEquals("floci:9400", service.endpointHost(domain));
         when(osConfig.endpointStrategy()).thenReturn(EndpointStrategy.AWS);
         OpenSearchService inAwssForm = new OpenSearchService(domainStore, config, new RegionResolver(US_EAST_1, ACCOUNT),
-                domainManager);
+                domainManager, settingAccess);
         assertEquals(OpenSearchDomainHost.of(domain), inAwssForm.endpointHost(domain));
 
         for (OpenSearchService either : List.of(service, inAwssForm)) {
@@ -468,7 +470,8 @@ class OpenSearchServiceTest {
                 domains, 600_000);
         wal.load();
         AccountAwareStorageBackend<Domain> walStore = new AccountAwareStorageBackend<>(wal, null, ACCOUNT);
-        OpenSearchService walService = new OpenSearchService(walStore, config, regionResolver, domainManager);
+        OpenSearchService walService = new OpenSearchService(walStore, config, regionResolver, domainManager,
+                settingAccess);
         CountDownLatch starting = new CountDownLatch(1);
         CountDownLatch refusing = new CountDownLatch(1);
         Mockito.doAnswer(invocation -> {
@@ -746,7 +749,7 @@ class OpenSearchServiceTest {
     private Domain waitsForATagWrite(Consumer<OpenSearchService> writer) throws Exception {
         ParkingStore<Domain> parking = new ParkingStore<>();
         OpenSearchService guarded = new OpenSearchService(new AccountAwareStorageBackend<>(parking, null, ACCOUNT),
-                config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager);
+                config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager, settingAccess);
         when(domainManager.tryStartDomain(any())).thenReturn(true);
         when(domainManager.isReady(any())).thenReturn(true);
         String arn = guarded.createDomain("guarded", "OpenSearch_2.11", null, null, Map.of("owner", "platform"),
@@ -972,7 +975,7 @@ class OpenSearchServiceTest {
         };
         AccountAwareStorageBackend<Domain> store = new AccountAwareStorageBackend<>(copying, null, ACCOUNT);
         OpenSearchService restarted = new OpenSearchService(store, config, new RegionResolver(US_EAST_1, ACCOUNT),
-                domainManager);
+                domainManager, settingAccess);
         Domain stored = storedDomain("tagged", ACCOUNT, US_EAST_1);
         stored.setTags(Map.of("owner", "platform"));
         store.putForAccount(ACCOUNT, US_EAST_1 + "::tagged", stored);

@@ -102,6 +102,8 @@ public final class CfnRollback {
             "__FlociLoadBalancerSecurityGroupsUpdateSnapshot";
     public static final String LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerAttributesUpdateSnapshot";
     public static final String LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerSourceNatUpdateSnapshot";
+    public static final String LOAD_BALANCER_SETTINGS_UPDATE_SNAPSHOT_ATTR =
+            "__FlociLoadBalancerSettingsUpdateSnapshot";
     public static final String TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupAttributesUpdateSnapshot";
     public static final String TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupControlPortUpdateSnapshot";
     public static final String LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociListenerAttributesUpdateSnapshot";
@@ -889,6 +891,20 @@ public final class CfnRollback {
             }
             throw e;
         }
+    }
+
+    /**
+     * Whether a failed update changed nothing yet of a resource that has the {@code snapshot} of an earlier one, whose
+     * rollback was skipped. Then {@code r} has the attributes {@code found} again, that snapshot with them, and the
+     * stack sees by the values themselves that this update wrote nothing ({@link CfnHandlerWork#recordedNothing}).
+     */
+    static boolean leftAsFound(StackResource r, Map<String, String> found, String snapshot,
+                               BooleanSupplier unchanged) {
+        if (!found.containsKey(snapshot) || !isUnchanged(unchanged)) {
+            return false;
+        }
+        r.setAttributes(new HashMap<>(found));
+        return true;
     }
 
     /**

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2AddressTransferService;
 import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Address;
@@ -87,7 +88,8 @@ class Ec2NetworkCfnProvisionerTest {
     private static final PrefixListEntry OFFICE = new PrefixListEntry("192.0.2.0/24", "office");
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
-    private final Ec2NetworkCfnProvisioner provisioner = new Ec2NetworkCfnProvisioner(ec2, mock(Ec2IpamService.class));
+    private final Ec2NetworkCfnProvisioner provisioner = new Ec2NetworkCfnProvisioner(ec2, mock(Ec2IpamService.class),
+            mock(Ec2AddressTransferService.class));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     /** The tags EC2 holds per resource id: DescribeTags, CreateTags and DeleteTags of the mock read and write it. */
     private final Map<String, Map<String, String>> liveTags = new HashMap<>();
@@ -1414,17 +1416,13 @@ class Ec2NetworkCfnProvisionerTest {
     }
 
     @Test
-    void aRegionalNatGatewayIsRefusedRatherThanCreatedZonal() {
-        // A regional template names its VPC and no subnet; one that names a subnet as well must not
-        // quietly get a zonal gateway either.
-        for (ObjectNode props : List.of(
-                mapper.createObjectNode().put("AvailabilityMode", "regional").put("VpcId", VPC_ID),
+    void aRegionalNatGatewayInASubnetIsRefusedRatherThanCreatedZonal() {
+        // A regional template names its VPC and no subnet.
+        AwsException regional = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::EC2::NatGateway", "Nat"),
                 mapper.createObjectNode().put("AvailabilityMode", "regional").put("SubnetId", SUBNET_ID)
-                        .put("AllocationId", ALLOC_ID))) {
-            AwsException e = assertThrows(AwsException.class,
-                    () -> provisioner.provision(resource("AWS::EC2::NatGateway", "Nat"), props, ctx()));
-            assertEquals("UnsupportedOperation", e.getErrorCode());
-        }
+                        .put("AllocationId", ALLOC_ID), ctx()));
+        assertEquals("InvalidParameterCombination", regional.getErrorCode());
         // The schema's enum is exact-case, so a value that is neither mode is invalid, not zonal.
         AwsException invalid = assertThrows(AwsException.class, () -> provisioner.provision(resource("AWS::EC2::NatGateway", "Nat"),
                 mapper.createObjectNode().put("AvailabilityMode", "Regional").put("SubnetId", SUBNET_ID)

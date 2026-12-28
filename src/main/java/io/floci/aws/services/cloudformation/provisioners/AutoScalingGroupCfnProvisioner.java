@@ -992,15 +992,14 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Sends the declared topics what the template names for them, and stops sending to the ones that only the
-     * previous template declared. A topic whose event types are as the previous template gave them is left alone.
+     * previous template declared, where it still does. A topic whose event types are as the previous template gave them
+     * is left alone.
      */
     private void reconcileNotificationConfigurations(String region, String name, Map<String, List<String>> prior,
                                                      Map<String, List<String>> desired) {
-        for (String topicArn : prior.keySet()) {
-            if (!desired.containsKey(topicArn)) {
-                autoScalingService.deleteNotificationConfiguration(region, name, topicArn);
-            }
-        }
+        List<String> dropped = prior.keySet().stream().filter(topicArn -> !desired.containsKey(topicArn)).toList();
+        notificationSnapshots(region, name, dropped).forEach(sent ->
+                autoScalingService.deleteNotificationConfiguration(region, name, sent.topicArn()));
         desired.forEach((topicArn, types) -> {
             List<String> before = prior.get(topicArn);
             if (before == null || !Set.copyOf(before).equals(Set.copyOf(types))) {
@@ -1032,14 +1031,11 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     /** Puts back what the update could change: the topics that were sent to as they were, the ones it added gone. */
     private void restoreNotificationConfigurations(AsgSnapshot snapshot) {
         Map<String, List<String>> before = new LinkedHashMap<>();
+        snapshot.touchedNotificationTopics().forEach(topicArn -> before.put(topicArn, List.of()));
         snapshot.notificationConfigurations().forEach(entry -> before.put(entry.topicArn(), entry.notificationTypes()));
-        for (String topicArn : snapshot.touchedNotificationTopics()) {
-            if (!before.containsKey(topicArn)) {
-                autoScalingService.deleteNotificationConfiguration(snapshot.region(), snapshot.name(), topicArn);
-            }
+        if (!before.isEmpty()) {
+            autoScalingService.putBackNotificationConfigurations(snapshot.region(), snapshot.name(), before);
         }
-        before.forEach((topicArn, types) ->
-                autoScalingService.putNotificationConfiguration(snapshot.region(), snapshot.name(), topicArn, types));
     }
 
     /** Attaches the desired target groups and load balancers, and detaches the ones that only the prior lists name. */

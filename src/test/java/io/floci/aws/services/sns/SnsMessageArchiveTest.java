@@ -1,0 +1,200 @@
+package io.floci.aws.services.sns;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.sns.SnsMessageArchive.Replay;
+import io.floci.aws.services.sns.model.ArchivedMessage;
+import io.floci.aws.services.sns.model.Topic;
+import io.floci.core.storage.InMemoryStorage;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** What the archive of a FIFO topic keeps, for how long, and which of it a replay policy names. */
+class SnsMessageArchiveTest {
+
+    private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:orders.fifo";
+    private static final Instant START = Instant.parse("2026-03-01T10:00:00.250Z");
+    private static final String TWO_DAYS = "{\"MessageRetentionPeriod\":\"2\"}";
+
+    private final List<String> keysAsked = new ArrayList<>();
+    private InMemoryStorage<String, ArchivedMessage> store;
+    private SnsMessageArchive archive;
+    private Topic topic;
+
+    @BeforeEach
+    void setUp() {
+        store = new InMemoryStorage<>();
+        archive = new SnsMessageArchive(store, (topicArn, key) -> {
+            keysAsked.add(topicArn + " " + key);
+            return key.startsWith("refused") ? Optional.of("SNS may not use " + key) : Optional.empty();
+        });
+        topic = topic(TOPIC, TWO_DAYS);
+    }
+
+    @Test
+    void theMessagesAreReplayedInTheOrderTheyWerePublished() {
+        add("a", START.plusMillis(5), null);
+        add("b", START.plusMillis(5), null);
+        add("c", START.plusSeconds(60), null);
+        add("d", START.plusSeconds(120), null);
+
+        Instant now = START.plusSeconds(180);
+        assertEquals(List.of("a", "b", "c", "d"), replayed(START, null, now));
+        assertEquals(List.of("c", "d"), replayed(START.plusSeconds(1), null, now));
+        assertEquals(List.of("a", "b", "c"), replayed(START, START.plusSeconds(120), now));
+        assertEquals(List.of("a", "b", "c", "d"), replayed(START.minus(Duration.ofDays(9)), null, now));
+        assertEquals(List.of(), replayed(now, null, now));
+        assertEquals(List.of(), keysAsked);
+    }
+
+    @Test
+    void aMessageIsKeptForTheRetentionPeriodAlone() {
+        add("a", START, null);
+        add("b", START.plus(Duration.ofDays(1)), null);
+
+        Instant later = START.plus(Duration.ofDays(2)).plusMillis(1);
+        assertEquals(List.of("b"), replayed(START, null, later), "a message that is too old is not replayed");
+        assertEquals(2, store.keys().size());
+        add("c", later, null);
+
+        assertEquals(2, store.keys().size(), "the next message takes the old one out of the archive");
+        assertEquals(List.of("b", "c"), replayed(START, null, later));
+        assertEquals(Optional.of(later.minus(Duration.ofDays(2))), SnsMessageArchive.beginning(topic, later));
+    }
+
+    @Test
+    void aTopicsArchiveIsItsOwn() {
+        Topic other = topic(TOPIC.replace("orders", "orders2"), TWO_DAYS);
+        Topic plain = topic(TOPIC.replace("orders", "plain"), null);
+        add("a", START, null);
+        archive.add(other, message(other.getTopicArn(), "x", START, null), START);
+        archive.add(plain, message(plain.getTopicArn(), "y", START, null), START);
+        assertEquals(2, store.keys().size(), "a topic without an archive policy archives nothing");
+
+        archive.clear(TOPIC);
+
+        assertEquals(List.of(), replayed(START, null, START));
+        assertEquals(1, archive.replayed(other, new Replay(START, null), START).size());
+        assertEquals(List.of(), archive.replayed(plain, new Replay(START, null), START));
+    }
+
+    @Test
+    void nothingIsReplayedOnceSnsMayNotUseTheKeyOfAMessage() {
+        add("a", START, "allowed");
+        add("b", START.plusSeconds(1), "allowed");
+        assertEquals(List.of("a", "b"), replayed(START, null, START.plusSeconds(9)));
+        assertEquals(List.of(TOPIC + " allowed"), keysAsked, "each key is asked for once");
+        add("c", START.plusSeconds(2), "refused-key");
+
+        AwsException refused = assertThrows(AwsException.class, () -> replayed(START, null, START.plusSeconds(9)));
+
+        assertEquals("KMSAccessDenied", refused.getErrorCode());
+        assertEquals("SNS may not use refused-key", refused.getMessage());
+        assertEquals(List.of("a", "b"), replayed(START, START.plusSeconds(2), START.plusSeconds(9)));
+    }
+
+    @Test
+    void theArchiveBeginsWithItsPolicyUntilThatIsOlderThanTheRetention() {
+        assertEquals(Optional.of(START), SnsMessageArchive.beginning(topic, START.plusSeconds(5)));
+        topic.setArchivedSince(null);
+        assertEquals(Optional.of(START.minus(Duration.ofDays(2))), SnsMessageArchive.beginning(topic, START));
+        topic.getAttributes().put("ArchivePolicy", "{}");
+        assertEquals(Optional.empty(), SnsMessageArchive.beginning(topic, START));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "\"1\"", "365", "\"365\""})
+    void aFifoTopicTakesARetentionOfOneTo365Days(String days) {
+        String policy = "{\"MessageRetentionPeriod\":" + days + "}";
+        assertDoesNotThrow(() -> SnsMessageArchive.requireArchivePolicy(policy, true));
+        assertTrue(SnsMessageArchive.archives(policy));
+        assertInvalid("ArchivePolicy", () -> SnsMessageArchive.requireArchivePolicy(policy, false));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"MessageRetentionPeriod\":0}", "{\"MessageRetentionPeriod\":\"366\"}",
+            "{\"MessageRetentionPeriod\":\"long\"}", "{\"Retention\":7}", "[]", "7", "{"})
+    void anotherArchivePolicyIsRefused(String policy) {
+        assertInvalid("ArchivePolicy", () -> SnsMessageArchive.requireArchivePolicy(policy, true));
+    }
+
+    @Test
+    void anEmptyPolicyArchivesAndReplaysNothing() {
+        for (String policy : new String[] {null, "", "{}"}) {
+            assertDoesNotThrow(() -> SnsMessageArchive.requireArchivePolicy(policy, false));
+            assertFalse(SnsMessageArchive.archives(policy));
+            assertEquals(Optional.empty(), SnsMessageArchive.replay(policy));
+        }
+    }
+
+    @Test
+    void aReplayPolicyNamesAStartAndMayNameAnEnd() {
+        Replay open = SnsMessageArchive.replay(
+                "{\"PointType\":\"Timestamp\",\"StartingPoint\":\"2026-03-01T10:00:00.250Z\"}").orElseThrow();
+        assertEquals(new Replay(START, null), open);
+        assertFalse(open.endedBy(START.plus(Duration.ofDays(400))));
+
+        Replay ended = SnsMessageArchive.replay("{\"PointType\":\"Timestamp\",\"StartingPoint\":"
+                + "\"2026-03-01T10:00:00.250Z\",\"EndingPoint\":\"2026-03-01T10:01:00.250Z\"}").orElseThrow();
+        assertFalse(ended.endedBy(START.plusMillis(59_999)));
+        assertTrue(ended.endedBy(START.plusSeconds(60)));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+            "{\"StartingPoint\":\"2026-03-01T10:00:00Z\"}",
+            "{\"PointType\":\"Sequence\",\"StartingPoint\":\"2026-03-01T10:00:00Z\"}",
+            "{\"PointType\":\"Timestamp\"}",
+            "{\"PointType\":\"Timestamp\",\"StartingPoint\":\"yesterday\"}",
+            "{\"PointType\":\"Timestamp\",\"StartingPoint\":\"2026-03-01T10:00:00Z\",\"EndingPoint\":\"\"}",
+            "{\"PointType\":\"Timestamp\",\"StartingPoint\":\"2026-03-02T00:00:00Z\","
+                    + "\"EndingPoint\":\"2026-03-01T00:00:00Z\"}",
+            "[]"})
+    void anotherReplayPolicyIsRefused(String policy) {
+        assertInvalid("ReplayPolicy", () -> SnsMessageArchive.replay(policy));
+    }
+
+    private static void assertInvalid(String attribute, Runnable call) {
+        AwsException refused = assertThrows(AwsException.class, call::run);
+        assertEquals("InvalidParameter", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertTrue(refused.getMessage().startsWith("Invalid parameter: " + attribute + ": "), refused.getMessage());
+    }
+
+    private List<String> replayed(Instant start, Instant end, Instant now) {
+        return archive.replayed(topic, new Replay(start, end), now).stream().map(ArchivedMessage::message).toList();
+    }
+
+    private void add(String text, Instant publishedAt, String key) {
+        archive.add(topic, message(TOPIC, text, publishedAt, key), publishedAt);
+    }
+
+    private static ArchivedMessage message(String topicArn, String text, Instant publishedAt, String key) {
+        return new ArchivedMessage(topicArn, "id-" + text, publishedAt, text, null, null, Map.of(), "group", text, key);
+    }
+
+    private static Topic topic(String arn, String archivePolicy) {
+        Topic topic = new Topic(arn.substring(arn.lastIndexOf(':') + 1), arn);
+        topic.getAttributes().put("FifoTopic", "true");
+        if (archivePolicy != null) {
+            topic.getAttributes().put("ArchivePolicy", archivePolicy);
+            topic.setArchivedSince(START);
+        }
+        return topic;
+    }
+}

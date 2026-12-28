@@ -1,6 +1,7 @@
 package io.floci.aws.services.sns.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -26,6 +27,11 @@ public class Topic {
 
     @JsonProperty("CreatedAt")
     private Instant createdAt;
+
+    /** When the topic's ArchivePolicy began to archive its messages, or null while it doesn't. */
+    @JsonProperty("ArchivedSince")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant archivedSince;
 
     public Topic() {}
 
@@ -54,4 +60,7 @@ public class Topic {
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
+
+    public Instant getArchivedSince() { return archivedSince; }
+    public void setArchivedSince(Instant archivedSince) { this.archivedSince = archivedSince; }
 }

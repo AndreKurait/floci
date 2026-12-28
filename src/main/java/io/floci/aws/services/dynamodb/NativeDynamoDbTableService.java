@@ -57,7 +57,11 @@ public class NativeDynamoDbTableService {
     // settings record must not be null.
     record Throughput(Long readCapacityUnits, Long writeCapacityUnits) {}
 
-    record OnDemandThroughput(Integer maxReadRequestUnits, Integer maxWriteRequestUnits) {}
+    record OnDemandThroughput(Integer maxReadRequestUnits, Integer maxWriteRequestUnits) {
+        boolean isEmpty() {
+            return maxReadRequestUnits == null && maxWriteRequestUnits == null;
+        }
+    }
 
     // Both members null is a request that sent WarmThroughput as an empty object.
     record WarmThroughput(Long readUnitsPerSecond, Long writeUnitsPerSecond) {
@@ -71,6 +75,11 @@ public class NativeDynamoDbTableService {
         GsiThroughputUpdate(String indexName, Throughput provisionedThroughput,
                                OnDemandThroughput onDemandThroughput) {
             this(indexName, provisionedThroughput, onDemandThroughput, null);
+        }
+
+        boolean fitsOnDemandTable() {
+            return provisionedThroughput == null
+                    && (warmThroughput != null || onDemandThroughput != null && !onDemandThroughput.isEmpty());
         }
     }
 
@@ -541,9 +550,6 @@ public class NativeDynamoDbTableService {
     /**
      * Updates the table, applies the request's settings and replica changes to it and persists
      * the result.
-     *
-     * <p>Wire-shape checks, the PAY_PER_REQUEST throughput check and the GSI update index checks
-     * stay with the caller, which runs them while it parses so their error precedence holds.
      */
     TableDefinition updateTable(UpdateTableRequest request, String region) {
         synchronized (dynamoDbService.tableControlLock(request.tableName(), region)) {
@@ -1004,6 +1010,10 @@ public class NativeDynamoDbTableService {
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }
+    }
+
+    static String billingModeAfter(String requested, TableDefinition table) {
+        return requested != null ? requested : table.getBillingMode();
     }
 
     static void requireNoThroughputOnDemand(String billingMode, boolean throughputGiven) {

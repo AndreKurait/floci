@@ -53,6 +53,13 @@ reference cannot:
   permission for the role", "iam:PassRole - required if you include an AnnotationTableConfiguration with an IAM role"),
   whose `Role` members are described as the role "used to manage the annotation table", for the service the trust
   policy on the page names ("metadata.s3.amazonaws.com").
+- Requests that pass the role a member names, by the member's page naming the calls that take it and the IAM user
+  guide's sentence saying such a call is checked, where the Service Reference lists none of them with iam:PassRole
+  (`checks`): the role "AWS Elastic Beanstalk assumes in order to apply lifecycle settings", given "in one of the
+  supporting calls ( CreateApplication or UpdateApplicationResourceLifecycle )", beside "A user can pass a role ARN as
+  a parameter in any API operation that uses the role to assign permissions to the service. The service then checks
+  whether that user has the iam:PassRole permission.", for the service the trust policy on the guide's page of the
+  role names.
 - A member naming an instance, whose instance profile's roles are the ones passed (`namesInstance`), naming nothing
   while the request names a member a page says overrides what it takes (`unless`: "you can override the following
   attributes by specifying them as part of the same request: ... instance profile").
@@ -166,6 +173,8 @@ DMS = "https://docs.aws.amazon.com/dms/latest/APIReference/"
 EC2 = "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/"
 ECS = "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/"
 ECS_GUIDE = "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/"
+ELASTIC_BEANSTALK = "https://docs.aws.amazon.com/elasticbeanstalk/latest/api/"
+ELASTIC_BEANSTALK_GUIDE = "https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/"
 FIREHOSE = "https://docs.aws.amazon.com/firehose/latest/APIReference/"
 LOGS = "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/"
 MARKETPLACE = "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/"
@@ -567,6 +576,17 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
               ("InstanceLaunchTemplate", r"The Amazon Resource Name \(ARN\) of the instance profile that Amazon ECS "
                                          r"applies to Amazon ECS Managed Instances\."),
               ("InstanceLaunchTemplateUpdate", r"The updated Amazon Resource Name \(ARN\) of the instance profile\."))),
+    ),
+    "elasticbeanstalk": (
+        {"type": "ApplicationResourceLifecycleConfig", "member": "ServiceRole", "reads": "trustedBy",
+         "page": ELASTIC_BEANSTALK + "API_ApplicationResourceLifecycleConfig.html", "term": "ServiceRole",
+         "says": r"The ARN of an IAM service role that Elastic Beanstalk has permission to assume\.",
+         "guide": {"page": ELASTIC_BEANSTALK_GUIDE + "applications-lifecycle.html",
+                   "says": r"To include all permissions required for version deletion, choose the default Elastic "
+                           r"Beanstalk service role, named aws-elasticbeanstalk-service-role"},
+         "rolePage": ELASTIC_BEANSTALK_GUIDE + "iam-servicerole.html",
+         "roleSays": r"To allow Elastic Beanstalk to assume the aws-elasticbeanstalk-service-role role, the service "
+                     r"role specifies Elastic Beanstalk as a trusted entity in the trust relationship policy\."},
     ),
     "es": (
         {"type": "SAMLOptionsInput", "member": "MasterBackendRole", "reads": "passesNone",
@@ -1270,7 +1290,9 @@ LAUNCH_TEMPLATES: dict[str, dict] = {
 # and a second sentence of the page says the check is iam:PassRole's. An operation's own API page may say so for itself
 # (`operation`), in a sentence saying the caller must pass the role: the services the role goes to are then those the
 # trust policies on that page name (`trustedBy`), as S3's pages for a bucket's annotation table say "you must also have
-# iam:PassRole permission for the role" beside a trust policy for "metadata.s3.amazonaws.com".
+# iam:PassRole permission for the role" beside a trust policy for "metadata.s3.amazonaws.com". The page naming the
+# operations may be the one of the member's own type, and the sentence saying they are checked the IAM user guide's
+# (`alsoPage`), as Elastic Beanstalk's page of an application's lifecycle settings names the calls giving their role.
 CHECKS: dict[str, dict | tuple[dict, ...]] = {
     "autoscaling": {"page": AUTOSCALING_GUIDE + "ec2-auto-scaling-launch-template-permissions.html",
                     "says": r"When a user calls the (?P<operations>[A-Z][A-Za-z]+(?:\s*,\s*(?:or\s+)?[A-Z][A-Za-z]+)+) "
@@ -1280,6 +1302,15 @@ CHECKS: dict[str, dict | tuple[dict, ...]] = {
                     "also": r"This validates permissions for actions to be completed when launching instances, such as "
                             r"the ec2:RunInstances and iam:PassRole actions\.",
                     "reads": "namesLaunchTemplate"},
+    "elasticbeanstalk": {"page": ELASTIC_BEANSTALK + "API_ApplicationResourceLifecycleConfig.html",
+                         "says": r"The ServiceRole property is required the first time that you provide a "
+                                 r"VersionLifecycleConfig for the application in one of the supporting calls "
+                                 r"\(\s*(?P<operations>[A-Z][A-Za-z]+ or [A-Z][A-Za-z]+)\s*\)",
+                         "alsoPage": IAM_GUIDE + "id_roles_use_passrole.html",
+                         "also": r"A user can pass a role ARN as a parameter in any API operation that uses the role "
+                                 r"to assign permissions to the service\. The service then checks whether that user "
+                                 r"has the iam:PassRole permission\.",
+                         "reads": "trustedBy"},
     "s3": (
         {"operation": "UpdateBucketMetadataAnnotationTableConfiguration",
          "page": S3 + "API_UpdateBucketMetadataAnnotationTableConfiguration.html",
@@ -1415,9 +1446,9 @@ def read_launch_template(declared: dict, fetch) -> dict:
 
 
 def read_checks(declared: dict, fetch) -> dict:
-    """The operations the guide's sentence names as checking iam:PassRole for what a kind of member names, or the one
-    operation whose own page says its caller must pass the role, with the services the trust policies on that page
-    name."""
+    """The operations the guide's sentence names as checking iam:PassRole for what a kind of member names, with the
+    sentence of that page, or of another (`alsoPage`), saying the check is iam:PassRole's, or the one operation whose
+    own page says its caller must pass the role, with the services the trust policies on that page name."""
     page = fetch(declared["page"])
     shown = text(body(page))
     said = sentence(declared["says"], shown, declared["page"])
@@ -1427,8 +1458,10 @@ def read_checks(declared: dict, fetch) -> dict:
             raise ValueError(f"{declared['page']} gives no trust policy naming a service: its layout changed")
         return {"page": declared["page"], "sentence": said.group(0), "operations": [declared["operation"]],
                 "reads": declared["reads"], "trustedBy": sorted(services)}
-    return {"page": declared["page"], "sentence": said.group(0),
-            "also": sentence(declared["also"], shown, declared["page"]).group(0),
+    other = declared.get("alsoPage")
+    also = sentence(declared["also"], shown if other is None else text(body(fetch(other))), other or declared["page"])
+    return {"page": declared["page"], "sentence": said.group(0), "also": also.group(0),
+            **({} if other is None else {"alsoPage": other}),
             "operations": re.findall(r"[A-Z][A-Za-z]+", said.group("operations")), "reads": declared["reads"]}
 
 
@@ -1644,7 +1677,7 @@ def build(namespace: str, fetch) -> dict:
                   if key in member.get("runbook", {})]
     pages += [preview["page"] for preview in previews]
     pages += [template["page"]] if template is not None else []
-    pages += [check["page"] for check in checks]
+    pages += [check[key] for check in checks for key in ("page", "alsoPage") if key in check]
     pages += [owned[key] for key in ("contents", "page", "rolePage")] if owned is not None else []
     built = {
         "_source": {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.accessanalyzer.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
@@ -17,6 +18,7 @@ public class Analyzer {
     private String createdAt;
     private Map<String, String> tags = new LinkedHashMap<>();
     private JsonNode configuration;
+    private Map<String, ArchiveRule> archiveRules = Map.of();
 
     public Analyzer() {
     }
@@ -29,6 +31,7 @@ public class Analyzer {
         this.createdAt = other.createdAt;
         this.tags = new LinkedHashMap<>(other.tags);
         this.configuration = other.configuration;
+        this.archiveRules = other.archiveRules;
     }
 
     public String getArn() {
@@ -85,5 +88,15 @@ public class Analyzer {
 
     public void setConfiguration(JsonNode configuration) {
         this.configuration = configuration;
+    }
+
+    /** The analyzer's archive rules by name. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public Map<String, ArchiveRule> getArchiveRules() {
+        return archiveRules;
+    }
+
+    public void setArchiveRules(Map<String, ArchiveRule> archiveRules) {
+        this.archiveRules = archiveRules == null ? Map.of() : archiveRules;
     }
 }

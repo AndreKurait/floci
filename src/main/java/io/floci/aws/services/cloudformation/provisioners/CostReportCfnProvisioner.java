@@ -126,7 +126,7 @@ public class CostReportCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         if (REPORT.equals(resourceType)) {
-            cur.modifyReportDefinition(physicalId, MAPPER.convertValue(held, ReportDefinition.class), region);
+            cur.putBack(physicalId, MAPPER.convertValue(held, ReportDefinition.class), region);
         } else {
             exports.putBack(physicalId, MAPPER.convertValue(held, Export.class));
         }

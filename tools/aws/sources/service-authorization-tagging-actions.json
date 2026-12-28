@@ -35,6 +35,11 @@
       "layout": "list"
     },
     {
+      "namespace": "amplifygen3",
+      "page": "list_amplifygen3",
+      "layout": "list"
+    },
+    {
       "namespace": "amplifyuibuilder",
       "page": "list_amplifyuibuilder",
       "layout": "list"
@@ -780,6 +785,16 @@
       "action": "amplify:UntagResource",
       "page": "list_amplify",
       "description": "Grants permission to remove a tag from an AWS Amplify Console resource"
+    },
+    {
+      "action": "amplifygen3:TagResource",
+      "page": "list_amplifygen3",
+      "description": "Grants permission to tag a resource"
+    },
+    {
+      "action": "amplifygen3:UntagResource",
+      "page": "list_amplifygen3",
+      "description": "Grants permission to remove tags from a resource"
     },
     {
       "action": "amplifyuibuilder:TagResource",
@@ -2325,6 +2340,13 @@
         "aws:TagKeys"
       ],
       "amplify:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "amplifygen3:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "amplifygen3:UntagResource": [
         "aws:TagKeys"
       ],
       "amplifyuibuilder:TagResource": [

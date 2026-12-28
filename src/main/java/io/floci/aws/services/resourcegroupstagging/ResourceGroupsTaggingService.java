@@ -80,7 +80,12 @@ public class ResourceGroupsTaggingService implements Resettable, TaggingStoreTag
     }
 
     public ResourceGroupsTaggingService(StorageFactory storageFactory) {
-        this(storageFactory, List.of(), List.of(), null);
+        this(storageFactory, null);
+    }
+
+    /** Without providers or tag handlers: the store alone. */
+    public ResourceGroupsTaggingService(StorageFactory storageFactory, RegionResolver regionResolver) {
+        this(storageFactory, List.of(), List.of(), regionResolver);
     }
 
     ResourceGroupsTaggingService(StorageFactory storageFactory,
@@ -598,6 +603,13 @@ public class ResourceGroupsTaggingService implements Resettable, TaggingStoreTag
         List<ResourceTagMapping> page = all.subList(offset, end);
         String nextToken = (end < all.size()) ? encodePaginationToken(end) : null;
         return new PageResult(page, nextToken);
+    }
+
+    /** The tag keys the resources of the caller's account carry, in every Region. */
+    public Set<String> tagKeysInEveryRegion() {
+        Set<String> keys = new TreeSet<>();
+        taggedResources(List.of()).forEach(resource -> keys.addAll(resource.tags().keySet()));
+        return keys;
     }
 
     /** The resources of the types in every Region of the caller's account, each in one Region only. */

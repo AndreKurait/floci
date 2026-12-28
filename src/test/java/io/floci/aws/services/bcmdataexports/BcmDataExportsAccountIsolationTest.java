@@ -9,6 +9,7 @@ import io.floci.aws.services.bcmdataexports.model.DestinationConfiguration;
 import io.floci.aws.services.bcmdataexports.model.Export;
 import io.floci.aws.services.bcmdataexports.model.ExportExecution;
 import io.floci.aws.services.bcmdataexports.model.RefreshCadence;
+import io.floci.aws.services.cur.ReportBucketAccess;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
@@ -52,7 +54,7 @@ class BcmDataExportsAccountIsolationTest {
                 exportNamed("bravo", "222222222222"));
 
         BcmDataExportsService service = new BcmDataExportsService(exportStore, executionStore,
-                new RegionResolver("us-east-1", "000000000000"));
+                new RegionResolver("us-east-1", "000000000000"), mock(ReportBucketAccess.class));
 
         Map<String, List<Export>> grouped = service.listAllExportsByAccount();
         assertThat(grouped, hasKey("111111111111"));
@@ -73,7 +75,7 @@ class BcmDataExportsAccountIsolationTest {
                 new AccountAwareStorageBackend<>(rawExecutions, null, "000000000000");
 
         BcmDataExportsService service = new BcmDataExportsService(exportStore, executionStore,
-                new RegionResolver("us-east-1", "000000000000"));
+                new RegionResolver("us-east-1", "000000000000"), mock(ReportBucketAccess.class));
 
         ExportExecution exec = service.recordExecution("777777777777",
                 "arn:aws:bcm-data-exports:us-east-1:777777777777:export/x", "SCHEDULE");
@@ -94,7 +96,8 @@ class BcmDataExportsAccountIsolationTest {
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "111111111111");
         RegionResolver resolver = spy(new RegionResolver("us-east-1", "111111111111"));
         when(resolver.getAccountId()).thenReturn("222222222222");
-        BcmDataExportsService service = new BcmDataExportsService(exportStore, executionStore, resolver);
+        BcmDataExportsService service = new BcmDataExportsService(
+                exportStore, executionStore, resolver, mock(ReportBucketAccess.class));
 
         Export created = service.createExport(validExport("alpha"), null, "us-east-1");
 
@@ -205,7 +208,7 @@ class BcmDataExportsAccountIsolationTest {
     private static BcmDataExportsService service() {
         return new BcmDataExportsService(new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "111111111111"),
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "111111111111"),
-                new RegionResolver("us-east-1", "111111111111"));
+                new RegionResolver("us-east-1", "111111111111"), mock(ReportBucketAccess.class));
     }
 
     // Catches: a request giving a tag that would pass for CloudFormation's; or tags a store refused to write staying on
@@ -223,7 +226,7 @@ class BcmDataExportsAccountIsolationTest {
             }
         };
         BcmDataExportsService service = new BcmDataExportsService(exports, new InMemoryStorage<>(),
-                new RegionResolver("us-east-1", "111111111111"));
+                new RegionResolver("us-east-1", "111111111111"), mock(ReportBucketAccess.class));
         Map<String, String> reserved = Map.of("aws:cloudformation:stack-name", "billing");
         assertThrows(AwsException.class, () -> service.createExport(validExport("tagged"), reserved, "us-east-1"));
         String arn = service.createExport(validExport("tagged"), Map.of("team", "a"), "us-east-1").getExportArn();

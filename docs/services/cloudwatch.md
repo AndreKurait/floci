@@ -822,7 +822,9 @@ Referenced numbers outside -1e9 to 1e9 do not contribute; contributor keys are l
 
 `PutInsightRule`, `DescribeInsightRules`, `EnableInsightRules`, `DisableInsightRules`,
 `DeleteInsightRules`, and `GetInsightRuleReport` use the same account- and Region-scoped records
-through both CloudWatch Query and JSON. An omitted state enables a new rule and preserves an
+through both CloudWatch Query and JSON. A Region has up to 100 rules, and a definition is checked
+against the [rule syntax](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContributorInsights-RuleSyntax.html),
+which needs `Filters` even when the list is empty. An omitted state enables a new rule and preserves an
 existing rule's state. Only new ingestion contributes: enabling a rule does not scan old Logs,
 and disabled rules accumulate no counts.
 Definition and state changes affect the next ingested batch. Existing counts survive body,
@@ -843,8 +845,9 @@ is logged; Logs ingestion remains committed and those contributions are not retr
 Tags on `PutInsightRule` apply only on creation; use `TagResource` and `UntagResource` to change
 existing tags. `ListTagsForResource` returns the current tags.
 
-`Sum` rules, CLF, other filter operators, managed rules, cross-account `LogGroupARNs`, and
-`ApplyOnTransformedLogs: true` are explicitly unsupported. Changing contributor key paths after
+Rules with `Sum`, CLF, other filter operators, `LogGroupARNs`, other JSON paths or
+`ApplyOnTransformedLogs: true` are stored and not evaluated: `GetInsightRuleReport` answers
+`UnsupportedOperation` for them. Managed rules are unsupported. Changing contributor key paths after
 counts have accumulated is also unsupported, so existing history cannot be relabeled.
 
 A rule whose `Schema` names anything but `CloudWatchLogRule` version 1 is refused. To deploy a template
@@ -1077,7 +1080,11 @@ returns HTTP 404.
 | `GetMetricStatistics` | Get metric statistics (Average, Sum, etc.) |
 | `GetMetricData` | Query metrics with math expressions |
 | `GetInsightRuleReport` | Report the top contributors of a Contributor Insights rule (see [Contributor Insights](#contributor-insights)) |
-
+| `PutInsightRule` | Create a Contributor Insights rule, or replace all but its tags (see [Contributor Insights](#contributor-insights)) |
+| `DescribeInsightRules` | List the Contributor Insights rules you created |
+| `EnableInsightRules` | Enable Contributor Insights rules by name |
+| `DisableInsightRules` | Disable Contributor Insights rules by name |
+| `DeleteInsightRules` | Delete Contributor Insights rules by name |
 | `PutMetricAlarm` | Create a metric alarm |
 | `PutCompositeAlarm` | Create or update a composite alarm rule |
 | `DescribeAlarms` | List alarms |
@@ -1109,9 +1116,9 @@ returns HTTP 404.
 | `GetDashboard` | Read a dashboard body and ARN |
 | `ListDashboards` | List dashboards, optionally by name prefix |
 | `DeleteDashboards` | Delete dashboards by name |
-| `TagResource` | Tag an alarm or dashboard by ARN |
-| `UntagResource` | Remove tags from an alarm or dashboard |
-| `ListTagsForResource` | List the tags of an alarm or dashboard |
+| `TagResource` | Tag an alarm, dashboard, metric stream or Contributor Insights rule by ARN |
+| `UntagResource` | Remove tags from one of them |
+| `ListTagsForResource` | List the tags of one of them |
 
 Metric streams are stored as definitions with their `running` or `stopped` state. Floci never
 delivers metrics to the Firehose delivery stream a metric stream names.
@@ -1835,8 +1842,8 @@ models of an account and Region, over Query, JSON and CBOR. A model is on one me
 and leaves out an id that no model has.
 
 Floci trains no model, so `StateValue` stays `PENDING_TRAINING` and the band has no values (see
-[Metric math and alarms](#metric-math-and-alarms)). A metric of another account is refused. An alarm on a band
-makes no model of its own.
+[Metric math and alarms](#metric-math-and-alarms)). A metric can name another account in its `AccountId`, which
+is kept without a check that the account is linked to yours. An alarm on a band makes no model of its own.
 
 `AWS::CloudWatch::AnomalyDetector` makes the model of its metric, and fails with `AlreadyExists` when the metric
 has one. `Ref` and `Fn::GetAtt` `AnomalyDetectorId` return the id. A change to `Configuration` is made in place,

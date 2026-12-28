@@ -12512,6 +12512,20 @@
               "IpamPoolId": "IpamPoolId",
               "PublicIpv4Pool": "PublicIpv4Pool"
             },
+            "without": [
+              "TransferAddress"
+            ],
+            "requestTags": true
+          },
+          {
+            "action": "ec2:AcceptAddressTransfer",
+            "call": "ec2:AcceptAddressTransfer",
+            "members": {
+              "Address": "TransferAddress"
+            },
+            "with": [
+              "TransferAddress"
+            ],
             "requestTags": true
           }
         ],
@@ -19780,6 +19794,9 @@
         ],
         "elasticloadbalancing:SetIpAddressType": [
           "IpAddressType"
+        ],
+        "elasticloadbalancing:ModifyIpPools": [
+          "Ipv4IpamPoolId"
         ],
         "elasticloadbalancing:SetSecurityGroups": [
           "EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic",
@@ -27481,6 +27498,9 @@
           {
             "action": "memorydb:CreateUser",
             "call": "memorydb:CreateUser",
+            "conditions": {
+              "AuthenticationMode.Type": "AuthenticationMode/Type"
+            },
             "requestTags": true
           }
         ],
@@ -27490,6 +27510,9 @@
             "call": "memorydb:UpdateUser",
             "members": {
               "UserName": "UserName"
+            },
+            "changed": {
+              "AuthenticationMode.Type": "AuthenticationMode/Type"
             }
           }
         ],
@@ -35959,6 +35982,32 @@
         ]
       },
       "granting": {
+        "PatchGroups": {
+          "create": [
+            {
+              "action": "ssm:RegisterPatchBaselineForPatchGroup",
+              "call": "ssm:RegisterPatchBaselineForPatchGroup"
+            }
+          ],
+          "take": [
+            {
+              "action": "ssm:DeregisterPatchBaselineForPatchGroup",
+              "call": "ssm:DeregisterPatchBaselineForPatchGroup",
+              "members": {
+                "BaselineId": "Id"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "ssm:RegisterPatchBaselineForPatchGroup",
+              "call": "ssm:RegisterPatchBaselineForPatchGroup",
+              "members": {
+                "BaselineId": "Id"
+              }
+            }
+          ]
+        },
         "DefaultBaseline": {
           "create": [
             {

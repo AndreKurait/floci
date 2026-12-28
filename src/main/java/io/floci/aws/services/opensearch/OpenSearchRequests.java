@@ -42,7 +42,8 @@ public final class OpenSearchRequests {
                 advancedOptions(request.path("AdvancedOptions")),
                 JsonNodes.asText(request.path("IPAddressType"), null),
                 offPeakWindowOptions(request.path("OffPeakWindowOptions")),
-                softwareUpdateOptions(request.path("SoftwareUpdateOptions")));
+                softwareUpdateOptions(request.path("SoftwareUpdateOptions")),
+                OpenSearchSettings.of(request));
     }
 
     public static ClusterConfig clusterConfig(JsonNode node) {

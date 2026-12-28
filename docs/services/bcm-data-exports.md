@@ -105,14 +105,24 @@ staged as NDJSON in `floci-cur-staging`, and written as Parquet by the
 execution produces an artifact at
 `s3://<S3Bucket>/<S3Prefix>/<Name>/<runId>.parquet`.
 
-With IAM enforcement on, the artifact is written only when the destination bucket's policy grants
-`bcm-data-exports.amazonaws.com` `s3:PutObject` on its key, with `aws:SourceArn` the export's ARN and
-`aws:SourceAccount` its account; otherwise the execution fails with `AccessDenied`. The limits listed for
+With IAM enforcement on, an export is written as `bcm-data-exports.amazonaws.com`, with the export's ARN as
+`aws:SourceArn` and its account as `aws:SourceAccount`, and only where the bucket's policy allows `s3:PutObject`, as the
+policy does that the user guide gives under
+[Setting up an Amazon S3 bucket for data exports](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-s3-bucket.html).
+
+- `CreateExport` and `UpdateExport` need it for `aws-programmatic-access-test-object` at the bucket's root, the object
+  AWS writes there to see that it may, also when a stack makes them. Without it, or without the bucket, they fail with
+  `ValidationException`, "S3 bucket permission validation failed". Floci asks the policy and does not write the object.
+- Every execution needs it for the artifact it writes. Without it nothing is written, and the execution ends as
+  `DELIVERY_FAILURE` with the reason `INSUFFICIENT_PERMISSION`.
+
+An export's ARN names the one Region of a partition that serves Data Exports, `us-east-1` in the `aws` partition,
+whatever Region it is created from, as the guide's policy does. The limits listed for
 [CUR's emission](cur.md#emission) apply here too.
 
 A `CreateExport` is checked on the table its query selects from
-(`arn:aws:bcm-data-exports:<region>:<account>:table/<table>`), and an `UpdateExport` on that table and on the export, also
-when a stack makes them. The billing view a table configuration may name is not checked: Floci keeps no billing views.
+(`arn:aws:bcm-data-exports:us-east-1:<account>:table/<table>`, in the same Region as an export), and an
+`UpdateExport` on that table and on the export, also when a stack makes them. The billing view a table configuration may name is not checked: Floci keeps no billing views.
 
 A `CreateExport` or an `UpdateExport` on `COST_AND_USAGE_REPORT` or `COST_AND_USAGE_DASHBOARD` also needs
 `cur:PutReportDefinition`, checked on `*`, also when a stack makes it. The user guide's

@@ -21,6 +21,7 @@ class ElasticBeanstalkConfigurationIntegrationTest {
     private static final String AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260615/us-east-1/elasticbeanstalk/aws4_request";
     private static final String STACK = "64bit Amazon Linux 2023 v4.4.0 running Corretto 21";
+    private static final String ROLE = "arn:aws:iam::000000000000:role/eb-service";
     private static final String ARN = "arn:aws:elasticbeanstalk:us-east-1:000000000000:";
 
     @Test
@@ -30,7 +31,7 @@ class ElasticBeanstalkConfigurationIntegrationTest {
         XmlPath created = call("CreateConfigurationTemplate", options(Map.of("ApplicationName", app,
                 "TemplateName", "small", "Description", "one", "SolutionStackName", STACK), "SIZE=1", "ZONE=a"));
         assertEquals(List.of(STACK), texts(created, "SolutionStackName"));
-        assertEquals(List.of("default", "small"), call("DescribeApplications", Map.of("ApplicationNames.member.1", app))
+        assertEquals(List.of("small"), call("DescribeApplications", Map.of("ApplicationNames.member.1", app))
                 .getList("**.find { it.name() == 'ConfigurationTemplates' }.member"));
 
         call("CreateConfigurationTemplate", options(Map.of("ApplicationName", app, "TemplateName", "large",
@@ -71,15 +72,17 @@ class ElasticBeanstalkConfigurationIntegrationTest {
     void aTemplateNeedsAPlatformAndAFreeName() {
         String app = uniqueName("eb-");
         call("CreateApplication", Map.of("ApplicationName", app));
-        assertEquals("MissingParameter", refusal("CreateConfigurationTemplate",
-                Map.of("ApplicationName", app, "TemplateName", "small")));
         assertEquals("InvalidParameterValue", refusal("CreateConfigurationTemplate",
-                Map.of("ApplicationName", app, "TemplateName", "default", "SolutionStackName", STACK)));
+                Map.of("ApplicationName", app, "TemplateName", "small")));
         assertEquals("InvalidParameterCombination", refusal("CreateConfigurationTemplate",
                 Map.of("ApplicationName", app, "TemplateName", "small", "SolutionStackName", STACK,
                         "PlatformArn", "arn:aws:elasticbeanstalk:::x")));
         assertEquals("InvalidParameterValue", refusal("CreateConfigurationTemplate", Map.of("ApplicationName", app,
-                "TemplateName", "small", "SolutionStackName", STACK, "SourceConfiguration.TemplateName", "default")));
+                "TemplateName", "small", "SolutionStackName", STACK, "SourceConfiguration.TemplateName", "none")));
+        call("CreateConfigurationTemplate",
+                Map.of("ApplicationName", app, "TemplateName", "small", "SolutionStackName", STACK));
+        assertEquals("InvalidParameterValue", refusal("CreateConfigurationTemplate",
+                Map.of("ApplicationName", app, "TemplateName", "small", "SolutionStackName", STACK)));
         call("DeleteApplication", Map.of("ApplicationName", app));
     }
 
@@ -87,11 +90,11 @@ class ElasticBeanstalkConfigurationIntegrationTest {
     void tagsLifecycleAndOperationsRoleAreKept() {
         String app = uniqueName("eb-");
         String rule = "ResourceLifecycleConfig.VersionLifecycleConfig.MaxCountRule.";
-        call("CreateApplication", Map.of("ApplicationName", app, "ResourceLifecycleConfig.ServiceRole", "role",
+        call("CreateApplication", Map.of("ApplicationName", app, "ResourceLifecycleConfig.ServiceRole", ROLE,
                 rule + "Enabled", "true", rule + "MaxCount", "3"));
         XmlPath lifecycle = call("UpdateApplicationResourceLifecycle", Map.of("ApplicationName", app,
                 rule + "Enabled", "false", rule + "MaxCount", "5"));
-        assertEquals(List.of("role", "false", "5"), texts(lifecycle, "ServiceRole", "Enabled", "MaxCount"));
+        assertEquals(List.of(ROLE, "false", "5"), texts(lifecycle, "ServiceRole", "Enabled", "MaxCount"));
 
         call("CreateApplicationVersion", Map.of("ApplicationName", app, "VersionLabel", "v1", "Description", "one"));
         XmlPath version = call("UpdateApplicationVersion",

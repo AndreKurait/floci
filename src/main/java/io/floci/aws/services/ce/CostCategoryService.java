@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -33,7 +34,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 /**
@@ -54,6 +54,7 @@ public class CostCategoryService implements Resettable {
     private final RegionResolver regionResolver;
     private final UnaryOperator<String> accountNames;
     private final Clock clock;
+    private final SignedMarkers markers = new SignedMarkers();
 
     @Inject
     public CostCategoryService(StorageFactory storageFactory, ObjectMapper mapper, RegionResolver regionResolver,
@@ -72,7 +73,7 @@ public class CostCategoryService implements Resettable {
     }
 
     public synchronized ObjectNode create(JsonNode request) {
-        CostCategoryRequestShapes.check("CreateCostCategoryDefinition", request);
+        CostExplorerRequestShapes.check("CreateCostCategoryDefinition", request);
         CostCategory.Definition definition = definition(request);
         Map<String, String> tags = CostResourceTags.of(request, false);
         String name = JsonNodes.asText(request.path("Name"));
@@ -80,7 +81,7 @@ public class CostCategoryService implements Resettable {
         List<CostCategory> all = categories.scanForAccount(account, key -> true);
         List<CostCategory> current = all.stream().filter(this::isCurrent).toList();
         if (current.stream().anyMatch(category -> category.name().equals(name))) {
-            throw invalid("A cost category named " + name + " already exists.");
+            throw invalid("A cost category named '" + name + "' already exists.");
         }
         if (current.size() >= MAX_CATEGORIES) {
             throw new AwsException("ServiceQuotaExceededException",
@@ -96,7 +97,7 @@ public class CostCategoryService implements Resettable {
     }
 
     public synchronized ObjectNode update(JsonNode request) {
-        CostCategoryRequestShapes.check("UpdateCostCategoryDefinition", request);
+        CostExplorerRequestShapes.check("UpdateCostCategoryDefinition", request);
         CostCategory category = current(request.path("CostCategoryArn"));
         CostCategory.Definition definition = definition(request);
         store(categories.accountId(), category.with(definition));
@@ -104,15 +105,15 @@ public class CostCategoryService implements Resettable {
     }
 
     public synchronized ObjectNode delete(JsonNode request) {
-        CostCategoryRequestShapes.check("DeleteCostCategoryDefinition", request);
+        CostExplorerRequestShapes.check("DeleteCostCategoryDefinition", request);
         CostCategory category = current(request.path("CostCategoryArn"));
-        Instant end = start(currentMonth());
+        Instant end = startOf(currentMonth());
         store(categories.accountId(), category.endedAt(end));
-        return changed(category.arn()).put("EffectiveEnd", end.toString());
+        return changed(category.arn()).put("EffectiveEnd", lastSecondBefore(end).toString());
     }
 
     public ObjectNode describe(JsonNode request) {
-        CostCategoryRequestShapes.check("DescribeCostCategoryDefinition", request);
+        CostExplorerRequestShapes.check("DescribeCostCategoryDefinition", request);
         Instant on = effectiveOn(request);
         CostCategory category = held(JsonNodes.asText(request.path("CostCategoryArn"))).orElseThrow(this::notFound);
         CostCategory.Definition definition = category.effectiveOn(on).orElseThrow(this::notFound);
@@ -128,14 +129,17 @@ public class CostCategoryService implements Resettable {
     }
 
     public ObjectNode list(JsonNode request) {
-        CostCategoryRequestShapes.check("ListCostCategoryDefinitions", request);
+        CostExplorerRequestShapes.check("ListCostCategoryDefinitions", request);
         Instant on = effectiveOn(request);
         // Floci shares no benefits and has no billing views of a category, so no category supports a resource type.
         List<CostCategory> all = !request.path("SupportedResourceTypes").isEmpty() ? List.of()
                 : categories.scanForAccount(categories.accountId(), key -> true).stream()
                         .filter(category -> category.effectiveOn(on).isPresent())
                         .sorted(Comparator.comparing(CostCategory::name)).toList();
-        PaginatedResult<CostCategory> page = page(all, CostCategory::name, request);
+        int limit = request.hasNonNull("MaxResults") ? JsonNodes.intValue(request.path("MaxResults")) : MAX_PAGE;
+        PaginatedResult<CostCategory> page = Pagination.slice(all, CostCategory::name, limit,
+                JsonNodes.asText(request.path("NextToken"), null), markers, "definitions/" + categories.accountId()
+                        + "/" + JsonNodes.asText(request.path("EffectiveOn"), ""), token -> invalidToken());
         ObjectNode response = mapper.createObjectNode();
         ArrayNode references = response.putArray("CostCategoryReferences");
         for (CostCategory category : page.items()) {
@@ -145,18 +149,21 @@ public class CostCategoryService implements Resettable {
             reference.put("NumberOfRules", definition.rules().size());
             values(definition).forEach(reference.putArray("Values")::add);
         }
-        return withToken(response, page);
+        return page.nextToken() == null ? response : response.put("NextToken", page.nextToken());
     }
 
     /** The billing resources that use a category to group accounts, of which Floci has none. */
     public ObjectNode listResourceAssociations(JsonNode request) {
-        CostCategoryRequestShapes.check("ListCostCategoryResourceAssociations", request);
+        CostExplorerRequestShapes.check("ListCostCategoryResourceAssociations", request);
         if (request.hasNonNull("CostCategoryArn")) {
             current(request.path("CostCategoryArn"));
         }
+        if (request.hasNonNull("NextToken")) {
+            throw invalidToken();
+        }
         ObjectNode response = mapper.createObjectNode();
         response.putArray("CostCategoryResourceAssociations");
-        return withToken(response, page(List.<String>of(), UnaryOperator.identity(), request));
+        return response;
     }
 
     public ObjectNode listTags(JsonNode request) {
@@ -209,11 +216,11 @@ public class CostCategoryService implements Resettable {
     private Instant effectiveStart(JsonNode request) {
         YearMonth current = currentMonth();
         if (!request.hasNonNull("EffectiveStart")) {
-            return start(current);
+            return startOf(current);
         }
         Instant start = time(request, "EffectiveStart");
         YearMonth month = YearMonth.from(start.atOffset(ZoneOffset.UTC));
-        if (!start.equals(start(month))) {
+        if (!start.equals(startOf(month))) {
             throw invalid("EffectiveStart must be the first day of a month.");
         }
         if (month.isAfter(current) || month.isBefore(current.minusMonths(12))) {
@@ -238,8 +245,13 @@ public class CostCategoryService implements Resettable {
         return YearMonth.from(clock.instant().atOffset(ZoneOffset.UTC));
     }
 
-    private static Instant start(YearMonth month) {
+    static Instant startOf(YearMonth month) {
         return month.atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+    }
+
+    /** A definition's end as AWS gives it, the last second it is in effect, where Floci stores the next one. */
+    private static Instant lastSecondBefore(Instant end) {
+        return end.minusSeconds(1);
     }
 
     private Optional<CostCategory> held(String arn) {
@@ -281,23 +293,12 @@ public class CostCategoryService implements Resettable {
         reference.put("CostCategoryArn", category.arn()).put("Name", category.name())
                 .put("EffectiveStart", definition.start().toString());
         if (definition.end() != null) {
-            reference.put("EffectiveEnd", definition.end().toString());
+            reference.put("EffectiveEnd", lastSecondBefore(definition.end()).toString());
         }
         if (definition.defaultValue() != null) {
             reference.put("DefaultValue", definition.defaultValue());
         }
         reference.putArray("ProcessingStatus").addObject().put("Component", "COST_EXPLORER").put("Status", "APPLIED");
-    }
-
-    private static <T> PaginatedResult<T> page(List<T> all, Function<T, String> cursorOf,
-                                               JsonNode request) {
-        Integer size = request.hasNonNull("MaxResults") ? JsonNodes.intValue(request.path("MaxResults")) : null;
-        return Pagination.paginate(all, cursorOf, size, JsonNodes.asText(request.path("NextToken"), null), MAX_PAGE,
-                "ValidationException");
-    }
-
-    private static ObjectNode withToken(ObjectNode response, PaginatedResult<?> page) {
-        return page.nextToken() == null ? response : response.put("NextToken", page.nextToken());
     }
 
     private ObjectNode changed(String arn) {
@@ -308,7 +309,11 @@ public class CostCategoryService implements Resettable {
         return new AwsException("ResourceNotFoundException", "The specified ARN in the request doesn't exist.", 400);
     }
 
+    private static AwsException invalidToken() {
+        return invalid("The NextToken is not valid.");
+    }
+
     private static AwsException invalid(String message) {
-        return new AwsException("ValidationException", message, 400);
+        return CostAnomalyService.invalid(message);
     }
 }

@@ -92,6 +92,51 @@ class CloudFormationOpenSearchDomainIntegrationTest {
         CfnStackWaits.awaitStackDeleted(stack);
     }
 
+    @Test
+    void aStackGivesChangesAndPutsBackTheDomainsSettings() {
+        String stack = "opensearch-domain-settings";
+        String template = """
+                {"Resources": {"Logs": {"Type": "AWS::Logs::LogGroup", "Properties": {"LogGroupName": "/cfn/settings"}},
+                  "Search": {"Type": "AWS::OpenSearchService::Domain", "Properties": {"DomainName": "cfn-settings",
+                   "LogPublishingOptions": {"ES_APPLICATION_LOGS": {"Enabled": "true",
+                     "CloudWatchLogsLogGroupArn": {"Fn::GetAtt": ["Logs", "Arn"]}}},
+                   "SnapshotOptions": {"AutomatedSnapshotStartHour": "%s"}, "EngineMode": "%s"%s}}%s}}
+                """;
+        send("CreateStack", stack, template.formatted("4", "GENERAL", """
+                , "UseCase": "SEARCH", "AutomatedSnapshotPauseOptions": {"Enabled": "true",
+                    "StartTime": "2099-01-01T00:00:00Z", "EndTime": "2099-01-02T00:00:00Z"}""", ""));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        openSearch().get("/2021-01-01/opensearch/domain/cfn-settings").then().statusCode(200)
+                .body("DomainStatus.LogPublishingOptions.ES_APPLICATION_LOGS.Enabled", equalTo(true))
+                .body("DomainStatus.LogPublishingOptions.ES_APPLICATION_LOGS.CloudWatchLogsLogGroupArn",
+                        equalTo("arn:aws:logs:us-east-1:000000000000:log-group:/cfn/settings:*"))
+                .body("DomainStatus.SnapshotOptions.AutomatedSnapshotStartHour", equalTo(4))
+                .body("DomainStatus.AutomatedSnapshotPauseOptions.State", equalTo("Scheduled"))
+                .body("DomainStatus.UseCase", equalTo("SEARCH"));
+
+        // A setting that the template drops stays.
+        send("UpdateStack", stack, template.formatted("6", "GENERAL", "", ""));
+        assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        openSearch().get("/2021-01-01/opensearch/domain/cfn-settings").then().statusCode(200)
+                .body("DomainStatus.SnapshotOptions.AutomatedSnapshotStartHour", equalTo(6))
+                .body("DomainStatus.UseCase", equalTo("SEARCH"));
+        String before = domainStatus("cfn-settings");
+
+        send("UpdateStack", stack, template.formatted("8", "GENERAL", """
+                , "DeploymentStrategyOptions": {"DeploymentStrategy": "CapacityOptimized"},
+                  "AIMLOptions": {"S3VectorsEngine": {"Enabled": true}}""",
+                CfnStackWaits.failingResourceAfter("Search")));
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        assertEquals(before, domainStatus("cfn-settings"));
+
+        send("UpdateStack", stack, template.formatted("6", "OPTIMIZED", "", ""));
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        assertEquals(before, domainStatus("cfn-settings"));
+
+        cloudFormation("DeleteStack", stack).post("/").then().statusCode(200);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
     private static String domainStatus(String name) {
         return openSearch().get("/2021-01-01/opensearch/domain/" + name).then().statusCode(200).extract().asString();
     }

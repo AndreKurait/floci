@@ -6,7 +6,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 public enum GlobalAcceleratorResourceType implements ArnResourcePrefix {
     ACCELERATOR("accelerator/"),
     LISTENER("/listener/"),
-    ENDPOINT_GROUP("/endpoint-group/");
+    ENDPOINT_GROUP("/endpoint-group/"),
+    ATTACHMENT("attachment/");
 
     private final String prefix;
 

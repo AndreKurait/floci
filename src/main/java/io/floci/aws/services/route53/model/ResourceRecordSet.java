@@ -1,5 +1,6 @@
 package io.floci.aws.services.route53.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
@@ -19,6 +20,7 @@ public class ResourceRecordSet {
     private String healthCheckId;
     private Boolean multiValueAnswer;
     private GeoLocation geoLocation;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private CidrRoutingConfig cidrRoutingConfig;
 
     public ResourceRecordSet() {}
