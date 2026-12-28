@@ -177,9 +177,11 @@ class DsqlCfnProvisionerTest {
     void anUpdateLeavesWhatTheTemplateNoLongerSetsButTheTagsAndThePolicy() throws Exception {
         DsqlCluster cluster = cluster("ACTIVE", Map.of("team", "data", "env", "test"));
         when(dsql.getCluster(REGION, ID)).thenReturn(cluster);
+        when(dsql.listTags(REGION, ARN)).thenReturn(cluster.getTags());
         StackResource resource = resource();
         resource.getAttributes().put("PolicyVersion", "1792496211976");
 
+        TagFixtures.gave(resource, "env");
         provisioner.provision(resource, props("{\"Tags\": [{\"Key\": \"team\", \"Value\": \"platform\"}]}"),
                 context(ID));
 
