@@ -3485,7 +3485,7 @@ public class RdsQueryHandler {
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     params.getFirst("EngineMode"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "DeletionProtection")),
-                    parseTags(params), region);
+                    parseTags(params), region, params.getFirst("KmsKeyId"));
             cluster = settings.applyTo(service, clusterId, region);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBClusterToPointInTime", AwsNamespaces.RDS,
                     dbClusterXml(cluster))).build();
@@ -3515,7 +3515,7 @@ public class RdsQueryHandler {
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     params.getFirst("EngineMode"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "DeletionProtection")),
-                    parseTags(params), region);
+                    parseTags(params), region, params.getFirst("KmsKeyId"));
             DbCluster cluster = settings.applyTo(service, clusterId, region);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBClusterFromSnapshot", AwsNamespaces.RDS,
                     dbClusterXml(cluster))).build();

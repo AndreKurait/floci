@@ -86,6 +86,23 @@ class CloudFormationRdsClusterRestoreIntegrationTest {
                 + ", \"BackupRetentionPeriod\": 2", ""), "UPDATE_COMPLETE"), "ClusterId"));
     }
 
+    /** A new cluster is encrypted with the key of its template, whether it is empty, restored or a read replica. */
+    @Test
+    void aClusterHasTheKeyOfItsTemplate() {
+        String key = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+        for (String data : List.of("\"MasterUsername\": \"dbadmin\", \"MasterUserPassword\": \"password123\"",
+                "\"SnapshotIdentifier\": \"" + snapshot + "\"",
+                "\"SourceDBClusterIdentifier\": \"" + source + "\", \"UseLatestRestorableTime\": true",
+                "\"ReplicationSourceIdentifier\": \"" + cluster(source).dbClusterArn() + "\"")) {
+            DBCluster made = cluster(output(stack.create(template("aurora-postgresql", data
+                    + ", \"StorageEncrypted\": true, \"KmsKeyId\": \"" + key + "\"", "")), "ClusterId"));
+
+            assertEquals(key, made.kmsKeyId(), data);
+            assertTrue(made.storageEncrypted(), data);
+            CfnStackWaits.deleteStack(cfn(), stack.name());
+        }
+    }
+
     /** "If you don't specify the SnapshotIdentifier property, an empty DB cluster is created", AWS's reference says. */
     @Test
     void aTemplateThatDropsTheSnapshotGetsAnEmptyCluster() {

@@ -2650,7 +2650,7 @@ class RdsServiceTest {
 
         clusterSnapshotOfNewCluster("csnap");
         assertEquals(List.of("sg-default"), rdsService.restoreDbClusterFromSnapshot("restored-sg", "csnap",
-                "aurora-postgresql", null, null, null, null, null, null, null, null, false, null, "us-east-1")
+                "aurora-postgresql", null, null, null, null, null, null, null, null, false, null, "us-east-1", null)
                 .getVpcSecurityGroupIds());
 
         rdsService.createGlobalCluster("sg-global", null, "aurora-postgresql", "16.3",
@@ -5494,7 +5494,7 @@ class RdsServiceTest {
         Map<String, String> tags = Map.of("owner", "platform");
 
         service.restoreDbClusterFromSnapshot("restored", "snap", "aurora-postgresql", null, null, null, null, null,
-                List.of(), null, null, false, tags, "us-east-1");
+                List.of(), null, null, false, tags, "us-east-1", null);
 
         assertFalse(tagsAtEachWrite.isEmpty());
         assertTrue(tagsAtEachWrite.stream().allMatch(tags::equals), tagsAtEachWrite.toString());
@@ -5517,7 +5517,7 @@ class RdsServiceTest {
         Map<String, String> tags = Map.of("owner", "platform");
 
         service.restoreDbClusterToPointInTime("copied", "source", null, null, null, true, null, null, null, null,
-                null, false, tags, "us-east-1");
+                null, false, tags, "us-east-1", null);
 
         assertFalse(tagsAtEachWrite.isEmpty());
         assertTrue(tagsAtEachWrite.stream().allMatch(tags::equals), tagsAtEachWrite.toString());
@@ -8363,7 +8363,7 @@ class RdsServiceTest {
 
         AwsException clusterFault = assertThrows(AwsException.class, () -> rdsService.restoreDbClusterToPointInTime(
                 "pitr-cluster-target", "pitr-cluster", null, null, null, true,
-                null, null, null, null, null, false, Map.of(), "us-east-1"));
+                null, null, null, null, null, false, Map.of(), "us-east-1", null));
         assertEquals("InvalidDBClusterStateFault", clusterFault.getErrorCode());
         assertEquals("DBClusterNotFoundFault", assertThrows(AwsException.class,
                 () -> rdsService.getDbCluster("pitr-cluster-target")).getErrorCode());
@@ -10616,7 +10616,7 @@ class RdsServiceTest {
 
         DbClusterSnapshot snapshot = rdsService.createDbClusterSnapshot("csnap", "mysql-cluster", Map.of());
         DbCluster restored = rdsService.restoreDbClusterFromSnapshot("restored-cluster", "csnap", engine,
-                null, null, null, null, null, null, null, null, false, null, "us-east-1");
+                null, null, null, null, null, null, null, null, false, null, "us-east-1", null);
 
         assertEquals("available", snapshot.getStatus());
         assertEquals(engine, snapshot.getEngineIdentifier());
@@ -10651,7 +10651,7 @@ class RdsServiceTest {
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("restored-cluster", "csnap", "aurora-mysql",
-                        null, null, null, null, null, null, null, null, false, null, "us-east-1"));
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1", null));
 
         assertEquals("InvalidDBClusterSnapshotStateFault", failure.getErrorCode());
         assertEquals("DBClusterNotFoundFault", assertThrows(AwsException.class,
@@ -10795,9 +10795,9 @@ class RdsServiceTest {
 
         DbCluster restored = "snapshot".equals(path)
                 ? rdsService.restoreDbClusterFromSnapshot("iam-restored", "iam-snapshot", "aurora-postgresql",
-                        null, null, null, null, null, null, requested, null, false, null, "us-east-1")
+                        null, null, null, null, null, null, requested, null, false, null, "us-east-1", null)
                 : rdsService.restoreDbClusterToPointInTime("iam-restored", "iam-source", null, null,
-                        null, true, null, null, null, requested, null, false, null, "us-east-1");
+                        null, true, null, null, null, requested, null, false, null, "us-east-1", null);
 
         assertEquals(expected, restored.isIamDatabaseAuthenticationEnabled());
         assertEquals(expected, rdsService.getDbCluster("iam-restored").isIamDatabaseAuthenticationEnabled());
@@ -10872,7 +10872,8 @@ class RdsServiceTest {
 
         // SnapshotIdentifier takes the ARN as well as the name, as aws_rds_cluster commonly passes it.
         DbCluster restored = rdsService.restoreDbClusterFromSnapshot("restored-cluster", copy.getDbClusterSnapshotArn(),
-                "aurora-postgresql", null, null, null, null, null, null, null, null, false, Map.of("env", "restore"), "us-east-1");
+                "aurora-postgresql", null, null, null, null, null, null, null, null, false, Map.of("env", "restore"),
+                "us-east-1", null);
         assertEquals("restored-cluster", restored.getDbClusterIdentifier());
         assertEquals("admin", restored.getMasterUsername());
         assertEquals("dbname", restored.getDatabaseName());
@@ -10882,11 +10883,13 @@ class RdsServiceTest {
 
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("mysql-cluster", "csnap", "aurora-mysql",
-                        null, null, null, null, null, null, null, null, false, null, "us-east-1")).getErrorCode());
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1", null))
+                        .getErrorCode());
         assertEquals("DBClusterSnapshotNotFoundFault", assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("other-cluster",
                         "arn:aws:rds:us-east-1:123456789012:cluster-snapshot:absent", "aurora-postgresql",
-                        null, null, null, null, null, null, null, null, false, null, "us-east-1")).getErrorCode());
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1", null))
+                        .getErrorCode());
 
         DbClusterSnapshot deleted = rdsService.deleteDbClusterSnapshot("csnap");
         assertEquals("deleted", deleted.getStatus());
@@ -10911,7 +10914,7 @@ class RdsServiceTest {
                 () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", arn, null, null, false, null,
                         List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null, null),
                 () -> rdsService.restoreDbClusterFromSnapshot("restored-cluster", arn, "aurora-postgresql", null, null,
-                        null, null, null, null, null, null, false, null, "us-east-1"))) {
+                        null, null, null, null, null, null, false, null, "us-east-1", null))) {
             assertEquals("DBClusterSnapshotNotFoundFault",
                     assertThrows(AwsException.class, request).getErrorCode());
         }
@@ -10954,7 +10957,7 @@ class RdsServiceTest {
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("restored-cluster", "csnap", "aurora-postgresql",
-                        null, null, null, null, null, null, null, null, true, null, "us-east-1"));
+                        null, null, null, null, null, null, null, null, true, null, "us-east-1", null));
 
         assertEquals("InvalidDBClusterSnapshotStateFault", failure.getErrorCode());
         assertEquals(0, failure.getCause().getSuppressed().length);
@@ -10968,7 +10971,7 @@ class RdsServiceTest {
 
         DbCluster restored = rdsService.restoreDbClusterFromSnapshot("restored-cluster", "csnap",
                 "aurora-postgresql", null, 7005, null, null, null, null, null, null,
-                false, null, "us-east-1");
+                false, null, "us-east-1", null);
         assertEquals(7005, restored.getEndpoint().port());
         assertEquals(7005, restored.getProxyPort());
         assertEquals(7005, rdsService.getDbCluster("restored-cluster").getEndpoint().port());
@@ -10978,23 +10981,23 @@ class RdsServiceTest {
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("duplicate-port", "csnap",
                         "aurora-postgresql", null, 7005, null, null, null, null, null, null,
-                        false, null, "us-east-1")).getErrorCode());
+                        false, null, "us-east-1", null)).getErrorCode());
 
         DbCluster outsideRange = rdsService.restoreDbClusterFromSnapshot("outside-range", "csnap",
                 "aurora-postgresql", null, 5432, null, null, null, null, null, null,
-                false, null, "us-east-1");
+                false, null, "us-east-1", null);
         assertNotEquals(5432, outsideRange.getProxyPort());
         assertTrue(outsideRange.getProxyPort() >= 7000 && outsideRange.getProxyPort() <= 7099);
         assertNotEquals(restored.getProxyPort(), outsideRange.getProxyPort());
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("invalid-port", "csnap",
                         "aurora-postgresql", null, 1149, null, null, null, null, null, null,
-                        false, null, "us-east-1")).getErrorCode());
+                        false, null, "us-east-1", null)).getErrorCode());
 
         rdsService.deleteDbCluster("restored-cluster");
         DbCluster reused = rdsService.restoreDbClusterFromSnapshot("reused-port", "csnap",
                 "aurora-postgresql", null, 7005, null, null, null, null, null, null,
-                false, null, "us-east-1");
+                false, null, "us-east-1", null);
         assertEquals(7005, reused.getEndpoint().port());
     }
 
@@ -17454,7 +17457,7 @@ class RdsServiceTest {
         createClusterWithLogin("cluster", "aurora-postgresql", "password", "iam-db-auth");
         rdsService.createDbClusterSnapshot("csnap", "cluster", Map.of());
         DbCluster restored = rdsService.restoreDbClusterFromSnapshot("cluster-restored", "csnap",
-                "aurora-postgresql", null, null, null, null, null, null, null, null, false, null, "us-east-1");
+                "aurora-postgresql", null, null, null, null, null, null, null, null, false, null, "us-east-1", null);
         assertEquals("iam-db-auth", restored.getMasterUserAuthenticationType());
 
         List<String> started = startedWithAnIamMaster();

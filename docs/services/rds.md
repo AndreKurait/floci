@@ -259,6 +259,11 @@ usual default, a 30-minute window starting where the given one ends); a window g
 checked against the instance's other window. Modifications apply immediately —
 `PendingModifiedValues` is not modeled.
 
+The `KmsKeyId` of a DB cluster is stored and returned as the request gives it, and not looked up. A snapshot has the key
+of its cluster, and `RestoreDBClusterFromSnapshot` and `RestoreDBClusterToPointInTime` give the new cluster the key of
+its source or that of their own `KmsKeyId`. With one, a cluster from an unencrypted snapshot is encrypted, and the point
+in time of an unencrypted cluster is refused with `InvalidParameterCombination`.
+
 `CreateDBCluster` and `ModifyDBCluster` store `VpcSecurityGroupIds` (a cluster given none gets its
 VPC's default security group), `PreferredBackupWindow` and `PreferredMaintenanceWindow`. Windows are
 checked like an instance's and the maintenance window is returned with lowercase day names.

@@ -3876,7 +3876,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                   String dbSubnetGroupName, String parameterGroupName,
                                                   List<String> availabilityZones, Boolean iamEnabled, String engineMode,
                                                   boolean deletionProtection, Map<String, String> tags,
-                                                  String region) {
+                                                  String region, String kmsKeyId) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         // SnapshotIdentifier takes the snapshot's name or its ARN (API reference).
@@ -3906,12 +3906,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 databaseName != null && !databaseName.isBlank() ? databaseName : snapshot.getDatabaseName(),
                 Boolean.TRUE.equals(iamEnabled),
                 parameterGroupName, dbSubnetGroupName, writerZone, false,
-                effectiveRegion, null, null, null, false, null, restoredMode, snapshot.isStorageEncrypted(),
-                restoredPort, deletionProtection, tags, null, snapshot.getMasterUserAuthenticationType());
+                effectiveRegion, null, null, null, false, null, restoredMode,
+                snapshot.isStorageEncrypted() || !isBlank(kmsKeyId), restoredPort, deletionProtection, tags, null,
+                snapshot.getMasterUserAuthenticationType());
         if (!zones.isEmpty()) {
             cluster.setAvailabilityZones(zones);
-            putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         }
+        // "is encrypted using the KMS key that was used to encrypt the DB snapshot" without one of its own
+        cluster.setKmsKeyId(firstNonBlank(kmsKeyId, snapshot.getKmsKeyId()));
+        putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         if (!config.services().rds().mock()) {
             try {
                 if (cluster.getEngine() == DatabaseEngine.POSTGRES) {
@@ -3944,7 +3947,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                    Instant restoreToTime, Boolean useLatestRestorableTime,
                                                    Integer port, String dbSubnetGroupName, String parameterGroupName,
                                                    Boolean iamEnabled, String engineMode, boolean deletionProtection,
-                                                   Map<String, String> tags, String region) {
+                                                   Map<String, String> tags, String region, String kmsKeyId) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         if (isBlank(clusterId)) {
@@ -4000,6 +4003,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     + source.getEngine() + ".", 400);
         }
 
+        if (!isBlank(kmsKeyId) && !source.isStorageEncrypted()) {
+            // "If DBClusterIdentifier refers to a DB cluster that isn't encrypted, then the restore request
+            // is rejected."
+            throw new AwsException("InvalidParameterCombination", "KmsKeyId can't be specified because DB cluster "
+                    + sourceId + " isn't encrypted.", 400);
+        }
+
         String engineParam = source.getEngineIdentifier() != null
                 ? source.getEngineIdentifier() : source.getEngine().name().toLowerCase(Locale.ROOT);
         DbCluster cluster = createDbClusterWithPort(clusterId, engineParam, source.getEngineVersion(),
@@ -4010,6 +4020,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 !isBlank(engineMode) ? engineMode : source.getEngineMode(),
                 source.isStorageEncrypted(), port, deletionProtection, tags, null,
                 source.getMasterUserAuthenticationType());
+        cluster.setKmsKeyId(firstNonBlank(kmsKeyId, source.getKmsKeyId()));
+        putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         if (!config.services().rds().mock()) {
             try {
                 if ((retained == null && source.getContainerId() == null) || cluster.getContainerId() == null) {
@@ -4209,6 +4221,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setLicenseModel(cluster.getEngine() == DatabaseEngine.POSTGRES
                 ? "postgresql-license" : "general-public-license");
         snapshot.setStorageEncrypted(cluster.isStorageEncrypted());
+        snapshot.setKmsKeyId(cluster.getKmsKeyId());
         snapshot.setIamDatabaseAuthenticationEnabled(cluster.isIamDatabaseAuthenticationEnabled());
         snapshot.setDbClusterResourceId(cluster.getDbClusterResourceId());
         return snapshot;
@@ -16640,7 +16653,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
     }
 
-    /** Stores the KmsKeyId a CreateDBCluster request carries, which {@code createDbCluster} has no argument for. */
+    /** Stores the KmsKeyId that a new cluster is given, which {@code createDbCluster} has no argument for. */
     public synchronized DbCluster setNewDbClusterKmsKeyId(String region, String clusterId, String kmsKeyId) {
         String effectiveRegion = effectiveRegion(region);
         DbCluster cluster = getDbCluster(clusterId, effectiveRegion);

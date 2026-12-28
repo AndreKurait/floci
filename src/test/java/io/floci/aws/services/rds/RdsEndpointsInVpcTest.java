@@ -1293,7 +1293,7 @@ class RdsEndpointsInVpcTest {
         rdsService.createDbClusterSnapshot("multi-az-snap", "multi-az", Map.of(), REGION);
 
         DbCluster restored = rdsService.restoreDbClusterFromSnapshot("multi-az-copy", "multi-az-snap", "postgres",
-                null, null, null, null, null, null, null, null, false, Map.of(), REGION);
+                null, null, null, null, null, null, null, null, false, Map.of(), REGION, null);
 
         assertEquals(7050, original.getProxyPort());
         assertNotEquals(7050, restored.getProxyPort());
@@ -1307,7 +1307,7 @@ class RdsEndpointsInVpcTest {
         rdsService.createDbClusterSnapshot("orders-snap", "orders", Map.of(), REGION);
 
         DbCluster restored = rdsService.restoreDbClusterFromSnapshot("orders-copy", "orders-snap",
-                "aurora-postgresql", null, null, null, null, null, null, null, null, false, Map.of(), REGION);
+                "aurora-postgresql", null, null, null, null, null, null, null, null, false, Map.of(), REGION, null);
 
         assertEquals(new DbEndpoint(clusterHost("orders-copy", "cluster"), 6000), restored.getEndpoint());
     }

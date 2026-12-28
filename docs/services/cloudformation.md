@@ -2378,8 +2378,9 @@ runs with.
 `PerformanceInsightsKMSKeyId`, `PubliclyAccessible` and `DeletionProtection`. `KmsKeyId` is create-only, so an update that
 changes it replaces the instance, as it does for `StorageEncrypted`. `ModifyDBInstance` does not change the managed password
 or its secret's key, so an update that changes `ManageMasterUserPassword` or `MasterUserSecret.KmsKeyId` fails before anything
-changes. `AWS::RDS::DBCluster` sends `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` on create and update. An
-update that drops `PubliclyAccessible`, `DeletionProtection` or `EnableIAMDatabaseAuthentication` sends nothing, so the
+changes. `AWS::RDS::DBCluster` sends `KmsKeyId` on create, and `ManageMasterUserPassword` and
+`MasterUserSecret.KmsKeyId` on create and update. An update that drops
+`PubliclyAccessible`, `DeletionProtection` or `EnableIAMDatabaseAuthentication` sends nothing, so the
 stored setting stays, as the cluster's does. An unchanged `PubliclyAccessible`, `DeletionProtection`,
 `EnableIAMDatabaseAuthentication`, `MasterUserPassword` or `VPCSecurityGroups` of an instance is not sent either, so one
 changed outside the stack stays until the template changes it. The source is AWS's public handler, archived since

@@ -2348,6 +2348,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 boolean iamEnabled = parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
                 String parameterGroup = resolveOptional(props, "DBClusterParameterGroupName", engine);
                 String subnetGroup = resolveOptional(props, "DBSubnetGroupName", engine);
+                String kmsKeyId = blankToNull(resolveOptional(props, "KmsKeyId", engine));
                 // checked before the cluster exists, so a zone outside the subnet group leaves none behind
                 List<String> zones = rdsService.requireClusterAvailabilityZones(region, subnetGroup, null,
                         availabilityZones);
@@ -2357,8 +2358,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                             iamEnabled, parameterGroup, subnetGroup, RdsService.clusterWriterZone(null, false, zones),
                             false, serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
                             Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, storageEncrypted,
-                            blankToNull(resolveOptional(props, "KmsKeyId", engine)), requestedPort, deletionProtection,
-                            declaredTags), region, operationCaller.caller(region));
+                            kmsKeyId, requestedPort, deletionProtection, declaredTags), region,
+                            operationCaller.caller(region));
                 } else if (globalClusterId == null || globalClusterId.isBlank()) {
                     cluster = rdsService.createDbCluster(id, engineName, engineVersion, masterUsername,
                             masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
@@ -2375,6 +2376,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                             Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, storageEncrypted,
                             requestedPort, deletionProtection, declaredTags, operationCaller.caller(region),
                             masterAuthentication);
+                }
+                if (kmsKeyId != null) {
+                    cluster = rdsService.setNewDbClusterKmsKeyId(region, cluster.getDbClusterIdentifier(), kmsKeyId);
                 }
                 if (!zones.isEmpty()) {
                     cluster = rdsService.setClusterAvailabilityZones(region, cluster.getDbClusterIdentifier(), zones);
@@ -2523,6 +2527,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         Boolean iamAuthentication = parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
         String parameterGroup = blankToNull(resolveOptional(props, "DBClusterParameterGroupName", engine));
         String subnetGroup = blankToNull(resolveOptional(props, "DBSubnetGroupName", engine));
+        String kmsKeyId = blankToNull(resolveOptional(props, "KmsKeyId", engine));
         if (namesSourceCluster(props, engine)) {
             boolean latest = Boolean.TRUE.equals(parseOptionalStrictBoolProp(props, "UseLatestRestorableTime", engine));
             rdsService.restoreDbClusterToPointInTime(id,
@@ -2532,12 +2537,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     latest ? null : restoreTime("RestoreToTime", blankToNull(resolveOptional(props, "RestoreToTime",
                             engine))),
                     latest ? Boolean.TRUE : null, port, subnetGroup, parameterGroup, iamAuthentication, null, false,
-                    tags, region);
+                    tags, region, kmsKeyId);
         } else {
             rdsService.restoreDbClusterFromSnapshot(id, resolveOptional(props, "SnapshotIdentifier", engine),
                     resolveOptional(props, "Engine", engine), resolveOptional(props, "EngineVersion", engine), port,
                     resolveOptional(props, "DatabaseName", engine), subnetGroup, parameterGroup, zones,
-                    iamAuthentication, resolveOptional(props, "EngineMode", engine), false, tags, region);
+                    iamAuthentication, resolveOptional(props, "EngineMode", engine), false, tags, region, kmsKeyId);
         }
         try {
             return rdsService.modifyDbCluster(id, masterPassword(props, engine, region),
